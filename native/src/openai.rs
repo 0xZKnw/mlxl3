@@ -919,10 +919,12 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
 }
 
 /// `chat_template_kwargs` as mlx-lm and vLLM spell it, restricted to what this server passes to
-/// the chat template: `{"preserve_thinking": bool}`. Absent, or an empty object, keeps the
-/// default. Anything else is rejected instead of being ignored.
+/// the chat template: `{"preserve_thinking": bool}`. Absent, `null` or an empty object keeps
+/// the default. Anything else is rejected instead of being ignored. A template that never reads
+/// `preserve_thinking` renders the same either way.
 fn chat_template_preserve_thinking(input: &Value) -> Result<Option<bool>, String> {
-    let Some(kwargs) = input.get("chat_template_kwargs") else {
+    // `null` is absent, as for the other optional fields.
+    let Some(kwargs) = input.get("chat_template_kwargs").filter(|v| !v.is_null()) else {
         return Ok(None);
     };
     let kwargs = kwargs
@@ -1863,7 +1865,7 @@ for line in sys.stdin:
             bridge_request(&request, "small")
         };
         // ISSUE-196: absent (and an empty object) add nothing, so the bridge keeps its default.
-        for absent in [None, Some(json!({}))] {
+        for absent in [None, Some(json!(null)), Some(json!({}))] {
             let mapped = base(absent).unwrap();
             assert!(mapped.get("preserve_thinking").is_none(), "{mapped}");
         }
@@ -1874,7 +1876,6 @@ for line in sys.stdin:
             assert_eq!(mapped["messages"][0]["content"], "Hi");
         }
         for (kwargs, error) in [
-            (json!(null), "chat_template_kwargs must be an object"),
             (json!(false), "chat_template_kwargs must be an object"),
             (
                 json!("preserve_thinking"),
@@ -1917,6 +1918,105 @@ for line in sys.stdin:
             .unwrap_err(),
             "preserve_thinking is not supported by MLXL3"
         );
+    }
+
+    #[tokio::test]
+    async fn http_forwards_preserve_thinking_to_the_bridge_or_answers_400() {
+        // Real pipes and HTTP/SSE: the bridge answers with the `preserve_thinking` it received.
+        let script = r#"import json,sys
+for line in sys.stdin:
+    r=json.loads(line)
+    print(json.dumps(dict(type='delta', request_id=r['request_id'], phase='answer', text='got=' + json.dumps(r.get('preserve_thinking', 'absent')))),flush=True)
+    print(json.dumps(dict(type='complete', request_id=r['request_id'], stop_reason='eos', stats={'prompt_tokens':2,'generated_tokens':1})),flush=True)
+"#;
+        let mut child = Command::new("python3")
+            .args(["-u", "-c", script])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let state = Arc::new(State {
+            model: "small".into(),
+            api_key: String::new(),
+            bridge_info: json!({}),
+            bridge: Mutex::new(Bridge {
+                stdin: child.stdin.take().unwrap(),
+                stdout: BufReader::new(child.stdout.take().unwrap()),
+            }),
+            child: Arc::new(Mutex::new(child)),
+            admission: Arc::new(Semaphore::new(1)),
+            healthy: AtomicBool::new(true),
+            limits: Limits::default(),
+        });
+        let post = |kwargs: Option<serde_json::Value>, stream: bool| {
+            let state = state.clone();
+            async move {
+                let mut body = json!({"model":"small","stream":stream,
+                    "messages":[{"role":"user","content":"Hi"}]});
+                if let Some(kwargs) = kwargs {
+                    body["chat_template_kwargs"] = kwargs;
+                }
+                let response = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    handle(
+                        Request::builder()
+                            .method("POST")
+                            .uri("/v1/chat/completions")
+                            .body(Body::from(body.to_string()))
+                            .unwrap(),
+                        state,
+                    ),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                let status = response.status();
+                let body = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    to_bytes(response.into_body()),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                (status, String::from_utf8(body.to_vec()).unwrap())
+            }
+        };
+        for stream in [false, true] {
+            for (kwargs, got) in [
+                (None, r#"got=\"absent\""#),
+                (Some(json!(null)), r#"got=\"absent\""#),
+                (Some(json!({})), r#"got=\"absent\""#),
+                (Some(json!({"preserve_thinking":true})), "got=true"),
+                (Some(json!({"preserve_thinking":false})), "got=false"),
+                // The option belongs to one request: the next one is back to absent.
+                (None, r#"got=\"absent\""#),
+            ] {
+                let (status, body) = post(kwargs.clone(), stream).await;
+                assert_eq!(status, StatusCode::OK, "{kwargs:?} {body}");
+                assert!(body.contains(got), "{kwargs:?} stream={stream} {body}");
+            }
+            for (kwargs, error) in [
+                (
+                    json!({"preserve_thinking":"false"}),
+                    "chat_template_kwargs.preserve_thinking must be a boolean",
+                ),
+                (
+                    json!({"enable_thinking":false}),
+                    "chat_template_kwargs.enable_thinking is not supported by MLXL3",
+                ),
+                (json!([]), "chat_template_kwargs must be an object"),
+            ] {
+                let (status, body) = post(Some(kwargs.clone()), stream).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{kwargs} {body}");
+                assert!(body.contains(error), "{kwargs} {body}");
+                // Rejected before inference: the bridge is still in step for the next request.
+                let (status, body) = post(Some(json!({"preserve_thinking":false})), stream).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                assert!(body.contains("got=false"), "{body}");
+            }
+        }
+        state.invalidate().await;
     }
 
     #[cfg(feature = "chat")]

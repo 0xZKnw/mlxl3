@@ -364,7 +364,8 @@ impl ChatTokenizer {
     /// [`Self::render_values_with_effort`] with the template's `preserve_thinking` chosen by the
     /// caller. `true` is what every other entry point renders with: earlier assistant turns
     /// keep their think block (empty when the turn carries no `reasoning_content`). `false`
-    /// leaves that to the template, which then frames only the turns after the last user query.
+    /// leaves that to the template: Qwen3.6/3.8 then frame only the turns after the last user
+    /// query, and a template that never reads the variable renders the same either way.
     pub fn render_values_with_template_options(
         &self,
         messages: &Value,
@@ -927,8 +928,8 @@ print(json.dumps(t.apply_chat_template(json.loads(sys.argv[2]), tools=json.loads
 
     #[test]
     fn preserve_thinking_defaults_to_true_and_can_be_turned_off() {
-        // The Qwen3.6/3.8 rule: an earlier assistant turn keeps its think block only when
-        // `preserve_thinking` is true or the turn comes after the last user query.
+        // A reduced template: an assistant turn keeps its think block only when
+        // `preserve_thinking` is true (Qwen3.6/3.8 also keep the turns after the last query).
         let root = fixture(
             "{%- for m in messages %}{%- if m.role == 'assistant' %}{%- if preserve_thinking is defined and preserve_thinking is true %}<think>{{ m.reasoning_content | default('') }}</think>{%- endif %}{{ m.content }};{%- else %}{{ m.content }};{%- endif %}{%- endfor %}{{ preserve_thinking }}|{{ reasoning_effort | default('unset') }}",
         );
