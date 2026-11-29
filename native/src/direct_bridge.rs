@@ -251,6 +251,7 @@ pub(super) fn run(registry_path: Option<&Path>, name: &str, requested: i32) -> R
                 "tune_mtp" => bail!("Tune MTP supports Qwen3.5/3.6/3.8 targets"),
                 "generate" => {
                     let _reasoning = ReasoningRequest::set(request.reasoning_effort.clone())?;
+                    let _preserve = PreserveThinkingRequest::set(request.preserve_thinking);
                     cancelled.store(false, Ordering::Relaxed);
                     anyhow::ensure!(
                         model.is_flash()
