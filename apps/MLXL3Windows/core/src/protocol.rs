@@ -6,6 +6,19 @@ use serde_json::Value;
 
 pub const BRIDGE_PROTOCOL: u64 = 1;
 
+/// A `ready` event from a worker that does not speak [`BRIDGE_PROTOCOL`]: the app cannot use
+/// this engine at all, unlike an isolated malformed line.
+#[derive(Debug)]
+pub struct IncompatibleEngine(pub String);
+
+impl std::fmt::Display for IncompatibleEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for IncompatibleEngine {}
+
 /// One event line from the engine. The payload is kept whole so the UI sees
 /// every field the worker reports (statistics, device, versions).
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -44,11 +57,14 @@ pub fn parse_event(line: &[u8]) -> Result<Event> {
         Some(_) => bail!("engine event request_id is not a string"),
     };
     if kind == "ready" {
-        let protocol = object.get("bridge_protocol").and_then(Value::as_u64);
-        ensure!(
-            protocol == Some(BRIDGE_PROTOCOL),
-            "engine speaks bridge protocol {protocol:?}, the app expects {BRIDGE_PROTOCOL}"
-        );
+        let protocol = object.get("bridge_protocol");
+        if protocol.and_then(Value::as_u64) != Some(BRIDGE_PROTOCOL) {
+            let found = protocol.map_or_else(|| "none".to_owned(), Value::to_string);
+            return Err(IncompatibleEngine(format!(
+                "this engine speaks bridge protocol {found}, the app expects {BRIDGE_PROTOCOL}: reinstall the engine runtime or update MLXL3 Desktop"
+            ))
+            .into());
+        }
     }
     Ok(Event {
         kind,
@@ -250,6 +266,30 @@ mod tests {
             b"\xff",
         ] {
             assert!(parse_event(line).is_err(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_bad_ready_is_an_incompatible_engine() {
+        for line in [
+            &br#"{"type":"ready","bridge_protocol":2}"#[..],
+            br#"{"type":"ready"}"#,
+            br#"{"type":"ready","bridge_protocol":"1"}"#,
+            br#"{"type":"ready","bridge_protocol":1.5}"#,
+            br#"{"type":"ready","bridge_protocol":null}"#,
+        ] {
+            let error = parse_event(line).unwrap_err();
+            assert!(error.is::<IncompatibleEngine>(), "{line:?}");
+        }
+        for line in [
+            &b"not json"[..],
+            b"{}",
+            br#"{"type":"delta","request_id":1}"#,
+        ] {
+            assert!(
+                !parse_event(line).unwrap_err().is::<IncompatibleEngine>(),
+                "{line:?}"
+            );
         }
     }
 

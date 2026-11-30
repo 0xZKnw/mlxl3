@@ -80,6 +80,7 @@ fn until(rx: &Receiver<EngineMessage>, kind: &str) -> Vec<protocol::Event> {
                 }
             }
             EngineMessage::Malformed(line) => panic!("malformed protocol line: {line}"),
+            EngineMessage::Incompatible(line) => panic!("incompatible engine: {line}"),
             EngineMessage::Exited { code, stderr_tail } => {
                 panic!("engine exited early ({code:?}): {stderr_tail}")
             }
@@ -197,4 +198,52 @@ fn run_streams_lines_and_enforces_timeout() {
     let started = std::time::Instant::now();
     assert!(supervisor::run(&slow, Some(Duration::from_millis(500)), |_| {}).is_err());
     assert!(started.elapsed() < Duration::from_secs(15));
+}
+
+/// A worker announcing another protocol, then idling with its model loaded: the supervisor
+/// reports it as incompatible and kills it instead of leaving the app waiting.
+#[test]
+fn incompatible_ready_is_reported_and_the_worker_killed() {
+    for ready in [
+        r#"{"type":"ready","bridge_protocol":2}"#,
+        r#"{"type":"ready"}"#,
+        r#"{"type":"ready","bridge_protocol":"1"}"#,
+    ] {
+        let script = format!(
+            "import sys, time\nsys.stdout.write('{{\"type\":\"loading\"}}\\n'); sys.stdout.write({ready:?} + '\\n'); sys.stdout.flush(); time.sleep(60)"
+        );
+        let command = Command {
+            label: "engine".into(),
+            program: python(),
+            args: vec!["-c".into(), script],
+            env: vec![],
+        };
+        let (tx, rx) = channel();
+        let started = std::time::Instant::now();
+        let _engine = Engine::spawn(&command, move |m| {
+            let _ = tx.send(m);
+        })
+        .unwrap();
+        let mut incompatible = None;
+        loop {
+            match rx
+                .recv_timeout(WAIT)
+                .expect("no exit after an incompatible ready")
+            {
+                EngineMessage::Event(event) => assert_eq!(event.kind, "loading", "{ready}"),
+                EngineMessage::Malformed(line) => panic!("reported as a mere log line: {line}"),
+                EngineMessage::Incompatible(message) => incompatible = Some(message),
+                EngineMessage::Exited { .. } => break,
+            }
+        }
+        let message = incompatible.expect("no Incompatible before Exited");
+        assert!(
+            message.contains("bridge protocol") && message.contains("expects 1"),
+            "{message}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the worker was not killed"
+        );
+    }
 }

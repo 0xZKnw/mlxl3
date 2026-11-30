@@ -18,6 +18,9 @@ pub enum EngineMessage {
     Event(Event),
     /// A protocol line that failed to parse (reported, not fatal).
     Malformed(String),
+    /// The worker announced itself with a protocol this app does not speak. The supervisor
+    /// kills it right after this message; `Exited` follows.
+    Incompatible(String),
     /// The process ended; always the last message.
     Exited {
         code: Option<i32>,
@@ -117,6 +120,11 @@ impl Engine {
                         Frame::Line(line) if line.is_empty() => {}
                         Frame::Line(line) => match protocol::parse_event(&line) {
                             Ok(event) => on_message(EngineMessage::Event(event)),
+                            Err(error) if error.is::<protocol::IncompatibleEngine>() => {
+                                on_message(EngineMessage::Incompatible(error.to_string()));
+                                // Its model holds VRAM and nothing it sends can be used.
+                                let _ = child.lock().unwrap().kill();
+                            }
                             Err(error) => {
                                 on_message(EngineMessage::Malformed(format!("{error:#}")))
                             }
