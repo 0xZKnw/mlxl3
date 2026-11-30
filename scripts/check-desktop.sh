@@ -288,6 +288,7 @@ queue_tail() {
     queue_compile mtp-tuning -O "${app_sources}/MTPTuning.swift" \
         tests/mtp-tuning-check.swift -o "${test_dir}/mtp-tuning-check"
     queue_compile mcp-configuration -O "${app_sources}/MCPConfiguration.swift" \
+        "${app_sources}/MCPManager.swift" \
         "${app_sources}/Localization.swift" tests/mcp-configuration-check.swift \
         -o "${test_dir}/mcp-configuration-check"
     # Binaries of check-studios.sh and check-studio-workspace.sh (same flags as there).

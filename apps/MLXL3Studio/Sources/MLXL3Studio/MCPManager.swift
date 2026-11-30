@@ -40,6 +40,7 @@ extension MCPConfiguration {
             if let args = value["args"], !(args is [String]) { throw MCPSettingsError.invalid }
             if let env = value["env"], !(env is [String: String]) { throw MCPSettingsError.invalid }
             if let enabled = value["enabled"], CFGetTypeID(enabled as CFTypeRef) != CFBooleanGetTypeID() { throw MCPSettingsError.invalid }
+            guard validCallTimeout(value["callTimeoutSeconds"]) else { throw MCPSettingsError.invalid }
             if let headers = value["headers"] {
                 guard let strings = headers as? [String: String], strings.allSatisfy({ !$0.key.unicodeScalars.contains(where: { $0 == "\r" || $0 == "\n" || $0 == ":" }) && !$0.value.unicodeScalars.contains(where: { $0 == "\r" || $0 == "\n" }) }) else { throw MCPSettingsError.invalid }
             }
@@ -75,5 +76,5 @@ extension MCPConfiguration {
 
 enum MCPSettingsError: LocalizedError {
     case invalid
-    var errorDescription: String? { L("Configuration MCP invalide. Utilisez une URL HTTPS ou une commande avec des arguments JSON valides.", "Invalid MCP configuration. Use an HTTPS URL or a command with valid JSON arguments.") }
+    var errorDescription: String? { L("Configuration MCP invalide. Utilisez une URL HTTPS ou une commande avec des arguments JSON valides ; callTimeoutSeconds doit être un entier de 1 à 120.", "Invalid MCP configuration. Use an HTTPS URL or a command with valid JSON arguments; callTimeoutSeconds must be an integer from 1 to 120.") }
 }

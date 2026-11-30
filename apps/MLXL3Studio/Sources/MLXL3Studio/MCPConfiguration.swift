@@ -3,6 +3,23 @@ import Foundation
 enum MCPConfiguration {
     private struct Header: Decodable { let version: Int }
 
+    /// Largest `callTimeoutSeconds` the engine accepts (`MAX_CALL_TIMEOUT_SECONDS` in `native/src/mcp.rs`).
+    static let maximumCallTimeoutSeconds = 120
+
+    /// The engine reads `callTimeoutSeconds` as an optional JSON integer (`Option<u64>`) for the
+    /// whole `mcp.json`: a string, a fraction or a negative number in one server makes it reject
+    /// the file and disconnects every server. It then needs 1 to 120 to connect that server.
+    /// Accept only what the engine accepts: absent, `null`, or an integer from 1 to 120.
+    static func validCallTimeout(_ value: Any?) -> Bool {
+        guard let value, !(value is NSNull) else { return true }
+        // JSONSerialization returns integers as `q`; fractions, exponents and out-of-range
+        // integers as `d` (NSDecimalNumber included); booleans as CFBoolean.
+        guard let number = value as? NSNumber, CFGetTypeID(number as CFTypeRef) != CFBooleanGetTypeID(),
+              ["q", "l", "i", "s"].contains(String(cString: number.objCType))
+        else { return false }
+        return (1...Int64(maximumCallTimeoutSeconds)).contains(number.int64Value)
+    }
+
     static func ensureExa(at url: URL) throws {
         var object: [String: Any]
         if FileManager.default.fileExists(atPath: url.path) {
