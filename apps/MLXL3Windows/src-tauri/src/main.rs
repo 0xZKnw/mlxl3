@@ -39,6 +39,8 @@ struct Loaded {
 struct AppState {
     layout: Layout,
     library: Mutex<Library>,
+    /// Why the model list was reset at startup (an unreadable library.json), shown once.
+    library_warning: Mutex<Option<String>>,
     engine: Mutex<Option<Loaded>>,
     epoch: AtomicU64,
     busy: AtomicBool,
@@ -116,6 +118,7 @@ fn wsl_distros() -> Vec<String> {
 #[derive(Serialize)]
 struct SystemInfo {
     app_version: String,
+    library_warning: Option<String>,
     nvidia: Vec<gpu::NvidiaGpu>,
     amd: Vec<String>,
     wsl_distros: Vec<String>,
@@ -128,6 +131,7 @@ struct SystemInfo {
 async fn system_info(app: AppHandle, state: State<'_, AppState>) -> Reply<SystemInfo> {
     let layout = state.layout.clone();
     let version = current_release(&app);
+    let library_warning = state.library_warning.lock().unwrap().take();
     tauri::async_runtime::spawn_blocking(move || {
         let mut nvidia = capture(tool(
             "nvidia-smi",
@@ -161,6 +165,7 @@ async fn system_info(app: AppHandle, state: State<'_, AppState>) -> Reply<System
         let recommendation = gpu::recommend(&nvidia, &amd, &distros);
         SystemInfo {
             app_version: version,
+            library_warning,
             nvidia,
             amd,
             wsl_distros: distros,
@@ -1589,12 +1594,15 @@ fn main() {
         .setup(|app| {
             let layout = layout(app.handle())?;
             std::fs::create_dir_all(&layout.data_dir)?;
-            let library = Library::load(layout.data_dir.join("library.json"))?;
+            // A corrupt library.json must not keep the app from opening (no console here).
+            let (library, library_warning) =
+                Library::load_or_set_aside(layout.data_dir.join("library.json"))?;
             let channel = load_channel(&layout);
             let current = current_release(app.handle());
             app.manage(AppState {
                 layout,
                 library: Mutex::new(library),
+                library_warning: Mutex::new(library_warning),
                 engine: Mutex::new(None),
                 epoch: AtomicU64::new(0),
                 busy: AtomicBool::new(false),

@@ -168,16 +168,26 @@ pub fn model_id(path: &str) -> String {
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
-/// Write via a sibling temporary file and rename, so a crash never leaves a truncated file.
+/// Write via a uniquely named sibling temporary file, flushed to disk before it replaces
+/// `path`: a crash or power loss leaves either the old or the new content, never an empty
+/// file, and two writers never share a temporary file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
     let parent = path.parent().context("path has no parent")?;
     std::fs::create_dir_all(parent)?;
-    let tmp = parent.join(format!(
-        ".{}.tmp",
-        path.file_name().context("no file name")?.to_string_lossy()
-    ));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(&format!(
+            ".{}.",
+            path.file_name().context("no file name")?.to_string_lossy()
+        ))
+        .suffix(".tmp")
+        .tempfile_in(parent)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|error| error.error)?;
+    // Directory entries are made durable on Unix; Windows cannot open a directory as a file.
+    #[cfg(unix)]
+    std::fs::File::open(parent)?.sync_all()?;
     Ok(())
 }
 
@@ -188,6 +198,28 @@ pub struct Library {
 }
 
 impl Library {
+    /// Load for startup: a corrupt file is moved aside (kept, never overwritten) and the app
+    /// starts with an empty library instead of not opening at all. Returns the reason shown
+    /// to the user, if any.
+    pub fn load_or_set_aside(file: PathBuf) -> Result<(Self, Option<String>)> {
+        match Self::load(file.clone()) {
+            Ok(library) => Ok((library, None)),
+            Err(error) if file.is_file() => {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let aside = file.with_extension(format!("json.corrupt-{stamp}"));
+                std::fs::rename(&file, &aside)?;
+                let reason = format!(
+                    "{error:#}. The model list was reset; the unreadable file was kept as {}",
+                    aside.display()
+                );
+                Ok((Self::load(file)?, Some(reason)))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// A missing file is an empty library; a corrupt file is an error (never silently overwritten).
     pub fn load(file: PathBuf) -> Result<Self> {
         let models = match std::fs::read(&file) {
@@ -360,6 +392,85 @@ mod tests {
         ] {
             assert!(!bitrate_label(name), "{name}");
         }
+    }
+
+    #[test]
+    fn a_corrupt_library_is_set_aside_not_fatal() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("library.json");
+        // Missing: empty, no warning.
+        let (library, warning) = Library::load_or_set_aside(file.clone()).unwrap();
+        assert!(library.models.is_empty() && warning.is_none());
+        // What a power loss during a non-durable write leaves: empty or zeroed bytes.
+        for corrupt in [&b""[..], &[0u8; 64][..], b"[{\"id\":"] {
+            std::fs::write(&file, corrupt).unwrap();
+            assert!(Library::load(file.clone()).is_err());
+            let (library, warning) = Library::load_or_set_aside(file.clone()).unwrap();
+            let warning = warning.expect("the user is told");
+            assert!(library.models.is_empty());
+            assert!(!file.exists(), "the corrupt file is moved away");
+            let kept: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("library.json.corrupt-")
+                })
+                .collect();
+            assert!(
+                !kept.is_empty() && warning.contains("corrupt-"),
+                "{warning}"
+            );
+            assert_eq!(
+                std::fs::read(kept[0].path()).unwrap(),
+                corrupt,
+                "kept byte for byte"
+            );
+            for entry in kept {
+                std::fs::remove_file(entry.path()).unwrap();
+            }
+        }
+        // A valid library loads untouched.
+        let record = inspect(&checkpoint(dir.path(), "M", EXL3, true)).unwrap();
+        let mut library = Library::load(file.clone()).unwrap();
+        library.upsert(record).unwrap();
+        let (again, warning) = Library::load_or_set_aside(file).unwrap();
+        assert!(warning.is_none() && again.models.len() == 1);
+    }
+
+    #[test]
+    fn atomic_writes_leave_no_temporary_files_and_replace_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.json");
+        write_atomic(&path, b"first").unwrap();
+        write_atomic(&path, b"second").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["library.json"]);
+        // Concurrent writers never share a temporary file: every write lands whole.
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    write_atomic(&path, format!("writer {i}").repeat(4096).as_bytes()).unwrap()
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        let text = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+        let first = text
+            .split("writer ")
+            .nth(1)
+            .unwrap()
+            .chars()
+            .next()
+            .unwrap();
+        assert_eq!(text, format!("writer {first}").repeat(4096));
     }
 
     #[test]
