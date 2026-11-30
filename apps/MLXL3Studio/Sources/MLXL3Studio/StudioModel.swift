@@ -100,7 +100,7 @@ final class StudioModel: ObservableObject {
     @Published private(set) var workspaceFeaturesAvailable = false
     @Published private(set) var imagesSupported = false
     let voice = VoiceController()
-    @Published var draft = "" { didSet { schedulePersistence(); if !hasDraftContent { attemptedSendWithoutModel = false } } }
+    @Published var draft = "" { didSet { schedulePersistence(typing: true); if !hasDraftContent { attemptedSendWithoutModel = false } } }
     @Published private(set) var attemptedSendWithoutModel = false
     @Published private(set) var attachmentDrafts: [UUID: [ChatAttachment]] = [:] { didSet { schedulePersistence(); if !hasDraftContent { attemptedSendWithoutModel = false } } }
     @Published private(set) var attachmentImportErrors: [UUID: String] = [:]
@@ -295,6 +295,11 @@ final class StudioModel: ObservableObject {
     private let conversationStore: ConversationStore
     private let conversationFileURL: URL
     private var persistenceTask: Task<Void, Never>?
+    /// When the changes waiting for `persistenceTask` began; typing defers a save, never
+    /// past `PersistenceDelay.typingLimit` from here.
+    private var persistencePendingSince: ContinuousClock.Instant?
+    /// The wait `persistenceTask` was started with.
+    private var persistencePendingDelay: Duration?
     private var dflashDownloadTask: Task<Void, Never>?
     private var mtpDownloadTask: Task<Void, Never>?
     private var mtpOperationID = UUID()
@@ -2375,6 +2380,8 @@ final class StudioModel: ObservableObject {
     @discardableResult func persistNow() -> Bool {
         persistenceTask?.cancel()
         persistenceTask = nil
+        persistencePendingSince = nil
+        persistencePendingDelay = nil
         guard !persistenceBlocked else { return false }
         persistenceRevision += 1
         do {
@@ -2839,8 +2846,9 @@ final class StudioModel: ObservableObject {
             }
             activeRequestID = nil
             activeResponseID = nil
-            schedulePersistence()
             restoreReadyState()
+            // After the ready state: the finished turn is saved now, not at the streaming interval.
+            schedulePersistence()
         case "cancelled":
             guard event.requestID == activeRequestID else { return }
             labConfiguration = nil
@@ -2849,8 +2857,9 @@ final class StudioModel: ObservableObject {
             finishAgentTurn()
             activeRequestID = nil
             activeResponseID = nil
-            schedulePersistence()
             restoreReadyState()
+            // After the ready state: the finished turn is saved now, not at the streaming interval.
+            schedulePersistence()
         case "error":
             guard event.requestID == nil || event.requestID == activeRequestID else { return }
             keepInterruptedTurn(event)
@@ -3000,12 +3009,32 @@ final class StudioModel: ObservableObject {
         return snapshot
     }
 
-    private func schedulePersistence() {
-        guard persistenceTask == nil, !persistenceBlocked else { return }
+    /// Each save rewrites the whole workspace file (10 MB and more with long histories), so
+    /// typing waits for a pause and streaming saves rarely; the end of a turn saves at once.
+    private func schedulePersistence(typing: Bool = false) {
+        guard !persistenceBlocked else { return }
+        let now = ContinuousClock.now
+        if typing, persistenceTask != nil, let since = persistencePendingSince,
+           PersistenceDelay.typingRestarts(pendingFor: now - since) {
+            // Still typing: start the pause over instead of saving every second.
+            persistenceTask?.cancel()
+            persistenceTask = nil
+        }
+        if persistenceTask != nil, persistencePendingDelay == PersistenceDelay.generating, !isGenerating {
+            // The turn ended: save it now rather than at the end of the streaming interval.
+            persistenceTask?.cancel()
+            persistenceTask = nil
+        }
+        guard persistenceTask == nil else { return }
+        if persistencePendingSince == nil { persistencePendingSince = now }
+        let delay = PersistenceDelay.delay(generating: isGenerating, typing: typing)
+        persistencePendingDelay = delay
         persistenceTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(self?.isGenerating == true ? 10 : 1))
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
             persistenceTask = nil
+            persistencePendingSince = nil
+            persistencePendingDelay = nil
             let snapshot = workspaceSnapshot
             persistenceRevision += 1
             let revision = persistenceRevision
@@ -3760,3 +3789,24 @@ extension StudioModel {
         }
     }
 }
+
+/// When a scheduled workspace save runs (see `StudioModel.schedulePersistence`).
+enum PersistenceDelay {
+    static let edit: Duration = .seconds(1)
+    /// After the last keystroke.
+    static let typingPause: Duration = .seconds(2)
+    /// Longest a stream of keystrokes postpones a pending save.
+    static let typingLimit: Duration = .seconds(15)
+    static let generating: Duration = .seconds(30)
+
+    static func delay(generating: Bool, typing: Bool) -> Duration {
+        generating ? Self.generating : typing ? typingPause : edit
+    }
+
+    /// A keystroke restarts the pending save's pause while the save has waited less than
+    /// `typingLimit - typingPause`, so it runs at the latest `typingLimit` after the first change.
+    static func typingRestarts(pendingFor elapsed: Duration) -> Bool {
+        elapsed + typingPause < typingLimit
+    }
+}
+

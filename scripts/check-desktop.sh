@@ -269,6 +269,7 @@ queue_after_preferences() {
     queue_compile recommendations "${(@)sources:#*/ModelManager.swift}" "${math_objects[@]}" \
         "${test_dir}/RecommendedModelsCombined.swift" -o "${test_dir}/recommendations-check"
     queue_app_check responsiveness tests/responsiveness-check.swift
+    queue_app_check conversation-store tests/conversation-store-check.swift
     combine BridgeDispatchCombined.swift "${app_sources}/MLXL3Bridge.swift" tests/bridge-dispatch-check.swift
     queue_compile bridge -O "${(@)sources:#*/MLXL3Bridge.swift}" "${math_objects[@]}" \
         "${test_dir}/BridgeDispatchCombined.swift" -o "${test_dir}/bridge-check"
@@ -415,6 +416,8 @@ run_after_preferences() {
     run_fixture_check "${test_dir}/recommendations-check"
     await_compile responsiveness
     "${test_dir}/responsiveness-check"
+    await_compile conversation-store
+    "${test_dir}/conversation-store-check"
 
     "${binary_dir}/MLXL3Studio" --check-chat-timeline
     "${binary_dir}/MLXL3Studio" --check-mcp-preferences
