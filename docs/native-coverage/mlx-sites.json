@@ -2798,6 +2798,9 @@
   "native/src/inkling2_vision_slot.rs": {
     ".take": 1
   },
+  "native/src/inkling_stray.rs": {
+    ".finish": 2
+  },
   "native/src/lfm2.rs": {
     ".add": 10,
     ".apply": 4,
@@ -3307,7 +3310,7 @@
     ".chat_greedy_ids": 22,
     ".compact_for_cache": 8,
     ".eval": 18,
-    ".finish": 5,
+    ".finish": 6,
     ".log_probs": 4,
     ".memory_stats": 1,
     ".retained_bytes": 7,
@@ -3369,6 +3372,7 @@
     "config MLXL3_INKLING_LOOKUP": 2,
     "config MLXL3_INKLING_PIPELINE": 3,
     "config MLXL3_INKLING_PROMPT_CACHE": 1,
+    "config MLXL3_INKLING_STRAY_CALLS": 1,
     "config MLXL3_INKLING_WARMUP": 1,
     "config MLXL3_LFM3_CERT_CHECK": 1,
     "config MLXL3_LFM3_CERT_HEAD": 2,
@@ -3386,7 +3390,7 @@
     "config MLXL3_PROMPT_CACHE_TRACE": 4,
     "config MLXL3_Q36_MOE_GROUP": 1,
     "config MLXL3_RETAIN_LOAD_CACHE": 1,
-    "mlx": 379,
+    "mlx": 381,
     "mlx_enabled": 1
   },
   "native/src/mcp.rs": {
