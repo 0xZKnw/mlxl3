@@ -255,3 +255,45 @@ fn incompatible_ready_is_reported_and_the_worker_killed() {
         );
     }
 }
+
+/// The app's request limit is the worker's: a line of exactly `MAX_REQUEST_BYTES` is served,
+/// and one byte more, which the app now refuses, would come back with an empty request id.
+#[test]
+fn request_size_limit_matches_the_worker() {
+    let (engine, rx) = start(&[]);
+    until(&rx, "ready");
+    let messages = |padding: usize| {
+        vec![
+            Message::text("user", "a".repeat(padding)),
+            Message::text("assistant", "x"),
+            Message::text("user", "ok"),
+        ]
+    };
+    let sampling = Sampling::default();
+    let overhead = protocol::generate_request("big", &messages(0), &sampling)
+        .unwrap()
+        .len()
+        - 1;
+    let padding = protocol::MAX_REQUEST_BYTES - overhead;
+    let at_limit = protocol::generate_request("big", &messages(padding), &sampling).unwrap();
+    engine.send(&at_limit).unwrap();
+    let done = until(&rx, "done").pop().unwrap();
+    assert_eq!(done.request_id.as_deref(), Some("big"));
+    assert!(protocol::generate_request("big", &messages(padding + 1), &sampling).is_err());
+    // What the worker does with that longer line if it were sent anyway.
+    let mut over = at_limit.clone();
+    over.insert(over.windows(4).position(|w| w == b"aaaa").unwrap(), b'a');
+    engine.send(&over).unwrap();
+    let error = until(&rx, "error").pop().unwrap();
+    assert_eq!(
+        error.request_id.as_deref(),
+        Some(""),
+        "uncorrelated: the turn would hang"
+    );
+    assert!(
+        error.payload["message"]
+            .as_str()
+            .unwrap()
+            .contains("16 MiB")
+    );
+}
