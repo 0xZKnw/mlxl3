@@ -153,3 +153,17 @@ test("the Agent token-limit notice follows the worker's stop reason", () => {
   assert.match(turn, /round\.stats\["stop_reason"\] == "max_new_tokens"/);
 });
 
+test("ejecting twice still lets the next model load", () => {
+  // Backend epochs: 1 for the first load, 2 for the next one (it counts loads only).
+  let s = ready();
+  s = unloaded(s);
+  s = unloaded(s); // double click or the idle timer at the same moment
+  s = unloaded(s);
+  s = engineStarted(s, 2);
+  assert.equal(s.engine, "loading");
+  s = applyEngineEvent(s, 2, { type: "ready", bridge_protocol: 1 });
+  assert.equal(s.engine, "ready", "the reloaded model is usable");
+  // Late events of the unloaded engine stay ignored.
+  assert.equal(applyEngineEvent(unloaded(ready()), 1, { type: "ready" }).engine, "idle");
+});
+

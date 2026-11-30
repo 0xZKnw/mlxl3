@@ -39,6 +39,8 @@ struct Loaded {
 struct AppState {
     layout: Layout,
     library: Mutex<Library>,
+    /// Why the model list was reset at startup (an unreadable library.json), shown once.
+    library_warning: Mutex<Option<String>>,
     engine: Mutex<Option<Loaded>>,
     epoch: AtomicU64,
     busy: AtomicBool,
@@ -80,6 +82,19 @@ fn reply<T>(result: Result<T>) -> Reply<T> {
     result.map_err(|e| format!("{e:#}"))
 }
 
+/// Synchronous commands run on the window's thread: one waiting for a lock held by a long
+/// MCP call or reconnect, an Agent run or a folder import froze the whole window ("Not
+/// Responding"). Commands that take such locks run their body on a worker thread instead.
+async fn off_main<T: Send + 'static>(
+    app: AppHandle,
+    body: impl FnOnce(&AppState) -> Result<T> + Send + 'static,
+) -> Reply<T> {
+    tauri::async_runtime::spawn_blocking(move || body(&app.state::<AppState>()))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(reply)
+}
+
 fn tool(command: &str, args: &[&str]) -> runtime::Command {
     runtime::Command {
         label: command.into(),
@@ -116,6 +131,7 @@ fn wsl_distros() -> Vec<String> {
 #[derive(Serialize)]
 struct SystemInfo {
     app_version: String,
+    library_warning: Option<String>,
     nvidia: Vec<gpu::NvidiaGpu>,
     amd: Vec<String>,
     wsl_distros: Vec<String>,
@@ -128,6 +144,7 @@ struct SystemInfo {
 async fn system_info(app: AppHandle, state: State<'_, AppState>) -> Reply<SystemInfo> {
     let layout = state.layout.clone();
     let version = current_release(&app);
+    let library_warning = state.library_warning.lock().unwrap().take();
     tauri::async_runtime::spawn_blocking(move || {
         let mut nvidia = capture(tool(
             "nvidia-smi",
@@ -161,6 +178,7 @@ async fn system_info(app: AppHandle, state: State<'_, AppState>) -> Reply<System
         let recommendation = gpu::recommend(&nvidia, &amd, &distros);
         SystemInfo {
             app_version: version,
+            library_warning,
             nvidia,
             amd,
             wsl_distros: distros,
@@ -311,6 +329,10 @@ async fn install_runtime(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let _busy = claim(&state)?;
+        // The rebuild empties the environment a loaded model runs from, and an interrupted
+        // one must not leave the previous marker claiming a working runtime.
+        stop_engine(&state);
+        runtime::remove_marker(&state.layout, backend)?;
         install(&app, &state.layout, backend, distro)
     })
     .await
@@ -649,7 +671,7 @@ fn open_external(url: &str) -> Result<()> {
         "only https links can be opened"
     );
     let mut command = supervisor::process(&tool("explorer.exe", &[url]));
-    command.spawn().context("opening the browser")?;
+    supervisor::spawn_detached(&mut command).context("opening the browser")?;
     Ok(())
 }
 
@@ -692,7 +714,7 @@ fn reveal_model(state: State<'_, AppState>, id: String) -> Reply<()> {
             "the model folder no longer exists"
         );
         let mut command = supervisor::process(&tool("explorer.exe", &[&path]));
-        command.spawn().context("opening File Explorer")?;
+        supervisor::spawn_detached(&mut command).context("opening File Explorer")?;
         Ok(())
     })())
 }
@@ -700,34 +722,37 @@ fn reveal_model(state: State<'_, AppState>, id: String) -> Reply<()> {
 /// Models downloaded into the app's own storage are deleted from disk; imported folders
 /// are only removed from the library (the user's files are left alone).
 #[tauri::command]
-fn delete_model(state: State<'_, AppState>, id: String) -> Reply<()> {
-    reply((|| {
-        let loaded = state
-            .engine
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|l| l.model_id.clone());
-        ensure!(
-            loaded.as_deref() != Some(id.as_str()),
-            "unload the model before deleting it"
-        );
-        let path = state
-            .library
-            .lock()
-            .unwrap()
-            .get(&id)
-            .map(|r| r.path.clone())
-            .context("unknown model")?;
-        let models = std::fs::canonicalize(models_dir(&state.layout)).ok();
-        let folder = std::fs::canonicalize(&path).ok();
-        if let (Some(models), Some(folder)) = (models, folder)
-            && folder.parent() == Some(models.as_path())
-        {
-            std::fs::remove_dir_all(&folder)?;
-        }
-        state.library.lock().unwrap().remove(&id)
-    })())
+async fn delete_model(app: AppHandle, id: String) -> Reply<()> {
+    off_main(app, move |state| {
+        (|| {
+            let loaded = state
+                .engine
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|l| l.model_id.clone());
+            ensure!(
+                loaded.as_deref() != Some(id.as_str()),
+                "unload the model before deleting it"
+            );
+            let path = state
+                .library
+                .lock()
+                .unwrap()
+                .get(&id)
+                .map(|r| r.path.clone())
+                .context("unknown model")?;
+            let models = std::fs::canonicalize(models_dir(&state.layout)).ok();
+            let folder = std::fs::canonicalize(&path).ok();
+            if let (Some(models), Some(folder)) = (models, folder)
+                && folder.parent() == Some(models.as_path())
+            {
+                std::fs::remove_dir_all(&folder)?;
+            }
+            state.library.lock().unwrap().remove(&id)
+        })()
+    })
+    .await
 }
 
 fn set_update(app: &AppHandle, change: impl FnOnce(&mut UpdateStatus)) {
@@ -855,10 +880,11 @@ fn update_install(app: AppHandle) -> Reply<()> {
             "the downloaded installer changed on disk; check again"
         );
         stop_engine(&state);
-        std::process::Command::new(&installer)
-            .args(update::install_command(&installer).args)
-            .spawn()
-            .context("starting the installer")?;
+        // Outside the app's job: the installer must survive app.exit below.
+        supervisor::spawn_detached(
+            std::process::Command::new(&installer).args(update::install_command(&installer).args),
+        )
+        .context("starting the installer")?;
         app.exit(0);
         Ok(())
     })())
@@ -878,10 +904,11 @@ fn with_documents<T>(
 }
 
 #[tauri::command]
-fn documents_list(state: State<'_, AppState>, project_id: String) -> Reply<Vec<documents::Entry>> {
-    reply(with_documents(&state, |library| {
-        Ok(library.list(&project_id))
-    }))
+async fn documents_list(app: AppHandle, project_id: String) -> Reply<Vec<documents::Entry>> {
+    off_main(app, move |state| {
+        with_documents(state, |library| Ok(library.list(&project_id)))
+    })
+    .await
 }
 
 /// Add files (or a whole folder) the user picks to a project. `None` when cancelled.
@@ -925,15 +952,19 @@ async fn documents_add(
 }
 
 #[tauri::command]
-fn documents_remove(state: State<'_, AppState>, id: String) -> Reply<()> {
-    reply(with_documents(&state, |library| library.remove(&id)))
+async fn documents_remove(app: AppHandle, id: String) -> Reply<()> {
+    off_main(app, move |state| {
+        with_documents(state, |library| library.remove(&id))
+    })
+    .await
 }
 
 #[tauri::command]
-fn documents_remove_project(state: State<'_, AppState>, project_id: String) -> Reply<usize> {
-    reply(with_documents(&state, |library| {
-        library.remove_project(&project_id)
-    }))
+async fn documents_remove_project(app: AppHandle, project_id: String) -> Reply<usize> {
+    off_main(app, move |state| {
+        with_documents(state, |library| library.remove_project(&project_id))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1028,7 +1059,7 @@ fn open_url(url: String) -> Reply<()> {
             "only http and https links can be opened"
         );
         let mut command = supervisor::process(&tool("explorer.exe", &[&url]));
-        command.spawn().context("opening the browser")?;
+        supervisor::spawn_detached(&mut command).context("opening the browser")?;
         Ok(())
     })())
 }
@@ -1416,8 +1447,8 @@ fn mcp_status_of(state: &AppState) -> McpStatus {
 }
 
 #[tauri::command]
-fn mcp_status(state: State<'_, AppState>) -> McpStatus {
-    mcp_status_of(&state)
+async fn mcp_status(app: AppHandle) -> Reply<McpStatus> {
+    off_main(app, |state| Ok(mcp_status_of(state))).await
 }
 
 /// Enable/disable MCP, or reconnect every server (`refresh`). Connecting can take seconds.
@@ -1438,17 +1469,19 @@ async fn mcp_set_enabled(app: AppHandle, enabled: bool, refresh: bool) -> Reply<
 }
 
 #[tauri::command]
-fn mcp_save(
-    state: State<'_, AppState>,
-    name: String,
-    config: mcp::ServerConfig,
-) -> Reply<McpStatus> {
-    reply(mcp::save_server(&mcp_registry(&state), &name, config).map(|()| mcp_status_of(&state)))
+async fn mcp_save(app: AppHandle, name: String, config: mcp::ServerConfig) -> Reply<McpStatus> {
+    off_main(app, move |state| {
+        mcp::save_server(&mcp_registry(state), &name, config).map(|()| mcp_status_of(state))
+    })
+    .await
 }
 
 #[tauri::command]
-fn mcp_remove(state: State<'_, AppState>, name: String) -> Reply<McpStatus> {
-    reply(mcp::remove_server(&mcp_registry(&state), &name).map(|()| mcp_status_of(&state)))
+async fn mcp_remove(app: AppHandle, name: String) -> Reply<McpStatus> {
+    off_main(app, move |state| {
+        mcp::remove_server(&mcp_registry(state), &name).map(|()| mcp_status_of(state))
+    })
+    .await
 }
 
 fn agent_dir(state: &AppState, task: &str) -> Result<PathBuf> {
@@ -1501,8 +1534,11 @@ fn agent_info(tools: &agent::AgentTools, task: &str) -> Result<AgentInfo> {
 }
 
 #[tauri::command]
-fn agent_open(state: State<'_, AppState>, task: String) -> Reply<AgentInfo> {
-    reply(agent_tools(&state, &task).and_then(|tools| agent_info(&tools, &task)))
+async fn agent_open(app: AppHandle, task: String) -> Reply<AgentInfo> {
+    off_main(app, move |state| {
+        agent_tools(state, &task).and_then(|tools| agent_info(&tools, &task))
+    })
+    .await
 }
 
 /// Choose the project folder and copy it into the task workspace.
@@ -1529,39 +1565,51 @@ async fn agent_import(app: AppHandle, task: String) -> Reply<Option<AgentInfo>> 
 }
 
 #[tauri::command]
-fn agent_set_permissions(
-    state: State<'_, AppState>,
+async fn agent_set_permissions(
+    app: AppHandle,
     task: String,
     permissions: agent::Permissions,
 ) -> Reply<AgentInfo> {
-    reply((|| {
-        let tools = agent_tools(&state, &task)?;
-        tools.0.lock().unwrap().set_permissions(permissions)?;
-        agent_info(&tools, &task)
-    })())
+    off_main(app, move |state| {
+        (|| {
+            let tools = agent_tools(state, &task)?;
+            tools.0.lock().unwrap().set_permissions(permissions)?;
+            agent_info(&tools, &task)
+        })()
+    })
+    .await
 }
 
 #[tauri::command]
-fn agent_changes(state: State<'_, AppState>, task: String) -> Reply<Vec<agent::Change>> {
-    reply(agent_tools(&state, &task).and_then(|tools| tools.0.lock().unwrap().changes()))
+async fn agent_changes(app: AppHandle, task: String) -> Reply<Vec<agent::Change>> {
+    off_main(app, move |state| {
+        agent_tools(state, &task).and_then(|tools| tools.0.lock().unwrap().changes())
+    })
+    .await
 }
 
 #[tauri::command]
-fn agent_apply(state: State<'_, AppState>, task: String) -> Reply<usize> {
-    reply(agent_tools(&state, &task).and_then(|tools| tools.0.lock().unwrap().apply()))
+async fn agent_apply(app: AppHandle, task: String) -> Reply<usize> {
+    off_main(app, move |state| {
+        agent_tools(state, &task).and_then(|tools| tools.0.lock().unwrap().apply())
+    })
+    .await
 }
 
 /// Delete a task's private workspace (the source project is never touched).
 #[tauri::command]
-fn agent_discard(state: State<'_, AppState>, task: String) -> Reply<()> {
-    reply((|| {
-        let dir = agent_dir(&state, &task)?;
-        state.agents.lock().unwrap().remove(&task);
-        if dir.exists() {
-            std::fs::remove_dir_all(dir)?;
-        }
-        Ok(())
-    })())
+async fn agent_discard(app: AppHandle, task: String) -> Reply<()> {
+    off_main(app, move |state| {
+        (|| {
+            let dir = agent_dir(state, &task)?;
+            state.agents.lock().unwrap().remove(&task);
+            if dir.exists() {
+                std::fs::remove_dir_all(dir)?;
+            }
+            Ok(())
+        })()
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1583,14 +1631,21 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
+            // Children (downloads, installs, MCP servers, the engine) end with the app.
+            if let Err(error) = supervisor::kill_children_with_app() {
+                eprintln!("MLXL3: child processes may outlive the app: {error:#}");
+            }
             let layout = layout(app.handle())?;
             std::fs::create_dir_all(&layout.data_dir)?;
-            let library = Library::load(layout.data_dir.join("library.json"))?;
+            // A corrupt library.json must not keep the app from opening (no console here).
+            let (library, library_warning) =
+                Library::load_or_set_aside(layout.data_dir.join("library.json"))?;
             let channel = load_channel(&layout);
             let current = current_release(app.handle());
             app.manage(AppState {
                 layout,
                 library: Mutex::new(library),
+                library_warning: Mutex::new(library_warning),
                 engine: Mutex::new(None),
                 epoch: AtomicU64::new(0),
                 busy: AtomicBool::new(false),

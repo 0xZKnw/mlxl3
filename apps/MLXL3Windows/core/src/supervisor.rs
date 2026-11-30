@@ -3,9 +3,10 @@
 use crate::framer::{Frame, LineFramer, MAX_LINE};
 use crate::protocol::{self, Event};
 use crate::runtime::Command;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -40,6 +41,66 @@ pub fn process(command: &Command) -> std::process::Command {
         process.creation_flags(CREATE_NO_WINDOW);
     }
     process
+}
+
+/// Windows: keep this process and every process it starts in a job that the system closes
+/// when the app exits or crashes, killing what is still running there (curl downloads,
+/// uv/pip installs, MCP servers, wsl.exe). Without it they outlived the app, and a resumed
+/// download appended to a file an orphaned curl was still writing. Call once at startup.
+/// Processes meant to outlive the app are started with [`spawn_detached`].
+#[cfg(windows)]
+pub fn kill_children_with_app() -> Result<()> {
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: plain Win32 calls on a handle created here; the information block is a
+    // zero-initialised C struct of the size passed. The job handle is deliberately never
+    // closed: closing it is what kills the processes, so it lives as long as this process.
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        ensure!(!job.is_null(), "CreateJobObjectW failed");
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        ensure!(
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ) != 0,
+            "SetInformationJobObject failed"
+        );
+        ensure!(
+            AssignProcessToJobObject(job, GetCurrentProcess()) != 0,
+            "AssignProcessToJobObject failed"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn kill_children_with_app() -> Result<()> {
+    Ok(())
+}
+
+/// Start a process that must outlive the app (the update installer, File Explorer and the
+/// browser it may start) outside the job of [`kill_children_with_app`]. If Windows refuses
+/// the breakaway (the app runs in an outer job that forbids it), start it normally.
+pub fn spawn_detached(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        if let Ok(child) = command.creation_flags(CREATE_BREAKAWAY_FROM_JOB).spawn() {
+            return Ok(child);
+        }
+        command.creation_flags(0);
+    }
+    command.spawn()
 }
 
 #[derive(Default)]
@@ -82,6 +143,10 @@ pub struct Engine {
     child: Arc<Mutex<Child>>,
     stdin: Mutex<Option<ChildStdin>>,
     threads: Vec<JoinHandle<()>>,
+    /// Set when the worker announces `ready`. It reads requests only after loading, so a
+    /// request over the pipe buffer written before would block its caller (and the lock the
+    /// app holds around `send`) for the whole load.
+    ready: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -107,8 +172,10 @@ impl Engine {
                 .name("engine-stderr".into())
                 .spawn(move || pump_stderr(stderr, tail, |_| {}))?
         };
+        let ready = Arc::new(AtomicBool::new(false));
         let reader = {
             let child = Arc::clone(&child);
+            let ready = Arc::clone(&ready);
             std::thread::Builder::new()
                 .name("engine-stdout".into())
                 .spawn(move || {
@@ -119,7 +186,12 @@ impl Engine {
                     let deliver = |frame: Frame| match frame {
                         Frame::Line(line) if line.is_empty() => {}
                         Frame::Line(line) => match protocol::parse_event(&line) {
-                            Ok(event) => on_message(EngineMessage::Event(event)),
+                            Ok(event) => {
+                                if event.kind == "ready" {
+                                    ready.store(true, Ordering::SeqCst);
+                                }
+                                on_message(EngineMessage::Event(event))
+                            }
                             Err(error) if error.is::<protocol::IncompatibleEngine>() => {
                                 on_message(EngineMessage::Incompatible(error.to_string()));
                                 // Its model holds VRAM and nothing it sends can be used.
@@ -155,10 +227,19 @@ impl Engine {
             child,
             stdin: Mutex::new(stdin),
             threads: vec![reader],
+            ready,
         })
     }
 
     pub fn send(&self, line: &[u8]) -> Result<()> {
+        ensure!(
+            self.ready.load(Ordering::SeqCst),
+            "the model is still loading; try again when it is ready"
+        );
+        self.send_unchecked(line)
+    }
+
+    fn send_unchecked(&self, line: &[u8]) -> Result<()> {
         let mut guard = self.stdin.lock().unwrap();
         let stdin = guard.as_mut().context("the engine input is closed")?;
         stdin
@@ -169,8 +250,10 @@ impl Engine {
 
     /// Ask for a clean exit (shutdown request, then EOF); kill after `grace`.
     pub fn shutdown(mut self, grace: Duration) -> Option<i32> {
-        if let Ok(line) = protocol::control_request("shutdown", "") {
-            let _ = self.send(&line);
+        if self.ready.load(Ordering::SeqCst)
+            && let Ok(line) = protocol::control_request("shutdown", "")
+        {
+            let _ = self.send_unchecked(&line);
         }
         self.stdin.lock().unwrap().take();
         let code = wait_bounded(&self.child, grace);

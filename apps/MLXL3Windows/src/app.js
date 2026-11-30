@@ -1122,6 +1122,10 @@ async function refreshSystem() {
     ...system.amd,
   ];
   $("gpu-summary").textContent = `${gpus.join(" · ") || t("noGpu")} — ${system.recommendation.reason}`;
+  if (system.library_warning) {
+    log(system.library_warning);
+    toast(system.library_warning, 12000);
+  }
   const distro = $("distro");
   const previous = distro.value || prefs.distro;
   distro.innerHTML = "";

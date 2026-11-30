@@ -385,6 +385,16 @@ pub fn write_marker(layout: &Layout, marker: &Marker) -> Result<()> {
     )
 }
 
+/// Forget the installed runtime before rebuilding it: the first install step empties the
+/// environment (`uv venv --clear`), so a marker left in place by a failed or interrupted
+/// reinstall would report a runtime that no longer has torch or ExLlamaV3.
+pub fn remove_marker(layout: &Layout, backend: Backend) -> Result<()> {
+    match std::fs::remove_file(marker_path(layout, backend)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
 /// The installed runtime for `backend`, if its marker matches the current pins.
 pub fn installed(layout: &Layout, backend: Backend) -> Option<Marker> {
     let bytes = std::fs::read(marker_path(layout, backend)).ok()?;
@@ -399,6 +409,31 @@ pub fn installed(layout: &Layout, backend: Backend) -> Option<Marker> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reinstall_forgets_the_marker_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout {
+            data_dir: dir.path().into(),
+            resources: dir.path().join("resources"),
+        };
+        let marker = Marker {
+            id: runtime_id(Backend::RocmWsl),
+            backend: Backend::RocmWsl,
+            wsl: Some(WslTarget {
+                distro: "Ubuntu".into(),
+                home: "/home/u".into(),
+            }),
+            probe: serde_json::json!({"ok": true}),
+        };
+        write_marker(&layout, &marker).unwrap();
+        assert!(installed(&layout, Backend::RocmWsl).is_some());
+        remove_marker(&layout, Backend::RocmWsl).unwrap();
+        assert!(installed(&layout, Backend::RocmWsl).is_none());
+        // Idempotent: nothing to remove is not an error.
+        remove_marker(&layout, Backend::RocmWsl).unwrap();
+        remove_marker(&layout, Backend::Cuda).unwrap();
+    }
 
     fn layout() -> Layout {
         Layout {
