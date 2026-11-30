@@ -277,6 +277,11 @@ Endpoints include `/v1/models`, `/v1/chat/completions`, `/v1/capabilities`,
 `/health` and `/ready`. Chat Completions supports JSON and SSE streaming.
 LFM3-VL accepts local base64 image data URLs. JSON object and schema response
 modes validate generated output without grammar-constrained decoding.
+`chat_template_kwargs: {"preserve_thinking": false}` stops earlier assistant
+turns from being rendered with a think block; the default is `true`.
+`reasoning_effort` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`)
+is passed to the chat template. A level the loaded model's template rejects is
+refused with a 400; a template without a reasoning control ignores the level.
 
 Query `/v1/capabilities` for the active engine's scope. OpenAI-style `tools`
 calls, custom stop sequences and audio input are unsupported. A non-loopback

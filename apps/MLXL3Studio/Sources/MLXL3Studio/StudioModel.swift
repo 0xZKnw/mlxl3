@@ -18,6 +18,7 @@ final class StudioModel: ObservableObject {
     let labComparison = LabComparison()
     private var comparisonObservation: AnyCancellable?
     private var comparisonDestination: StudioMode?
+    private var labModelToRestore: String?
     private var modeBeforeLab: StudioMode = .chat
     /// One conversation mode (the app since 2.1): every conversation is an Agent task, Chat
     /// is never selected, and conversations saved as chats become tasks without a folder.
@@ -43,7 +44,9 @@ final class StudioModel: ObservableObject {
     private var bridgeUsesAgentRegistry = false
     @Published var models: [LocalModel] = [] { didSet { installedComparisonModels = nil } }
     private var installedComparisonModels: [LocalModel]?
-    @Published var selectedModelName: String?
+    @Published var selectedModelName: String? {
+        didSet { if oldValue != selectedModelName { agentThinkingTarget = .automatic } }
+    }
     @Published var conversations: [Conversation] = [Conversation()] {
         didSet { observeSidebarChanges() }
     }
@@ -67,7 +70,15 @@ final class StudioModel: ObservableObject {
             }
         }
     }
-    @Published var selectedConversationID: UUID? { didSet { if oldValue != selectedConversationID { cancelDocumentPreparation(); attemptedSendWithoutModel = false } } }
+    @Published var selectedConversationID: UUID? {
+        didSet {
+            if oldValue != selectedConversationID {
+                cancelDocumentPreparation()
+                attemptedSendWithoutModel = false
+                agentThinkingTarget = .automatic
+            }
+        }
+    }
     @Published var projects: [WorkspaceProject] = []
     @Published var profiles: [GenerationProfile] = []
     @Published var documents: [LibraryDocument] = [] { didSet { documentRevision &+= 1 } }
@@ -94,8 +105,10 @@ final class StudioModel: ObservableObject {
     @Published private(set) var attachmentDrafts: [UUID: [ChatAttachment]] = [:] { didSet { schedulePersistence(); if !hasDraftContent { attemptedSendWithoutModel = false } } }
     @Published private(set) var attachmentImportErrors: [UUID: String] = [:]
     @Published private(set) var isImportingFiles = false
+    @Published private(set) var isTranscribingFiles = false
     private var attachmentImportID: UUID?
     private var attachmentImportConversationID: UUID?
+    private var attachmentImportTask: Task<ChatAttachmentImporter.Batch, Never>?
     @Published var storageError: String?
     private var persistenceBlocked = false
     private var persistenceRevision = 0
@@ -172,6 +185,8 @@ final class StudioModel: ObservableObject {
     @Published private(set) var reasoningSupport: ReasoningSupport?
     /// Level chosen for the selected model (kept per model); nil = the template default.
     @Published private(set) var reasoningChoice: ReasoningEffort?
+    /// A one-send override, independent of the model's saved native effort.
+    @Published private(set) var agentThinkingTarget: AgentThinkingTarget = .automatic
     /// The running engine passes `reasoning_effort` to the template (reported at ready).
     @Published private(set) var engineReasoningSupported = false
     @Published private(set) var engineReasoningLevels = ReasoningEffort.legacyLevels
@@ -181,9 +196,8 @@ final class StudioModel: ObservableObject {
     /// Older engines only: tool rounds of one Agent turn (chat keeps the engine's 5).
     static let agentToolRounds = 24
     /// Engines with `agent_loop_supported`: no total budget (each step may use the rest of the
-    /// context) and tool rounds as in Unharnessed and opencode (no practical cap, the engine
-    /// stops repeated identical calls). Reasoning is never cut, as in deepseek-harness and
-    /// opencode: no `reasoning_budget` is sent (the engine's option stays unused).
+    /// context) and tool rounds as in Unharnessed and opencode. In Auto the model decides
+    /// when to finish thinking. A user may request a thinking target for one message.
     static let agentLoopToolRounds = 256
     /// The engine accepts `tool_rounds` and a per-server MCP deadline (reported at ready):
     /// Agent calls may then last as long as their commands. Kept across model loads.
@@ -192,6 +206,7 @@ final class StudioModel: ObservableObject {
     private(set) var engineAgentLoop = false
     /// The running engine announces `live_prompt_cache_supported` for the loaded model.
     private(set) var engineLivePromptCache = false
+    private var engineFlashDFlashLivePromptCache = false
     private var engineCanYieldAgentTurn = false
     private var activeEngineAcknowledged = false
     private var didRequestAgentYield = false
@@ -760,9 +775,23 @@ final class StudioModel: ObservableObject {
         return choice.rawValue
     }
 
+    var agentThinkingTargets: [AgentThinkingTarget] {
+        guard selectedMode == .agent, engineAgentLoop, reasoningControlAvailable,
+              reasoningLevel != ReasoningEffort.none || reasoningSupport?.noneIsZeroEffort == true else { return [] }
+        return AgentThinkingTarget.allCases.filter { $0.fitsContext(activeContextLimit) }
+    }
+
+    var agentThinkingTargetAvailable: Bool { agentThinkingTargets.count > 1 }
+
+    func setAgentThinkingTarget(_ target: AgentThinkingTarget) {
+        guard !composerBusy, !preparingDocuments, agentThinkingTargets.contains(target) else { return }
+        agentThinkingTarget = target
+    }
+
     func setReasoningLevel(_ level: ReasoningEffort) {
         guard let model = selectedModel, reasoningLevels.contains(level) else { return }
         reasoningChoice = level
+        if !agentThinkingTargetAvailable { agentThinkingTarget = .automatic }
         preferences.set(level.rawValue, forKey: "studio.reasoning.\(model.path)")
     }
 
@@ -1035,11 +1064,14 @@ final class StudioModel: ObservableObject {
         let panel = NSOpenPanel()
         panel.title = L("Joindre des fichiers", "Attach files")
         panel.message = canImportImages
-            ? L("PDF, texte et images PNG/JPEG/WebP · 8 fichiers · images : 8 Mio au total", "PDF, text and PNG/JPEG/WebP images · 8 files · images: 8 MiB total")
-            : L("PDF et texte · 8 fichiers maximum · 20 Mio par fichier", "PDF and text · up to 8 files · 20 MiB per file")
+            ? L("PDF, texte, images PNG/JPEG/WebP et audio M4A/WAV/MP3 · 8 fichiers",
+                "PDF, text, PNG/JPEG/WebP images and M4A/WAV/MP3 audio · 8 files")
+            : L("PDF, texte et audio M4A/WAV/MP3 · 8 fichiers",
+                "PDF, text and M4A/WAV/MP3 audio · 8 files")
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = ChatAttachmentImporter.contentTypes + (canImportImages ? ChatAttachmentImporter.imageContentTypes : [])
+        panel.allowedContentTypes = ChatAttachmentImporter.contentTypes + AudioFileTranscription.contentTypes
+            + (canImportImages ? ChatAttachmentImporter.imageContentTypes : [])
         // Extensionless text files are valid too; unsupported formats get an explicit error.
         panel.allowsOtherFileTypes = true
         guard panel.runModal() == .OK else { return }
@@ -1047,10 +1079,14 @@ final class StudioModel: ObservableObject {
         Task { await importChatFiles(urls) }
     }
 
-    func importChatFiles(_ urls: [URL]) async {
+    func importChatFiles(
+        _ urls: [URL], recognize: @escaping AudioFileTranscription.Recognize = AudioFileTranscription.recognize
+    ) async {
         guard !urls.isEmpty else { return }
-        await importChatAttachments { existing, allowImages in
-            ChatAttachmentImporter.load(urls, existing: existing, allowImages: allowImages)
+        let locale = Locale(identifier: voiceLocale)
+        await importChatAttachments(includesAudio: urls.contains(where: AudioFileTranscription.supports)) { existing, allowImages in
+            await ChatAttachmentImporter.loadChatFiles(
+                urls, existing: existing, allowImages: allowImages, locale: locale, recognize: recognize)
         }
     }
 
@@ -1071,28 +1107,29 @@ final class StudioModel: ObservableObject {
     }
 
     private func importChatAttachments(
-        _ load: @escaping @Sendable ([ChatAttachment], Bool) -> ChatAttachmentImporter.Batch
+        includesAudio: Bool = false,
+        _ load: @escaping @Sendable ([ChatAttachment], Bool) async -> ChatAttachmentImporter.Batch
     ) async {
         guard canImportFiles, let id = selectedConversationID else { return }
         let token = UUID()
         attachmentImportID = token
         attachmentImportConversationID = id
         isImportingFiles = true
+        isTranscribingFiles = includesAudio
         attachmentImportErrors[id] = nil
         let existing = pendingAttachments
         let allowImages = canImportImages
         let task = Task.detached(priority: .userInitiated) {
-            load(existing, allowImages)
+            await load(existing, allowImages)
         }
+        attachmentImportTask = task
         let result = await withTaskCancellationHandler {
             await task.value
         } onCancel: {
             task.cancel()
         }
         guard attachmentImportID == token else { return }
-        attachmentImportID = nil
-        attachmentImportConversationID = nil
-        isImportingFiles = false
+        finishChatFileImport()
         guard !Task.isCancelled, conversations.contains(where: { $0.id == id }) else { return }
         attachmentDrafts[id] = result.attachments
         attachmentImportErrors[id] = result.errors.isEmpty ? nil : result.errors.joined(separator: "\n")
@@ -1108,14 +1145,23 @@ final class StudioModel: ObservableObject {
         attachmentImportErrors[id] = nil
     }
 
+    func cancelChatFileImport() {
+        attachmentImportTask?.cancel()
+        finishChatFileImport()
+    }
+
+    private func finishChatFileImport() {
+        attachmentImportTask = nil
+        attachmentImportID = nil
+        attachmentImportConversationID = nil
+        isImportingFiles = false
+        isTranscribingFiles = false
+    }
+
     private func clearAttachmentDraft(_ id: UUID) {
         attachmentDrafts[id] = nil
         attachmentImportErrors[id] = nil
-        if attachmentImportConversationID == id {
-            attachmentImportID = nil
-            attachmentImportConversationID = nil
-            isImportingFiles = false
-        }
+        if attachmentImportConversationID == id { cancelChatFileImport() }
     }
 
     var isGenerating: Bool {
@@ -1548,6 +1594,8 @@ final class StudioModel: ObservableObject {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = trimmed.isEmpty ? L("Analyse les fichiers joints.", "Analyze the attached files.") : trimmed
         let attachments = pendingAttachments
+        let reasoningBudget = agentThinkingTargets.contains(agentThinkingTarget) ? agentThinkingTarget.tokens : nil
+        agentThinkingTarget = .automatic
 
         draft = ""
         drafts[conversations[conversationIndex].id] = nil
@@ -1571,16 +1619,17 @@ final class StudioModel: ObservableObject {
         activeMessageReference = assistant
         if selectedMode == .agent { generationStartedAt = .now }
         if selectedMode == .agent, let store = agentStore, store.direct { watchAgentApprovals(store.metadata, request: requestID) }
+        let useDFlash = dflash2Applicable
         labConfiguration = nil
         if let model = selectedModel {
             let mode = selectedMode.rawValue, runtime = runtimeIdentity ?? "unknown"
             let system = ProcessInfo.processInfo.operatingSystemVersionString, hardware = LabHardware.identity
             let context = activeContextLimit ?? 0, temperature = samplingTemperature, topK = samplingTopK
-            let mtp = mtpApplicable, dflash = dflash2Applicable
+            let mtp = mtpApplicable
             let sampleID = assistant.id
             labConfiguration = { stats in LabSample(id: sampleID, model: model.name, modelPath: model.path, bits: model.bits, mode: mode,
                 runtime: runtime, system: system, hardware: hardware, context: context, temperature: temperature,
-                topK: topK, mtp: mtp, dflash: dflash, stats: stats) }
+                topK: topK, mtp: mtp, dflash: useDFlash, stats: stats) }
         }
         dflashActive = nil
         engineState = .generating
@@ -1611,6 +1660,8 @@ final class StudioModel: ObservableObject {
         }
 
         do {
+            let flashLiveCache = engineFlashDFlashLivePromptCache
+                && selectedModel?.modelType == "qwen4_exp" && useDFlash
             try bridge.generate(
                 GenerationRequest(
                     requestID: requestID,
@@ -1623,7 +1674,7 @@ final class StudioModel: ObservableObject {
                     topP: samplingTopP,
                     presencePenalty: samplingPresencePenalty,
                     mcpEnabled: selectedMode == .agent || (mcpEnabled && responseSchema.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
-                    dflash2: dflash2Applicable,
+                    dflash2: useDFlash,
                     dflashDraftPath: dflashDraftPath,
                     dflashMode: dflashMode,
                     mtp: mtpApplicable,
@@ -1635,9 +1686,10 @@ final class StudioModel: ObservableObject {
                     allowedTools: selectedMode == .agent ? nil : currentProject?.allowedTools,
                     responseSchema: selectedMode == .agent || responseSchema.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : responseSchema,
                     reasoningEffort: requestReasoningEffort,
+                    reasoningBudget: reasoningBudget,
                     toolRounds: selectedMode == .agent
                         ? (engineAgentLoop ? Self.agentLoopToolRounds : Self.agentToolRounds) : nil,
-                    livePromptCache: selectedMode == .agent && engineLivePromptCache ? true : nil
+                    livePromptCache: selectedMode == .agent && (engineLivePromptCache || flashLiveCache) ? true : nil
                 )
             )
         } catch {
@@ -2446,7 +2498,8 @@ final class StudioModel: ObservableObject {
     }
 
     private func loadSelectedModel() {
-        guard !quantizer.converting, !isGenerating || mtpAutoTuneActive, !localServer.active, modeTransition == nil else { return }
+        guard !labComparison.isRunning, !quantizer.converting, !isGenerating || mtpAutoTuneActive,
+              !localServer.active, modeTransition == nil else { return }
         // The bridge restarts below; an automatic Tune is interrupted, not failed.
         interruptMTPAutoTune()
         modelLoadTask?.cancel()
@@ -2461,6 +2514,7 @@ final class StudioModel: ObservableObject {
         dflashTuneRows = []; dflashMode = 1
         dflashActive = nil
         dflashSupported = nil
+        engineFlashDFlashLivePromptCache = false
         mtpActive = nil
         mtpSupported = nil
         dsparkSupported = nil
@@ -2606,6 +2660,7 @@ final class StudioModel: ObservableObject {
             engineLongToolCalls = longCalls
             engineAgentLoop = event.agentLoopSupported == true
             engineLivePromptCache = event.livePromptCacheSupported == true
+            engineFlashDFlashLivePromptCache = event.flashDFlashLivePromptCacheSupported == true
             workspaceFeaturesAvailable = event.workspaceFeatures == true
             imagesSupported = event.imagesSupported == true
             if let tools = event.mcpToolCatalog { mcpTools = tools }
@@ -2629,6 +2684,9 @@ final class StudioModel: ObservableObject {
                 .compactMap { $0 }.joined(separator: " · ")
             activeContextLimit = event.contextLimit
             modelContextLimit = event.modelContextLimit
+            if agentThinkingTarget != .automatic && !agentThinkingTargets.contains(agentThinkingTarget) {
+                agentThinkingTarget = .automatic
+            }
             contextMemory = event.contextMemory ?? event.nativeContextMemory
             modelResidentBytes = event.residentGB.map { $0 * 1e9 }
             let info = (
@@ -3000,22 +3058,38 @@ extension StudioModel {
         return nil
     }
 
-    func startLabComparison(left: String, right: String, prompt: String, budget: Int) {
+    func startLabComparison(left: String, right: String, prompt: String, budget: Int,
+                            thinkingTargets: (AgentThinkingTarget, AgentThinkingTarget)? = nil) {
         guard selectedMode == .lab, modeTransition == nil, !labComparison.isRunning else { return }
         if let reason = comparisonUnavailability { featureError = reason; return }
         guard !showImages, !showModelManager else { return }
         installedComparisonModels = nil // A volume may have been disconnected since the picker opened.
         let installed = comparisonModels
-        guard left != right, let first = installed.first(where: { $0.name == left }),
+        guard let first = installed.first(where: { $0.name == left }),
               let second = installed.first(where: { $0.name == right }),
-              LabComparison.validPrompt(prompt), (1...4096).contains(budget) else {
+              LabComparison.validPrompt(prompt) else {
             featureError = L("Vérifie les deux modèles, le prompt (64 Kio maximum) et la limite de sortie.",
                              "Check the two models, the prompt (64 KiB maximum), and the output limit.")
             return
         }
-        let previous = engineState.isReady ? selectedModelName : nil
+        if let (leftTarget, rightTarget) = thinkingTargets {
+            guard left == right, leftTarget != rightTarget, budget == LabComparison.thinkingOutputLimit,
+                  ReasoningSupport.detect(modelPath: first.path) != nil else {
+                featureError = L("Choisis un modèle avec réflexion et deux cibles différentes.",
+                                 "Choose a model with thinking and two different targets.")
+                return
+            }
+        } else {
+            guard left != right, LabComparison.validBudget(budget) else {
+                featureError = L("Choisis deux modèles et une limite de sortie valide.",
+                                 "Choose two models and a valid output limit.")
+                return
+            }
+        }
+        // Keep the conversation model unloaded while viewing results or running another comparison.
+        if engineState.isReady { labModelToRestore = selectedModelName }
         ejectModel()
-        labComparison.start(first, second, prompt: prompt, budget: budget) { [weak self] in
+        labComparison.start(first, second, prompt: prompt, budget: budget, thinkingTargets: thinkingTargets) { [weak self] in
             await self?.bridge.stopAndWait()
         }
         modeTransition = Task {
@@ -3027,27 +3101,33 @@ extension StudioModel {
                 comparisonDestination = nil
                 selectMode(next)
             }
-            // Return the previous resident model to the same conversation and registry.
-            if let previous, selectedModelName == previous, !canEject,
-               selectedMode != .decision, !decision.active, !localServer.active { loadSelectedModel() }
         }
     }
 
     func leaveLab() {
         guard selectedMode == .lab else { return }
-        if labComparison.isRunning {
+        if labComparison.isRunning || modeTransition != nil {
             comparisonDestination = modeBeforeLab
             labComparison.cancel()
             return
         }
         // Opening Lab keeps the running workspace and its selected conversation alive.
         selectedMode = modeBeforeLab
+        restoreModelAfterLab()
+    }
+
+    private func restoreModelAfterLab() {
+        guard selectedMode == .chat || selectedMode == .agent, let previous = labModelToRestore else { return }
+        labModelToRestore = nil
+        if selectedModelName == previous, !canEject, !decision.active, !localServer.active {
+            loadSelectedModel()
+        }
     }
 
     func selectMode(_ mode: StudioMode) {
         // One conversation mode: whatever still asks for Chat gets Agent.
         let mode = unified && mode == .chat ? StudioMode.agent : mode
-        if selectedMode == .lab, mode != .lab, labComparison.isRunning {
+        if selectedMode == .lab, mode != .lab, labComparison.isRunning || modeTransition != nil {
             comparisonDestination = mode
             labComparison.cancel()
             return
@@ -3091,6 +3171,7 @@ extension StudioModel {
             newConversation()
             if mode != .agent && canEject { loadSelectedModel() }
         }
+        restoreModelAfterLab()
     }
 
     /// What the app keeps for one Agent task: `files` (its private copy, unless it works in
@@ -3403,8 +3484,10 @@ extension StudioModel {
     }
 
     func stopServices() {
+        cancelChatFileImport()
         labComparison.cancel()
         comparisonDestination = nil
+        labModelToRestore = nil
         cancelPendingRegeneration()
         modelLoadID = UUID()
         modelLoadTask?.cancel(); modelLoadTask = nil

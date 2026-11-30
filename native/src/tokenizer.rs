@@ -21,6 +21,25 @@ pub fn accepts_reasoning_effort(level: &str) -> bool {
     REASONING_EFFORTS.contains(&level)
 }
 
+/// What `preserve_thinking` renders with: the request's value, or `true` when it is left out.
+pub fn resolve_preserve_thinking(requested: Option<bool>) -> bool {
+    requested.unwrap_or(true)
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn preserve_thinking_absent_is_true_and_present_is_verbatim() {
+    let requested: Option<bool> = kani::any();
+    let resolved = resolve_preserve_thinking(requested);
+    match requested {
+        None => assert!(resolved),
+        Some(value) => assert_eq!(resolved, value),
+    }
+    kani::cover!(requested.is_none());
+    kani::cover!(requested == Some(false));
+    kani::cover!(requested == Some(true));
+}
+
 #[cfg(kani)]
 #[kani::proof]
 #[kani::unwind(12)]
@@ -318,7 +337,7 @@ impl ChatTokenizer {
     }
 
     pub fn render_values(&self, messages: &Value, tools: Option<&[Value]>) -> Result<String> {
-        self.render_values_options(messages, tools, None, None)
+        self.render_values_options(messages, tools, None, None, true)
     }
 
     pub fn render_values_with_thinking(
@@ -327,7 +346,7 @@ impl ChatTokenizer {
         tools: Option<&[Value]>,
         thinking: bool,
     ) -> Result<String> {
-        self.render_values_options(messages, tools, Some(thinking), None)
+        self.render_values_options(messages, tools, Some(thinking), None, true)
     }
 
     /// Renders with a requested reasoning level: `None` keeps the template default, `none`
@@ -339,20 +358,67 @@ impl ChatTokenizer {
         tools: Option<&[Value]>,
         effort: Option<&str>,
     ) -> Result<String> {
+        self.render_values_with_template_options(messages, tools, effort, true)
+    }
+
+    /// [`Self::render_values_with_effort`] with the template's `preserve_thinking` chosen by the
+    /// caller. `true` is what every other entry point renders with: earlier assistant turns
+    /// keep their think block (empty when the turn carries no `reasoning_content`). `false`
+    /// leaves that to the template: Qwen3.6/3.8 then frame only the turns after the last user
+    /// query, and a template that never reads the variable renders the same either way.
+    pub fn render_values_with_template_options(
+        &self,
+        messages: &Value,
+        tools: Option<&[Value]>,
+        effort: Option<&str>,
+        preserve_thinking: bool,
+    ) -> Result<String> {
         match effort {
-            None => self.render_values_options(messages, tools, None, None),
+            None => self.render_values_options(messages, tools, None, None, preserve_thinking),
             Some(level) => {
                 ensure!(
                     accepts_reasoning_effort(level),
                     "unsupported reasoning effort {level:?}"
                 );
                 if level == "none" {
-                    self.render_values_options(messages, tools, Some(false), None)
+                    self.render_values_options(
+                        messages,
+                        tools,
+                        Some(false),
+                        None,
+                        preserve_thinking,
+                    )
                 } else {
-                    self.render_values_options(messages, tools, Some(true), Some(level))
+                    self.render_values_options(
+                        messages,
+                        tools,
+                        Some(true),
+                        Some(level),
+                        preserve_thinking,
+                    )
                 }
             }
         }
+    }
+
+    /// Levels of [`REASONING_EFFORTS`] this tokenizer's chat template does not reject, probed by
+    /// rendering one plain user turn with no tools. A template that never reads
+    /// `reasoning_effort` renders them all. `None` when the probe says nothing about levels: the
+    /// probe conversation does not render even at the template's default, or no level renders.
+    ///
+    /// This is a probe, not a guarantee. A template whose guard also depends on the messages or
+    /// the tools of a request can still reject a level reported here.
+    pub fn reasoning_efforts_rendered(&self) -> Option<Vec<&'static str>> {
+        let probe = serde_json::json!([{"role":"user","content":"x"}]);
+        self.render_values_with_effort(&probe, None, None).ok()?;
+        let rendered: Vec<&'static str> = REASONING_EFFORTS
+            .into_iter()
+            .filter(|level| {
+                self.render_values_with_effort(&probe, None, Some(*level))
+                    .is_ok()
+            })
+            .collect();
+        (!rendered.is_empty()).then_some(rendered)
     }
 
     fn render_values_options(
@@ -361,6 +427,7 @@ impl ChatTokenizer {
         tools: Option<&[Value]>,
         thinking: Option<bool>,
         effort: Option<&str>,
+        preserve_thinking: bool,
     ) -> Result<String> {
         let messages = messages.as_array().context("messages must be an array")?;
         ensure!(!messages.is_empty(), "chat requires at least one message");
@@ -389,7 +456,7 @@ impl ChatTokenizer {
             bos_token => &self.bos_token,
             eos_token => &self.eos_token,
             add_generation_prompt => true,
-            preserve_thinking => true,
+            preserve_thinking => preserve_thinking,
             tools => tools,
             documents => Option::<bool>::None,
         };
@@ -876,6 +943,103 @@ print(json.dumps(t.apply_chat_template(json.loads(sys.argv[2]), tools=json.loads
         }
         for invalid in ["", "minimum", "HIGH", "0.5", "ultra"] {
             assert!(render(Some(invalid)).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn preserve_thinking_defaults_to_true_and_can_be_turned_off() {
+        // A reduced template: an assistant turn keeps its think block only when
+        // `preserve_thinking` is true (Qwen3.6/3.8 also keep the turns after the last query).
+        let root = fixture(
+            "{%- for m in messages %}{%- if m.role == 'assistant' %}{%- if preserve_thinking is defined and preserve_thinking is true %}<think>{{ m.reasoning_content | default('') }}</think>{%- endif %}{{ m.content }};{%- else %}{{ m.content }};{%- endif %}{%- endfor %}{{ preserve_thinking }}|{{ reasoning_effort | default('unset') }}",
+        );
+        let tokenizer = ChatTokenizer::load(root.path()).unwrap();
+        let messages = json!([{"role":"user","content":"q1"},
+            {"role":"assistant","content":"a1","reasoning_content":"because"},
+            {"role":"assistant","content":"a2"},
+            {"role":"user","content":"q2"}]);
+        let kept = "q1;<think>because</think>a1;<think></think>a2;q2;True|unset";
+        assert_eq!(tokenizer.render_values(&messages, None).unwrap(), kept);
+        assert_eq!(
+            tokenizer
+                .render_values_with_effort(&messages, None, None)
+                .unwrap(),
+            kept,
+            "entry points without the option keep today's rendering"
+        );
+        let render = |effort, preserve| {
+            tokenizer.render_values_with_template_options(&messages, None, effort, preserve)
+        };
+        assert_eq!(render(None, true).unwrap(), kept);
+        assert_eq!(render(None, false).unwrap(), "q1;a1;a2;q2;False|unset");
+        assert_eq!(
+            render(Some("medium"), false).unwrap(),
+            "q1;a1;a2;q2;False|medium",
+            "independent of the reasoning level"
+        );
+        assert!(render(Some("ultra"), false).is_err());
+    }
+
+    #[test]
+    fn rendered_reasoning_efforts_follow_the_template() {
+        // A guard of the Qwen3.8 kind: thinking on with a level outside the template's list raises.
+        let guard = |levels: &str, alias: &str| {
+            format!(
+                "{{%- if enable_thinking is undefined or enable_thinking is true %}}{{%- set e = reasoning_effort|default('xhigh') %}}{alias}{{%- if e not in ({levels}) %}}{{{{- raise_exception('Unexpected reasoning effort ' ~ e) }}}}{{%- endif %}}{{%- endif %}}{{{{ messages[0].content }}}}"
+            )
+        };
+        let strict = fixture(&guard("'xhigh', 'medium', 'low'", ""));
+        let strict = ChatTokenizer::load(strict.path()).unwrap();
+        let rendered = strict.reasoning_efforts_rendered().unwrap();
+        assert_eq!(
+            rendered,
+            ["none", "low", "medium", "xhigh"],
+            "in REASONING_EFFORTS order; `none` turns thinking off before the guard"
+        );
+        let messages = json!([{"role":"user","content":"hi"}]);
+        for level in REASONING_EFFORTS {
+            assert_eq!(
+                strict
+                    .render_values_with_effort(&messages, None, Some(level))
+                    .is_ok(),
+                rendered.contains(&level),
+                "{level}"
+            );
+        }
+        // Another revision of the same template takes `high` as `xhigh`: the probe follows it.
+        let aliased = fixture(&guard(
+            "'xhigh', 'medium', 'low'",
+            "{%- if e == 'high' %}{%- set e = 'xhigh' %}{%- endif %}",
+        ));
+        assert_eq!(
+            ChatTokenizer::load(aliased.path())
+                .unwrap()
+                .reasoning_efforts_rendered()
+                .unwrap(),
+            ["none", "low", "medium", "high", "xhigh"]
+        );
+        // A template that never reads the variable takes every level.
+        let lenient = fixture("{{ messages[0].content }}");
+        assert_eq!(
+            ChatTokenizer::load(lenient.path())
+                .unwrap()
+                .reasoning_efforts_rendered()
+                .unwrap(),
+            REASONING_EFFORTS
+        );
+        // The probe conversation itself does not render (here: a system turn is required), or
+        // no level does: nothing is reported, instead of "no level is supported".
+        for silent in [
+            "{%- if messages[0].role != 'system' %}{{- raise_exception('system turn required') }}{%- endif %}{{ messages[0].content }}",
+            "{%- if reasoning_effort is defined or enable_thinking is defined %}{{- raise_exception('no reasoning control') }}{%- endif %}{{ messages[0].content }}",
+        ] {
+            let silent = fixture(silent);
+            assert!(
+                ChatTokenizer::load(silent.path())
+                    .unwrap()
+                    .reasoning_efforts_rendered()
+                    .is_none()
+            );
         }
     }
 

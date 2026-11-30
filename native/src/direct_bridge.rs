@@ -185,6 +185,10 @@ pub(super) fn run(registry_path: Option<&Path>, name: &str, requested: i32) -> R
     ready["agent_yield_supported"] = json!(false);
     ready["reasoning_effort_supported"] = json!(true);
     ready["reasoning_effort_levels"] = json!(mlxl3_native::tokenizer::REASONING_EFFORTS);
+    // Of those, the levels a probe of this model's chat template does not reject.
+    if let Some(levels) = tokenizer.reasoning_efforts_rendered() {
+        ready[crate::openai::REASONING_EFFORT_TEMPLATE_LEVELS] = json!(levels);
+    }
     emit_event(ready)?;
     for line in io::stdin().lock().lines() {
         let line = line?;
@@ -251,6 +255,7 @@ pub(super) fn run(registry_path: Option<&Path>, name: &str, requested: i32) -> R
                 "tune_mtp" => bail!("Tune MTP supports Qwen3.5/3.6/3.8 targets"),
                 "generate" => {
                     let _reasoning = ReasoningRequest::set(request.reasoning_effort.clone())?;
+                    let _preserve = PreserveThinkingRequest::set(request.preserve_thinking);
                     cancelled.store(false, Ordering::Relaxed);
                     anyhow::ensure!(
                         model.is_flash()

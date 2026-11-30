@@ -445,6 +445,8 @@ jobs:
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -I native/ffi -isystem "$MLXL3_MLX_ROOT/include" -isystem "$MLXL3_MLX_ROOT/include/metal_cpp" native/tests/prepared_metal.cpp -L "$MLXL3_MLX_ROOT/lib" -lmlx -Wl,-rpath,"$MLXL3_MLX_ROOT/lib" -framework Metal -framework Foundation -o build/ci/prepared-metal
           cargo clippy --locked --all-targets --features mlx,chat -- -D warnings
           cargo build --locked --release --features mlx,chat
+          cargo test --locked --bin mlxl3-rs --features mlx,chat flash_agent_cache_expires_at_the_end_of_the_turn -- --exact | tee build/ci/flash-agent-cache-scope.log
+          python -c 'from pathlib import Path; assert "test result: ok. 1 passed; 0 failed;" in Path("build/ci/flash-agent-cache-scope.log").read_text()'
           cargo test --locked --lib --features mlx,chat qwen4::draft::raw_draft_reader_does_not_require_exl3_metadata_and_rejects_foreign_config -- --exact | tee build/ci/raw-draft-reader.log
           python -c 'from pathlib import Path; assert "test result: ok. 1 passed; 0 failed;" in Path("build/ci/raw-draft-reader.log").read_text()'
           set -euo pipefail
@@ -464,6 +466,7 @@ jobs:
           compatibility_tests=(
             contracts::switch_glu_layout_rejects_invalid_and_overflowing_banks
             contracts::switch_glu_cpu_routes_reject_empty_ragged_and_out_of_bank_ids
+            inkling2_vision_slot::tests::releases_vision_after_the_batch_and_reloads_from_the_same_path
             qwen35_config::replay_default_and_explicit_overrides
             qwen35_config::replay_requires_exact_single_row_gdn_geometry
             array::tests::metal_os_capability_query_and_rejections_need_no_gpu_work
@@ -475,15 +478,20 @@ jobs:
             cargo test --locked --lib --features mlx,chat "$test_name" -- --exact --test-threads=1 | tee build/ci/compatibility-test.log
             python -c 'from pathlib import Path; assert "test result: ok. 1 passed; 0 failed; 0 ignored;" in Path("build/ci/compatibility-test.log").read_text()'
           done
-      - name: Check reasoning effort on both chat bridges
+      - name: Check reasoning effort and preserve_thinking on both chat bridges
         if: matrix.os == 'macos-26'
         shell: bash
         run: |
           export MLXL3_MLX_ROOT="$(python -c 'import importlib.util; print(next(iter(importlib.util.find_spec("mlx").submodule_search_locations)))')"
           for backend in mlx direct-metal; do
-            output="$(cargo test --locked --no-default-features --features "$backend,chat" --bin mlxl3-rs bridge_reasoning_effort_is_optional_validated_and_scoped -- --exact)"
-            printf '%s\n' "$output"
-            [[ "$output" == *"1 passed; 0 failed; 0 ignored;"* ]]
+            for test_name in \
+              bridge_reasoning_effort_is_optional_validated_and_scoped \
+              bridge_preserve_thinking_is_optional_typed_and_scoped \
+              bridge_preserve_thinking_reaches_the_rendered_prompt; do
+              output="$(cargo test --locked --no-default-features --features "$backend,chat" --bin mlxl3-rs "$test_name" -- --exact)"
+              printf '%s\n' "$output"
+              [[ "$output" == *"1 passed; 0 failed; 0 ignored;"* ]]
+            done
           done
       - name: Reject malformed expert codec routes without GPU work
         if: matrix.os == 'macos-26'

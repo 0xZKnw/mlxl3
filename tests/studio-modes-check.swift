@@ -1,7 +1,9 @@
 import AppKit
+import Darwin
 import Foundation
 import SwiftUI
 import Vision
+import WebKit
 
 extension StudioModel {
   func modesRegistryForCheck() throws -> URL { try prepareAgentRegistry() }
@@ -24,6 +26,9 @@ extension StudioModel {
     }
     let second = entry("compare-test-b", localRoot.appendingPathComponent("b").path, "lfm3")
     for path in [first.path, second.path] { try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true) }
+    let qwenTemplate = "{% if enable_thinking is defined and enable_thinking is false %}<think></think>{% else %}<think>{% endif %}"
+    try qwenTemplate.write(to: URL(fileURLWithPath: first.path).appendingPathComponent("chat_template.jinja"),
+      atomically: true, encoding: .utf8)
     let alias = localRoot.appendingPathComponent("alias")
     try FileManager.default.createSymbolicLink(atPath: alias.path, withDestinationPath: first.path)
     let studio = StudioModel(conversationFileURL: localRoot.appendingPathComponent("history"), preferences: prefs)
@@ -37,6 +42,15 @@ extension StudioModel {
         try await Task.sleep(for: .milliseconds(25))
       }
       preconditionFailure("Comparison fixture timed out at line \(line)")
+    }
+    func waitForIdleLab() async throws {
+      try await wait { !comparison.isRunning && studio.modeTransition == nil }
+      check(studio.selectedMode == .lab && studio.engineState == .idle && !studio.bridge.isRunning,
+        "The conversation model stays unloaded while Lab displays its results")
+      let lease = try FileHandle(forUpdating: root.appendingPathComponent("compare.lock"))
+      defer { try? lease.close() }
+      check(flock(lease.fileDescriptor, LOCK_EX | LOCK_NB) == 0,
+        "No fixture engine holds the model lease after Lab stops")
     }
     studio.models = [first, entry("mirror", alias.path, first.modelType), second, entry("image", localRoot.path, "qwen_image"),
       entry("unplugged", localRoot.appendingPathComponent("missing").path, first.modelType)]
@@ -54,9 +68,13 @@ extension StudioModel {
     check(comparison.runs.isEmpty && !comparison.isRunning, "Refuse to compare one model with itself")
     studio.startLabComparison(left: first.name, right: second.name, prompt: "same", budget: 4097)
     check(comparison.runs.isEmpty && !comparison.isRunning, "Invalid budget launches nothing")
+    for invalidBudget in [-2, 0] {
+      studio.startLabComparison(left: first.name, right: second.name, prompt: "same", budget: invalidBudget)
+      check(comparison.runs.isEmpty && !comparison.isRunning, "Only -1 can request generation without a fixed cap")
+    }
     studio.startLabComparison(left: first.name, right: second.name, prompt: "identical ☕ prompt", budget: 128)
     studio.startLabComparison(left: second.name, right: first.name, prompt: "overwrite", budget: 1)
-    try await wait { !comparison.isRunning && studio.engineState.isReady }
+    try await waitForIdleLab()
     check(comparison.prompt == "identical ☕ prompt" && comparison.budget == 128, "Running comparison freezes its inputs")
     check(comparison.runs.map(\.model) == [first, second] && comparison.runs.allSatisfy { $0.phase == .complete },
           "Both original arms finish, in order, across the exclusive engine lock")
@@ -74,50 +92,137 @@ extension StudioModel {
         && payload["mcp_enabled"] as? Bool == false && payload["dspark"] as? Bool == false,
         "Same prompt, budget, sampling, empty context and tools disabled")
       identifiers.insert(payload["conversation_id"] as! String)
-      check(run.firstTextSeconds != nil && run.firstTextSeconds! >= 0 && run.elapsedSeconds! >= run.firstTextSeconds!
+      check(run.firstTextSeconds != nil && run.firstTextSeconds! >= 0 && run.totalSeconds! >= run.firstTextSeconds!
         && run.decodeTps == 30 && run.generatedTokens == 6, "Answer clock and engine-only decode measurements")
+      check(run.htmlDocument == nil && run.stopReason == .unknown, "Plain text and older bridge results stay explicit")
     }
     check(identifiers.count == 2 && studio.draft == "unchanged draft" && studio.selectedConversationID == id
       && studio.currentConversation!.messages.count == count && studio.labSamples.isEmpty
       && studio.labUsage.summary(for: .allTime).models.isEmpty, "Lab preserves the draft, conversation and usage")
+    studio.startLabComparison(left: first.name, right: second.name, prompt: "comparison-unlimited", budget: -1)
+    try await waitForIdleLab()
+    check(comparison.budget == -1 && comparison.runs.map(\.generatedTokens) == [690, 5000]
+      && comparison.runs.allSatisfy { $0.phase == .complete && !$0.hitTokenLimit },
+      "An unlimited comparison accepts a natural stop and a generation past the old maximum")
+    check(!comparison.runs[0].hitContextLimit && comparison.runs[1].hitContextLimit
+      && comparison.runs[1].answer.hasSuffix("<footer>Done</footer>"),
+      "The context boundary is reported and the long response is retained")
+    let legacyPayload = requests.last?["request"] as? [String: Any]
+    check(legacyPayload != nil && legacyPayload?["reasoning_effort"] == nil && legacyPayload?["reasoning_budget"] == nil,
+      "An older bridge and a model without an off switch use the ordinary request")
+    do {
+      let marker = root.appendingPathComponent("agent-loop-engine")
+      FileManager.default.createFile(atPath: marker.path, contents: Data())
+      defer { try? FileManager.default.removeItem(at: marker) }
+      studio.startLabComparison(left: first.name, right: second.name, prompt: "comparison-visible-answer", budget: 1024)
+      try await waitForIdleLab()
+      check(comparison.runs.allSatisfy {
+        $0.phase == .complete && !$0.hitTokenLimit && $0.answer == "Visible answer" && $0.firstTextSeconds != nil
+      }, "Both models produce visible text instead of spending 1024 tokens on hidden thinking")
+      let payloads = try String(contentsOf: root.appendingPathComponent("compare-requests.jsonl"), encoding: .utf8)
+        .split(separator: "\n").suffix(2).map { line in
+          let row = try JSONSerialization.jsonObject(with: Data(line.utf8)) as! [String: Any]
+          return row["request"] as! [String: Any]
+        }
+      check(payloads.count == 2 && payloads.allSatisfy { $0["max_tokens"] as? Int == 1024 }
+        && payloads[0]["reasoning_effort"] as? String == "none" && payloads[0]["reasoning_budget"] == nil
+        && payloads[1]["reasoning_effort"] == nil && payloads[1]["reasoning_budget"] as? Int == 256,
+        "Use the native off switch when supported and a short target otherwise")
+    }
+    let targetLimit = LabComparison.thinkingOutputLimit
+    studio.startLabComparison(left: first.name, right: first.name, prompt: "same", budget: targetLimit,
+                              thinkingTargets: (.brief, .brief))
+    check(!comparison.isRunning && comparison.prompt == "identical ☕ prompt", "Reject two identical targets")
+    studio.startLabComparison(left: second.name, right: second.name, prompt: "same", budget: targetLimit,
+                              thinkingTargets: (.brief, .extended))
+    check(!comparison.isRunning, "Reject thinking comparisons for a model that has no thinking control")
+    studio.startLabComparison(left: first.name, right: first.name, prompt: "legacy-targets", budget: targetLimit,
+                              thinkingTargets: (.brief, .extended))
+    try await waitForIdleLab()
+    check(comparison.runs.allSatisfy { $0.phase == .failed && $0.error != nil && $0.answer.isEmpty },
+      "Both arms report an unsupported engine instead of pretending to compare")
+    let targetMarker = root.appendingPathComponent("agent-loop-engine")
+    FileManager.default.createFile(atPath: targetMarker.path, contents: Data())
+    let shortContext = root.appendingPathComponent("short-thinking-context")
+    FileManager.default.createFile(atPath: shortContext.path, contents: Data())
+    studio.startLabComparison(left: first.name, right: first.name, prompt: "short-context targets", budget: targetLimit,
+                              thinkingTargets: (.brief, .extended))
+    try await waitForIdleLab()
+    check(comparison.runs.allSatisfy { $0.phase == .failed && $0.error?.lowercased().contains("context") == true },
+      "Comparison cannot silently collapse its two targets when the context is too short")
+    try FileManager.default.removeItem(at: shortContext)
+    studio.startLabComparison(left: first.name, right: first.name, prompt: "same-model targets", budget: targetLimit,
+                              thinkingTargets: (.brief, .extended))
+    try await waitForIdleLab()
+    try FileManager.default.removeItem(at: targetMarker)
+    let sameModelRequests = try String(contentsOf: root.appendingPathComponent("compare-requests.jsonl"), encoding: .utf8)
+      .split(separator: "\n").suffix(2).map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+    let sameModelPayloads = sameModelRequests.map { $0["request"] as! [String: Any] }
+    check(comparison.runs.allSatisfy { $0.model == first && $0.phase == .complete && !$0.answer.isEmpty }
+      && comparison.runs.map(\.target) == [.brief, .extended] && Set(comparison.runs.map(\.id)).count == 2,
+      "The same model has two distinct result cards, each with the requested thinking target")
+    check(sameModelRequests.allSatisfy { $0["model"] as? String == first.name && $0["registry"] is NSNull }
+      && sameModelPayloads.compactMap { $0["reasoning_budget"] as? Int } == [256, 4096]
+      && sameModelPayloads.allSatisfy { ($0["messages"] as? [[String: String]]) == [["role": "user", "content": "same-model targets"]]
+        && $0["max_tokens"] as? Int == 16_384 && $0["temperature"] as? Int == 0
+        && $0["mcp_enabled"] as? Bool == false && $0["reasoning_effort"] == nil },
+      "Both fresh requests have the same prompt, model, sampling, default native effort and room to separate the targets")
+    check(Set(sameModelPayloads.compactMap { $0["conversation_id"] as? String }).count == 2,
+      "The two targets do not share a conversation")
+    check(comparison.runs.map(\.targetReducedByContext) == [false, true],
+      "The measured prompt leaves room for the shorter target and visibly constrains the longer one")
     studio.startLabComparison(left: first.name, right: second.name, prompt: "comparison-errors", budget: 1)
-    try await wait { !comparison.isRunning && studio.engineState.isReady }
+    try await waitForIdleLab()
     let a = comparison.runs[0], b = comparison.runs[1]
     check(a.phase == .complete && a.error == nil && a.hitTokenLimit && a.answer.isEmpty && a.firstTextSeconds == nil
       && a.generatedTokens == 1 && a.decodeTps == nil && !a.isThinking,
       "A normal limit before a visible answer preserves its counters without inventing a decode interval or an answer")
-    check(b.phase == .complete && b.answer == "B's fallback answer" && b.firstTextSeconds == b.elapsedSeconds
+    check(b.phase == .complete && b.answer == "B's fallback answer" && b.stopReason == .eos
+      && b.firstTextSeconds.map { $0 <= (b.totalSeconds ?? -1) } == true
       && b.decodeTps == nil && b.generatedTokens == nil, "A real fallback answer is timed at completion; missing counters stay missing")
     studio.startLabComparison(left: first.name, right: second.name, prompt: "comparison-empty", budget: 8)
-    try await wait { !comparison.isRunning && studio.engineState.isReady }
+    try await waitForIdleLab()
     check(comparison.runs.allSatisfy { $0.phase == .failed && $0.error != nil && $0.firstTextSeconds == nil },
       "Unexpected empty responses are reported as failures")
     studio.startLabComparison(left: first.name, right: second.name, prompt: "comparison-context", budget: 32)
-    try await wait { !comparison.isRunning && studio.engineState.isReady }
+    try await waitForIdleLab()
     check(comparison.runs.allSatisfy {
-      $0.phase == .complete && $0.error == nil && $0.answer == "Text before the context filled" && $0.firstTextSeconds != nil
+      $0.phase == .complete && $0.stopReason == .contextFull && $0.error == nil
+        && $0.answer == "Text before the context filled" && $0.firstTextSeconds != nil
     }, "A full context preserves both streamed and completion-only answers exactly once")
     studio.startLabComparison(left: first.name, right: second.name, prompt: "comparison-context-empty", budget: 32)
-    try await wait { !comparison.isRunning && studio.engineState.isReady }
+    try await waitForIdleLab()
     check(comparison.runs.allSatisfy { $0.phase == .failed && $0.answer.isEmpty && $0.error != nil },
       "A full context before any visible text reports the failure")
     studio.startLabComparison(left: first.name, right: second.name, prompt: "comparison-malformed", budget: 1)
-    try await wait { !comparison.isRunning && studio.engineState.isReady }
+    try await waitForIdleLab()
     check(comparison.runs.allSatisfy { $0.phase == .failed && $0.error != nil }, "Malformed frames fail each arm explicitly")
-    studio.startLabComparison(left: first.name, right: second.name, prompt: "hang-ignore", budget: 32)
+    studio.startLabComparison(left: first.name, right: second.name, prompt: "hang-ignore", budget: -1)
     try await wait { comparison.runs.first?.isThinking == true }
     check(comparison.runs.first?.answer.isEmpty == true && comparison.runs.first?.firstTextSeconds == nil,
       "Reasoning can be indicated live without appearing in the visible answer or starting its clock")
+    comparison.cancel()
+    try await waitForIdleLab()
+    check(comparison.runs.allSatisfy { $0.phase == .cancelled },
+      "Stopping an unlimited run unloads the active model and skips the second arm")
+    studio.startLabComparison(left: first.name, right: second.name, prompt: "hang-ignore", budget: 32)
+    try await wait { comparison.runs.first?.isThinking == true }
     studio.leaveLab()
     try await wait { !comparison.isRunning && studio.selectedMode == .chat && studio.engineState.isReady }
     check(comparison.runs.allSatisfy { $0.phase == .cancelled } && studio.draft == "unchanged draft"
       && studio.selectedModelName == first.name && studio.selectedConversationID == id, "Leaving Lab cancels both arms and restores the resident chat")
+    check(comparison.runs.map(\.stopReason) == [.stopped, .skipped]
+      && comparison.runs[0].totalSeconds != nil && comparison.runs[1].totalSeconds == nil
+      && comparison.runs.allSatisfy { $0.generatedTokens == nil },
+      "An active cancellation and a skipped model report only the metrics that were available")
     let timeout = LabComparison(idleTimeout: .milliseconds(350))
     studio.ejectModel()
     await studio.bridge.stopAndWait()
     timeout.start(first, second, prompt: "hang-cooperative", budget: 32) {}
     try await wait { !timeout.isRunning }
-    check(timeout.runs.allSatisfy { $0.phase == .failed && $0.error != nil && $0.firstTextSeconds == nil },
+    check(timeout.runs.allSatisfy {
+      $0.phase == .failed && $0.stopReason == .timedOut && $0.totalSeconds != nil && $0.error != nil && $0.firstTextSeconds == nil
+    },
       "Silent or thinking-only workers time out and relinquish the exclusive lock")
     // JSON escaping makes this legal maximum-size prompt substantially larger than a pipe buffer.
     let large = String(repeating: "\u{001B}", count: 65_536)
@@ -642,11 +747,12 @@ extension StudioModel {
           try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any]
         }
     }
-    func readyAgent(_ name: String) async throws -> StudioModel {
+    func readyAgent(_ name: String, localModel: LocalModel? = nil) async throws -> StudioModel {
+      let selected = localModel ?? model
       let fixture = StudioModel(
         conversationFileURL: root.appendingPathComponent(name + ".json"), preferences: prefs)
-      fixture.models = [model]
-      fixture.selectModel(model.name)
+      fixture.models = [selected]
+      fixture.selectModel(selected.name)
       try await wait { fixture.engineState.isReady }
       fixture.selectMode(.agent)
       try await wait {
@@ -811,6 +917,9 @@ extension StudioModel {
     legacyStop.stopServices()
     await legacyStop.bridge.stopAndWait()
     let limited = try await readyAgent("budget")
+    limited.setAgentThinkingTarget(.extended)
+    check(!limited.agentThinkingTargetAvailable && limited.agentThinkingTarget == .automatic,
+      "A legacy engine cannot arm a thinking target")
     limited.draft = "budget-limit"
     limited.send()
     try await wait { !limited.isGenerating }
@@ -826,8 +935,54 @@ extension StudioModel {
       "Agent sends a finite production token budget and its tool-round limit: \(limitedRequest["max_tokens"] ?? "nil") \(limitedRequest["tool_rounds"] ?? "nil")")
     limited.stopServices()
     await limited.bridge.stopAndWait()
+    let flash = LocalModel(
+      name: "flash-agent-cache-eligible", path: model.path, modelType: "qwen4_exp", format: "EXL3",
+      bits: 2.05, sizeBytes: 100, modules: 1, addedAt: "", size: "100 B")
+    let ineligibleFlash = LocalModel(
+      name: "flash-agent-cache-ineligible", path: model.path, modelType: "qwen4_exp", format: "EXL3",
+      bits: 2.05, sizeBytes: 100, modules: 1, addedAt: "", size: "100 B")
+    let flashStudio = try await readyAgent("flash-live-cache", localModel: flash)
+    defer { flashStudio.stopServices() }
+    func sendFlashRequest(_ prompt: String) async throws -> [String: Any] {
+      let before = flashStudio.currentConversation!.messages.count
+      flashStudio.draft = prompt
+      try await wait { flashStudio.canSend }
+      flashStudio.send()
+      try await wait {
+        flashStudio.currentConversation!.messages.count == before + 2 && !flashStudio.isGenerating
+      }
+      let reply = flashStudio.currentConversation!.messages.last!.content
+      return try JSONSerialization.jsonObject(with: Data(reply.utf8)) as! [String: Any]
+    }
+    let flashAgent = try await sendFlashRequest("Flash Agent with capability")
+    check(flashAgent["live_prompt_cache"] as? Bool == true,
+          "Flash Agent automatically requests the cache announced by its running bridge")
+    let beforeChat = try launches().count
+    flashStudio.selectMode(.chat)
+    try await wait {
+      flashStudio.selectedMode == .chat && flashStudio.engineState.isReady
+        && !flashStudio.mcpUpdating && ((try? launches().count) ?? 0) > beforeChat
+    }
+    let flashChat = try await sendFlashRequest("Flash Chat with capability")
+    check(flashChat["live_prompt_cache"] == nil, "Flash Chat omits the Agent cache flag")
+    flashStudio.selectMode(.agent)
+    try await wait {
+      flashStudio.selectedMode == .agent && flashStudio.engineState.isReady
+        && flashStudio.mcpToolCount == 1 && !flashStudio.mcpUpdating
+    }
+    flashStudio.models = [flash, ineligibleFlash]
+    flashStudio.selectModel(ineligibleFlash.name)
+    try await wait {
+      flashStudio.loadedModel?.name == ineligibleFlash.name && flashStudio.engineState.isReady
+        && flashStudio.mcpToolCount == 1 && !flashStudio.mcpUpdating
+    }
+    let flashRefusal = try await sendFlashRequest("Flash Agent on an ineligible profile")
+    check(flashRefusal["live_prompt_cache"] == nil,
+          "Switching Flash profiles clears the old ready capability")
+    flashStudio.stopServices()
+    await flashStudio.bridge.stopAndWait()
     // AGENT-2026-11-23-BOUCLE: an engine announcing `agent_loop_supported` gets no total
-    // budget and the long round limit; reasoning is never cut (no `reasoning_budget`).
+    // budget and the long round limit; the default leaves reasoning to the model.
     let marker = root.appendingPathComponent("agent-loop-engine")
     FileManager.default.createFile(atPath: marker.path, contents: Data())
     defer { try? FileManager.default.removeItem(at: marker) }
@@ -912,16 +1067,128 @@ extension StudioModel {
     check(looping.reasoningLevels == native, "Agent and Chat use the same model controls")
     looping.draft = "Agent after chat"
     looping.send()
-    try await wait { !looping.isGenerating }
+    try await wait { !looping.isGenerating && !looping.agentStudioBusy }
     let agentRequest = try JSONSerialization.jsonObject(with: Data(looping.currentConversation!.messages.last!.content.utf8)) as! [String: Any]
     check(agentRequest["reasoning_effort"] as? String == "max" && agentRequest["reasoning_budget"] == nil
             && agentRequest["max_tokens"] as? Int == -1, "Agent preserves the natural effort")
+    check(looping.agentThinkingTargetAvailable, "The advertised engine and thinking template enable an Agent target")
+    check(AgentThinkingTarget.allCases.filter { $0.fitsContext(2048) } == [.automatic, .brief]
+      && AgentThinkingTarget.allCases.filter { $0.fitsContext(8193) } == AgentThinkingTarget.allCases,
+      "A target cannot use half the whole context when the prompt also needs room")
+    for (target, expected) in [(AgentThinkingTarget.brief, 256), (.balanced, 1024), (.extended, 4096)] {
+      let messageCount = looping.currentConversation!.messages.count
+      looping.setAgentThinkingTarget(target)
+      check(looping.agentThinkingTarget == target, "The target is armed for a new message")
+      looping.draft = "Agent target \(target.title)"
+      looping.send()
+      try await wait {
+        looping.currentConversation!.messages.count == messageCount + 2
+          && !looping.isGenerating && !looping.agentStudioBusy
+      }
+      let request = try JSONSerialization.jsonObject(with: Data(looping.currentConversation!.messages.last!.content.utf8)) as! [String: Any]
+      check(request["reasoning_budget"] as? Int == expected
+        && request["reasoning_effort"] as? String == "max"
+        && request["max_tokens"] as? Int == -1 && request["tool_rounds"] as? Int == 256,
+        "Expected target \(expected) with max native effort and 256 tool rounds: \(request["reasoning_budget"] ?? "missing")")
+      check(looping.agentThinkingTarget == .automatic, "The target is consumed by one submitted Agent message")
+    }
+    let resetMessageCount = looping.currentConversation!.messages.count
+    looping.draft = "Agent target reset"
+    looping.send()
+    try await wait {
+      looping.currentConversation!.messages.count == resetMessageCount + 2
+        && !looping.isGenerating && !looping.agentStudioBusy
+    }
+    let reset = try JSONSerialization.jsonObject(with: Data(looping.currentConversation!.messages.last!.content.utf8)) as! [String: Any]
+    check(reset["reasoning_budget"] == nil, "A later Agent message omits the previous target")
+    looping.setAgentThinkingTarget(.brief)
+    looping.newConversation()
+    check(looping.agentThinkingTarget == .automatic, "A target cannot follow the user into another conversation")
+    try await wait { !looping.mcpUpdating && !looping.agentStudioBusy }
+    looping.setAgentThinkingTarget(.extended)
+    let smallContext = root.appendingPathComponent("short-thinking-context")
+    FileManager.default.createFile(atPath: smallContext.path, contents: Data())
+    looping.ejectModel()
+    await looping.bridge.stopAndWait()
+    looping.selectModel(model.name)
+    try await wait { looping.engineState.isReady && !looping.mcpUpdating }
+    try FileManager.default.removeItem(at: smallContext)
+    check(looping.agentThinkingTargets == [.automatic, .brief] && looping.agentThinkingTarget == .automatic,
+      "Reloading with a shorter context clears a now unavailable target")
     looping.selectMode(.chat)
     try await wait { !looping.mcpUpdating && looping.engineState.isReady }
     check(looping.effectiveReasoningChoice == .max, "Returning to Chat restores the saved native choice")
+    looping.setAgentThinkingTarget(.extended)
+    check(!looping.agentThinkingTargetAvailable && looping.agentThinkingTarget == .automatic,
+      "Chat does not arm an Agent target")
     looping.stopServices()
     await looping.bridge.stopAndWait()
     return count
+  }
+
+  @MainActor static func checkFlashDFlashCacheRequest(root: URL) async throws -> Int {
+    let suite = "mlxl3.flash-dflash-cache-check." + UUID().uuidString
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    prefs.set(false, forKey: StudioModel.mtpAutoTunePreferenceKey)
+    let draftURL = root.appendingPathComponent("flash-live-draft")
+    try FileManager.default.createDirectory(at: draftURL, withIntermediateDirectories: true)
+    let studio = StudioModel(
+      conversationFileURL: root.appendingPathComponent("flash-live-workspace.json"), preferences: prefs)
+    defer { studio.stopServices() }
+    let models = try ["supported", "declines", "legacy"].map { variant in
+      let name = "flash-live-" + variant
+      let modelURL = root.appendingPathComponent(name)
+      try FileManager.default.createDirectory(at: modelURL, withIntermediateDirectories: true)
+      prefs.set(draftURL.path, forKey: "studio.dflashDraft.\(modelURL.path)")
+      return LocalModel(name: name, path: modelURL.path, modelType: "qwen4_exp", format: "EXL3",
+        bits: 2.05, sizeBytes: 1, modules: 1, addedAt: "", size: "1 B")
+    }
+    studio.models = models
+    var checks = 0
+    func wait(_ description: String, until condition: () -> Bool) async throws {
+      for _ in 0..<400 {
+        if condition() { return }
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      preconditionFailure("Flash live cache fixture timed out waiting for \(description)")
+    }
+    func send(dflash: Bool, live: Bool) async throws {
+      studio.draft = "Flash Next cache request"
+      try await wait("send readiness") { studio.canSend }
+      studio.send()
+      try await wait("completion") { !studio.isGenerating && !studio.agentStudioBusy }
+      let response = studio.currentConversation!.messages.last!.content
+      let request = try JSONSerialization.jsonObject(with: Data(response.utf8)) as! [String: Any]
+      precondition(request["dflash2"] as? Bool == dflash && request["mtp"] as? Bool == false,
+        "The production request did not use the expected speculation route")
+      precondition(request["live_prompt_cache"] as? Bool == (live ? true : nil),
+        "Unexpected live cache request in \(studio.selectedMode) on \(studio.selectedModelName ?? "none")")
+      checks += 1
+    }
+    studio.selectModel(models[0].name)
+    try await wait("Flash Next readiness") { studio.engineState.isReady }
+    studio.selectMode(.agent)
+    try await wait("Agent tools") { studio.mcpToolCount == 1 && !studio.mcpUpdating }
+    try await send(dflash: false, live: false)
+    studio.setDFlash2Enabled(true)
+    try await wait("DFlash2 acknowledgement") { studio.dflashActive == true && !studio.dflashDownloading }
+    try await send(dflash: true, live: true)
+
+    studio.selectMode(.chat)
+    try await send(dflash: true, live: false)
+    studio.selectMode(.agent)
+    try await send(dflash: true, live: true)
+    // Each new ready event replaces the old capability, including when the field is absent.
+    for model in [models[1], models[0], models[2]] {
+      studio.selectModel(model.name)
+      try await wait("new Flash Next readiness") {
+        studio.engineState.isReady && studio.dflashActive == true && !studio.dflashDownloading
+      }
+      try await send(dflash: true, live: model.name == models[0].name)
+    }
+    await studio.bridge.stopAndWait()
+    return checks
   }
 }
 
@@ -1535,6 +1802,7 @@ extension StudioModel {
         "Agent workspace renders nonempty UI")
     }
     count += try await StudioModel.checkAgentGuards(root: root, prefs: prefs, model: model)
+    count += try await StudioModel.checkFlashDFlashCacheRequest(root: root)
     count += try await StudioModel.checkAgentFolders(root: root, prefs: prefs, model: model)
     count += try await StudioModel.checkAgentV21(root: root, prefs: prefs, model: model)
     try await checkLabPeriodControl(root: root, prefs: prefs) { check($0, $1) }
@@ -1723,13 +1991,17 @@ extension StudioModesCheck {
       "Generations exposes its export action and the measured decode rate from 45 days ago")
     clickSidebar("Compare", in: history)
     let emptyComparison = try await displayedCells()
-    expectText("Two text models are required", in: emptyComparison)
+    expectText("Install a text model", in: emptyComparison)
     expectText("Open Models", in: emptyComparison)
     func textModel(_ name: String) throws -> LocalModel {
-      try FileManager.default.createDirectory(at: root.appendingPathComponent(name), withIntermediateDirectories: true)
-      return LocalModel(name: name, path: root.appendingPathComponent(name).path, modelType: "qwen3_5",
+      let folder = root.appendingPathComponent(name)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      let template = "{% if enable_thinking is defined and enable_thinking is false %}<think></think>{% else %}<think>{% endif %}"
+      try template.write(to: folder.appendingPathComponent("chat_template.jinja"), atomically: true, encoding: .utf8)
+      return LocalModel(name: name, path: folder.path, modelType: "qwen3_5",
         format: "EXL3", bits: 4, sizeBytes: 1024, modules: 1, addedAt: "", size: "1 KiB")
     }
+    window.setContentSize(NSSize(width: 1160, height: 720))
     fixture.models = try [textModel("Atlas"), textModel("Birch")]
     let setup = try await displayedCells()
     expectText("Atlas", in: setup)
@@ -1750,9 +2022,9 @@ extension StudioModesCheck {
       if fixture.labComparison.runs.count == 2 && !fixture.labComparison.isRunning { break }
       try await Task.sleep(for: .milliseconds(25))
     }
-    check(fixture.labComparison.runs.count == 2 && fixture.labComparison.runs.allSatisfy {
+    check(fixture.labComparison.budget == -1 && fixture.labComparison.runs.count == 2 && fixture.labComparison.runs.allSatisfy {
       $0.phase == .complete && !$0.answer.isEmpty && $0.generatedTokens == 6
-    }, "The visible start button submits a real comparison across both fixture engines")
+    }, "The visible start button compares both fixture engines without a fixed cap by default")
     let answers = try await displayedCells()
     // Vision sometimes reads the rendered label as "Firsttext" at 1×.
     func recognizesFirstText(in lines: [String]) -> Bool {
@@ -1765,8 +2037,80 @@ extension StudioModesCheck {
     check(recognizesFirstText(in: answers.map(\.text)),
       "Expected 'First text' in rendered Lab, read \(answers.map(\.text))")
     expectText("Decode", in: answers)
+    do {
+      guard let edit = answers.first(where: { $0.text.localizedCaseInsensitiveCompare("Edit") == .orderedSame }) else {
+        preconditionFailure("Missing comparison edit button")
+      }
+      click(edit)
+      _ = try await displayedCells()
+      func targetMode(in view: NSView) -> NSSegmentedControl? {
+        if let toggle = view as? NSSegmentedControl, toggle.segmentCount == 2,
+           toggle.label(forSegment: 1) == "Two thinking targets" { return toggle }
+        for child in view.subviews {
+          if let picker = targetMode(in: child) { return picker }
+        }
+        return nil
+      }
+      guard let mode = targetMode(in: host) else { preconditionFailure("Missing thinking comparison mode") }
+      mode.selectedSegment = 1
+      check(mode.sendAction(mode.action, to: mode.target), "Thinking comparison mode applies its action")
+      let targetSetup = try await displayedCells()
+      expectText("First target", in: targetSetup)
+      expectText("Second target", in: targetSetup)
+      guard let targetStart = targetSetup.first(where: {
+        $0.box.midX * host.bounds.width > fixture.sidebarWidth.points &&
+          $0.text.lowercased().split(whereSeparator: { !$0.isLetter }).last == "compare"
+      }) else { preconditionFailure("Missing thinking comparison start button") }
+      let marker = root.appendingPathComponent("agent-loop-engine")
+      FileManager.default.createFile(atPath: marker.path, contents: Data())
+      defer { try? FileManager.default.removeItem(at: marker) }
+      click(targetStart)
+      for _ in 0..<200 {
+        if fixture.labComparison.runs.first?.target == .brief && !fixture.labComparison.isRunning { break }
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      check(fixture.labComparison.runs.map(\.target) == [.brief, .extended]
+        && fixture.labComparison.runs.allSatisfy { $0.model.name == "Atlas" && $0.phase == .complete },
+        "The visible comparison starts two separate target runs on Atlas")
+      // Give both result headers room at 1× and read their concrete budgets when Vision misreads the labels.
+      window.setContentSize(NSSize(width: 1160, height: 660))
+      let targetAnswers = try await displayedCells()
+      for budget in [#"\b256\s+tokens\b"#, #"\b4[,\s]?096\s+tokens\b"#] {
+        check(targetAnswers.contains { $0.text.range(of: budget, options: .regularExpression) != nil },
+          "Expected both rendered thinking budgets, read \(targetAnswers.map(\.text))")
+      }
+    }
+    window.setContentSize(NSSize(width: 1160, height: 720))
+    expectText("Total time", in: answers)
+    expectText("Stop reason", in: answers)
+    expectText("Natural end", in: answers)
+    check(!answers.contains { $0.text.localizedCaseInsensitiveContains("Compare sites") },
+      "A text comparison does not offer site previews")
+    fixture.models = try [textModel("Site Atlas"), textModel("Site Birch")]
+    fixture.startLabComparison(left: "Site Atlas", right: "Site Birch", prompt: "Generate a single HTML page.", budget: 1024)
+    for _ in 0..<200 where fixture.labComparison.isRunning {
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    let runs = fixture.labComparison.runs
+    check(runs.map(\.generatedTokens) == [690, 1024] && runs.map(\.stopReason) == [.eos, .contextFull],
+      "The HTML comparison reports the observed token counts and reasons")
+    check(runs.allSatisfy { run in
+      guard run.phase == .complete, let total = run.totalSeconds, let firstText = run.firstTextSeconds else { return false }
+      return total.isFinite && total - firstText >= 0.20
+    }, "Both totals include their own simulated loading interval")
+    check(runs.map(\.model.name) == ["Site Atlas", "Site Birch"]
+      && runs.allSatisfy { $0.htmlDocument?.hasPrefix("<!doctype html>") == true },
+      "Raw HTML and Markdown-wrapped HTML both produce one site")
+    let siteAnswers = try await displayedCells()
+    expectText("Context full", in: siteAnswers)
+    expectText("690", in: siteAnswers)
+    guard let sites = siteAnswers.first(where: { $0.text.localizedCaseInsensitiveContains("Compare sites") }) else {
+      preconditionFailure("Missing side-by-side HTML preview action")
+    }
+    click(sites)
+    try await checkLabSites(window: window, check: check)
     // "This" uniquely identifies this sidebar entry and avoids OCR's Latin/Cyrillic Mac homoglyphs.
-    clickSidebar("This", in: answers)
+    clickSidebar("This", in: siteAnswers)
     let hardware = try await displayedCells()
     check(hardware.contains { $0.text.contains("CPU cores") } && hardware.contains { $0.text.contains("Unified memory") },
       "This Mac shows processor and memory details")
@@ -1815,6 +2159,78 @@ extension StudioModesCheck {
       "Show all time opens the recorded history from an empty period")
 
 
+  }
+
+  @MainActor static func checkLabSites(window: NSWindow, check: (Bool, String) -> Void) async throws {
+    func descendants<T: NSView>(of view: NSView, type: T.Type) -> [T] {
+      (view as? T).map { [$0] } ?? view.subviews.flatMap { descendants(of: $0, type: type) }
+    }
+    var webViews: [WKWebView] = []
+    var viewport: NSSegmentedControl?
+    for _ in 0..<200 {
+      if let content = window.attachedSheet?.contentView {
+        webViews = descendants(of: content, type: WKWebView.self).sorted {
+          $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX
+        }
+        viewport = descendants(of: content, type: NSSegmentedControl.self).first
+        if webViews.count == 2 && viewport != nil { break }
+      }
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    guard webViews.count == 2, let viewport, let sheet = window.attachedSheet else {
+      preconditionFailure("Expected two real WebKit views and a viewport picker in the Lab sheet")
+    }
+    let rectangles = webViews.map { $0.convert($0.bounds, to: nil) }
+    check(rectangles[0].maxX <= rectangles[1].minX && rectangles[0].width > 0 && rectangles[1].width > 0,
+      "Both websites sit side by side within the sheet")
+    func expectViewport(width: Int, color: String) async throws {
+      let script = "[document.title, window.innerWidth, getComputedStyle(document.body).color]"
+      let titles = ["Site Atlas", "Site Birch"]
+      var measurements: [[Any]] = []
+      for _ in 0..<100 {
+        measurements = []
+        for webView in webViews {
+          measurements.append((try? await webView.evaluateJavaScript(script)) as? [Any] ?? [])
+        }
+        if zip(titles, measurements).allSatisfy({ title, values in
+          values.count == 3 && values[0] as? String == title
+            && abs((values[1] as? Int ?? 0) - width) <= 2 && values[2] as? String == color
+        }) { break }
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      check(zip(titles, measurements).allSatisfy { title, values in
+        values.count == 3 && values[0] as? String == title
+          && abs((values[1] as? Int ?? 0) - width) <= 2 && values[2] as? String == color
+      }, "Both previews render at \(width) CSS px with the matching media query, got \(measurements)")
+    }
+    try await expectViewport(width: 1280, color: "rgb(12, 34, 56)")
+    for webView in webViews {
+      let action = "document.querySelector('button').click(); document.querySelector('button').textContent"
+      let clicked = try await webView.evaluateJavaScript(action) as? String
+      check(clicked == "Clicked" && !webView.configuration.websiteDataStore.isPersistent,
+        "Each site runs its own script in a nonpersistent WebKit view")
+    }
+    guard let mobile = (0..<viewport.segmentCount).first(where: { viewport.label(forSegment: $0) == "Mobile" }),
+      let desktop = (0..<viewport.segmentCount).first(where: { viewport.label(forSegment: $0) == "Desktop" }) else {
+      preconditionFailure("Missing Desktop or Mobile viewport option")
+    }
+    viewport.selectedSegment = mobile
+    check(viewport.sendAction(viewport.action, to: viewport.target), "Mobile picker action reaches the sheet")
+    try await expectViewport(width: 390, color: "rgb(70, 80, 90)")
+    viewport.selectedSegment = desktop
+    check(viewport.sendAction(viewport.action, to: viewport.target), "Desktop picker action reaches the sheet")
+    try await expectViewport(width: 1280, color: "rgb(12, 34, 56)")
+    // The sheet publishes a standard cancel keyboard shortcut through its Close button.
+    guard let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber,
+      context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) else {
+      preconditionFailure("Unable to send Escape to the Lab site comparison")
+    }
+    sheet.sendEvent(escape)
+    for _ in 0..<80 where window.attachedSheet != nil {
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    check(window.attachedSheet == nil, "Closing the preview returns to the Lab results")
   }
 }
 

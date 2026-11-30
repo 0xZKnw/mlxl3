@@ -703,6 +703,27 @@ async fn capabilities_describe_validator_and_hide_private_ready_fields() {
     assert_eq!(caps["bridge"]["runtime_version"], "1.4.5");
     assert!(caps["bridge"].get("runtime_executable").is_none());
     assert!(caps["bridge"].get("api_key").is_none());
+    // Every advertised chat template key is accepted with a boolean; any other key is not.
+    assert_eq!(
+        caps["api"]["chat_template_kwargs"],
+        json!(["preserve_thinking"])
+    );
+    for key in caps["api"]["chat_template_kwargs"].as_array().unwrap() {
+        let mut body: Value = serde_json::from_str(&completion_body("eos", false)).unwrap();
+        body["chat_template_kwargs"] = json!({key.as_str().unwrap(): false});
+        assert!(bridge_request(&body, "small").is_ok(), "{key}");
+    }
+    let mut body: Value = serde_json::from_str(&completion_body("eos", false)).unwrap();
+    body["chat_template_kwargs"] = json!({"enable_thinking": false});
+    assert!(bridge_request(&body, "small").is_err());
+    // `reasoning_effort` is advertised exactly when the validator takes it.
+    let mut body: Value = serde_json::from_str(&completion_body("eos", false)).unwrap();
+    body["reasoning_effort"] = json!("low");
+    assert_eq!(
+        caps["api"]["reasoning_effort"],
+        json!(bridge_request(&body, "small").is_ok())
+    );
+    assert_eq!(caps["api"]["reasoning_effort"], cfg!(feature = "chat"));
     for (flag, field, value) in [
         ("stop_sequences", "stop", json!(["halt"])),
         ("tool_calls", "tools", json!([{"type":"function"}])),
@@ -798,6 +819,118 @@ fn bridge_metadata_whitelist_rejects_bad_types_and_private_strings() {
         info,
         json!({"dflash_supported":false,"memory_saver_supported":true})
     );
+    // Reasoning levels: only short lower-case names are republished, and only from an array.
+    let info = bridge_capabilities(&json!({REASONING_EFFORT_TEMPLATE_LEVELS:
+        ["none", "low", 3, "", "Medium", "x-high", "abcdefghijklmnopq", "xhigh", null]}));
+    assert_eq!(
+        info,
+        json!({REASONING_EFFORT_TEMPLATE_LEVELS:["none", "low", "xhigh"]})
+    );
+    for malformed in [json!("all"), json!(true), json!({"low":true})] {
+        assert_eq!(
+            bridge_capabilities(&json!({REASONING_EFFORT_TEMPLATE_LEVELS:malformed})),
+            json!({})
+        );
+    }
+}
+
+#[cfg(feature = "chat")]
+#[tokio::test]
+async fn ready_template_levels_refuse_other_reasoning_efforts_over_http() {
+    // The production path from a bridge's ready line to the 400: a child prints a ready event
+    // with the levels its template renders, then echoes the level of each generate request.
+    let child = startup_child(
+        r#"import json,sys
+print(json.dumps({"type":"ready","reasoning_effort_template_levels":["none","low","medium","xhigh"]}),flush=True)
+for line in sys.stdin:
+    r=json.loads(line)
+    if r.get("type") != "generate": continue
+    print(json.dumps(dict(type='delta', request_id=r['request_id'], phase='answer', text='got=' + json.dumps(r.get('reasoning_effort', 'absent')))),flush=True)
+    print(json.dumps(dict(type='complete', request_id=r['request_id'], stop_reason='eos', stats={'prompt_tokens':2,'generated_tokens':1})),flush=True)
+"#,
+    )
+    .await;
+    let listener = startup_listener();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = oneshot::channel();
+    let process = child.clone();
+    let server = tokio::spawn(async move {
+        serve_resident(
+            process,
+            listener,
+            "small",
+            "",
+            Limits::default(),
+            Duration::from_secs(5),
+            async {
+                let _ = stopped.await;
+            },
+        )
+        .await
+    });
+    timeout(Duration::from_secs(5), async {
+        while Client::new()
+            .get(format!("http://{address}/ready").parse().unwrap())
+            .await
+            .is_err()
+        {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let get = Client::new()
+        .get(format!("http://{address}/v1/capabilities").parse().unwrap())
+        .await
+        .unwrap();
+    let caps: Value = serde_json::from_slice(&to_bytes(get.into_body()).await.unwrap()).unwrap();
+    assert_eq!(
+        caps["bridge"][REASONING_EFFORT_TEMPLATE_LEVELS],
+        json!(["none", "low", "medium", "xhigh"])
+    );
+    assert_eq!(caps["api"]["reasoning_effort"], true);
+    let post = |effort: Value| async move {
+        let response = timeout(
+            Duration::from_secs(5),
+            Client::new().request(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("http://{address}/v1/chat/completions"))
+                    .body(Body::from(
+                        json!({"model":"small","reasoning_effort":effort,
+                            "messages":[{"role":"user","content":"Hi"}]})
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body()).await.unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    };
+    let (status, body) = post(json!("medium")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains(r#"got=\"medium\""#), "{body}");
+    let (status, body) = post(json!("high")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.contains(
+            "is not supported by this model's chat template (supported: none, low, medium, xhigh)"
+        ),
+        "{body}"
+    );
+    let (status, body) = post(json!("xhigh")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains(r#"got=\"xhigh\""#), "{body}");
+    stop.send(()).unwrap();
+    timeout(Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]

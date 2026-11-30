@@ -904,6 +904,17 @@ struct ChatAttachmentView: View {
     var onRemove: (() -> Void)? = nil
     @State private var showPreview = false
 
+    private var fileIcon: String {
+        if attachment.isAudioTranscript { return "waveform" }
+        return attachment.fileName.lowercased().hasSuffix(".pdf") ? "doc.richtext" : "doc.text"
+    }
+
+    private var previewTitle: String {
+        if attachment.image != nil { return L("Afficher l’image", "Preview image") }
+        if attachment.isAudioTranscript { return L("Afficher la transcription", "Preview transcript") }
+        return L("Afficher le texte extrait", "Preview extracted text")
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             Button { showPreview = true } label: {
@@ -916,17 +927,22 @@ struct ChatAttachmentView: View {
                         .frame(width: image.size.width * scale, height: image.size.height * scale)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                 } else {
-                    Label(attachment.fileName, systemImage: attachment.fileName.lowercased().hasSuffix(".pdf") ? "doc.richtext" : "doc.text")
+                    Label(attachment.fileName, systemImage: fileIcon)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
             }
             .buttonStyle(.plain)
             .accessibilityLabel(attachment.fileName)
-            .help(attachment.image != nil ? L("Afficher l’image", "Preview image") : L("Afficher le texte extrait", "Preview extracted text"))
+            .help(previewTitle)
             .popover(isPresented: $showPreview) {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(attachment.fileName).font(.headline)
+                    if attachment.isAudioTranscript {
+                        Text(L("Transcription locale", "On-device transcript"))
+                            .font(.subheadline)
+                            .foregroundStyle(StudioTheme.secondary)
+                    }
                     if let data = attachment.image?.data, let image = NSImage(data: data) {
                         Image(nsImage: image).renderingMode(.original).resizable().scaledToFit()
                             .accessibilityLabel(attachment.fileName)
@@ -999,8 +1015,12 @@ struct ComposerView: View {
             if studio.isImportingFiles {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.mini)
-                    Text(L("Lecture des fichiers…", "Reading files…"))
+                    Text(studio.isTranscribingFiles
+                        ? L("Transcription audio locale…", "Transcribing audio on device…")
+                        : L("Lecture des fichiers…", "Reading files…"))
                     Spacer()
+                    Button(L("Annuler", "Cancel"), action: studio.cancelChatFileImport)
+                        .buttonStyle(.plain)
                 }
                 .font(.system(size: 11))
                 .foregroundStyle(StudioTheme.secondary)
@@ -1174,20 +1194,23 @@ private struct ComposerPasteMonitor: NSViewRepresentable {
 }
 
 
-/// The model’s native thinking switch or effort levels.
+/// The model's saved effort and the optional target for the next Agent message.
 private struct ReasoningMenu: View {
     @EnvironmentObject private var studio: StudioModel
     let support: ReasoningSupport
     let level: ReasoningEffort
 
     private var currentLabel: String {
+        if studio.agentThinkingTargetAvailable, let tokens = studio.agentThinkingTarget.tokens {
+            return L("Cible \(tokens.formatted()) tokens", "Target \(tokens.formatted()) tokens")
+        }
         if studio.effectiveReasoningChoice == nil { return L("Réflexion auto", "Auto thinking") }
         return support.title(for: level, inComposer: true)
     }
 
     var body: some View {
         Menu {
-            Picker(L("Raisonnement", "Reasoning"), selection: Binding(
+            Picker(L("Effort du modèle", "Model effort"), selection: Binding(
                 get: { studio.effectiveReasoningChoice }, set: { choice in
                     if let choice { studio.setReasoningLevel(choice) } else { studio.resetReasoningLevel() }
                 })) {
@@ -1198,6 +1221,19 @@ private struct ReasoningMenu: View {
                 }
             }
             .pickerStyle(.inline)
+            if studio.agentThinkingTargetAvailable {
+                Divider()
+                // An explicit closure avoids a Swift 6.3.3 IRGen crash on the actor-isolated method reference.
+                Picker(L("Cible pour le prochain message", "Target for the next message"), selection: Binding(
+                    get: { studio.agentThinkingTarget }, set: { studio.setAgentThinkingTarget($0) })) {
+                    ForEach(studio.agentThinkingTargets) { target in
+                        Text(target.title).tag(target)
+                    }
+                }
+                .pickerStyle(.inline)
+                Text(L("Par étape. La place restante dans le contexte peut réduire la cible.",
+                       "Per step. The remaining context can lower the target."))
+            }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: level.symbol)
@@ -1212,11 +1248,14 @@ private struct ReasoningMenu: View {
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .fixedSize()
-        .disabled(studio.isGenerating)
+        .disabled(studio.isGenerating || studio.preparingDocuments)
         .accessibilityIdentifier("composer.reasoning")
         .accessibilityLabel(L("Raisonnement", "Reasoning"))
         .accessibilityValue(currentLabel)
-        .help(L("Profondeur de raisonnement du modèle", "Model reasoning depth"))
+        .help(studio.agentThinkingTargetAvailable
+            ? L("L’effort règle le modèle. La cible demande d’achever la réflexion à chaque étape du prochain message.",
+                "Effort guides the model. A target asks it to finish thinking at each step of the next message.")
+            : L("Profondeur de raisonnement du modèle", "Model reasoning depth"))
     }
 }
 

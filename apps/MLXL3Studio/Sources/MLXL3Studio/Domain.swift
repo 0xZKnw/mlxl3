@@ -214,9 +214,11 @@ struct BridgeEvent: Decodable {
     /// Engines whose Agent loop has no total budget: `reasoning_budget`, up to 512 rounds,
     /// context pruning and a stop for repeated identical calls.
     var agentLoopSupported: Bool? = nil
-    /// Engines that accept `live_prompt_cache` for the loaded model (Inkling 2): each Agent step
-    /// goes on from the state the model decoded with instead of reading its own output again.
+    /// Whether the loaded model accepts `live_prompt_cache` in Agent mode. The engine checks
+    /// whether it can reuse the live state for each request.
     var livePromptCacheSupported: Bool? = nil
+    /// The loaded Flash Next model can resume both states when DFlash2 is requested.
+    var flashDFlashLivePromptCacheSupported: Bool? = nil
     var agentYieldSupported: Bool? = nil
     /// `tool_start`: the call's arguments, shown with the tool (the code of a JS call).
     var arguments: ToolArguments? = nil
@@ -290,6 +292,7 @@ struct BridgeEvent: Decodable {
         case mcpCallTimeoutSupported = "mcp_call_timeout_supported"
         case agentLoopSupported = "agent_loop_supported"
         case livePromptCacheSupported = "live_prompt_cache_supported"
+        case flashDFlashLivePromptCacheSupported = "flash_dflash_live_prompt_cache_supported"
         case agentYieldSupported = "agent_yield_supported"
         case arguments
         case bridgeProtocol = "bridge_protocol"
@@ -417,6 +420,8 @@ struct GenerationRequest: Encodable {
     var responseSchema: String? = nil
     /// Omitted (nil) keeps the chat template's default level; older engines ignore it.
     var reasoningEffort: String? = nil
+    /// Optional per-step target for ending thinking, supported by the Agent bridge.
+    var reasoningBudget: Int? = nil
     /// Tool rounds before the final answer (Agent mode); nil keeps the engine default.
     var toolRounds: Int? = nil
     /// Agent turns on an engine that announces it: the model's own output stays in the prompt
@@ -444,6 +449,7 @@ struct GenerationRequest: Encodable {
         case allowedTools = "allowed_tools"
         case responseSchema = "response_schema"
         case reasoningEffort = "reasoning_effort"
+        case reasoningBudget = "reasoning_budget"
         case toolRounds = "tool_rounds"
         case livePromptCache = "live_prompt_cache"
     }

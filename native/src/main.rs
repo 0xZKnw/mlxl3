@@ -2676,6 +2676,12 @@ struct BridgeRequest {
     #[serde(default)]
     #[cfg_attr(not(feature = "mlx"), allow(dead_code))]
     reasoning_effort: Option<String>,
+    /// Chat template `preserve_thinking`; omitted = `true`, the rendering every app gets today
+    /// (earlier assistant turns keep their think block). `false` lets the template drop it.
+    /// `live_prompt_cache` still writes Inkling 2 outputs back as the model wrote them.
+    #[serde(default)]
+    #[cfg_attr(not(feature = "mlx"), allow(dead_code))]
+    preserve_thinking: Option<bool>,
     /// Tool rounds before the final answer (`tool_call::tool_rounds`); omitted = 5, the
     /// chat default. The Agent mode asks for more.
     #[serde(default)]
@@ -2863,6 +2869,87 @@ thread_local! {
 thread_local! {
     /// AGENT-2026-11-26-LIVE-CACHE: the request asked for the live prompt cache.
     static LIVE_CACHE_REQUESTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The exact tokens the Flash target advanced through, scoped to one Agent turn.
+    static FLASH_AGENT_CACHE: std::cell::RefCell<Option<FlashAgentCache>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(all(feature = "mlx", feature = "chat"))]
+#[derive(Default)]
+struct FlashAgentCache {
+    held: Option<Vec<u32>>,
+}
+
+#[cfg(all(feature = "mlx", feature = "chat"))]
+impl FlashAgentCache {
+    fn enabled() -> bool {
+        FLASH_AGENT_CACHE.with_borrow(Option::is_some)
+    }
+
+    fn forget() {
+        FLASH_AGENT_CACHE.with_borrow_mut(|slot| {
+            if let Some(cache) = slot {
+                cache.held = None;
+            }
+        });
+    }
+
+    fn take_start(tokens: &[u32], offset: Option<i32>) -> Option<usize> {
+        FLASH_AGENT_CACHE.with_borrow_mut(|slot| {
+            let held = slot.as_mut()?.held.take()?;
+            let position = offset.and_then(|offset| usize::try_from(offset).ok());
+            let start = mlxl3_native::live_cache::live_start(&held, &[], tokens, position);
+            if start.is_none() && std::env::var("MLXL3_PROMPT_CACHE_TRACE").as_deref() == Ok("1") {
+                eprintln!(
+                    "Flash Agent cache: {}",
+                    mlxl3_native::live_cache::refusal(&held, &[], tokens, position)
+                );
+            }
+            start
+        })
+    }
+}
+
+#[cfg(all(feature = "mlx", feature = "chat"))]
+struct FlashAgentRequest;
+
+#[cfg(all(feature = "mlx", feature = "chat"))]
+impl FlashAgentRequest {
+    fn set(enabled: bool) -> Self {
+        FLASH_AGENT_CACHE.with_borrow_mut(|slot| *slot = enabled.then(FlashAgentCache::default));
+        Self
+    }
+}
+
+#[cfg(all(feature = "mlx", feature = "chat"))]
+impl Drop for FlashAgentRequest {
+    fn drop(&mut self) {
+        FLASH_AGENT_CACHE.with_borrow_mut(|slot| *slot = None);
+    }
+}
+
+#[cfg(all(test, feature = "mlx", feature = "chat"))]
+#[test]
+fn flash_agent_cache_expires_at_the_end_of_the_turn() {
+    let seed = || {
+        FLASH_AGENT_CACHE.with_borrow_mut(|slot| {
+            slot.as_mut().unwrap().held = Some(vec![2, 3]);
+        });
+    };
+    {
+        let _turn = FlashAgentRequest::set(true);
+        seed();
+        assert_eq!(FlashAgentCache::take_start(&[2, 3, 5], Some(2)), Some(2));
+        assert_eq!(FlashAgentCache::take_start(&[2, 3, 5], Some(2)), None);
+        seed();
+        assert_eq!(FlashAgentCache::take_start(&[2, 3, 5], None), None);
+        assert_eq!(FlashAgentCache::take_start(&[2, 3, 5], Some(2)), None);
+        seed();
+        FlashAgentCache::forget();
+        assert_eq!(FlashAgentCache::take_start(&[2, 3, 5], Some(2)), None);
+        seed();
+    }
+    let _turn = FlashAgentRequest::set(true);
+    assert_eq!(FlashAgentCache::take_start(&[2, 3, 5], Some(2)), None);
 }
 
 /// Sets the live prompt cache choice for the duration of one request; dropping it turns it off.
@@ -2918,11 +3005,13 @@ fn render_dialogue(
     let render = |messages: &[Value]| {
         let (prepared, images) =
             mlxl3_native::vision_input::prepare_messages_as(messages, image_format)?;
+        let preserve_thinking = PRESERVE_THINKING_REQUESTED.with(std::cell::Cell::get);
         let rendered = REASONING_REQUESTED.with(|effort| {
-            tokenizer.render_values_with_effort(
+            tokenizer.render_values_with_template_options(
                 &Value::Array(prepared),
                 Some(tools),
                 effort.borrow().as_deref(),
+                mlxl3_native::tokenizer::resolve_preserve_thinking(preserve_thinking),
             )
         })?;
         let rendered =
@@ -2930,6 +3019,17 @@ fn render_dialogue(
         Ok::<_, anyhow::Error>((rendered, images))
     };
     let mut marked = messages.to_vec();
+    #[cfg(feature = "mlx")]
+    if FlashAgentCache::enabled() {
+        let raw = mlxl3_native::raw_history::mark_flash(&mut marked);
+        if !raw.is_empty()
+            && let Ok((rendered, images)) = render(&marked)
+            && let Some(spliced) = mlxl3_native::raw_history::splice_flash(&rendered, &raw)
+        {
+            return Ok((spliced, images));
+        }
+        marked = messages.to_vec();
+    }
     let outputs = mlxl3_native::raw_history::mark(&mut marked, verbatim);
     let (rendered, images) = render(&marked)?;
     if outputs.is_empty() {
@@ -3033,6 +3133,9 @@ thread_local! {
     /// Reasoning level of the request being served (the bridge serves one request at a time).
     static REASONING_REQUESTED: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
+    /// `preserve_thinking` of the request being served; `None` = the default (`true`).
+    static PRESERVE_THINKING_REQUESTED: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[cfg(all(
@@ -3135,6 +3238,77 @@ impl Drop for ReasoningRequest {
     }
 }
 
+/// Sets the chat template's `preserve_thinking` for one request; dropping it restores the
+/// default (`true`).
+#[cfg(all(
+    feature = "chat",
+    any(feature = "mlx", all(target_os = "macos", feature = "direct-metal"))
+))]
+struct PreserveThinkingRequest;
+
+#[cfg(all(
+    feature = "chat",
+    any(feature = "mlx", all(target_os = "macos", feature = "direct-metal"))
+))]
+impl PreserveThinkingRequest {
+    fn set(preserve: Option<bool>) -> Self {
+        PRESERVE_THINKING_REQUESTED.with(|cell| cell.set(preserve));
+        Self
+    }
+}
+
+#[cfg(all(
+    feature = "chat",
+    any(feature = "mlx", all(target_os = "macos", feature = "direct-metal"))
+))]
+impl Drop for PreserveThinkingRequest {
+    fn drop(&mut self) {
+        PRESERVE_THINKING_REQUESTED.with(|cell| cell.set(None));
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "chat",
+    any(feature = "mlx", all(target_os = "macos", feature = "direct-metal"))
+))]
+#[test]
+fn bridge_preserve_thinking_is_optional_typed_and_scoped() -> Result<()> {
+    let current = || PRESERVE_THINKING_REQUESTED.with(std::cell::Cell::get);
+    let legacy: BridgeRequest = serde_json::from_value(json!({"type":"generate"}))?;
+    assert!(
+        legacy.preserve_thinking.is_none(),
+        "older apps keep preserve_thinking = true"
+    );
+    for value in [true, false] {
+        let request: BridgeRequest =
+            serde_json::from_value(json!({"type":"generate", "preserve_thinking":value}))?;
+        assert_eq!(request.preserve_thinking, Some(value));
+        {
+            let _preserve = PreserveThinkingRequest::set(request.preserve_thinking);
+            assert_eq!(current(), Some(value));
+        }
+        assert!(
+            current().is_none(),
+            "the next request starts from the default"
+        );
+    }
+    for invalid in [
+        json!("false"),
+        json!(0),
+        json!([false]),
+        json!({"value":false}),
+    ] {
+        assert!(
+            serde_json::from_value::<BridgeRequest>(
+                json!({"type":"generate", "preserve_thinking":invalid})
+            )
+            .is_err()
+        );
+    }
+    Ok(())
+}
+
 #[cfg(all(
     test,
     feature = "chat",
@@ -3177,6 +3351,64 @@ fn bridge_reasoning_effort_is_optional_validated_and_scoped() -> Result<()> {
             )
             .is_err()
         );
+    }
+    Ok(())
+}
+
+#[cfg(all(
+    test,
+    feature = "chat",
+    any(feature = "mlx", all(target_os = "macos", feature = "direct-metal"))
+))]
+#[test]
+fn bridge_preserve_thinking_reaches_the_rendered_prompt() -> Result<()> {
+    // The request guard through `render_dialogue`, the one renderer both bridges use.
+    let root = tempfile::tempdir()?;
+    std::fs::write(
+        root.path().join("tokenizer.json"),
+        json!({"version":"1.0","truncation":null,"padding":null,
+            "added_tokens":[
+                {"id":0,"content":"<bos>","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false},
+                {"id":1,"content":"<eos>","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],
+            "normalizer":null,"pre_tokenizer":{"type":"WhitespaceSplit"},
+            "post_processor":null,"decoder":null,
+            "model":{"type":"WordLevel","vocab":{"<bos>":0,"<eos>":1,"<unk>":2},"unk_token":"<unk>"}})
+        .to_string(),
+    )?;
+    std::fs::write(
+        root.path().join("tokenizer_config.json"),
+        json!({"bos_token":{"content":"<bos>"},"eos_token":"<eos>",
+            "chat_template":"{%- for m in messages %}{%- if m.role == 'assistant' and preserve_thinking is true %}<think>{{ m.reasoning_content | default('') }}</think>{%- endif %}{{ m.content }};{%- endfor %}{{ reasoning_effort | default('unset') }}"})
+        .to_string(),
+    )?;
+    let tokenizer = mlxl3_native::tokenizer::ChatTokenizer::load(root.path())?;
+    let messages = [
+        json!({"role":"user","content":"q1"}),
+        json!({"role":"assistant","content":"a1","reasoning_content":"because"}),
+        json!({"role":"assistant","content":"a2"}),
+        json!({"role":"user","content":"q2"}),
+    ];
+    let render =
+        || Ok::<_, anyhow::Error>(render_dialogue(&tokenizer, &messages, &[], None, false)?.0);
+    let kept = "q1;<think>because</think>a1;<think></think>a2;q2;unset";
+    assert_eq!(render()?, kept, "no request: today's rendering");
+    for (requested, expected) in [
+        (None, kept),
+        (Some(true), kept),
+        (Some(false), "q1;a1;a2;q2;unset"),
+    ] {
+        {
+            let _preserve = PreserveThinkingRequest::set(requested);
+            assert_eq!(render()?, expected, "{requested:?}");
+            // Independent of the reasoning level of the same request.
+            let _reasoning = ReasoningRequest::set(Some("medium".into()))?;
+            assert_eq!(
+                render()?,
+                expected.replace("unset", "medium"),
+                "{requested:?}"
+            );
+        }
+        assert_eq!(render()?, kept, "the next request starts from the default");
     }
     Ok(())
 }
@@ -3775,7 +4007,13 @@ fn prefill_round(
         && target.dflash2_active()
     {
         *cache = None;
-        return Ok((target.prefill_dflash2(tokens, cancelled)?, None, 0));
+        let start = if reuse && images.is_empty() {
+            FlashAgentCache::take_start(tokens, target.dflash2_live_offset())
+        } else {
+            None
+        };
+        let (logits, cached) = target.prefill_dflash2_resumable(tokens, start, cancelled)?;
+        return Ok((logits, None, cached));
     }
     // a state computed from image features is neither resumed nor saved for a later turn
     let reuse = reuse && images.is_empty();
@@ -3798,6 +4036,13 @@ fn prefill_round(
     });
     let mut cached = 0;
     let mut logits = None;
+    if reuse
+        && draft.is_none()
+        && let NativeChatModel::Flash(target) = model
+        && let Some(start) = FlashAgentCache::take_start(tokens, Some(target.offset()))
+    {
+        cached = start;
+    }
     // SPEED-2026-11-23-INK2M-MAYA PC: Inkling goes back to the saved boundary of its live state (no reset);
     // when it cannot, the prompt is prefilled from scratch as before
     let previous = match previous {
@@ -5378,6 +5623,9 @@ fn bridge_generate_round(
                     cancelled,
                 )?
             };
+        if FlashAgentCache::enabled() {
+            live_tokens = cached;
+        }
         if let Some((session, weights)) = dflash.as_mut().zip(draft) {
             session.configure(dflash_mode, weights.family, &tokens);
         }
@@ -5973,6 +6221,31 @@ fn bridge_generate_round(
     if let Some(capture) = gpu_capture {
         capture.finish()?;
     }
+    #[cfg(feature = "mlx")]
+    if let NativeChatModel::Flash(target) = &*model
+        && FlashAgentCache::enabled()
+        && reuse
+        && continuation.is_empty()
+        && reasoning_cut.is_none()
+        && !cancelled.load(Ordering::Relaxed)
+        && let Some(held) = target
+            .agent_live_cache_offset()
+            .and_then(|offset| usize::try_from(offset).ok())
+            .and_then(|position| {
+                mlxl3_native::live_cache::committed_stream(
+                    tokens.len(),
+                    &generated,
+                    end_token,
+                    position,
+                )
+            })
+    {
+        FLASH_AGENT_CACHE.with_borrow_mut(|slot| {
+            if let Some(cache) = slot {
+                cache.held = Some([tokens.as_slice(), held.as_slice()].concat());
+            }
+        });
+    }
     let elapsed = started.elapsed().as_secs_f64();
     #[cfg(feature = "mlx")]
     if let NativeChatModel::Flash(target) = &*model
@@ -5998,7 +6271,8 @@ fn bridge_generate_round(
         cached_prompt_tokens: cached,
         evaluated_prompt_tokens: tokens.len() - cached,
         #[cfg(feature = "mlx")]
-        live_prompt_tokens: live_cache_active(model).then_some(live_tokens),
+        live_prompt_tokens: (live_cache_active(model) || FlashAgentCache::enabled())
+            .then_some(live_tokens),
         #[cfg(not(feature = "mlx"))]
         live_prompt_tokens: None,
         context_used: tokens.len() + generated.len(),
@@ -6266,7 +6540,31 @@ fn bridge_generate(
         .collect();
     let image_format = chat_image_format(model);
     // AGENT-2026-11-26-LIVE-CACHE: outputs kept as the model wrote them
-    let keep_raw = live_cache_active(model);
+    let persist_raw = live_cache_active(model);
+    #[cfg(feature = "mlx")]
+    let _flash = {
+        let enabled = mlxl3_native::live_cache::flash_agent_cache_eligible(
+            matches!(model, NativeChatModel::Flash(target) if target.supports_agent_live_cache()),
+            LIVE_CACHE_REQUESTED.with(std::cell::Cell::get),
+            reuse,
+            !tools.is_empty(),
+            agent_yield.is_some(),
+            mtp.is_none() && draft.is_none(),
+        );
+        if enabled {
+            // Only output generated by this turn can supply a trusted raw tool call.
+            for message in &mut dialogue {
+                if let Some(object) = message.as_object_mut() {
+                    object.remove("raw");
+                }
+            }
+        }
+        FlashAgentRequest::set(enabled)
+    };
+    #[cfg(feature = "mlx")]
+    let keep_raw = persist_raw || FlashAgentCache::enabled();
+    #[cfg(not(feature = "mlx"))]
+    let keep_raw = persist_raw;
     let mut host = BridgeHost {
         model,
         tokenizer,
@@ -6309,6 +6607,7 @@ fn bridge_generate(
             // JSON output has no tools, so no summary: its added system message shifts nothing.
             origins: &origins,
             keep_raw,
+            persist_raw,
         },
     )?;
     let mut stats = host.summary.context("missing generation statistics")?;
@@ -6486,10 +6785,14 @@ impl mlxl3_native::agent_turn::Host for BridgeHost<'_, HostModel<'_>, HostMtp<'_
 
     fn forget_prompt_cache(&mut self) {
         *self.cache = None;
+        #[cfg(feature = "mlx")]
+        FlashAgentCache::forget();
     }
 
     fn reset_model(&mut self) {
         self.model.reset();
+        #[cfg(feature = "mlx")]
+        FlashAgentCache::forget();
     }
 
     fn answer_shown(&mut self) {
@@ -6604,6 +6907,9 @@ fn release_bridge_idle_state(
     if !(keep_inkling && !memory_saver && matches!(model, NativeChatModel::Inkling(..))) {
         model.reset();
     }
+    if memory_saver && let NativeChatModel::Inkling(target, ..) = model {
+        target.release_idle_vision();
+    }
     let reset = head.map_or(Ok(()), ChatMtpHead::reset);
     let released = mlxl3_native::array::release_idle_cache_with_policy(memory_saver);
     reset?;
@@ -6714,8 +7020,20 @@ fn native_bridge(
         "mcp_servers":0, "mcp_tools":0, "mcp_errors":{}, "workspace_features":true,
         "context_limit":context_limit, "model_context_limit":model_limit
     });
-    // AGENT-2026-11-26-LIVE-CACHE: `live_prompt_cache` per request (Inkling 2)
-    ready["live_prompt_cache_supported"] = json!(matches!(model, NativeChatModel::Inkling(..)));
+    // Studio requests live cache in Agent mode. The engine checks eligibility again for each turn.
+    ready["live_prompt_cache_supported"] = json!(match &model {
+        NativeChatModel::Inkling(..) => true,
+        NativeChatModel::Flash(target) => target.supports_agent_live_cache(),
+        _ => false,
+    });
+    // Of `reasoning_effort_levels`, the ones a probe of this model's chat template does not
+    // reject.
+    if let Some(levels) = tokenizer.reasoning_efforts_rendered() {
+        ready[openai::REASONING_EFFORT_TEMPLATE_LEVELS] = json!(levels);
+    }
+    ready["flash_dflash_live_prompt_cache_supported"] = json!(
+        matches!(&model, NativeChatModel::Flash(target) if target.supports_agent_live_cache())
+    );
     // DECISION-2026-11-25-INK2M-DFLASH2-ON (set apart: the macro above is at its recursion limit)
     ready["dspark_default"] = json!(inkling_speculation_requested(
         None,
@@ -6987,6 +7305,9 @@ fn native_bridge(
                 mcp.set_enabled(&registry_path, request.mcp_enabled, false);
                 let request_id = request.request_id.clone();
                 let memory_saver = request.memory_saver;
+                if let NativeChatModel::Inkling(target, ..) = &mut model {
+                    target.set_release_vision_after_encoding(memory_saver);
+                }
                 let result = (|| -> Result<()> {
                     let mut draft_load_seconds = 0.;
                     anyhow::ensure!(
@@ -7122,6 +7443,7 @@ fn native_bridge(
                     #[cfg(feature = "mlx")]
                     let _live_cache = LiveCacheRequest::set(request.live_prompt_cache);
                     let _reasoning = ReasoningRequest::set(request.reasoning_effort.clone())?;
+                    let _preserve = PreserveThinkingRequest::set(request.preserve_thinking);
                     bridge_generate(
                         &mut model,
                         &tokenizer,

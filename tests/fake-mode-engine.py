@@ -106,15 +106,31 @@ elif command == "bridge":
     if can_yield:
         signal.signal(signal.SIGUSR2, request_yield)
     signal.signal(signal.SIGUSR1, cancel)
+    agent_loop = os.path.isfile(os.path.join(os.environ["MLXL3_HOME"], "agent-loop-engine"))
+    roomy_context = agent_loop and not os.path.isfile(
+        os.path.join(os.environ["MLXL3_HOME"], "short-thinking-context")
+    )
+    context_limit = 32768 if roomy_context else 2048
     with open(os.path.join(os.environ["MLXL3_HOME"], "mode-launches.jsonl"), "a") as log:
         log.write(json.dumps({"registry": registry, "model": model, "pid": os.getpid()}) + "\n")
+    if model in {"Site Atlas", "Site Birch"}:
+        time.sleep(0.22)
+    if model.startswith("flash-agent-cache-"):
+        cache_capability = {"live_prompt_cache_supported": model == "flash-agent-cache-eligible"}
+    else:
+        cache_capability = {"live_prompt_cache_supported": True} if agent_loop else {}
+    flash_cache = {}
+    if model.startswith("flash-live-"):
+        flash_cache.update(dflash_supported=True, dflash_configure_supported=True)
+        if model != "flash-live-legacy":
+            flash_cache["flash_dflash_live_prompt_cache_supported"] = model == "flash-live-supported"
     emit(
         "ready",
         model=model,
         modules=1,
         resident_gb=0.01,
-        context_limit=2048,
-        model_context_limit=2048,
+        context_limit=context_limit,
+        model_context_limit=context_limit,
         workspace_features=True,
         agent_yield_supported=can_yield,
         bridge_protocol=1,
@@ -123,10 +139,9 @@ elif command == "bridge":
         mlx_version="0.32.2",
         reasoning_effort_supported=True,
         reasoning_effort_levels=["none", "minimal", "low", "medium", "high", "xhigh", "max"],
-        # AGENT-2026-11-23-BOUCLE: a newer engine when the test leaves this marker file
-        agent_loop_supported=os.path.exists(os.path.join(os.environ["MLXL3_HOME"], "agent-loop-engine")),
-        # AGENT-2026-11-26-LIVE-CACHE: announced with the same marker (a newer engine)
-        live_prompt_cache_supported=os.path.exists(os.path.join(os.environ["MLXL3_HOME"], "agent-loop-engine")),
+        agent_loop_supported=agent_loop,
+        **cache_capability,
+        **flash_cache,
     )
     if model.startswith("compare-test-no-reader-"):
         time.sleep(60)
@@ -142,13 +157,74 @@ elif command == "bridge":
                 mcp_tools=1 if request["enabled"] else 0,
                 mcp_errors={},
             )
+        elif request["type"] == "set_dflash" and model.startswith("flash-live-"):
+            emit(
+                "dflash_status",
+                request_id=request["request_id"],
+                dflash_active=request["enabled"],
+            )
         elif request["type"] == "generate":
             yield_requested = False
             active = request["request_id"]
             text = request["messages"][-1]["content"]
+            if model in {"Site Atlas", "Site Birch"}:
+                context_full = model == "Site Birch"
+                source = f"""<!doctype html><meta charset="utf-8"><title>{model}</title>
+                <style>
+                body {{ color: rgb(12, 34, 56); }}
+                @media (max-width: 600px) {{ body {{ color: rgb(70, 80, 90); }} }}
+                </style>
+                <h1>{model}</h1><button onclick="this.textContent='Clicked'">Ready</button>"""
+                answer = f"Here is the site.\n\n```html\n{source}\n```" if context_full else source
+                emit("delta", request_id=active, phase="answer", text=answer)
+                emit(
+                    "complete",
+                    request_id=active,
+                    stop_reason="context_full" if context_full else "eos",
+                    context_full=context_full,
+                    stats={"ttft_seconds": 0.1, "prefill_tps": 120, "decode_tps": 30,
+                           "prompt_tokens": 12, "generated_tokens": 1024 if context_full else 690},
+                )
+                active = None
+                continue
             if model.startswith("compare-test-"):
                 with open(os.path.join(os.environ["MLXL3_HOME"], "compare-requests.jsonl"), "a") as log:
                     log.write(json.dumps({"request": request, "model": model, "registry": registry}) + "\n")
+                if text == "comparison-unlimited":
+                    if request["max_tokens"] != -1:
+                        emit("error", request_id=active, message="Expected an uncapped Lab request")
+                    else:
+                        context_full = model == "compare-test-b"
+                        answer = "<p>HTML fixture</p>\n" * (600 if context_full else 1) + "<footer>Done</footer>"
+                        emit("delta", request_id=active, phase="answer", text=answer)
+                        emit("complete", request_id=active, context_full=context_full,
+                             stop_reason="context_full" if context_full else "eos",
+                             stats={"ttft_seconds": 0.1, "prefill_tps": 120, "decode_tps": 100,
+                                    "prompt_tokens": 12, "generated_tokens": 5000 if context_full else 690})
+                    active = None
+                    continue
+                if text == "comparison-visible-answer":
+                    controlled = (
+                        request.get("reasoning_effort") == "none"
+                        if model == "compare-test-a"
+                        else request.get("reasoning_budget") == 256
+                    )
+                    if controlled:
+                        emit("delta", request_id=active, phase="answer", text="Visible answer")
+                        emit("complete", request_id=active, stop_reason="eos")
+                    else:
+                        emit("delta", request_id=active, phase="thinking", text="Still thinking")
+                        emit("complete", request_id=active, stop_reason="max_tokens",
+                             stats={"generated_tokens": request["max_tokens"], "decode_tps": 48.5})
+                    active = None
+                    continue
+                if text == "same-model targets":
+                    emit(
+                        "context_usage",
+                        request_id=active,
+                        used_tokens=28000,
+                        context_limit=context_limit,
+                    )
                 if text == "comparison-errors" and model == "compare-test-a":
                     emit("delta", request_id="unrelated", phase="answer", text="wrong request")
                     emit("delta", request_id=active, phase="thinking", text="internal thought")
@@ -260,7 +336,9 @@ elif command == "bridge":
                     "context_used": 18,
                     "context_limit": 2048,
                 },
-                stop_reason="max_tokens" if text == "budget-limit" else "eos",
+                # The generic Lab fixture exercises an older bridge without a reason.
+                stop_reason="max_tokens" if text == "budget-limit"
+                else None if model.startswith("compare-test-") else "eos",
             )
             active = None
 else:
