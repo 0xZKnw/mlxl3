@@ -17,6 +17,20 @@ pub struct Event {
 }
 
 impl Event {
+    /// Context size the worker actually allocated, from its `ready` event: it resolves a
+    /// requested 0 ("automatic") to min(model limit, 16384) and rounds to whole pages, so the
+    /// size the app asked for is not the one in use.
+    pub fn ready_context_limit(&self) -> Option<u32> {
+        if self.kind != "ready" {
+            return None;
+        }
+        self.payload
+            .get("context_limit")
+            .and_then(Value::as_u64)
+            .filter(|&tokens| tokens > 0)
+            .and_then(|tokens| u32::try_from(tokens).ok())
+    }
+
     pub fn is_terminal_for_request(&self) -> bool {
         matches!(self.kind.as_str(), "done" | "cancelled" | "error")
             && self.request_id.as_deref().is_some_and(|id| !id.is_empty())
@@ -235,6 +249,29 @@ mod tests {
                 .is_fatal()
         );
         assert!(parse_event(br#"{"type":"ready","bridge_protocol":1}"#).is_ok());
+    }
+
+    #[test]
+    fn ready_reports_the_context_the_worker_allocated() {
+        let limit = |line: &[u8]| parse_event(line).unwrap().ready_context_limit();
+        assert_eq!(
+            limit(br#"{"type":"ready","bridge_protocol":1,"context_limit":16384}"#),
+            Some(16384)
+        );
+        assert_eq!(
+            limit(br#"{"type":"ready","bridge_protocol":1,"context_limit":4294967295}"#),
+            Some(u32::MAX)
+        );
+        for line in [
+            &br#"{"type":"ready","bridge_protocol":1}"#[..],
+            br#"{"type":"ready","bridge_protocol":1,"context_limit":0}"#,
+            br#"{"type":"ready","bridge_protocol":1,"context_limit":-5}"#,
+            br#"{"type":"ready","bridge_protocol":1,"context_limit":"8192"}"#,
+            br#"{"type":"ready","bridge_protocol":1,"context_limit":4294967296}"#,
+            br#"{"type":"done","request_id":"r","context_limit":8192}"#,
+        ] {
+            assert_eq!(limit(line), None, "{line:?}");
+        }
     }
 
     #[test]
