@@ -20,6 +20,9 @@ sha2 = "0.10"
 tempfile = "3"
 unicode-normalization = "0.1"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
 [dev-dependencies]
 lopdf = "0.42"
 

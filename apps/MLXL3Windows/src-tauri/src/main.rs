@@ -658,7 +658,7 @@ fn open_external(url: &str) -> Result<()> {
         "only https links can be opened"
     );
     let mut command = supervisor::process(&tool("explorer.exe", &[url]));
-    command.spawn().context("opening the browser")?;
+    supervisor::spawn_detached(&mut command).context("opening the browser")?;
     Ok(())
 }
 
@@ -701,7 +701,7 @@ fn reveal_model(state: State<'_, AppState>, id: String) -> Reply<()> {
             "the model folder no longer exists"
         );
         let mut command = supervisor::process(&tool("explorer.exe", &[&path]));
-        command.spawn().context("opening File Explorer")?;
+        supervisor::spawn_detached(&mut command).context("opening File Explorer")?;
         Ok(())
     })())
 }
@@ -864,10 +864,11 @@ fn update_install(app: AppHandle) -> Reply<()> {
             "the downloaded installer changed on disk; check again"
         );
         stop_engine(&state);
-        std::process::Command::new(&installer)
-            .args(update::install_command(&installer).args)
-            .spawn()
-            .context("starting the installer")?;
+        // Outside the app's job: the installer must survive app.exit below.
+        supervisor::spawn_detached(
+            std::process::Command::new(&installer).args(update::install_command(&installer).args),
+        )
+        .context("starting the installer")?;
         app.exit(0);
         Ok(())
     })())
@@ -1037,7 +1038,7 @@ fn open_url(url: String) -> Reply<()> {
             "only http and https links can be opened"
         );
         let mut command = supervisor::process(&tool("explorer.exe", &[&url]));
-        command.spawn().context("opening the browser")?;
+        supervisor::spawn_detached(&mut command).context("opening the browser")?;
         Ok(())
     })())
 }
@@ -1592,6 +1593,10 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
+            // Children (downloads, installs, MCP servers, the engine) end with the app.
+            if let Err(error) = supervisor::kill_children_with_app() {
+                eprintln!("MLXL3: child processes may outlive the app: {error:#}");
+            }
             let layout = layout(app.handle())?;
             std::fs::create_dir_all(&layout.data_dir)?;
             // A corrupt library.json must not keep the app from opening (no console here).

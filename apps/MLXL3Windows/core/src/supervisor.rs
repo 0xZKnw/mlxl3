@@ -43,6 +43,66 @@ pub fn process(command: &Command) -> std::process::Command {
     process
 }
 
+/// Windows: keep this process and every process it starts in a job that the system closes
+/// when the app exits or crashes, killing what is still running there (curl downloads,
+/// uv/pip installs, MCP servers, wsl.exe). Without it they outlived the app, and a resumed
+/// download appended to a file an orphaned curl was still writing. Call once at startup.
+/// Processes meant to outlive the app are started with [`spawn_detached`].
+#[cfg(windows)]
+pub fn kill_children_with_app() -> Result<()> {
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: plain Win32 calls on a handle created here; the information block is a
+    // zero-initialised C struct of the size passed. The job handle is deliberately never
+    // closed: closing it is what kills the processes, so it lives as long as this process.
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        ensure!(!job.is_null(), "CreateJobObjectW failed");
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        ensure!(
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ) != 0,
+            "SetInformationJobObject failed"
+        );
+        ensure!(
+            AssignProcessToJobObject(job, GetCurrentProcess()) != 0,
+            "AssignProcessToJobObject failed"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn kill_children_with_app() -> Result<()> {
+    Ok(())
+}
+
+/// Start a process that must outlive the app (the update installer, File Explorer and the
+/// browser it may start) outside the job of [`kill_children_with_app`]. If Windows refuses
+/// the breakaway (the app runs in an outer job that forbids it), start it normally.
+pub fn spawn_detached(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        if let Ok(child) = command.creation_flags(CREATE_BREAKAWAY_FROM_JOB).spawn() {
+            return Ok(child);
+        }
+        command.creation_flags(0);
+    }
+    command.spawn()
+}
+
 #[derive(Default)]
 struct Tail(Vec<u8>);
 
