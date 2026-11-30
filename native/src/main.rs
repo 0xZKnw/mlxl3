@@ -5785,6 +5785,18 @@ fn bridge_generate_round(
             StreamFilter::new()
         }
     });
+    // A round with no tools: a tool-call block Inkling 2 writes anyway is shown as a fenced code
+    // block, or as written under a note, instead of raw markup (MLXL3_INKLING_STRAY_CALLS=0: off).
+    #[cfg(feature = "mlx")]
+    let inkling_model = matches!(model, NativeChatModel::Inkling(..));
+    #[cfg(not(feature = "mlx"))]
+    let inkling_model = false;
+    let mut stray = (tools.is_empty()
+        && inkling_model
+        && mlxl3_native::inkling_stray::enabled(
+            std::env::var("MLXL3_INKLING_STRAY_CALLS").ok().as_deref(),
+        ))
+    .then(mlxl3_native::inkling_stray::StrayFilter::new);
     let mut last_tool_progress: Option<Instant> = None;
     let mut decoded = String::new();
     let mut answer = String::new();
@@ -5849,7 +5861,8 @@ fn bridge_generate_round(
             .map_err(|error| anyhow::anyhow!("token decode failed: {error}"))?
         {
             decoded.push_str(&text);
-            for fragment in splitter.feed_token(&text, tokenizer.control_marker(next)) {
+            let control = tokenizer.control_marker(next);
+            for fragment in splitter.feed_token(&text, control) {
                 if fragment.channel == Channel::Answer {
                     tool_text.push_str(&fragment.text);
                 }
@@ -5857,6 +5870,8 @@ fn bridge_generate_round(
                     vec![fragment.text]
                 } else if let Some(filter) = &mut filter {
                     filter.feed(&fragment.text)
+                } else if let Some(stray) = &mut stray {
+                    stray.feed(&fragment.text)
                 } else {
                     vec![fragment.text]
                 };
@@ -5875,6 +5890,13 @@ fn bridge_generate_round(
                         buffer_output,
                         &mut answer,
                     )?;
+                }
+            }
+            // after the token's fragments: the Inkling message structure it marks
+            if let (Some(stray), Some(marker)) = (&mut stray, control) {
+                for text in stray.control(marker) {
+                    first_visible_text.get_or_insert_with(|| started.elapsed().as_secs_f64());
+                    bridge_emit_delta(request_id, "answer", &text, buffer_output, &mut answer)?;
                 }
             }
         }
@@ -6190,6 +6212,8 @@ fn bridge_generate_round(
             vec![fragment.text]
         } else if let Some(filter) = &mut filter {
             filter.feed(&fragment.text)
+        } else if let Some(stray) = &mut stray {
+            stray.feed(&fragment.text)
         } else {
             vec![fragment.text]
         };
@@ -6208,6 +6232,18 @@ fn bridge_generate_round(
                 buffer_output,
                 &mut answer,
             )?;
+        }
+    }
+    if let Some(stray) = &mut stray {
+        for text in stray.finish() {
+            first_visible_text.get_or_insert_with(|| started.elapsed().as_secs_f64());
+            bridge_emit_delta(request_id, "answer", &text, buffer_output, &mut answer)?;
+        }
+        if stray.rescued() > 0 {
+            eprintln!(
+                "inkling2: a round with no tools wrote {} tool-call block(s); shown as a fenced block or a noted call (MLXL3_INKLING_STRAY_CALLS=0: as before)",
+                stray.rescued()
+            );
         }
     }
     if let Some(filter) = &mut filter {

@@ -136,6 +136,20 @@ for the default Qwen3.6-35B-A3B compact MTP projection. Copyright TensorFold
 contributors; Apache-2.0. No upstream implementation code is bundled.
 The target retains its full vocabulary and exact verification.
 
+## Inkling 2 Mini TensorFold recipe: stray-call rescue
+
+Source: <https://github.com/MiaAI-Lab/Inkling-2-Mini-DGX-Spark-TensorFold>, revision
+`c039d7dc116f38778efbaad8aee78bc8e608aaef`, Apache-2.0 (`LICENSES/Apache-2.0.txt`).
+Patch 0050 (`patches/0050-inkling2-stray-tool-calls-on-requests-with-no-tools.patch`),
+designed by professorpalmer (<https://github.com/professorpalmer/kintsugi-method>) and
+tested and published by MiaAI-Lab, defines how an Inkling 2 tool-call block written on a
+request with no tools is returned as a fenced code block or a noted call. Its reading
+rules (code argument keys, tool-name lists, Python first-line test, bare-call printing,
+note text) were ported to Rust in `native/src/inkling_stray.rs`, which streams them over
+MLXL3's own splitter output; javascript tools and fences longer than the code's backtick
+runs are MLXL3 additions. No Zig code is bundled; the upstream measurements are not
+MLXL3 results.
+
 ## Sushi
 
 Source: <https://github.com/beamivalice/sushi>, revision

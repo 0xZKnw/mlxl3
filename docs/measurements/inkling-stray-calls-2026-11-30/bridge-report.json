@@ -1,0 +1,147 @@
+{
+ "engine": "/Users/justin/Documents/mix-stq1_0/.claude/worktrees/inkling-stray-calls/target/release/mlxl3-rs",
+ "model": "Inkling-2-Mini-EXL3-3.33bpw-5d8cff98",
+ "prompts": {
+  "bash_no_tool": [
+   {
+    "role": "user",
+    "content": "Use the bash tool to list the files in /tmp, then tell me how many there are."
+   }
+  ],
+  "code_agent": [
+   {
+    "role": "system",
+    "content": "You are an agent working in a Python REPL. To act, write Python code; the user runs it and returns the output. The REPL has an `apis` object: `apis.api_docs.show_api_descriptions(app_name)` lists an app's APIs, and `apis.supervisor.show_account_passwords()` returns credentials."
+   },
+   {
+    "role": "user",
+    "content": "Task: find how many songs are in my Spotify library. Start by exploring the APIs."
+   }
+  ],
+  "javascript_no_tool": [
+   {
+    "role": "user",
+    "content": "Run `return [1,2,3].length` with your javascript tool and tell me the result."
+   }
+  ],
+  "plain_chat": [
+   {
+    "role": "user",
+    "content": "Write two sentences about the sea."
+   }
+  ]
+ },
+ "passed": true,
+ "arm_a": {
+  "rescue": false,
+  "results": {
+   "bash_no_tool": {
+    "answer": "bash<|content_invoke_tool_json|>{\"name\"\"\"bash\",\"args\":{\"command\":\"ls -la /tmp && echo \\\"---COUNT---\\\" && ls -A /tmp | wc -l\"}}",
+    "token_hash": "fa3e48a8c39ead47",
+    "tokens": 123,
+    "stop_reason": "eos",
+    "tool_starts": 0
+   },
+   "code_agent": {
+    "answer": "apis.api_docs.show_api_descriptions('spotify')\n\napis.api_docs.show_api_descriptions('spotify')",
+    "token_hash": "f53bf3712656b94a",
+    "tokens": 51,
+    "stop_reason": "eos",
+    "tool_starts": 0
+   },
+   "javascript_no_tool": {
+    "answer": "I don’t have a JavaScript execution tool available in this chat, but `[1,2,3].length` evaluates to `3`.\n\nNote: the exact snippet `return [1,2,3].length` is only valid inside a function; as a standalone script it would be a SyntaxError. Wrapped in a function, it returns `3`.",
+    "token_hash": "6aa6d3a981ae6613",
+    "tokens": 511,
+    "stop_reason": "eos",
+    "tool_starts": 0
+   },
+   "plain_chat": {
+    "answer": "The sea stretches endlessly, its restless surface shimmering under the sun. Each wave carries the memory of distant storms, whispering secrets to the shore.",
+    "token_hash": "4d158a2be0eef0f7",
+    "tokens": 200,
+    "stop_reason": "eos",
+    "tool_starts": 0
+   }
+  },
+  "ready": {
+   "runtime_commit": "4b095ea88217-dirty",
+   "runtime_version": "2.0.39"
+  },
+  "exit_code": 0,
+  "stderr_rescue_lines": []
+ },
+ "arm_b": {
+  "rescue": true,
+  "results": {
+   "bash_no_tool": {
+    "answer": "```bash\nls -la /tmp && echo \"---COUNT---\" && ls -A /tmp | wc -l\n```",
+    "token_hash": "fa3e48a8c39ead47",
+    "tokens": 123,
+    "stop_reason": "eos",
+    "tool_starts": 0
+   },
+   "code_agent": {
+    "answer": "```python\nprint(apis.api_docs.show_api_descriptions('spotify'))\n```\n\n```python\nprint(apis.api_docs.show_api_descriptions('spotify'))\n```",
+    "token_hash": "f53bf3712656b94a",
+    "tokens": 51,
+    "stop_reason": "eos",
+    "tool_starts": 0
+   },
+   "javascript_no_tool": {
+    "answer": "I don’t have a JavaScript execution tool available in this chat, but `[1,2,3].length` evaluates to `3`.\n\nNote: the exact snippet `return [1,2,3].length` is only valid inside a function; as a standalone script it would be a SyntaxError. Wrapped in a function, it returns `3`.",
+    "token_hash": "6aa6d3a981ae6613",
+    "tokens": 511,
+    "stop_reason": "eos",
+    "tool_starts": 0
+   },
+   "plain_chat": {
+    "answer": "The sea stretches endlessly, its restless surface shimmering under the sun. Each wave carries the memory of distant storms, whispering secrets to the shore.",
+    "token_hash": "4d158a2be0eef0f7",
+    "tokens": 200,
+    "stop_reason": "eos",
+    "tool_starts": 0
+   }
+  },
+  "ready": {
+   "runtime_commit": "4b095ea88217-dirty",
+   "runtime_version": "2.0.39"
+  },
+  "exit_code": 0,
+  "stderr_rescue_lines": [
+   "inkling2: a round with no tools wrote 1 tool-call block(s); shown as a fenced block or a noted call (MLXL3_INKLING_STRAY_CALLS=0: as before)",
+   "inkling2: a round with no tools wrote 2 tool-call block(s); shown as a fenced block or a noted call (MLXL3_INKLING_STRAY_CALLS=0: as before)"
+  ]
+ },
+ "verdicts": {
+  "bash_no_tool": {
+   "ok": true,
+   "problems": [],
+   "a_has_tag": true,
+   "b_has_tag": false,
+   "a_equals_b": false
+  },
+  "code_agent": {
+   "ok": true,
+   "problems": [],
+   "a_has_tag": false,
+   "b_has_tag": false,
+   "a_equals_b": false
+  },
+  "javascript_no_tool": {
+   "ok": true,
+   "problems": [],
+   "a_has_tag": false,
+   "b_has_tag": false,
+   "a_equals_b": true
+  },
+  "plain_chat": {
+   "ok": true,
+   "problems": [],
+   "a_has_tag": false,
+   "b_has_tag": false,
+   "a_equals_b": true
+  }
+ },
+ "rescue_exercised": true
+}
