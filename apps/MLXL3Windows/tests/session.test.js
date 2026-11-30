@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   abortTurn, applyEngineEvent, engineExited, engineStarted, initialSession, newConversation,
-  restoreTurns, serializeTurns, startTurn, unloaded,
+  restoreTurns, serializeTurns, startTurn, stoppedOnTokenLimit, unloaded,
 } from "../src/session.js";
+import { readFileSync } from "node:fs";
 
 const ready = () => applyEngineEvent(engineStarted(initialSession(), 1), 1, { type: "ready", bridge_protocol: 1, device: "GPU" });
 
@@ -117,3 +118,24 @@ test("rewind drops a user turn and what follows, and refuses while generating", 
   assert.throws(() => rewind({ ...base, active: "r1" }, 0), /stop the current answer/);
   assert.equal(rewind(base, 0).state.turns.length, 0);
 });
+
+test("the Agent token-limit notice follows the worker's stop reason", () => {
+  assert.equal(stoppedOnTokenLimit({ type: "done", request_id: "r", stop_reason: "max_new_tokens" }), true);
+  for (const event of [
+    { type: "done", stop_reason: "eos" },
+    { type: "done", stop_reason: "stop_token" },
+    { type: "done", stop_reason: "max_tokens" },
+    { type: "done" },
+    { type: "error", stop_reason: "max_new_tokens" },
+    null,
+  ]) {
+    assert.equal(stoppedOnTokenLimit(event), false, JSON.stringify(event));
+  }
+  // The value both producers write: the worker (ExLlamaV3 eos_reason and the fake backend)
+  // and the core's tool loop, which ends a turn on it.
+  const backend = readFileSync(new URL("../../../engines/exl3/mlxl3_exl3/backend.py", import.meta.url), "utf8");
+  const turn = readFileSync(new URL("../core/src/turn.rs", import.meta.url), "utf8");
+  assert.match(backend, /"stop_reason": "eos" if produced == len\(words\) else "max_new_tokens"/);
+  assert.match(turn, /round\.stats\["stop_reason"\] == "max_new_tokens"/);
+});
+
