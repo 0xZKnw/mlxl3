@@ -82,9 +82,11 @@ pub fn inspect(folder: &Path) -> Result<ModelRecord> {
         .parent()
         .and_then(Path::file_name)
         .map(|n| n.to_string_lossy().into_owned());
-    // Bitrate subfolders (".../Model-EXL3/4bpw") are named after their parent.
+    // Bitrate subfolders (".../Model-EXL3/4bpw") are named after their parent. A folder that
+    // already carries the model name ("Qwen3-8B-exl3-4.0bpw", as Hub downloads are named in
+    // the models directory) keeps it.
     let name = match parent {
-        Some(parent) if name.ends_with("bpw") => format!("{parent} {name}"),
+        Some(parent) if bitrate_label(&name) => format!("{parent} {name}"),
         _ => name,
     };
     Ok(ModelRecord {
@@ -108,6 +110,25 @@ pub fn inspect(folder: &Path) -> Result<ModelRecord> {
             .and_then(Value::as_u64),
         size_bytes,
     })
+}
+
+/// A folder named only by its bitrate: "4bpw", "4.0bpw", "4_25bpw", "6.0bpw_h8", "8bpw-H6".
+fn bitrate_label(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some((rate, head_bits)) = lower.split_once("bpw") else {
+        return false;
+    };
+    let rate_ok = rate.starts_with(|c: char| c.is_ascii_digit())
+        && rate
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.' || c == '_');
+    let head = head_bits.trim_start_matches(['_', '-']);
+    let head_ok = head_bits.is_empty()
+        || (head.len() > 1
+            && head.starts_with('h')
+            && head[1..].chars().all(|c| c.is_ascii_digit())
+            && head.len() < head_bits.len());
+    rate_ok && head_ok
 }
 
 /// Strip the `\\?\` prefix `canonicalize` adds on Windows; keep `\\?\UNC\` network forms as UNC.
@@ -215,6 +236,60 @@ mod tests {
             (Some(4.0), Some(40960), 10)
         );
         assert_eq!(record.id, model_id(&record.path));
+    }
+
+    #[test]
+    fn hub_downloads_keep_their_own_name() {
+        let dir = tempfile::tempdir().unwrap();
+        // The Hub writes finished downloads as `<models>/<local_name>`.
+        let id = crate::hub::download_id("a/Qwen3-8B-exl3", &"0".repeat(40), "4.0bpw");
+        for (repo, variant) in [
+            ("a/Qwen3-8B-exl3", "4.0bpw"),
+            ("0xzknw/LFM3-1.7B-EXL3", "8bpw"),
+        ] {
+            let local = crate::hub::local_name(repo, variant, &id);
+            let folder = checkpoint(&dir.path().join("models"), &local, EXL3, true);
+            assert_eq!(
+                inspect(&folder).unwrap().name,
+                local,
+                "not prefixed with \"models\""
+            );
+        }
+        // Bare bitrate subfolders still take their parent's name.
+        for sub in ["4.0bpw", "4_25bpw", "6.0bpw_h8", "8bpw-H6", "3BPW"] {
+            let folder = checkpoint(dir.path(), &format!("Model-EXL3/{sub}"), EXL3, true);
+            assert_eq!(inspect(&folder).unwrap().name, format!("Model-EXL3 {sub}"));
+        }
+    }
+
+    #[test]
+    fn bitrate_labels() {
+        for label in [
+            "4bpw",
+            "4.0bpw",
+            "4_25bpw",
+            "6.0bpw_h8",
+            "8bpw-H6",
+            "3BPW",
+            "2.5bpw_h16",
+        ] {
+            assert!(bitrate_label(label), "{label}");
+        }
+        for name in [
+            "Qwen3-8B-exl3-4.0bpw",
+            "Model-4bpw",
+            "bpw",
+            "4.0",
+            "4bpwh6",
+            "4bpw_",
+            "4bpw_h",
+            "4bpw_x8",
+            ".4bpw",
+            "4.0bpw-exl3",
+            "4bpw_h8x",
+        ] {
+            assert!(!bitrate_label(name), "{name}");
+        }
     }
 
     #[test]
