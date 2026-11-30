@@ -3,9 +3,10 @@
 use crate::framer::{Frame, LineFramer, MAX_LINE};
 use crate::protocol::{self, Event};
 use crate::runtime::Command;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -82,6 +83,10 @@ pub struct Engine {
     child: Arc<Mutex<Child>>,
     stdin: Mutex<Option<ChildStdin>>,
     threads: Vec<JoinHandle<()>>,
+    /// Set when the worker announces `ready`. It reads requests only after loading, so a
+    /// request over the pipe buffer written before would block its caller (and the lock the
+    /// app holds around `send`) for the whole load.
+    ready: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -107,8 +112,10 @@ impl Engine {
                 .name("engine-stderr".into())
                 .spawn(move || pump_stderr(stderr, tail, |_| {}))?
         };
+        let ready = Arc::new(AtomicBool::new(false));
         let reader = {
             let child = Arc::clone(&child);
+            let ready = Arc::clone(&ready);
             std::thread::Builder::new()
                 .name("engine-stdout".into())
                 .spawn(move || {
@@ -119,7 +126,12 @@ impl Engine {
                     let deliver = |frame: Frame| match frame {
                         Frame::Line(line) if line.is_empty() => {}
                         Frame::Line(line) => match protocol::parse_event(&line) {
-                            Ok(event) => on_message(EngineMessage::Event(event)),
+                            Ok(event) => {
+                                if event.kind == "ready" {
+                                    ready.store(true, Ordering::SeqCst);
+                                }
+                                on_message(EngineMessage::Event(event))
+                            }
                             Err(error) if error.is::<protocol::IncompatibleEngine>() => {
                                 on_message(EngineMessage::Incompatible(error.to_string()));
                                 // Its model holds VRAM and nothing it sends can be used.
@@ -155,10 +167,19 @@ impl Engine {
             child,
             stdin: Mutex::new(stdin),
             threads: vec![reader],
+            ready,
         })
     }
 
     pub fn send(&self, line: &[u8]) -> Result<()> {
+        ensure!(
+            self.ready.load(Ordering::SeqCst),
+            "the model is still loading; try again when it is ready"
+        );
+        self.send_unchecked(line)
+    }
+
+    fn send_unchecked(&self, line: &[u8]) -> Result<()> {
         let mut guard = self.stdin.lock().unwrap();
         let stdin = guard.as_mut().context("the engine input is closed")?;
         stdin
@@ -169,8 +190,10 @@ impl Engine {
 
     /// Ask for a clean exit (shutdown request, then EOF); kill after `grace`.
     pub fn shutdown(mut self, grace: Duration) -> Option<i32> {
-        if let Ok(line) = protocol::control_request("shutdown", "") {
-            let _ = self.send(&line);
+        if self.ready.load(Ordering::SeqCst)
+            && let Ok(line) = protocol::control_request("shutdown", "")
+        {
+            let _ = self.send_unchecked(&line);
         }
         self.stdin.lock().unwrap().take();
         let code = wait_bounded(&self.child, grace);

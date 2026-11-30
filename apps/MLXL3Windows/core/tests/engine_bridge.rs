@@ -297,3 +297,33 @@ fn request_size_limit_matches_the_worker() {
             .contains("16 MiB")
     );
 }
+
+/// A worker still loading reads nothing: a request over the pipe buffer must be refused at
+/// once instead of blocking the caller (and the app's engine lock) for the whole load.
+#[test]
+fn requests_before_ready_are_refused_without_blocking() {
+    let script = "import sys, time\nsys.stdout.write('{\"type\":\"loading\"}\\n'); sys.stdout.flush(); time.sleep(3)\nsys.stdout.write('{\"type\":\"ready\",\"bridge_protocol\":1}\\n'); sys.stdout.flush()\nfor line in sys.stdin:\n    pass\n";
+    let command = Command {
+        label: "engine".into(),
+        program: python(),
+        args: vec!["-c".into(), script.into()],
+        env: vec![],
+    };
+    let (tx, rx) = channel();
+    let engine = Engine::spawn(&command, move |m| {
+        let _ = tx.send(m);
+    })
+    .unwrap();
+    until(&rx, "loading");
+    let large = vec![b'x'; 4 << 20];
+    let started = std::time::Instant::now();
+    let error = engine.send(&large).unwrap_err().to_string();
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "send blocked"
+    );
+    assert!(error.contains("still loading"), "{error}");
+    until(&rx, "ready");
+    engine.send(b"{}\n").unwrap();
+    assert!(engine.shutdown(WAIT).is_some());
+}
