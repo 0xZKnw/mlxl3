@@ -125,7 +125,13 @@ export function engineExited(state, epoch, detail) {
   return { ...failed, engine: wasFailed ? "failed" : "stopped", error: wasFailed ? state.error : message, active: null, phase: null };
 }
 
+/**
+ * The epoch moves past the unloaded engine so its late events are ignored. The backend only
+ * counts loads, so a second unload (double click, idle timer) must not move it again: the
+ * next load would then carry an epoch below the UI's and every one of its events be dropped.
+ */
 export function unloaded(state) {
+  if (state.engine === "idle") return state;
   return { ...state, epoch: state.epoch + 1, engine: "idle", info: null, active: null, phase: null };
 }
 
