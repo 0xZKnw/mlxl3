@@ -8,7 +8,7 @@ import { addSample, chartPoints, exportJson, history, labSample, latestByModel, 
 import { engineMessages, escapeHtml, formatBytes, formatStats, renderMarkdown, splitThinking } from "./render.js";
 import {
   abortTurn, applyEngineEvent, engineExited, engineStarted, initialSession, newConversation, rewind,
-  startTurn, unloaded,
+  startTurn, stoppedOnTokenLimit, unloaded,
 } from "./session.js";
 import {
   backupJson, branchOf, filterConversations, formatCount, markdownExport, mergeBackup, greeting, modelSubtitle, newId, percent, pickVariant, recommendedChoices,
@@ -2382,7 +2382,7 @@ async function subscribe() {
     setSession(applyEngineEvent(session, payload.epoch, payload.event));
     if (finished) {
       recordLab(payload.event);
-      if (agentTurn && payload.event.stop_reason === "max_tokens") toast(t("agentLimit"), 7000);
+      if (agentTurn && stoppedOnTokenLimit(payload.event)) toast(t("agentLimit"), 7000);
     }
     // Mac CompletionNotifications: only when the app is in the background, never with conversation content.
     if (finished && !session.active && $("notifications").checked && !document.hasFocus()) {

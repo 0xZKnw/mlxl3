@@ -107,6 +107,15 @@ export function applyEngineEvent(state, epoch, event) {
   }
 }
 
+/**
+ * Whether a turn's `done` stopped on its token budget. The worker reports ExLlamaV3's
+ * `eos_reason`, `"max_new_tokens"` (engines/exl3/mlxl3_exl3/backend.py), as the core does
+ * when it ends a tool loop on a full budget (core/src/turn.rs).
+ */
+export function stoppedOnTokenLimit(done) {
+  return done?.type === "done" && done.stop_reason === "max_new_tokens";
+}
+
 export function engineExited(state, epoch, detail) {
   state = adopt(state, epoch);
   if (epoch !== state.epoch) return state;
