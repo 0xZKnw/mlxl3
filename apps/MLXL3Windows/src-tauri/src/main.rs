@@ -311,6 +311,10 @@ async fn install_runtime(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let _busy = claim(&state)?;
+        // The rebuild empties the environment a loaded model runs from, and an interrupted
+        // one must not leave the previous marker claiming a working runtime.
+        stop_engine(&state);
+        runtime::remove_marker(&state.layout, backend)?;
         install(&app, &state.layout, backend, distro)
     })
     .await
