@@ -72,6 +72,12 @@ class Exl3Backend:
         self._exl3_version = exl3_version
         if not torch.cuda.is_available():
             raise BackendError("torch sees no GPU (CUDA/HIP device count is 0)")
+        if not torch.version.hip:
+            # Runtimes installed before the probe checked this still reach a load here.
+            from .probe import cuda_capability_error
+            unsupported = cuda_capability_error(torch.cuda.get_device_capability(0))
+            if unsupported is not None:
+                raise BackendError(unsupported)
         self._torch = torch
         self._exl3 = exllamav3
         self.template, self.special = chat_template.load(model_dir)

@@ -6,12 +6,20 @@ use serde::Serialize;
 /// Minimum Windows driver for CUDA 12.8 without minor-version compatibility.
 pub const CUDA_128_MIN_DRIVER: (u32, u32) = (570, 65);
 
+/// Oldest CUDA compute capability the pinned ExLlamaV3 1.6.7 cu128 wheel has kernels for
+/// (`7.5 8.0 … 12.0+PTX` upstream); `MIN_CUDA_CAPABILITY` in `engines/exl3/mlxl3_exl3/probe.py`.
+pub const MIN_CUDA_CAPABILITY: (u32, u32) = (7, 5);
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct NvidiaGpu {
     pub name: String,
     pub memory_mib: u64,
     pub driver: String,
     pub driver_ok: bool,
+    /// `major.minor` from `nvidia-smi --query-gpu=compute_cap`, absent on drivers without it.
+    pub compute_cap: Option<String>,
+    /// Whether ExLlamaV3 has kernels for this GPU; `None` when the capability is unknown.
+    pub arch_ok: Option<bool>,
 }
 
 /// Parse `nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader,nounits`.
@@ -32,9 +40,31 @@ pub fn parse_nvidia_smi(output: &str) -> Vec<NvidiaGpu> {
                 memory_mib,
                 driver,
                 driver_ok,
+                compute_cap: None,
+                arch_ok: None,
             })
         })
         .collect()
+}
+
+/// Attach `nvidia-smi --query-gpu=compute_cap --format=csv,noheader` (one line per GPU, same
+/// order as the first query). A separate query, because a driver that does not know the field
+/// fails the whole command: the GPUs stay detected, with an unknown capability.
+pub fn attach_compute_caps(gpus: &mut [NvidiaGpu], output: &str) {
+    let lines: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.len() != gpus.len() {
+        return;
+    }
+    for (gpu, line) in gpus.iter_mut().zip(lines) {
+        if let Some(capability) = driver_version(line).filter(|_| line.contains('.')) {
+            gpu.compute_cap = Some(line.to_owned());
+            gpu.arch_ok = Some(capability >= MIN_CUDA_CAPABILITY);
+        }
+    }
 }
 
 fn driver_version(text: &str) -> Option<(u32, u32)> {
@@ -64,7 +94,24 @@ pub struct Recommendation {
 }
 
 pub fn recommend(nvidia: &[NvidiaGpu], amd: &[String], wsl_distros: &[String]) -> Recommendation {
-    if let Some(gpu) = nvidia.first() {
+    // CUDA orders devices fastest first, so one supported GPU is the one the engine loads on.
+    let usable = nvidia.iter().find(|gpu| gpu.arch_ok != Some(false));
+    if usable.is_none()
+        && amd.is_empty()
+        && let Some(gpu) = nvidia.first()
+    {
+        return Recommendation {
+            backend: None,
+            reason: format!(
+                "{} has CUDA compute capability {}; ExLlamaV3 needs {}.{} or newer (GeForce RTX 20 series / Turing or later)",
+                gpu.name,
+                gpu.compute_cap.as_deref().unwrap_or("unknown"),
+                MIN_CUDA_CAPABILITY.0,
+                MIN_CUDA_CAPABILITY.1
+            ),
+        };
+    }
+    if let Some(gpu) = usable {
         let reason = if gpu.driver_ok {
             format!(
                 "{} detected; ExLlamaV3 CUDA runs natively on Windows",
@@ -124,6 +171,62 @@ mod tests {
         assert!(parse_nvidia_smi("X, 1, 570.65").first().unwrap().driver_ok);
         assert!(!parse_nvidia_smi("X, 1, 570.64").first().unwrap().driver_ok);
         assert!(!parse_nvidia_smi("X, 1, weird").first().unwrap().driver_ok);
+    }
+
+    #[test]
+    fn compute_capability_gates_the_cuda_recommendation() {
+        let pair = "NVIDIA GeForce GTX 1080, 8192, 580.1\nNVIDIA GeForce RTX 2060, 6144, 580.1";
+        let mut gpus = parse_nvidia_smi(pair);
+        attach_compute_caps(&mut gpus, "6.1\n7.5\n");
+        assert_eq!(
+            gpus.iter()
+                .map(|g| (g.compute_cap.as_deref(), g.arch_ok))
+                .collect::<Vec<_>>(),
+            [(Some("6.1"), Some(false)), (Some("7.5"), Some(true))]
+        );
+        // A supported GPU anywhere: CUDA, naming that GPU.
+        let rec = recommend(&gpus, &[], &[]);
+        assert_eq!(rec.backend, Some(Backend::Cuda));
+        assert!(rec.reason.contains("RTX 2060"), "{}", rec.reason);
+        // Only old GPUs: no backend, and the reason says why.
+        let mut old = parse_nvidia_smi("NVIDIA GeForce GTX 1080, 8192, 580.1");
+        attach_compute_caps(&mut old, "6.1");
+        let rec = recommend(&old, &[], &[]);
+        assert_eq!(rec.backend, None);
+        assert!(rec.reason.contains("6.1") && rec.reason.contains("7.5"));
+        // An old NVIDIA GPU next to a Radeon: the AMD path.
+        assert_eq!(
+            recommend(&old, &["AMD Radeon RX 7900 XTX".into()], &[]).backend,
+            Some(Backend::RocmWsl)
+        );
+        // Boundaries of the capability itself.
+        for (cap, ok) in [
+            ("7.0", false),
+            ("7.2", false),
+            ("7.5", true),
+            ("8.0", true),
+            ("12.0", true),
+        ] {
+            let mut one = parse_nvidia_smi("X, 1, 580.1");
+            attach_compute_caps(&mut one, cap);
+            assert_eq!(one[0].arch_ok, Some(ok), "{cap}");
+        }
+        // Unknown capability (old driver, failed query, mismatched lines): unchanged behavior.
+        for output in [
+            "",
+            "[N/A]",
+            "8.6\n8.6",
+            "Field \"compute_cap\" is not a valid field",
+        ] {
+            let mut one = parse_nvidia_smi("X, 1, 580.1");
+            attach_compute_caps(&mut one, output);
+            assert_eq!(
+                (one[0].arch_ok, one[0].compute_cap.as_deref()),
+                (None, None),
+                "{output}"
+            );
+            assert_eq!(recommend(&one, &[], &[]).backend, Some(Backend::Cuda));
+        }
     }
 
     #[test]
