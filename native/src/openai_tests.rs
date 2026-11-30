@@ -703,6 +703,14 @@ async fn capabilities_describe_validator_and_hide_private_ready_fields() {
     assert_eq!(caps["bridge"]["runtime_version"], "1.4.5");
     assert!(caps["bridge"].get("runtime_executable").is_none());
     assert!(caps["bridge"].get("api_key").is_none());
+    // `reasoning_effort` is advertised exactly when the validator takes it.
+    let mut body: Value = serde_json::from_str(&completion_body("eos", false)).unwrap();
+    body["reasoning_effort"] = json!("low");
+    assert_eq!(
+        caps["api"]["reasoning_effort"],
+        json!(bridge_request(&body, "small").is_ok())
+    );
+    assert_eq!(caps["api"]["reasoning_effort"], cfg!(feature = "chat"));
     for (flag, field, value) in [
         ("stop_sequences", "stop", json!(["halt"])),
         ("tool_calls", "tools", json!([{"type":"function"}])),

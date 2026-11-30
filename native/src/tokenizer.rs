@@ -355,6 +355,20 @@ impl ChatTokenizer {
         }
     }
 
+    /// Levels of [`REASONING_EFFORTS`] this tokenizer's chat template renders, probed with one
+    /// user message and no tools. A template that never reads `reasoning_effort` renders them
+    /// all; Qwen3.8 raises on the levels outside `none`, `low`, `medium` and `xhigh`.
+    pub fn reasoning_efforts_rendered(&self) -> Vec<&'static str> {
+        let probe = serde_json::json!([{"role":"user","content":"x"}]);
+        REASONING_EFFORTS
+            .into_iter()
+            .filter(|level| {
+                self.render_values_with_effort(&probe, None, Some(*level))
+                    .is_ok()
+            })
+            .collect()
+    }
+
     fn render_values_options(
         &self,
         messages: &Value,
@@ -877,6 +891,39 @@ print(json.dumps(t.apply_chat_template(json.loads(sys.argv[2]), tools=json.loads
         for invalid in ["", "minimum", "HIGH", "0.5", "ultra"] {
             assert!(render(Some(invalid)).is_err(), "{invalid:?}");
         }
+    }
+
+    #[test]
+    fn rendered_reasoning_efforts_follow_the_template() {
+        // The Qwen3.8 guard: thinking on with a level outside the template's list raises.
+        let strict = fixture(
+            "{%- if enable_thinking is undefined or enable_thinking is true %}{%- set e = reasoning_effort|default('xhigh') %}{%- if e not in ('xhigh', 'medium', 'low') %}{{- raise_exception('Unexpected reasoning effort ' ~ e) }}{%- endif %}{%- endif %}{{ messages[0].content }}",
+        );
+        let strict = ChatTokenizer::load(strict.path()).unwrap();
+        assert_eq!(
+            strict.reasoning_efforts_rendered(),
+            ["none", "low", "medium", "xhigh"],
+            "in REASONING_EFFORTS order; `none` turns thinking off before the guard"
+        );
+        let messages = json!([{"role":"user","content":"hi"}]);
+        for level in REASONING_EFFORTS {
+            assert_eq!(
+                strict
+                    .render_values_with_effort(&messages, None, Some(level))
+                    .is_ok(),
+                strict.reasoning_efforts_rendered().contains(&level),
+                "{level}"
+            );
+        }
+        assert!(
+            strict
+                .render_values_with_effort(&messages, None, None)
+                .is_ok()
+        );
+        // A template that never reads the variable takes every level.
+        let lenient = fixture("{{ messages[0].content }}");
+        let lenient = ChatTokenizer::load(lenient.path()).unwrap();
+        assert_eq!(lenient.reasoning_efforts_rendered(), REASONING_EFFORTS);
     }
 
     #[test]
