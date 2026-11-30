@@ -185,8 +185,10 @@ pub(super) fn run(registry_path: Option<&Path>, name: &str, requested: i32) -> R
     ready["agent_yield_supported"] = json!(false);
     ready["reasoning_effort_supported"] = json!(true);
     ready["reasoning_effort_levels"] = json!(mlxl3_native::tokenizer::REASONING_EFFORTS);
-    // Of those, the levels this model's chat template renders (the others would fail a request).
-    ready["reasoning_effort_template_levels"] = json!(tokenizer.reasoning_efforts_rendered());
+    // Of those, the levels a probe of this model's chat template does not reject.
+    if let Some(levels) = tokenizer.reasoning_efforts_rendered() {
+        ready[crate::openai::REASONING_EFFORT_TEMPLATE_LEVELS] = json!(levels);
+    }
     emit_event(ready)?;
     for line in io::stdin().lock().lines() {
         let line = line?;

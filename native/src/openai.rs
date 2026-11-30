@@ -340,6 +340,15 @@ fn error(status: StatusCode, message: impl Into<String>) -> Response<Body> {
     )
 }
 
+/// Ready-event key under which a bridge reports the `reasoning_effort` levels a probe of its chat
+/// template does not reject. The server publishes it under the same name.
+pub(crate) const REASONING_EFFORT_TEMPLATE_LEVELS: &str = "reasoning_effort_template_levels";
+
+/// A level name the server republishes from the ready event: 1 to 16 lower-case ASCII letters.
+fn public_level_name(level: &str) -> bool {
+    !level.is_empty() && level.len() <= 16 && level.bytes().all(|b| b.is_ascii_lowercase())
+}
+
 fn bridge_capabilities(ready: &Value) -> Value {
     let mut public = serde_json::Map::new();
     for key in [
@@ -353,18 +362,14 @@ fn bridge_capabilities(ready: &Value) -> Value {
         }
     }
     // Short lower-case level names only; anything else in the ready event is dropped.
-    if let Some(levels) = ready["reasoning_effort_template_levels"].as_array() {
+    if let Some(levels) = ready[REASONING_EFFORT_TEMPLATE_LEVELS].as_array() {
         let levels: Vec<&str> = levels
             .iter()
             .filter_map(Value::as_str)
-            .filter(|level| {
-                !level.is_empty()
-                    && level.len() <= 16
-                    && level.bytes().all(|b| b.is_ascii_lowercase())
-            })
+            .filter(|level| public_level_name(level))
             .take(16)
             .collect();
-        public.insert("reasoning_effort_template_levels".into(), json!(levels));
+        public.insert(REASONING_EFFORT_TEMPLATE_LEVELS.into(), json!(levels));
     }
     for key in ["bridge_protocol", "model_context_limit"] {
         if let Some(value) = ready[key].as_u64().filter(|n| *n <= i32::MAX as u64) {
@@ -952,18 +957,19 @@ fn reasoning_effort(input: &Value) -> Result<Option<&str>, String> {
     ))
 }
 
-/// A level the bridge accepts can still be one the loaded model's chat template raises on
-/// (Qwen3.8 takes `none`, `low`, `medium` and `xhigh`). The bridge reports the levels its
-/// template renders at ready; refusing the others here answers 400 before inference instead of
-/// a bridge failure after it. Without that report nothing more is known and the bridge decides.
+/// A level the bridge accepts can still be one the loaded model's chat template raises on (the
+/// Qwen3.8 guard). A bridge reports at ready the levels a probe of its template does not reject;
+/// refusing the others here answers 400 before inference instead of a bridge failure after it.
+/// Best effort: without that report, or for a template whose guard depends on the request's
+/// messages or tools, the bridge decides as before.
 fn template_reasoning_effort(request: &Value, bridge_info: &Value) -> Result<(), String> {
     let (Some(level), Some(rendered)) = (
         request["reasoning_effort"].as_str(),
-        bridge_info["reasoning_effort_template_levels"].as_array(),
+        bridge_info[REASONING_EFFORT_TEMPLATE_LEVELS].as_array(),
     ) else {
         return Ok(());
     };
-    if rendered.iter().any(|known| known == level) {
+    if rendered.is_empty() || rendered.iter().any(|known| known == level) {
         return Ok(());
     }
     let rendered: Vec<&str> = rendered.iter().filter_map(Value::as_str).collect();
@@ -1297,6 +1303,29 @@ fn total_tokens(prompt: u64, completion: u64) -> u64 {
 #[cfg(kani)]
 mod proofs {
     use super::total_tokens;
+
+    #[kani::proof]
+    #[kani::unwind(19)]
+    fn public_level_names_are_one_to_sixteen_lower_case_letters() {
+        let bytes: [u8; 17] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= bytes.len());
+        if let Ok(level) = std::str::from_utf8(&bytes[..len]) {
+            let mut lower = true;
+            let mut i = 0;
+            while i < len {
+                lower &= bytes[i].is_ascii_lowercase();
+                i += 1;
+            }
+            assert_eq!(
+                super::public_level_name(level),
+                (1..=16).contains(&len) && lower
+            );
+            kani::cover!(len == 6 && super::public_level_name(level));
+            kani::cover!(len == 17 && lower && !super::public_level_name(level));
+            kani::cover!(len == 0);
+        }
+    }
 
     #[kani::proof]
     #[kani::unwind(64)]
@@ -1964,29 +1993,18 @@ for line in sys.stdin:
         for info in [json!({}), json!({"reasoning_effort_template_levels":"all"})] {
             assert!(template_reasoning_effort(&request(Some("high")), &info).is_ok());
         }
-        // A template that renders nothing but its default refuses every level, not the default.
-        let none = json!({"reasoning_effort_template_levels":[]});
-        assert!(template_reasoning_effort(&request(None), &none).is_ok());
-        assert!(template_reasoning_effort(&request(Some("low")), &none).is_err());
-        // Only short lower-case names of the ready event reach the public bridge description.
-        let public = bridge_capabilities(&json!({"reasoning_effort_template_levels":
-            ["none", "low", 3, "", "Medium", "x-high", "abcdefghijklmnopq", "xhigh"]}));
-        assert_eq!(
-            public["reasoning_effort_template_levels"],
-            json!(["none", "low", "xhigh"])
-        );
-        assert!(
-            bridge_capabilities(&json!({}))
-                .get("reasoning_effort_template_levels")
-                .is_none()
-        );
+        // An empty report says nothing (a bridge never sends one): the bridge decides.
+        let empty = json!({"reasoning_effort_template_levels":[]});
+        for level in [None, Some("low")] {
+            assert!(template_reasoning_effort(&request(level), &empty).is_ok());
+        }
     }
 
     #[cfg(feature = "chat")]
     #[tokio::test]
     async fn http_forwards_reasoning_effort_to_the_bridge_or_answers_400() {
         // Real pipes and HTTP/SSE: the bridge answers with the `reasoning_effort` it received.
-        // It reports the Qwen3.8 levels at ready, as a real bridge does for that template.
+        // It reports four levels at ready, as a bridge does for a template with that guard.
         let script = r#"import json,sys
 for line in sys.stdin:
     r=json.loads(line)
