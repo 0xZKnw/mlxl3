@@ -918,7 +918,7 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
     Ok(request)
 }
 
-/// `chat_template_kwargs` as mlx-lm and vLLM spell it, restricted to what this server passes to
+/// `chat_template_kwargs` as other OpenAI-style servers spell it, restricted to what this server passes to
 /// the chat template: `{"preserve_thinking": bool}`. Absent, `null` or an empty object keeps
 /// the default. Anything else is rejected instead of being ignored. A template that never reads
 /// `preserve_thinking` renders the same either way.
