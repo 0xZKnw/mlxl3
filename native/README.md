@@ -137,7 +137,10 @@ The API provides text `/v1/chat/completions`, including streaming, `/v1/models`
 and `/v1/capabilities`. Capabilities separate HTTP-adapter support from public
 bridge metadata. Stop sequences, tool calls, constrained JSON Schema, images,
 MTP/DFlash through HTTP and unsupported sampling options are explicitly rejected;
-MCP support in the app does not add these HTTP features.
+MCP support in the app does not add these HTTP features. `reasoning_effort` is
+passed to the chat template; `/v1/capabilities` lists under
+`bridge.reasoning_effort_template_levels` the levels the loaded template does not
+reject.
 
 `/health` returns HTTP200 while the server is alive and reports `ready`, `busy`
 and `bridge_healthy`. `/ready` returns503 when the bridge is busy, dead or

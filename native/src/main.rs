@@ -6859,6 +6859,11 @@ fn native_bridge(
     });
     // AGENT-2026-11-26-LIVE-CACHE: `live_prompt_cache` per request (Inkling 2)
     ready["live_prompt_cache_supported"] = json!(matches!(model, NativeChatModel::Inkling(..)));
+    // Of `reasoning_effort_levels`, the ones a probe of this model's chat template does not
+    // reject.
+    if let Some(levels) = tokenizer.reasoning_efforts_rendered() {
+        ready[openai::REASONING_EFFORT_TEMPLATE_LEVELS] = json!(levels);
+    }
     // DECISION-2026-11-25-INK2M-DFLASH2-ON (set apart: the macro above is at its recursion limit)
     ready["dspark_default"] = json!(inkling_speculation_requested(
         None,

@@ -401,6 +401,26 @@ impl ChatTokenizer {
         }
     }
 
+    /// Levels of [`REASONING_EFFORTS`] this tokenizer's chat template does not reject, probed by
+    /// rendering one plain user turn with no tools. A template that never reads
+    /// `reasoning_effort` renders them all. `None` when the probe says nothing about levels: the
+    /// probe conversation does not render even at the template's default, or no level renders.
+    ///
+    /// This is a probe, not a guarantee. A template whose guard also depends on the messages or
+    /// the tools of a request can still reject a level reported here.
+    pub fn reasoning_efforts_rendered(&self) -> Option<Vec<&'static str>> {
+        let probe = serde_json::json!([{"role":"user","content":"x"}]);
+        self.render_values_with_effort(&probe, None, None).ok()?;
+        let rendered: Vec<&'static str> = REASONING_EFFORTS
+            .into_iter()
+            .filter(|level| {
+                self.render_values_with_effort(&probe, None, Some(*level))
+                    .is_ok()
+            })
+            .collect();
+        (!rendered.is_empty()).then_some(rendered)
+    }
+
     fn render_values_options(
         &self,
         messages: &Value,
@@ -958,6 +978,69 @@ print(json.dumps(t.apply_chat_template(json.loads(sys.argv[2]), tools=json.loads
             "independent of the reasoning level"
         );
         assert!(render(Some("ultra"), false).is_err());
+    }
+
+    #[test]
+    fn rendered_reasoning_efforts_follow_the_template() {
+        // A guard of the Qwen3.8 kind: thinking on with a level outside the template's list raises.
+        let guard = |levels: &str, alias: &str| {
+            format!(
+                "{{%- if enable_thinking is undefined or enable_thinking is true %}}{{%- set e = reasoning_effort|default('xhigh') %}}{alias}{{%- if e not in ({levels}) %}}{{{{- raise_exception('Unexpected reasoning effort ' ~ e) }}}}{{%- endif %}}{{%- endif %}}{{{{ messages[0].content }}}}"
+            )
+        };
+        let strict = fixture(&guard("'xhigh', 'medium', 'low'", ""));
+        let strict = ChatTokenizer::load(strict.path()).unwrap();
+        let rendered = strict.reasoning_efforts_rendered().unwrap();
+        assert_eq!(
+            rendered,
+            ["none", "low", "medium", "xhigh"],
+            "in REASONING_EFFORTS order; `none` turns thinking off before the guard"
+        );
+        let messages = json!([{"role":"user","content":"hi"}]);
+        for level in REASONING_EFFORTS {
+            assert_eq!(
+                strict
+                    .render_values_with_effort(&messages, None, Some(level))
+                    .is_ok(),
+                rendered.contains(&level),
+                "{level}"
+            );
+        }
+        // Another revision of the same template takes `high` as `xhigh`: the probe follows it.
+        let aliased = fixture(&guard(
+            "'xhigh', 'medium', 'low'",
+            "{%- if e == 'high' %}{%- set e = 'xhigh' %}{%- endif %}",
+        ));
+        assert_eq!(
+            ChatTokenizer::load(aliased.path())
+                .unwrap()
+                .reasoning_efforts_rendered()
+                .unwrap(),
+            ["none", "low", "medium", "high", "xhigh"]
+        );
+        // A template that never reads the variable takes every level.
+        let lenient = fixture("{{ messages[0].content }}");
+        assert_eq!(
+            ChatTokenizer::load(lenient.path())
+                .unwrap()
+                .reasoning_efforts_rendered()
+                .unwrap(),
+            REASONING_EFFORTS
+        );
+        // The probe conversation itself does not render (here: a system turn is required), or
+        // no level does: nothing is reported, instead of "no level is supported".
+        for silent in [
+            "{%- if messages[0].role != 'system' %}{{- raise_exception('system turn required') }}{%- endif %}{{ messages[0].content }}",
+            "{%- if reasoning_effort is defined or enable_thinking is defined %}{{- raise_exception('no reasoning control') }}{%- endif %}{{ messages[0].content }}",
+        ] {
+            let silent = fixture(silent);
+            assert!(
+                ChatTokenizer::load(silent.path())
+                    .unwrap()
+                    .reasoning_efforts_rendered()
+                    .is_none()
+            );
+        }
     }
 
     #[test]
