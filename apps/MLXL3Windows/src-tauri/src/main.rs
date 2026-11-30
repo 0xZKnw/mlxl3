@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -30,7 +30,9 @@ const UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 struct Loaded {
     epoch: u64,
     model_id: String,
-    context: u32,
+    /// The size requested at load (0 = automatic) until the worker's `ready` reports the one
+    /// it allocated; the tool-result budget of a turn follows it.
+    context: Arc<AtomicU32>,
     engine: Engine,
 }
 
@@ -1179,8 +1181,14 @@ async fn load_model(
         )?;
         let epoch = state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         let handle = app.clone();
+        // Shared with the reader thread: `ready` may arrive before `Loaded` is stored.
+        let context = Arc::new(AtomicU32::new(context_length));
+        let allocated = Arc::clone(&context);
         let engine = Engine::spawn(&command, move |message| match message {
             EngineMessage::Event(event) => {
+                if let Some(tokens) = event.ready_context_limit() {
+                    allocated.store(tokens, Ordering::SeqCst);
+                }
                 // Rounds of server requests and chat turns go to their turn driver, which
                 // emits the turn-level events itself.
                 if let Some(id) = event.request_id.as_deref() {
@@ -1227,7 +1235,7 @@ async fn load_model(
         *state.engine.lock().unwrap() = Some(Loaded {
             epoch,
             model_id: id,
-            context: context_length,
+            context,
             engine,
         });
         let _ = app.emit("engine-started", json!({"epoch": epoch}));
@@ -1276,7 +1284,7 @@ fn generate(
         let (epoch, context) = {
             let engine = state.engine.lock().unwrap();
             let loaded = engine.as_ref().context("no model is loaded")?;
-            (loaded.epoch, loaded.context as usize)
+            (loaded.epoch, loaded.context.load(Ordering::SeqCst) as usize)
         };
         let (tools, toolbox): (Vec<Value>, Option<Arc<dyn turn::ToolBox>>) =
             if let Some(task) = &options.agent_task {

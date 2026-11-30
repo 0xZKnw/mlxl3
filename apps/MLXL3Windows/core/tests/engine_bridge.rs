@@ -98,6 +98,14 @@ fn generate_stream_and_clean_shutdown() {
     let (engine, rx) = start(&[]);
     let ready = until(&rx, "ready").pop().unwrap();
     assert_eq!(ready.payload["backend"], "fake");
+    // Requested 0 (automatic): the worker resolves it to min(model limit 4096, 16384) and the
+    // app must budget tool results with that, not with 0 (`turn::tool_budget_bytes`).
+    assert_eq!(ready.ready_context_limit(), Some(4096));
+    assert_eq!(
+        mlxl3_windows_core::turn::tool_budget_bytes(4096),
+        512 * 4,
+        "a 4096-token context keeps 512-token tool results"
+    );
     engine.send(&generate("r1", "Bonjour à tous ✓")).unwrap();
     let events = until(&rx, "done");
     let text: String = events
