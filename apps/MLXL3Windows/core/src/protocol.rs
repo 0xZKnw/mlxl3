@@ -150,6 +150,12 @@ pub fn generate_request(
     generate_request_with_tools(request_id, messages, sampling, &[])
 }
 
+/// Longest request line the worker reads, newline excluded (`MAX_REQUEST_BYTES` in
+/// `engines/exl3/mlxl3_exl3/protocol.py`). It refuses a longer line before parsing it, so its
+/// error carries no request id and the turn waiting for that id would only end on its idle
+/// timeout: refuse it here, where the error reaches the turn.
+pub const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+
 /// Tools are OpenAI function definitions handed to the model's chat template.
 pub const MAX_TOOLS: usize = 256;
 
@@ -203,6 +209,11 @@ pub fn control_request(kind: &str, request_id: &str) -> Result<Vec<u8>> {
 fn line(value: &Value) -> Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec(value)?;
     debug_assert!(!bytes.contains(&b'\n'), "serde_json escapes newlines");
+    ensure!(
+        bytes.len() <= MAX_REQUEST_BYTES,
+        "this request is {:.1} MiB and the engine accepts at most 16 MiB: remove large images or attached documents, or start a new conversation",
+        bytes.len() as f64 / (1024.0 * 1024.0)
+    );
     bytes.push(b'\n');
     Ok(bytes)
 }
@@ -235,6 +246,47 @@ mod tests {
                 .is_fatal()
         );
         assert!(parse_event(br#"{"type":"ready","bridge_protocol":1}"#).is_ok());
+    }
+
+    #[test]
+    fn request_lines_stop_at_the_worker_limit() {
+        let messages = |padding: usize| {
+            vec![
+                Message::text("user", "a".repeat(padding)),
+                Message::text("assistant", "x"),
+                Message::text("user", "ok"),
+            ]
+        };
+        let overhead = generate_request("r", &messages(0), &Sampling::default())
+            .unwrap()
+            .len()
+            - 1;
+        let fits = generate_request(
+            "r",
+            &messages(MAX_REQUEST_BYTES - overhead),
+            &Sampling::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            fits.len(),
+            MAX_REQUEST_BYTES + 1,
+            "body at the limit, plus the newline"
+        );
+        let error = generate_request(
+            "r",
+            &messages(MAX_REQUEST_BYTES - overhead + 1),
+            &Sampling::default(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("16 MiB"), "{error}");
+        // Escaped characters count as the worker sees them (JSON bytes, not text length).
+        let quotes = generate_request(
+            "r",
+            &[Message::text("user", "\"".repeat(MAX_REQUEST_BYTES / 2))],
+            &Sampling::default(),
+        );
+        assert!(quotes.is_err());
     }
 
     #[test]
