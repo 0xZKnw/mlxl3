@@ -380,7 +380,8 @@ fn api_capabilities(state: &State) -> Value {
                 "top_p":false,"frequency_penalty":false,"presence_penalty":false},
             "stop_sequences":false,"tool_calls":false,"json_schema":true,"validated_json":true,"constrained_decoding":false,
             "response_formats":["text","json_object","json_schema"],"images":images,
-            "seed":false,"logit_bias":false,"multiple_choices":false,"mtp":false,"dflash":false},
+            "seed":false,"logit_bias":false,"multiple_choices":false,"mtp":false,"dflash":false,
+            "chat_template_kwargs":["preserve_thinking"]},
         "bridge":state.bridge_info})
 }
 
@@ -739,6 +740,7 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
                 | "logit_bias"
                 | "tools"
                 | "tool_choice"
+                | "chat_template_kwargs"
         ) {
             return Err(format!("{key} is not supported by MLXL3"));
         }
@@ -905,11 +907,42 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
     if !(0.0..=2.0).contains(&temperature) || !bridge_penalty.is_finite() || bridge_penalty <= 0.0 {
         return Err("Invalid MLXL3 sampling parameters".into());
     }
-    Ok(
-        json!({"type":"generate","request_id":NEXT_REQUEST.fetch_add(1, Ordering::Relaxed).to_string(),
+    let preserve_thinking = chat_template_preserve_thinking(input)?;
+    let mut request = json!({"type":"generate","request_id":NEXT_REQUEST.fetch_add(1, Ordering::Relaxed).to_string(),
         "messages":messages,"max_tokens":max_tokens,"temperature":temperature,
-        "top_k":top_k,"repetition_penalty":penalty,"response_schema":response_schema}),
-    )
+        "top_k":top_k,"repetition_penalty":penalty,"response_schema":response_schema});
+    if let Some(preserve) = preserve_thinking {
+        // Absent stays absent: the bridge then renders with its default (`true`), as before.
+        request["preserve_thinking"] = json!(preserve);
+    }
+    Ok(request)
+}
+
+/// `chat_template_kwargs` as other OpenAI-style servers spell it, restricted to what this server passes to
+/// the chat template: `{"preserve_thinking": bool}`. Absent, `null` or an empty object keeps
+/// the default. Anything else is rejected instead of being ignored. A template that never reads
+/// `preserve_thinking` renders the same either way.
+fn chat_template_preserve_thinking(input: &Value) -> Result<Option<bool>, String> {
+    // `null` is absent, as for the other optional fields.
+    let Some(kwargs) = input.get("chat_template_kwargs").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let kwargs = kwargs
+        .as_object()
+        .ok_or("chat_template_kwargs must be an object")?;
+    if let Some(key) = kwargs
+        .keys()
+        .find(|key| key.as_str() != "preserve_thinking")
+    {
+        return Err(format!(
+            "chat_template_kwargs.{key} is not supported by MLXL3"
+        ));
+    }
+    match kwargs.get("preserve_thinking") {
+        None => Ok(None),
+        Some(Value::Bool(preserve)) => Ok(Some(*preserve)),
+        Some(_) => Err("chat_template_kwargs.preserve_thinking must be a boolean".into()),
+    }
 }
 
 struct Output {
@@ -1820,6 +1853,249 @@ for line in sys.stdin:
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(body.contains(thinking), "{body}");
         state.invalidate().await;
+    }
+
+    #[test]
+    fn chat_template_kwargs_forward_preserve_thinking_or_are_rejected() {
+        let base = |kwargs: Option<serde_json::Value>| {
+            let mut request = json!({"model":"small","messages":[{"role":"user","content":"Hi"}]});
+            if let Some(kwargs) = kwargs {
+                request["chat_template_kwargs"] = kwargs;
+            }
+            bridge_request(&request, "small")
+        };
+        // ISSUE-196: absent (and an empty object) add nothing, so the bridge keeps its default.
+        for absent in [None, Some(json!(null)), Some(json!({}))] {
+            let mapped = base(absent).unwrap();
+            assert!(mapped.get("preserve_thinking").is_none(), "{mapped}");
+        }
+        for value in [true, false] {
+            let mapped = base(Some(json!({"preserve_thinking":value}))).unwrap();
+            assert_eq!(mapped["preserve_thinking"], json!(value));
+            assert_eq!(mapped["type"], "generate");
+            assert_eq!(mapped["messages"][0]["content"], "Hi");
+        }
+        for (kwargs, error) in [
+            (json!(false), "chat_template_kwargs must be an object"),
+            (
+                json!("preserve_thinking"),
+                "chat_template_kwargs must be an object",
+            ),
+            (
+                json!([{"preserve_thinking":false}]),
+                "chat_template_kwargs must be an object",
+            ),
+            (
+                json!({"preserve_thinking":"false"}),
+                "chat_template_kwargs.preserve_thinking must be a boolean",
+            ),
+            (
+                json!({"preserve_thinking":0}),
+                "chat_template_kwargs.preserve_thinking must be a boolean",
+            ),
+            (
+                json!({"preserve_thinking":null}),
+                "chat_template_kwargs.preserve_thinking must be a boolean",
+            ),
+            (
+                json!({"enable_thinking":false}),
+                "chat_template_kwargs.enable_thinking is not supported by MLXL3",
+            ),
+            (
+                json!({"preserve_thinking":false,"reasoning_effort":"low"}),
+                "chat_template_kwargs.reasoning_effort is not supported by MLXL3",
+            ),
+        ] {
+            assert_eq!(base(Some(kwargs.clone())).unwrap_err(), error, "{kwargs}");
+        }
+        // A top-level template variable is still an unknown request field.
+        assert_eq!(
+            bridge_request(
+                &json!({"model":"small","messages":[{"role":"user","content":"Hi"}],
+                    "preserve_thinking":false}),
+                "small"
+            )
+            .unwrap_err(),
+            "preserve_thinking is not supported by MLXL3"
+        );
+    }
+
+    #[tokio::test]
+    async fn http_forwards_preserve_thinking_to_the_bridge_or_answers_400() {
+        // Real pipes and HTTP/SSE: the bridge answers with the `preserve_thinking` it received.
+        let script = r#"import json,sys
+for line in sys.stdin:
+    r=json.loads(line)
+    print(json.dumps(dict(type='delta', request_id=r['request_id'], phase='answer', text='got=' + json.dumps(r.get('preserve_thinking', 'absent')))),flush=True)
+    print(json.dumps(dict(type='complete', request_id=r['request_id'], stop_reason='eos', stats={'prompt_tokens':2,'generated_tokens':1})),flush=True)
+"#;
+        let mut child = Command::new("python3")
+            .args(["-u", "-c", script])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let state = Arc::new(State {
+            model: "small".into(),
+            api_key: String::new(),
+            bridge_info: json!({}),
+            bridge: Mutex::new(Bridge {
+                stdin: child.stdin.take().unwrap(),
+                stdout: BufReader::new(child.stdout.take().unwrap()),
+            }),
+            child: Arc::new(Mutex::new(child)),
+            admission: Arc::new(Semaphore::new(1)),
+            healthy: AtomicBool::new(true),
+            limits: Limits::default(),
+        });
+        let post = |kwargs: Option<serde_json::Value>, stream: bool| {
+            let state = state.clone();
+            async move {
+                let mut body = json!({"model":"small","stream":stream,
+                    "messages":[{"role":"user","content":"Hi"}]});
+                if let Some(kwargs) = kwargs {
+                    body["chat_template_kwargs"] = kwargs;
+                }
+                let response = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    handle(
+                        Request::builder()
+                            .method("POST")
+                            .uri("/v1/chat/completions")
+                            .body(Body::from(body.to_string()))
+                            .unwrap(),
+                        state,
+                    ),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                let status = response.status();
+                let body = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    to_bytes(response.into_body()),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                (status, String::from_utf8(body.to_vec()).unwrap())
+            }
+        };
+        for stream in [false, true] {
+            for (kwargs, got) in [
+                (None, r#"got=\"absent\""#),
+                (Some(json!(null)), r#"got=\"absent\""#),
+                (Some(json!({})), r#"got=\"absent\""#),
+                (Some(json!({"preserve_thinking":true})), "got=true"),
+                (Some(json!({"preserve_thinking":false})), "got=false"),
+                // The option belongs to one request: the next one is back to absent.
+                (None, r#"got=\"absent\""#),
+            ] {
+                let (status, body) = post(kwargs.clone(), stream).await;
+                assert_eq!(status, StatusCode::OK, "{kwargs:?} {body}");
+                assert!(body.contains(got), "{kwargs:?} stream={stream} {body}");
+            }
+            for (kwargs, error) in [
+                (
+                    json!({"preserve_thinking":"false"}),
+                    "chat_template_kwargs.preserve_thinking must be a boolean",
+                ),
+                (
+                    json!({"enable_thinking":false}),
+                    "chat_template_kwargs.enable_thinking is not supported by MLXL3",
+                ),
+                (json!([]), "chat_template_kwargs must be an object"),
+            ] {
+                let (status, body) = post(Some(kwargs.clone()), stream).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{kwargs} {body}");
+                assert!(body.contains(error), "{kwargs} {body}");
+                // Rejected before inference: the bridge is still in step for the next request.
+                let (status, body) = post(Some(json!({"preserve_thinking":false})), stream).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                assert!(body.contains("got=false"), "{body}");
+            }
+        }
+        state.invalidate().await;
+    }
+
+    #[cfg(feature = "chat")]
+    #[test]
+    #[ignore = "requires MLXL3_TOKENIZER_MODEL and local Python transformers; no download"]
+    fn local_transformers_render_preserve_thinking_like_reference() {
+        // ISSUE-196 oracle: the same raw OpenAI request through Hugging Face
+        // `apply_chat_template(preserve_thinking=...)`, against this server's mapping of
+        // `chat_template_kwargs` and the bridge's rendering of the forwarded value.
+        let model = std::env::var("MLXL3_TOKENIZER_MODEL").expect("set MLXL3_TOKENIZER_MODEL");
+        let tokenizer =
+            mlxl3_native::tokenizer::ChatTokenizer::load(std::path::Path::new(&model)).unwrap();
+        let thinking = "17 times 23 is 17 times 20 plus 17 times 3, which is 340 plus 51, so 391.";
+        let messages = json!([{"role":"user","content":"What is 17 times 23?"},
+            {"role":"assistant","content":"391","reasoning_content":thinking},
+            {"role":"user","content":"And plus one?"},
+            {"role":"assistant","content":"392"},
+            {"role":"user","content":"Thanks."}]);
+        let mut lengths = Vec::new();
+        for (kwargs, reference_flag) in [
+            (None, "True"),
+            (Some(json!({"preserve_thinking":true})), "True"),
+            (Some(json!({"preserve_thinking":false})), "False"),
+        ] {
+            let output = std::process::Command::new(
+                std::env::var("MLXL3_TEST_PYTHON").unwrap_or("python3".into()),
+            )
+            .env("HF_HUB_OFFLINE", "1")
+            .env("TRANSFORMERS_OFFLINE", "1")
+            .arg("-c")
+            .arg(
+                r#"
+import json, sys
+from transformers import AutoTokenizer
+t = AutoTokenizer.from_pretrained(sys.argv[1], local_files_only=True, trust_remote_code=False)
+prompt = t.apply_chat_template(json.loads(sys.argv[2]), tokenize=False, add_generation_prompt=True, preserve_thinking=(sys.argv[3] == 'True'))
+print(json.dumps({'prompt': prompt, 'ids': t.encode(prompt, add_special_tokens=False)}))
+"#,
+            )
+            .arg(&model)
+            .arg(messages.to_string())
+            .arg(reference_flag)
+            .output()
+            .unwrap();
+            assert!(
+                output.status.success(),
+                "transformers failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let reference: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let mut request = json!({"model":"small","messages":messages});
+            if let Some(kwargs) = kwargs {
+                request["chat_template_kwargs"] = kwargs;
+            }
+            let mapped = bridge_request(&request, "small").unwrap();
+            let (prepared, images) = mlxl3_native::vision_input::prepare_messages_as(
+                mapped["messages"].as_array().unwrap(),
+                None,
+            )
+            .unwrap();
+            assert!(images.is_empty());
+            let prompt = tokenizer
+                .render_values_with_template_options(
+                    &serde_json::Value::Array(prepared),
+                    Some(&[]),
+                    None,
+                    mlxl3_native::tokenizer::resolve_preserve_thinking(
+                        mapped["preserve_thinking"].as_bool(),
+                    ),
+                )
+                .unwrap();
+            assert_eq!(prompt, reference["prompt"].as_str().unwrap());
+            let ids = tokenizer.encode(&prompt).unwrap();
+            assert_eq!(json!(ids), reference["ids"]);
+            lengths.push(ids.len());
+        }
+        // Default and explicit true agree; false drops the earlier turns' think blocks.
+        assert_eq!(lengths[0], lengths[1], "{lengths:?}");
+        assert!(lengths[2] < lengths[0], "{lengths:?}");
     }
 
     #[cfg(feature = "chat")]

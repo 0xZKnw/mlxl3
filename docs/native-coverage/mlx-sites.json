@@ -3383,7 +3383,7 @@
     "config MLXL3_PROMPT_CACHE_TRACE": 3,
     "config MLXL3_Q36_MOE_GROUP": 1,
     "config MLXL3_RETAIN_LOAD_CACHE": 1,
-    "mlx": 360,
+    "mlx": 366,
     "mlx_enabled": 1
   },
   "native/src/mcp.rs": {
@@ -3567,10 +3567,10 @@
     "config MLXL3_FLASH_MODEL": 1
   },
   "native/src/openai.rs": {
-    ".take": 13,
+    ".take": 15,
     ".transpose": 1,
-    "config MLXL3_TEST_PYTHON": 1,
-    "config MLXL3_TOKENIZER_MODEL": 1,
+    "config MLXL3_TEST_PYTHON": 2,
+    "config MLXL3_TOKENIZER_MODEL": 2,
     "mlx": 1
   },
   "native/src/openai_tests.rs": {

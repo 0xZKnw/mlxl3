@@ -476,15 +476,20 @@ jobs:
             cargo test --locked --lib --features mlx,chat "$test_name" -- --exact --test-threads=1 | tee build/ci/compatibility-test.log
             python -c 'from pathlib import Path; assert "test result: ok. 1 passed; 0 failed; 0 ignored;" in Path("build/ci/compatibility-test.log").read_text()'
           done
-      - name: Check reasoning effort on both chat bridges
+      - name: Check reasoning effort and preserve_thinking on both chat bridges
         if: matrix.os == 'macos-26'
         shell: bash
         run: |
           export MLXL3_MLX_ROOT="$(python -c 'import importlib.util; print(next(iter(importlib.util.find_spec("mlx").submodule_search_locations)))')"
           for backend in mlx direct-metal; do
-            output="$(cargo test --locked --no-default-features --features "$backend,chat" --bin mlxl3-rs bridge_reasoning_effort_is_optional_validated_and_scoped -- --exact)"
-            printf '%s\n' "$output"
-            [[ "$output" == *"1 passed; 0 failed; 0 ignored;"* ]]
+            for test_name in \
+              bridge_reasoning_effort_is_optional_validated_and_scoped \
+              bridge_preserve_thinking_is_optional_typed_and_scoped \
+              bridge_preserve_thinking_reaches_the_rendered_prompt; do
+              output="$(cargo test --locked --no-default-features --features "$backend,chat" --bin mlxl3-rs "$test_name" -- --exact)"
+              printf '%s\n' "$output"
+              [[ "$output" == *"1 passed; 0 failed; 0 ignored;"* ]]
+            done
           done
       - name: Reject malformed expert codec routes without GPU work
         if: matrix.os == 'macos-26'

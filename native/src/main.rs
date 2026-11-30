@@ -2676,6 +2676,12 @@ struct BridgeRequest {
     #[serde(default)]
     #[cfg_attr(not(feature = "mlx"), allow(dead_code))]
     reasoning_effort: Option<String>,
+    /// Chat template `preserve_thinking`; omitted = `true`, the rendering every app gets today
+    /// (earlier assistant turns keep their think block). `false` lets the template drop it.
+    /// `live_prompt_cache` still writes Inkling 2 outputs back as the model wrote them.
+    #[serde(default)]
+    #[cfg_attr(not(feature = "mlx"), allow(dead_code))]
+    preserve_thinking: Option<bool>,
     /// Tool rounds before the final answer (`tool_call::tool_rounds`); omitted = 5, the
     /// chat default. The Agent mode asks for more.
     #[serde(default)]
@@ -2918,11 +2924,13 @@ fn render_dialogue(
     let render = |messages: &[Value]| {
         let (prepared, images) =
             mlxl3_native::vision_input::prepare_messages_as(messages, image_format)?;
+        let preserve_thinking = PRESERVE_THINKING_REQUESTED.with(std::cell::Cell::get);
         let rendered = REASONING_REQUESTED.with(|effort| {
-            tokenizer.render_values_with_effort(
+            tokenizer.render_values_with_template_options(
                 &Value::Array(prepared),
                 Some(tools),
                 effort.borrow().as_deref(),
+                mlxl3_native::tokenizer::resolve_preserve_thinking(preserve_thinking),
             )
         })?;
         let rendered =
@@ -3033,6 +3041,9 @@ thread_local! {
     /// Reasoning level of the request being served (the bridge serves one request at a time).
     static REASONING_REQUESTED: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
+    /// `preserve_thinking` of the request being served; `None` = the default (`true`).
+    static PRESERVE_THINKING_REQUESTED: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[cfg(all(
@@ -3135,6 +3146,77 @@ impl Drop for ReasoningRequest {
     }
 }
 
+/// Sets the chat template's `preserve_thinking` for one request; dropping it restores the
+/// default (`true`).
+#[cfg(all(
+    feature = "chat",
+    any(feature = "mlx", all(target_os = "macos", feature = "direct-metal"))
+))]
+struct PreserveThinkingRequest;
+
+#[cfg(all(
+    feature = "chat",
+    any(feature = "mlx", all(target_os = "macos", feature = "direct-metal"))
+))]
+impl PreserveThinkingRequest {
+    fn set(preserve: Option<bool>) -> Self {
+        PRESERVE_THINKING_REQUESTED.with(|cell| cell.set(preserve));
+        Self
+    }
+}
+
+#[cfg(all(
+    feature = "chat",
+    any(feature = "mlx", all(target_os = "macos", feature = "direct-metal"))
+))]
+impl Drop for PreserveThinkingRequest {
+    fn drop(&mut self) {
+        PRESERVE_THINKING_REQUESTED.with(|cell| cell.set(None));
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "chat",
+    any(feature = "mlx", all(target_os = "macos", feature = "direct-metal"))
+))]
+#[test]
+fn bridge_preserve_thinking_is_optional_typed_and_scoped() -> Result<()> {
+    let current = || PRESERVE_THINKING_REQUESTED.with(std::cell::Cell::get);
+    let legacy: BridgeRequest = serde_json::from_value(json!({"type":"generate"}))?;
+    assert!(
+        legacy.preserve_thinking.is_none(),
+        "older apps keep preserve_thinking = true"
+    );
+    for value in [true, false] {
+        let request: BridgeRequest =
+            serde_json::from_value(json!({"type":"generate", "preserve_thinking":value}))?;
+        assert_eq!(request.preserve_thinking, Some(value));
+        {
+            let _preserve = PreserveThinkingRequest::set(request.preserve_thinking);
+            assert_eq!(current(), Some(value));
+        }
+        assert!(
+            current().is_none(),
+            "the next request starts from the default"
+        );
+    }
+    for invalid in [
+        json!("false"),
+        json!(0),
+        json!([false]),
+        json!({"value":false}),
+    ] {
+        assert!(
+            serde_json::from_value::<BridgeRequest>(
+                json!({"type":"generate", "preserve_thinking":invalid})
+            )
+            .is_err()
+        );
+    }
+    Ok(())
+}
+
 #[cfg(all(
     test,
     feature = "chat",
@@ -3177,6 +3259,64 @@ fn bridge_reasoning_effort_is_optional_validated_and_scoped() -> Result<()> {
             )
             .is_err()
         );
+    }
+    Ok(())
+}
+
+#[cfg(all(
+    test,
+    feature = "chat",
+    any(feature = "mlx", all(target_os = "macos", feature = "direct-metal"))
+))]
+#[test]
+fn bridge_preserve_thinking_reaches_the_rendered_prompt() -> Result<()> {
+    // The request guard through `render_dialogue`, the one renderer both bridges use.
+    let root = tempfile::tempdir()?;
+    std::fs::write(
+        root.path().join("tokenizer.json"),
+        json!({"version":"1.0","truncation":null,"padding":null,
+            "added_tokens":[
+                {"id":0,"content":"<bos>","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false},
+                {"id":1,"content":"<eos>","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],
+            "normalizer":null,"pre_tokenizer":{"type":"WhitespaceSplit"},
+            "post_processor":null,"decoder":null,
+            "model":{"type":"WordLevel","vocab":{"<bos>":0,"<eos>":1,"<unk>":2},"unk_token":"<unk>"}})
+        .to_string(),
+    )?;
+    std::fs::write(
+        root.path().join("tokenizer_config.json"),
+        json!({"bos_token":{"content":"<bos>"},"eos_token":"<eos>",
+            "chat_template":"{%- for m in messages %}{%- if m.role == 'assistant' and preserve_thinking is true %}<think>{{ m.reasoning_content | default('') }}</think>{%- endif %}{{ m.content }};{%- endfor %}{{ reasoning_effort | default('unset') }}"})
+        .to_string(),
+    )?;
+    let tokenizer = mlxl3_native::tokenizer::ChatTokenizer::load(root.path())?;
+    let messages = [
+        json!({"role":"user","content":"q1"}),
+        json!({"role":"assistant","content":"a1","reasoning_content":"because"}),
+        json!({"role":"assistant","content":"a2"}),
+        json!({"role":"user","content":"q2"}),
+    ];
+    let render =
+        || Ok::<_, anyhow::Error>(render_dialogue(&tokenizer, &messages, &[], None, false)?.0);
+    let kept = "q1;<think>because</think>a1;<think></think>a2;q2;unset";
+    assert_eq!(render()?, kept, "no request: today's rendering");
+    for (requested, expected) in [
+        (None, kept),
+        (Some(true), kept),
+        (Some(false), "q1;a1;a2;q2;unset"),
+    ] {
+        {
+            let _preserve = PreserveThinkingRequest::set(requested);
+            assert_eq!(render()?, expected, "{requested:?}");
+            // Independent of the reasoning level of the same request.
+            let _reasoning = ReasoningRequest::set(Some("medium".into()))?;
+            assert_eq!(
+                render()?,
+                expected.replace("unset", "medium"),
+                "{requested:?}"
+            );
+        }
+        assert_eq!(render()?, kept, "the next request starts from the default");
     }
     Ok(())
 }
@@ -7128,6 +7268,7 @@ fn native_bridge(
                     #[cfg(feature = "mlx")]
                     let _live_cache = LiveCacheRequest::set(request.live_prompt_cache);
                     let _reasoning = ReasoningRequest::set(request.reasoning_effort.clone())?;
+                    let _preserve = PreserveThinkingRequest::set(request.preserve_thinking);
                     bridge_generate(
                         &mut model,
                         &tokenizer,

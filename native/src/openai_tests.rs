@@ -703,6 +703,19 @@ async fn capabilities_describe_validator_and_hide_private_ready_fields() {
     assert_eq!(caps["bridge"]["runtime_version"], "1.4.5");
     assert!(caps["bridge"].get("runtime_executable").is_none());
     assert!(caps["bridge"].get("api_key").is_none());
+    // Every advertised chat template key is accepted with a boolean; any other key is not.
+    assert_eq!(
+        caps["api"]["chat_template_kwargs"],
+        json!(["preserve_thinking"])
+    );
+    for key in caps["api"]["chat_template_kwargs"].as_array().unwrap() {
+        let mut body: Value = serde_json::from_str(&completion_body("eos", false)).unwrap();
+        body["chat_template_kwargs"] = json!({key.as_str().unwrap(): false});
+        assert!(bridge_request(&body, "small").is_ok(), "{key}");
+    }
+    let mut body: Value = serde_json::from_str(&completion_body("eos", false)).unwrap();
+    body["chat_template_kwargs"] = json!({"enable_thinking": false});
+    assert!(bridge_request(&body, "small").is_err());
     for (flag, field, value) in [
         ("stop_sequences", "stop", json!(["halt"])),
         ("tool_calls", "tools", json!([{"type":"function"}])),

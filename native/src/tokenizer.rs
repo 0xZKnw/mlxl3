@@ -21,6 +21,25 @@ pub fn accepts_reasoning_effort(level: &str) -> bool {
     REASONING_EFFORTS.contains(&level)
 }
 
+/// What `preserve_thinking` renders with: the request's value, or `true` when it is left out.
+pub fn resolve_preserve_thinking(requested: Option<bool>) -> bool {
+    requested.unwrap_or(true)
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn preserve_thinking_absent_is_true_and_present_is_verbatim() {
+    let requested: Option<bool> = kani::any();
+    let resolved = resolve_preserve_thinking(requested);
+    match requested {
+        None => assert!(resolved),
+        Some(value) => assert_eq!(resolved, value),
+    }
+    kani::cover!(requested.is_none());
+    kani::cover!(requested == Some(false));
+    kani::cover!(requested == Some(true));
+}
+
 #[cfg(kani)]
 #[kani::proof]
 #[kani::unwind(12)]
@@ -318,7 +337,7 @@ impl ChatTokenizer {
     }
 
     pub fn render_values(&self, messages: &Value, tools: Option<&[Value]>) -> Result<String> {
-        self.render_values_options(messages, tools, None, None)
+        self.render_values_options(messages, tools, None, None, true)
     }
 
     pub fn render_values_with_thinking(
@@ -327,7 +346,7 @@ impl ChatTokenizer {
         tools: Option<&[Value]>,
         thinking: bool,
     ) -> Result<String> {
-        self.render_values_options(messages, tools, Some(thinking), None)
+        self.render_values_options(messages, tools, Some(thinking), None, true)
     }
 
     /// Renders with a requested reasoning level: `None` keeps the template default, `none`
@@ -339,17 +358,44 @@ impl ChatTokenizer {
         tools: Option<&[Value]>,
         effort: Option<&str>,
     ) -> Result<String> {
+        self.render_values_with_template_options(messages, tools, effort, true)
+    }
+
+    /// [`Self::render_values_with_effort`] with the template's `preserve_thinking` chosen by the
+    /// caller. `true` is what every other entry point renders with: earlier assistant turns
+    /// keep their think block (empty when the turn carries no `reasoning_content`). `false`
+    /// leaves that to the template: Qwen3.6/3.8 then frame only the turns after the last user
+    /// query, and a template that never reads the variable renders the same either way.
+    pub fn render_values_with_template_options(
+        &self,
+        messages: &Value,
+        tools: Option<&[Value]>,
+        effort: Option<&str>,
+        preserve_thinking: bool,
+    ) -> Result<String> {
         match effort {
-            None => self.render_values_options(messages, tools, None, None),
+            None => self.render_values_options(messages, tools, None, None, preserve_thinking),
             Some(level) => {
                 ensure!(
                     accepts_reasoning_effort(level),
                     "unsupported reasoning effort {level:?}"
                 );
                 if level == "none" {
-                    self.render_values_options(messages, tools, Some(false), None)
+                    self.render_values_options(
+                        messages,
+                        tools,
+                        Some(false),
+                        None,
+                        preserve_thinking,
+                    )
                 } else {
-                    self.render_values_options(messages, tools, Some(true), Some(level))
+                    self.render_values_options(
+                        messages,
+                        tools,
+                        Some(true),
+                        Some(level),
+                        preserve_thinking,
+                    )
                 }
             }
         }
@@ -361,6 +407,7 @@ impl ChatTokenizer {
         tools: Option<&[Value]>,
         thinking: Option<bool>,
         effort: Option<&str>,
+        preserve_thinking: bool,
     ) -> Result<String> {
         let messages = messages.as_array().context("messages must be an array")?;
         ensure!(!messages.is_empty(), "chat requires at least one message");
@@ -389,7 +436,7 @@ impl ChatTokenizer {
             bos_token => &self.bos_token,
             eos_token => &self.eos_token,
             add_generation_prompt => true,
-            preserve_thinking => true,
+            preserve_thinking => preserve_thinking,
             tools => tools,
             documents => Option::<bool>::None,
         };
@@ -877,6 +924,40 @@ print(json.dumps(t.apply_chat_template(json.loads(sys.argv[2]), tools=json.loads
         for invalid in ["", "minimum", "HIGH", "0.5", "ultra"] {
             assert!(render(Some(invalid)).is_err(), "{invalid:?}");
         }
+    }
+
+    #[test]
+    fn preserve_thinking_defaults_to_true_and_can_be_turned_off() {
+        // A reduced template: an assistant turn keeps its think block only when
+        // `preserve_thinking` is true (Qwen3.6/3.8 also keep the turns after the last query).
+        let root = fixture(
+            "{%- for m in messages %}{%- if m.role == 'assistant' %}{%- if preserve_thinking is defined and preserve_thinking is true %}<think>{{ m.reasoning_content | default('') }}</think>{%- endif %}{{ m.content }};{%- else %}{{ m.content }};{%- endif %}{%- endfor %}{{ preserve_thinking }}|{{ reasoning_effort | default('unset') }}",
+        );
+        let tokenizer = ChatTokenizer::load(root.path()).unwrap();
+        let messages = json!([{"role":"user","content":"q1"},
+            {"role":"assistant","content":"a1","reasoning_content":"because"},
+            {"role":"assistant","content":"a2"},
+            {"role":"user","content":"q2"}]);
+        let kept = "q1;<think>because</think>a1;<think></think>a2;q2;True|unset";
+        assert_eq!(tokenizer.render_values(&messages, None).unwrap(), kept);
+        assert_eq!(
+            tokenizer
+                .render_values_with_effort(&messages, None, None)
+                .unwrap(),
+            kept,
+            "entry points without the option keep today's rendering"
+        );
+        let render = |effort, preserve| {
+            tokenizer.render_values_with_template_options(&messages, None, effort, preserve)
+        };
+        assert_eq!(render(None, true).unwrap(), kept);
+        assert_eq!(render(None, false).unwrap(), "q1;a1;a2;q2;False|unset");
+        assert_eq!(
+            render(Some("medium"), false).unwrap(),
+            "q1;a1;a2;q2;False|medium",
+            "independent of the reasoning level"
+        );
+        assert!(render(Some("ultra"), false).is_err());
     }
 
     #[test]
