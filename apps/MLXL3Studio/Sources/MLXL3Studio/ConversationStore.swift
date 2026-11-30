@@ -1,3 +1,5 @@
+import CryptoKit
+import Darwin
 import Foundation
 
 struct WorkspaceSnapshot: Codable, Sendable {
@@ -108,6 +110,19 @@ final class ConversationStore: @unchecked Sendable {
     let fileURL: URL
     private let queue = DispatchQueue(label: "io.mlxl3.conversation-writer")
     private var latestRevision = -1
+    /// The file this store last wrote, identified on disk so a later save knows the history
+    /// there is its own (readable, already backed up) and was not replaced by someone else.
+    private var written: WrittenFile?
+    private var savedBytes = 0
+    /// Bytes `save` put on disk, for tests and diagnostics. Not callable from `queue`.
+    var bytesWritten: Int { queue.sync { savedBytes } }
+
+    struct WrittenFile: Equatable {
+        let digest: SHA256.Digest
+        let inode: UInt64
+        let size: Int
+        let modified: Date
+    }
 
     init(fileURL: URL = ConversationStore.defaultFileURL()) {
         self.fileURL = fileURL
@@ -172,28 +187,76 @@ final class ConversationStore: @unchecked Sendable {
         }
     }
 
+    /// The whole workspace is one file (10 MB and more with long histories), saved after
+    /// edits and during generation: unchanged content is not rewritten, history this store
+    /// wrote itself is not read back, and the backup links the previous file instead of
+    /// copying it (macOS flagged 2 GB of writes in 20 to 100 minutes with copies).
     func save(_ snapshot: WorkspaceSnapshot, revision: Int) throws {
         try queue.sync {
             guard revision > latestRevision else { return }
-            try Self.write(snapshot, to: fileURL)
+            try Self.validate(snapshot)
+            let data = try JSONEncoder.mlxl3.encode(snapshot)
+            let digest = SHA256.hash(data: data)
+            let ours = written.map { Self.matches(fileURL, $0) } ?? false
+            if ours, written?.digest == digest {
+                latestRevision = revision
+                return
+            }
+            try Self.replace(fileURL, with: data, previousIsReadable: ours)
+            savedBytes += data.count
+            written = Self.identity(of: fileURL, digest: digest)
             latestRevision = revision
         }
     }
 
     static func write(_ snapshot: WorkspaceSnapshot, to fileURL: URL) throws {
+        try validate(snapshot)
+        try replace(fileURL, with: try JSONEncoder.mlxl3.encode(snapshot), previousIsReadable: false)
+    }
+
+    /// Writes `data` atomically and keeps the previous file as `.backup`. A previous file not
+    /// known to be readable is decoded first: unreadable history, including a future schema,
+    /// is never overwritten.
+    private static func replace(_ fileURL: URL, with data: Data, previousIsReadable: Bool) throws {
         try FileManager.default.createDirectory(
             at: fileURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        try validate(snapshot)
-        let data = try JSONEncoder.mlxl3.encode(snapshot)
         if FileManager.default.fileExists(atPath: fileURL.path) {
-            // Never overwrite unreadable history, including a future schema.
-            let previous = try Data(contentsOf: fileURL)
-            _ = try decode(previous)
-            try previous.write(to: fileURL.appendingPathExtension("backup"), options: .atomic)
+            if !previousIsReadable { _ = try decode(try Data(contentsOf: fileURL)) }
+            try keepBackup(of: fileURL)
         }
         try data.write(to: fileURL, options: [.atomic])
+    }
+
+    /// `.backup` becomes a second name of the current file (no copy): the atomic write that
+    /// follows gives the history a new file and leaves this one to the backup. A volume
+    /// without hard links falls back to a copy.
+    private static func keepBackup(of fileURL: URL) throws {
+        let backup = fileURL.appendingPathExtension("backup")
+        let staged = fileURL.appendingPathExtension("backup-" + UUID().uuidString)
+        if Darwin.link(fileURL.path, staged.path) == 0 {
+            guard Darwin.rename(staged.path, backup.path) == 0 else {
+                let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                _ = Darwin.unlink(staged.path)
+                throw error
+            }
+        } else {
+            try Data(contentsOf: fileURL).write(to: backup, options: .atomic)
+        }
+    }
+
+    private static func identity(of fileURL: URL, digest: SHA256.Digest) -> WrittenFile? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              let inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value,
+              let size = (attributes[.size] as? NSNumber)?.intValue,
+              let modified = attributes[.modificationDate] as? Date else { return nil }
+        return WrittenFile(digest: digest, inode: inode, size: size, modified: modified)
+    }
+
+    /// The file at `fileURL` is still the one recorded in `written` (same inode, size, date).
+    private static func matches(_ fileURL: URL, _ written: WrittenFile) -> Bool {
+        identity(of: fileURL, digest: written.digest) == written
     }
 }
 
@@ -201,6 +264,8 @@ private extension JSONEncoder {
     static var mlxl3: JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
+        // Stable bytes: an unchanged workspace must hash the same to skip its rewrite.
+        encoder.outputFormatting = [.sortedKeys]
         return encoder
     }
 }
