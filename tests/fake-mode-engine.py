@@ -119,6 +119,11 @@ elif command == "bridge":
         cache_capability = {"live_prompt_cache_supported": model == "flash-agent-cache-eligible"}
     else:
         cache_capability = {"live_prompt_cache_supported": True} if agent_loop else {}
+    flash_cache = {}
+    if model.startswith("flash-live-"):
+        flash_cache.update(dflash_supported=True, dflash_configure_supported=True)
+        if model != "flash-live-legacy":
+            flash_cache["flash_dflash_live_prompt_cache_supported"] = model == "flash-live-supported"
     emit(
         "ready",
         model=model,
@@ -136,6 +141,7 @@ elif command == "bridge":
         reasoning_effort_levels=["none", "minimal", "low", "medium", "high", "xhigh", "max"],
         agent_loop_supported=agent_loop,
         **cache_capability,
+        **flash_cache,
     )
     if model.startswith("compare-test-no-reader-"):
         time.sleep(60)
@@ -150,6 +156,12 @@ elif command == "bridge":
                 mcp_servers=1 if request["enabled"] else 0,
                 mcp_tools=1 if request["enabled"] else 0,
                 mcp_errors={},
+            )
+        elif request["type"] == "set_dflash" and model.startswith("flash-live-"):
+            emit(
+                "dflash_status",
+                request_id=request["request_id"],
+                dflash_active=request["enabled"],
             )
         elif request["type"] == "generate":
             yield_requested = False
