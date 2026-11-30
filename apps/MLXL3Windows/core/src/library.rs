@@ -82,11 +82,7 @@ pub fn inspect(folder: &Path) -> Result<ModelRecord> {
         .parent()
         .and_then(Path::file_name)
         .map(|n| n.to_string_lossy().into_owned());
-    // Bitrate subfolders (".../Model-EXL3/4bpw") are named after their parent.
-    let name = match parent {
-        Some(parent) if name.ends_with("bpw") => format!("{parent} {name}"),
-        _ => name,
-    };
+    let name = display_name(parent.as_deref(), name);
     Ok(ModelRecord {
         id: model_id(&path),
         name,
@@ -108,6 +104,51 @@ pub fn inspect(folder: &Path) -> Result<ModelRecord> {
             .and_then(Value::as_u64),
         size_bytes,
     })
+}
+
+/// Bitrate subfolders (".../Model-EXL3/4bpw") are named after their parent. A folder that
+/// already carries the model name ("Qwen3-8B-exl3-4.0bpw", as Hub downloads are named in the
+/// models directory) keeps it.
+fn display_name(parent: Option<&str>, folder: String) -> String {
+    match parent {
+        Some(parent) if bitrate_label(&folder) => format!("{parent} {folder}"),
+        _ => folder,
+    }
+}
+
+/// The name an earlier version gave the folder at `path` (any folder ending in "bpw" took its
+/// parent's name), when it differs from today's: such records are renamed on load.
+fn legacy_name_fix(path: &str) -> Option<(String, String)> {
+    let mut parts = path
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .filter(|part| !part.is_empty());
+    let folder = parts.next()?.to_owned();
+    let parent = parts.next().filter(|part| !part.ends_with(':'))?;
+    let legacy = folder
+        .ends_with("bpw")
+        .then(|| format!("{parent} {folder}"))?;
+    let current = display_name(Some(parent), folder);
+    (legacy != current).then_some((legacy, current))
+}
+
+/// A folder named only by its bitrate: "4bpw", "4.0bpw", "4_25bpw", "6.0bpw_h8", "8bpw-H6".
+fn bitrate_label(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some((rate, head_bits)) = lower.split_once("bpw") else {
+        return false;
+    };
+    let rate_ok = rate.starts_with(|c: char| c.is_ascii_digit())
+        && rate
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.' || c == '_');
+    let head = head_bits.trim_start_matches(['_', '-']);
+    let head_ok = head_bits.is_empty()
+        || (head.len() > 1
+            && head.starts_with('h')
+            && head[1..].chars().all(|c| c.is_ascii_digit())
+            && head.len() < head_bits.len());
+    rate_ok && head_ok
 }
 
 /// Strip the `\\?\` prefix `canonicalize` adds on Windows; keep `\\?\UNC\` network forms as UNC.
@@ -156,6 +197,14 @@ impl Library {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(error.into()),
         };
+        let mut models: Vec<ModelRecord> = models;
+        for record in &mut models {
+            if let Some((legacy, current)) = legacy_name_fix(&record.path)
+                && record.name == legacy
+            {
+                record.name = current;
+            }
+        }
         Ok(Self { file, models })
     }
 
@@ -215,6 +264,102 @@ mod tests {
             (Some(4.0), Some(40960), 10)
         );
         assert_eq!(record.id, model_id(&record.path));
+    }
+
+    #[test]
+    fn hub_downloads_keep_their_own_name() {
+        let dir = tempfile::tempdir().unwrap();
+        // The Hub writes finished downloads as `<models>/<local_name>`.
+        let id = crate::hub::download_id("a/Qwen3-8B-exl3", &"0".repeat(40), "4.0bpw");
+        for (repo, variant) in [
+            ("a/Qwen3-8B-exl3", "4.0bpw"),
+            ("0xzknw/LFM3-1.7B-EXL3", "8bpw"),
+        ] {
+            let local = crate::hub::local_name(repo, variant, &id);
+            let folder = checkpoint(&dir.path().join("models"), &local, EXL3, true);
+            assert_eq!(
+                inspect(&folder).unwrap().name,
+                local,
+                "not prefixed with \"models\""
+            );
+        }
+        // Bare bitrate subfolders still take their parent's name.
+        for sub in ["4.0bpw", "4_25bpw", "6.0bpw_h8", "8bpw-H6", "3BPW"] {
+            let folder = checkpoint(dir.path(), &format!("Model-EXL3/{sub}"), EXL3, true);
+            assert_eq!(inspect(&folder).unwrap().name, format!("Model-EXL3 {sub}"));
+        }
+    }
+
+    #[test]
+    fn records_named_by_the_old_rule_are_renamed_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = |name: &str, path: &str| ModelRecord {
+            id: model_id(path),
+            name: name.into(),
+            path: path.into(),
+            architecture: None,
+            bits: None,
+            context_limit: None,
+            size_bytes: 1,
+        };
+        let file = dir.path().join("library.json");
+        let saved = vec![
+            record(
+                "models Qwen3-8B-exl3-4.0bpw",
+                r"C:\Users\me\AppData\Local\MLXL3\models\Qwen3-8B-exl3-4.0bpw",
+            ),
+            record("models LFM3-8bpw", "/home/me/models/LFM3-8bpw/"),
+            record("Model-EXL3 4bpw", r"D:\Model-EXL3\4bpw"),
+            record("my name", r"C:\models\Other-4bpw"),
+            record("Root-4bpw", r"C:\Root-4bpw"),
+        ];
+        std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+        let names: Vec<String> = Library::load(file)
+            .unwrap()
+            .models
+            .iter()
+            .map(|m| m.name.clone())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Qwen3-8B-exl3-4.0bpw",
+                "LFM3-8bpw",
+                "Model-EXL3 4bpw",
+                "my name",
+                "Root-4bpw"
+            ]
+        );
+    }
+
+    #[test]
+    fn bitrate_labels() {
+        for label in [
+            "4bpw",
+            "4.0bpw",
+            "4_25bpw",
+            "6.0bpw_h8",
+            "8bpw-H6",
+            "3BPW",
+            "2.5bpw_h16",
+        ] {
+            assert!(bitrate_label(label), "{label}");
+        }
+        for name in [
+            "Qwen3-8B-exl3-4.0bpw",
+            "Model-4bpw",
+            "bpw",
+            "4.0",
+            "4bpwh6",
+            "4bpw_",
+            "4bpw_h",
+            "4bpw_x8",
+            ".4bpw",
+            "4.0bpw-exl3",
+            "4bpw_h8x",
+        ] {
+            assert!(!bitrate_label(name), "{name}");
+        }
     }
 
     #[test]
