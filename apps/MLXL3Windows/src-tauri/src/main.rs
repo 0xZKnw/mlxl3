@@ -1202,6 +1202,14 @@ async fn load_model(
             EngineMessage::Malformed(line) => {
                 let _ = handle.emit("engine-log", json!({"epoch": epoch, "line": line}));
             }
+            EngineMessage::Incompatible(message) => {
+                // A fatal error moves the UI out of "loading"; the exit notice follows.
+                let _ = handle.emit("engine-log", json!({"epoch": epoch, "line": message}));
+                let _ = handle.emit(
+                    "engine-event",
+                    json!({"epoch": epoch, "event": {"type": "error", "fatal": true, "message": message}}),
+                );
+            }
             EngineMessage::Exited { code, stderr_tail } => {
                 let state = handle.state::<AppState>();
                 // Dropping the senders ends every waiting server request with "engine exited".

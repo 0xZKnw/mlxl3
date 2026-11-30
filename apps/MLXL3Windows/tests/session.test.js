@@ -117,3 +117,17 @@ test("rewind drops a user turn and what follows, and refuses while generating", 
   assert.throws(() => rewind({ ...base, active: "r1" }, 0), /stop the current answer/);
   assert.equal(rewind(base, 0).state.turns.length, 0);
 });
+
+test("an incompatible engine during loading ends in failed with its reason", () => {
+  // src-tauri emits this fatal error for EngineMessage::Incompatible, then the exit notice.
+  let s = engineStarted(initialSession(), 3);
+  assert.equal(s.engine, "loading");
+  s = applyEngineEvent(s, 3, { type: "loading" });
+  const message = "this engine speaks bridge protocol 2, the app expects 1: reinstall the engine runtime or update MLXL3 Desktop";
+  s = applyEngineEvent(s, 3, { type: "error", fatal: true, message });
+  assert.equal(s.engine, "failed");
+  assert.equal(s.error, message);
+  s = engineExited(s, 3, "exit 1");
+  assert.equal(s.engine, "failed");
+  assert.equal(s.error, message, "the exit keeps the protocol reason");
+});
