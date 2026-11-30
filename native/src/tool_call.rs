@@ -16,7 +16,7 @@ const JSON_OPEN: &str = "<tool_call>";
 const JSON_CLOSE: &str = "</tool_call>";
 /// Inkling 2: `<|message_model|>NAME<|content_invoke_tool_json|>{"name":…,"args":{…}}<|end_message|>`.
 /// The splitter removes the message structure, so the answer text holds `NAME<marker>{json}`.
-const INKLING_INVOKE: &str = "<|content_invoke_tool_json|>";
+pub(crate) const INKLING_INVOKE: &str = "<|content_invoke_tool_json|>";
 
 pub fn parse(response: &str) -> Result<Vec<ToolCall>> {
     parse_answer(assistant_context(response))
@@ -96,7 +96,7 @@ fn tool_name_char(character: char) -> bool {
 }
 
 /// Byte offset where the tool-name characters ending `text` start.
-fn trailing_name_start(text: &str) -> usize {
+pub(crate) fn trailing_name_start(text: &str) -> usize {
     text.char_indices()
         .rev()
         .take_while(|(_, character)| tool_name_char(*character))
