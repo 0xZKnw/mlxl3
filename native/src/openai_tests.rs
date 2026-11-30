@@ -738,22 +738,24 @@ async fn capabilities_describe_validator_and_hide_private_ready_fields() {
         body[field] = value;
         assert!(bridge_request(&body, "small").is_err(), "{flag}");
     }
-    for (field, value) in [
-        ("top_p", json!(0.5)),
-        ("frequency_penalty", json!(1)),
-        ("presence_penalty", json!(1)),
-    ] {
-        assert_eq!(caps["api"]["sampling"][field], false);
-        let mut body: Value = serde_json::from_str(&completion_body("eos", false)).unwrap();
-        body[field] = value;
-        assert!(bridge_request(&body, "small").is_err());
-    }
+    assert_eq!(caps["api"]["sampling"]["frequency_penalty"], false);
+    let mut body: Value = serde_json::from_str(&completion_body("eos", false)).unwrap();
+    body["frequency_penalty"] = json!(1);
+    assert!(bridge_request(&body, "small").is_err());
     let mut body: Value = serde_json::from_str(&completion_body("eos", true)).unwrap();
     body["temperature"] = json!(0.7);
     body["top_k"] = json!(37);
     body["repetition_penalty"] = json!(1.12);
+    body["top_p"] = json!(0.95);
+    body["presence_penalty"] = json!(1.5);
     assert!(bridge_request(&body, "small").is_ok());
-    for field in ["temperature", "top_k", "repetition_penalty"] {
+    for field in [
+        "temperature",
+        "top_k",
+        "repetition_penalty",
+        "top_p",
+        "presence_penalty",
+    ] {
         assert_eq!(caps["api"]["sampling"][field], true);
     }
     for field in ["chat_completions", "stream", "stream_usage", "text_only"] {

@@ -283,6 +283,10 @@ turns from being rendered with a think block; the default is `true`.
 is passed to the chat template. A level the loaded model's template rejects is
 refused with a 400; a template without a reasoning control ignores the level.
 
+Sampling accepts `temperature` (0–2), `top_k`, `top_p` (above 0, at most 1),
+`repetition_penalty` (or `repeat_penalty`) and `presence_penalty` (−2 to 2);
+a non-zero `frequency_penalty`, `min_p`, `seed` and `logit_bias` are refused.
+
 Query `/v1/capabilities` for the active engine's scope. OpenAI-style `tools`
 calls, custom stop sequences and audio input are unsupported. A non-loopback
 host requires an API key. The CLI also accepts `--api-key-stdin` for private

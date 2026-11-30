@@ -396,7 +396,7 @@ fn api_capabilities(state: &State) -> Value {
     json!({"schema":1,"model":state.model,
         "api":{"chat_completions":true,"stream":true,"stream_usage":true,"text_only":!images,
             "sampling":{"temperature":true,"top_k":true,"repetition_penalty":true,
-                "top_p":false,"frequency_penalty":false,"presence_penalty":false},
+                "top_p":true,"frequency_penalty":false,"presence_penalty":true},
             "stop_sequences":false,"tool_calls":false,"json_schema":true,"validated_json":true,"constrained_decoding":false,
             "response_formats":["text","json_object","json_schema"],"images":images,
             "seed":false,"logit_bias":false,"multiple_choices":false,"mtp":false,"dflash":false,
@@ -803,17 +803,11 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
     {
         return Err("Stop sequences are not supported by MLXL3".into());
     }
-    for (key, default) in [
-        ("top_p", 1.0),
-        ("frequency_penalty", 0.0),
-        ("presence_penalty", 0.0),
-    ] {
-        if input
-            .get(key)
-            .is_some_and(|value| !value.is_null() && value.as_f64() != Some(default))
-        {
-            return Err(format!("{key} is not supported by MLXL3"));
-        }
+    if input
+        .get("frequency_penalty")
+        .is_some_and(|value| !value.is_null() && value.as_f64() != Some(0.0))
+    {
+        return Err("frequency_penalty is not supported by MLXL3".into());
     }
     if input
         .get("n")
@@ -917,6 +911,12 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
         || input
             .get("repetition_penalty")
             .is_some_and(|value| !value.is_null() && !value.is_number())
+        || input
+            .get("top_p")
+            .is_some_and(|value| !value.is_null() && !value.is_number())
+        || input
+            .get("presence_penalty")
+            .is_some_and(|value| !value.is_null() && !value.is_number())
     {
         return Err("Invalid MLXL3 sampling parameters".into());
     }
@@ -926,16 +926,28 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
         .as_f64()
         .or_else(|| input["repetition_penalty"].as_f64())
         .unwrap_or(1.0);
+    // The bridge's `Sampler::new` takes top_p in (0, 1] and presence_penalty in [-2, 2];
+    // both are sampled since the bridge gained them, so pass them instead of refusing.
+    let top_p = input["top_p"].as_f64().unwrap_or(1.0);
+    let presence_penalty = input["presence_penalty"].as_f64().unwrap_or(0.0);
     // The bridge consumes f32: reject overflow/underflow before any prefill starts.
     let bridge_penalty = penalty as f32;
-    if !(0.0..=2.0).contains(&temperature) || !bridge_penalty.is_finite() || bridge_penalty <= 0.0 {
+    let bridge_top_p = top_p as f32;
+    let bridge_presence = presence_penalty as f32;
+    if !(0.0..=2.0).contains(&temperature)
+        || !bridge_penalty.is_finite()
+        || bridge_penalty <= 0.0
+        || !(bridge_top_p > 0.0 && bridge_top_p <= 1.0)
+        || !(-2.0..=2.0).contains(&bridge_presence)
+    {
         return Err("Invalid MLXL3 sampling parameters".into());
     }
     let preserve_thinking = chat_template_preserve_thinking(input)?;
     let reasoning_effort = reasoning_effort(input)?;
     let mut request = json!({"type":"generate","request_id":NEXT_REQUEST.fetch_add(1, Ordering::Relaxed).to_string(),
         "messages":messages,"max_tokens":max_tokens,"temperature":temperature,
-        "top_k":top_k,"repetition_penalty":penalty,"response_schema":response_schema});
+        "top_k":top_k,"repetition_penalty":penalty,"top_p":top_p,"presence_penalty":presence_penalty,
+        "response_schema":response_schema});
     if let Some(preserve) = preserve_thinking {
         // Absent stays absent: the bridge then renders with its default (`true`), as before.
         request["preserve_thinking"] = json!(preserve);
@@ -1486,7 +1498,7 @@ mod tests {
             "top_p":0.5}),
                 "small"
             )
-            .is_err()
+            .is_ok()
         );
         assert!(
             bridge_request(
@@ -1607,6 +1619,96 @@ for line in sys.stdin:
                 state.invalidate().await;
             }
         }
+    }
+
+    #[test]
+    fn top_p_and_presence_penalty_follow_the_bridge_sampler_contract() {
+        // Oracle: the bridge's own acceptance (`Sampler::new` on the f32 values it deserializes).
+        let base = json!({"model":"small","messages":[{"role":"user","content":"Hi"}]});
+        let request = bridge_request(&base, "small").unwrap();
+        assert_eq!(
+            (
+                request["top_p"].as_f64(),
+                request["presence_penalty"].as_f64()
+            ),
+            (Some(1.0), Some(0.0))
+        );
+        let mut accepted = 0;
+        let tops = [
+            0.0,
+            -0.1,
+            1e-50,
+            1e-40,
+            1e-7,
+            0.05,
+            0.5,
+            0.95,
+            1.0,
+            1.0 + 1e-12,
+            1.0000001,
+            1.5,
+            1e300,
+        ];
+        let presences = [
+            -1e300,
+            -2.5,
+            -2.0000001,
+            -2.0,
+            -0.5,
+            0.0,
+            1.5,
+            2.0,
+            2.0 + 1e-12,
+            2.0000002,
+            3.0,
+        ];
+        for &top_p in &tops {
+            for &presence in &presences {
+                let mut body = base.clone();
+                body["temperature"] = json!(0.7);
+                body["top_p"] = json!(top_p);
+                body["presence_penalty"] = json!(presence);
+                let bridge = mlxl3_native::sampling::Sampler::new(
+                    0.7,
+                    0,
+                    top_p as f32,
+                    1.0,
+                    presence as f32,
+                );
+                let server = bridge_request(&body, "small");
+                assert_eq!(
+                    server.is_ok(),
+                    bridge.is_ok(),
+                    "top_p={top_p} presence={presence}"
+                );
+                if let Ok(request) = server {
+                    accepted += 1;
+                    assert_eq!(request["top_p"].as_f64(), Some(top_p));
+                    assert_eq!(request["presence_penalty"].as_f64(), Some(presence));
+                }
+            }
+        }
+        assert!(accepted > 0 && accepted < tops.len() * presences.len());
+        for (key, value) in [
+            ("top_p", json!("0.9")),
+            ("presence_penalty", json!(true)),
+            ("top_p", json!([1])),
+        ] {
+            let mut body = base.clone();
+            body[key] = value;
+            assert!(bridge_request(&body, "small").is_err(), "{key}");
+        }
+        let mut body = base.clone();
+        body["top_p"] = json!(null);
+        body["presence_penalty"] = json!(null);
+        let request = bridge_request(&body, "small").unwrap();
+        assert_eq!(
+            (
+                request["top_p"].as_f64(),
+                request["presence_penalty"].as_f64()
+            ),
+            (Some(1.0), Some(0.0))
+        );
     }
 
     #[test]
