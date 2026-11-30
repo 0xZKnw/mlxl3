@@ -1118,7 +1118,7 @@ async function refreshSystem() {
   system = await invoke("system_info");
   $("app-version").textContent = system.app_version;
   const gpus = [
-    ...system.nvidia.map((g) => `${g.name} (${Math.round(g.memory_mib / 1024)} GB, driver ${g.driver}${g.driver_ok ? "" : " ⚠"})`),
+    ...system.nvidia.map((g) => `${g.name} (${Math.round(g.memory_mib / 1024)} GB, driver ${g.driver}${g.driver_ok ? "" : " ⚠"}${g.arch_ok === false ? `, CUDA ${g.compute_cap} ⚠` : ""})`),
     ...system.amd,
   ];
   $("gpu-summary").textContent = `${gpus.join(" · ") || t("noGpu")} — ${system.recommendation.reason}`;

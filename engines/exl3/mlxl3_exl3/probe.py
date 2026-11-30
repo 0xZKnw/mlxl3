@@ -8,6 +8,11 @@ import platform
 import sys
 from pathlib import Path
 
+# ExLlamaV3 1.6.7 cu128 wheels (runtime/cuda-windows.txt) carry kernels for compute capability
+# 7.5 8.0 8.6 8.9 9.0 10.0 and 12.0+PTX (upstream .github/workflows/build.yml at v1.6.7), as do
+# torch cu128 builds: an older GPU imports both, then fails at load with "no kernel image".
+MIN_CUDA_CAPABILITY = (7, 5)
+
 ROCDXG_PATHS = ("/opt/rocm/lib/librocdxg.so.1", "/opt/rocm/lib/librocdxg.so", "/usr/lib/librocdxg.so",
                 "/usr/local/lib/librocdxg.so")
 
@@ -58,6 +63,16 @@ def no_gpu_hints(backend: str, wsl: dict | None) -> list[str]:
     return hints
 
 
+def cuda_capability_error(capability) -> str | None:
+    """Why the CUDA device the worker loads on (torch device 0) cannot run ExLlamaV3, or None."""
+    major, minor = capability
+    if (major, minor) >= MIN_CUDA_CAPABILITY:
+        return None
+    return (f"this GPU has CUDA compute capability {major}.{minor}; ExLlamaV3 needs "
+            f"{MIN_CUDA_CAPABILITY[0]}.{MIN_CUDA_CAPABILITY[1]} or newer (GeForce RTX 20 series / "
+            "Turing or later). GTX 10 series and older GPUs are not supported")
+
+
 def probe() -> dict:
     report = {"ok": False, "python": platform.python_version(), "platform": sys.platform,
               "machine": platform.machine(), "devices": []}
@@ -76,12 +91,15 @@ def probe() -> dict:
         count = torch.cuda.device_count() if torch.cuda.is_available() else 0
         for index in range(count):
             device = torch.cuda.get_device_properties(index)
-            report["devices"].append({
+            entry = {
                 "index": index, "name": device.name,
                 "memory_gb": round(device.total_memory / 1e9, 2),
                 "arch": getattr(device, "gcnArchName", None)
                 or f"sm_{device.major}{device.minor}",
-            })
+            }
+            if report["backend"] == "cuda":
+                entry["capability"] = [device.major, device.minor]
+            report["devices"].append(entry)
     except Exception as error:
         report["error"] = f"device query failed: {error}"
         return report
@@ -89,6 +107,13 @@ def probe() -> dict:
         report["error"] = "torch sees no GPU"
         report["hints"] = no_gpu_hints(report["backend"], wsl)
         return report
+    if report["backend"] == "cuda":
+        unsupported = cuda_capability_error(report["devices"][0]["capability"])
+        if unsupported is not None:
+            report["error"] = unsupported
+            report["hints"] = ["Use an NVIDIA GeForce RTX 20 series (Turing) or newer GPU; with several "
+                               "GPUs, CUDA_VISIBLE_DEVICES can select a supported one."]
+            return report
     if sys.platform == "win32":
         try:
             import triton  # noqa: F401  (triton-windows: required by ExLlamaV3 on Windows)

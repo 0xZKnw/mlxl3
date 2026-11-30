@@ -127,7 +127,7 @@ async fn system_info(app: AppHandle, state: State<'_, AppState>) -> Reply<System
     let layout = state.layout.clone();
     let version = current_release(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        let nvidia = capture(tool(
+        let mut nvidia = capture(tool(
             "nvidia-smi",
             &[
                 "--query-gpu=name,memory.total,driver_version",
@@ -136,6 +136,14 @@ async fn system_info(app: AppHandle, state: State<'_, AppState>) -> Reply<System
         ))
         .map(|s| gpu::parse_nvidia_smi(&s))
         .unwrap_or_default();
+        if !nvidia.is_empty()
+            && let Some(caps) = capture(tool(
+                "nvidia-smi",
+                &["--query-gpu=compute_cap", "--format=csv,noheader"],
+            ))
+        {
+            gpu::attach_compute_caps(&mut nvidia, &caps);
+        }
         let amd = capture(tool(
             "powershell.exe",
             &[
