@@ -372,6 +372,7 @@ enum EngineRuntimeStore {
       try FileManager.default.moveItem(at: stageURL, to: destination)
     }
     try writePointer(pointer, root: root)
+    pruneUnused(root: root)
   }
 
   static func activate(version: String, appVersion: String, root: URL) throws {
@@ -383,6 +384,53 @@ enum EngineRuntimeStore {
     try verify(
       root.appendingPathComponent("v" + version), appVersion: appVersion, expectedVersion: version)
     try writePointer(Pointer(version: version), root: root)
+  }
+
+  /// Removes installed engines other than the current and previous ones, and staging folders
+  /// left by an interrupted install. Each engine release adds about 200 MB that nothing
+  /// removed (19 old engines, 3.9 GB, on one Mac). Without a current pointer nothing is removed.
+  @discardableResult
+  static func pruneUnused(root: URL = root, now: Date = Date()) -> [String] {
+    guard let current = try? readPointer(root.appendingPathComponent("current.json")) else { return [] }
+    var keep: Set<String> = [current.directoryName]
+    if let previous = try? readPointer(root.appendingPathComponent("previous.json")) {
+      keep.insert(previous.directoryName)
+    }
+    let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
+    guard let entries = try? FileManager.default.contentsOfDirectory(
+      at: root, includingPropertiesForKeys: keys, options: [])
+    else { return [] }
+    var removed: [String] = []
+    for entry in entries {
+      let name = entry.lastPathComponent
+      guard !keep.contains(name),
+        let values = try? entry.resourceValues(forKeys: Set(keys)),
+        values.isDirectory == true, values.isSymbolicLink != true
+      else { continue }
+      let stale: Bool
+      if name.hasPrefix(".stage-") {
+        // An install still in progress (another window) keeps its folder for a day.
+        stale = UUID(uuidString: String(name.dropFirst(7))) != nil
+          && now.timeIntervalSince(values.contentModificationDate ?? now) > 86_400
+      } else {
+        stale = isEngineDirectoryName(name)
+      }
+      if stale, (try? FileManager.default.removeItem(at: entry)) != nil { removed.append(name) }
+    }
+    return removed
+  }
+
+  /// `engine-v<identity>-<archive sha256>` (current layout) or `v<x.y.z>` (legacy pointers).
+  static func isEngineDirectoryName(_ name: String) -> Bool {
+    if name.hasPrefix("v") {
+      let version = name.dropFirst()
+      return version.split(separator: ".").count == 3 && SemanticVersion(String(version)) != nil
+        && version.utf8.allSatisfy { (48...57).contains($0) || $0 == 46 }
+    }
+    guard name.hasPrefix("engine-v"), let dash = name.lastIndex(of: "-") else { return false }
+    let digest = name[name.index(after: dash)...]
+    return digest.count == 64 && digest.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+      && EngineReleaseIdentity(String(name[..<dash])) != nil
   }
 
   private static func writePointer(_ value: Pointer, root: URL) throws {

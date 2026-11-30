@@ -258,7 +258,11 @@ final class UpdateManager: ObservableObject {
     func refreshEngineIdentity() async {
         let ticket = UUID()
         identityRefreshID = ticket
-        let identity = await Task.detached(priority: .utility) { EngineRuntimeStore.installedVersion() }.value
+        let identity = await Task.detached(priority: .utility) {
+            // Old engines from earlier updates are removed once the current one is known.
+            EngineRuntimeStore.pruneUnused()
+            return EngineRuntimeStore.installedVersion()
+        }.value
         guard ticket == identityRefreshID else { return }
         currentEngineVersion = identity
     }
