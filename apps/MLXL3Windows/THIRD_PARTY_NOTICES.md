@@ -1,7 +1,8 @@
 # Third-party notices — MLXL3 Desktop for Windows
 
 MLXL3 Desktop for Windows is a thin shell around upstream projects. The
-installer bundles the Tauri shell, the MLXL3 worker (`mlxl3_exl3`, MIT) and the
+installer bundles the Tauri shell and the MLXL3 worker (`mlxl3_exl3`), both
+released under GPL-3.0-or-later (see `LICENSE` next to this file), the
 `uv` binaries, plus AMD's `rocdxg-roct` package (installed into the chosen WSL2 distribution by the AMD runtime). The GPU runtime (Python, PyTorch, ExLlamaV3, …) is **not**
 bundled: the app downloads it on first use, from the pinned sources listed in
 `runtime/cuda-windows.txt` and `runtime/rocm-wsl.txt`, into a private

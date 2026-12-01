@@ -52,6 +52,12 @@ def test_archive_reproducible_and_hashes_match(runtime, tmp_path):
         assert archive.getmember("engine.json").size <= 64 * 1024
         assert manifest["bridge_protocol"] == 1
         assert manifest["architecture"] == "arm64"
+        assert manifest["notices"]["MLXL3"].startswith(
+            "                    GNU GENERAL PUBLIC LICENSE\n                       Version 3, 29 June 2007"
+        )
+        assert hashlib.sha256(manifest["notices"]["MLXL3"].encode()).hexdigest() == (
+            "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        )
         assert "Powered by MTPLX" in manifest["notices"]["MTPLX"]
         assert "TensorFold contributors" in manifest["notices"]["TensorFold"]
         assert "cb2ebf0540f42604e2759b2ddef497861e928248" in manifest["notices"]["TensorFold"]
@@ -135,6 +141,7 @@ def cli_project(tmp_path):
     info = root / "apps/MLXL3Studio/Resources/Info.plist"
     info.parent.mkdir(parents=True)
     info.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "1.4.4"}))
+    shutil.copyfile(Path(engine.__file__).resolve().parents[1] / "LICENSE", root / "LICENSE")
     notices = root / "LICENSES"
     notices.mkdir()
     for name in ("MTPLX-NOTICE.txt", "TensorFold-NOTICE.txt", "Apache-2.0.txt", "MLX-VLM-MIT.txt"):

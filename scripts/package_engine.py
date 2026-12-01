@@ -75,9 +75,12 @@ def manifest(
         # Older Desktop versions do not pass a target to the MTP downloader.
         "minimum_app_version": minimum_app,
         "files": records,
+        # Installed Desktop apps read at most 64 KiB of engine.json, so the
+        # notices (GPL text included) must leave room for the file records.
         "notices": {
             name: (Path(__file__).resolve().parents[1] / path).read_text()
             for name, path in {
+                "MLXL3": "LICENSE",
                 "MTPLX": "LICENSES/MTPLX-NOTICE.txt",
                 "TensorFold": "LICENSES/TensorFold-NOTICE.txt",
                 "Apache-2.0": "LICENSES/Apache-2.0.txt",

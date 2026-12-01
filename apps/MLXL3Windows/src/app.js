@@ -4,6 +4,7 @@ import { paint as paintAurora } from "./aurora.js";
 import { pickLanguage, translator } from "./i18n.js";
 import { SoftAurora } from "./soft-aurora.js";
 import { icon, monogram } from "./icons.js";
+import { COPYRIGHT, licenseUrl, sourceUrl } from "./legal.js";
 import { addSample, chartPoints, exportJson, history, labSample, latestByModel, METRICS, models as labModels, restoreSamples } from "./lab.js";
 import { engineMessages, escapeHtml, formatBytes, formatStats, renderMarkdown, splitThinking } from "./render.js";
 import {
@@ -1117,6 +1118,7 @@ function renderRuntime() {
 async function refreshSystem() {
   system = await invoke("system_info");
   $("app-version").textContent = system.app_version;
+  $("legal-copyright").textContent = `${COPYRIGHT} · GPL-3.0-or-later`;
   const gpus = [
     ...system.nvidia.map((g) => `${g.name} (${Math.round(g.memory_mib / 1024)} GB, driver ${g.driver}${g.driver_ok ? "" : " ⚠"}${g.arch_ok === false ? `, CUDA ${g.compute_cap} ⚠` : ""})`),
     ...system.amd,
@@ -2255,6 +2257,8 @@ function wire() {
   $("update-check").onclick = () => invoke("update_check").catch(fail);
   $("update-install").onclick = installUpdate;
   $("update-notes").onclick = () => invoke("open_release_page").catch(fail);
+  $("open-license").onclick = () => invoke("open_url", { url: licenseUrl(system?.app_version) }).catch(fail);
+  $("open-source").onclick = () => invoke("open_url", { url: sourceUrl(system?.app_version) }).catch(fail);
 
   // modes, projects, workspace page
   for (const button of document.querySelectorAll("[data-mode]")) button.onclick = () => selectMode(button.dataset.mode);
