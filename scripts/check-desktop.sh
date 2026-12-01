@@ -79,6 +79,9 @@ PY
 # queued first and run in parallel while the checks execute one at a time, in
 # the same order and with the same binaries as a sequential run.
 typeset -a compile_jobs
+# Set compile_after=<job> before queue_compile to make that compilation wait for
+# another one (the shared app module); it fails without compiling if that failed.
+compile_after=""
 queue_compile() {
     local name=$1
     shift
@@ -88,6 +91,13 @@ queue_compile() {
     : > "${log}"
     {
         print -r -- "zmodload zsh/datetime; cd ${(qq)PWD} || exit 0"
+        if [[ -n "${compile_after}" ]]; then
+            local after="${compile_dir}/${compile_after}.status"
+            [[ -e "${compile_dir}/${compile_after}.log" ]] || { print -u2 "No compile job named ${compile_after}"; exit 1; }
+            print -r -- "while [[ ! -s ${(qq)after} ]]; do sleep 0.2; done"
+            print -r -- "read -r after_code after_seconds < ${(qq)after}"
+            print -r -- "if [[ \${after_code} != 0 ]]; then print -r -- 'Needs ${compile_after}, which failed' > ${(qq)log}; printf '1 0.0\\n' > ${(qq)result}.tmp; mv ${(qq)result}.tmp ${(qq)result}; exit 0; fi"
+        fi
         print -r -- "start=\${EPOCHREALTIME}"
         print -r -- "swiftc ${(j: :)${(qq)swiftc_args[@]}} ${(j: :)${(qq)@}} > ${(qq)log} 2>&1"
         print -r -- "code=\$?"
@@ -203,10 +213,8 @@ queue_preferences() {
     queue_compile notifications -warnings-as-errors \
         "${idle_sources[@]}" "${math_objects[@]}" \
         "${test_dir}/CompletionNotificationsCombined.swift" -o "${test_dir}/notification-check"
-    queue_compile logo-appearance "${sources[@]}" "${math_objects[@]}" \
-        tests/logo-appearance-check.swift -o "${test_dir}/logo-appearance-check"
-    queue_compile update-release-notes "${sources[@]}" "${math_objects[@]}" \
-        tests/update-release-notes-check.swift -o "${test_dir}/update-release-notes-check"
+    queue_app_check logo-appearance tests/logo-appearance-check.swift
+    queue_app_check update-release-notes tests/update-release-notes-check.swift
 }
 
 # Fixture name, production file it replaces, test file, extra swiftc flags.
@@ -218,10 +226,35 @@ queue_studio_model_check() {
         "${test_dir}/${combined}" -o "${test_dir}/${name}-check"
 }
 
+# Checks that need every app source but no private access link the app module
+# compiled once by queue_app_kit (internal access through @testable), instead of
+# recompiling all sources per binary. -O checks use the optimized module.
+queue_app_kit() {
+    local variant=$1
+    shift
+    local dir="${test_dir}/kit-${variant}"
+    mkdir -p "${dir}"
+    queue_compile "app-kit-${variant}" "$@" -enable-testing -emit-library -static -emit-module \
+        -module-name MLXL3StudioKit -emit-module-path "${dir}/MLXL3StudioKit.swiftmodule" \
+        "${sources[@]}" -o "${dir}/libMLXL3StudioKit.a"
+}
+
 queue_app_check() {
     local name=$1 test=$2
     shift 2
-    queue_compile "${name}" "$@" "${sources[@]}" "${math_objects[@]}" "${test}" -o "${test_dir}/${name}-check"
+    queue_app_binary "${name}" "${test_dir}/${name}-check" "${test}" "$@"
+}
+
+# Name, output binary, then test sources and swiftc flags.
+queue_app_binary() {
+    local name=$1 output=$2 variant=debug
+    shift 2
+    (( ${@[(Ie)-O]} )) && variant=opt
+    local dir="${test_dir}/kit-${variant}"
+    compile_after="app-kit-${variant}"
+    queue_compile "${name}" "$@" -I "${dir}" -Xfrontend -testable-import-module -Xfrontend MLXL3StudioKit \
+        -Xlinker -force_load -Xlinker "${dir}/libMLXL3StudioKit.a" "${math_objects[@]}" -o "${output}"
+    compile_after=""
 }
 
 queue_rest() {
@@ -269,15 +302,13 @@ queue_after_preferences() {
     combine BridgeDispatchCombined.swift "${app_sources}/MLXL3Bridge.swift" tests/bridge-dispatch-check.swift
     queue_compile bridge -O "${(@)sources:#*/MLXL3Bridge.swift}" "${math_objects[@]}" \
         "${test_dir}/BridgeDispatchCombined.swift" -o "${test_dir}/bridge-check"
-    queue_compile streaming -O "${sources[@]}" "${math_objects[@]}" tests/streaming-render-check.swift \
-        -o "${test_dir}/streaming-check"
+    queue_app_binary streaming "${test_dir}/streaming-check" tests/streaming-render-check.swift -O
 }
 
 queue_tail() {
     # StudioAurora.swift resolves its colours and style through Theme.swift and the app's
     # environment, so the shader check builds with every app source (no MLXL3StudioApp.swift).
-    queue_compile aurora-shader -O "${sources[@]}" "${math_objects[@]}" \
-        tests/aurora-shader-check.swift -o "${test_dir}/aurora-shader-check"
+    queue_app_check aurora-shader tests/aurora-shader-check.swift -O
     queue_compile cli-command -O "${app_sources}/CLICommand.swift" \
         tests/cli-command-check.swift -o "${test_dir}/cli-command-check"
     queue_compile legal-notice -O "${app_sources}/LegalNotice.swift" \
@@ -295,12 +326,12 @@ queue_tail() {
     studio_args=("${swiftc_args[@]}")
     swiftc_args=(-swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path "${test_dir}/modules" "${mlxl3_swiftc_args[@]}")
     swiftc_args+=(-I "${binary_dir}" -I "${binary_dir}/Modules")
-    queue_compile studios "${sources[@]}" "${math_objects[@]}" tests/studios-check.swift -o "${test_dir}/studios-check"
+    queue_app_check studios tests/studios-check.swift
     queue_compile studios-agent "${app_sources}/AgentSandbox.swift" "${app_sources}/AgentJavaScript.swift" "${app_sources}/AgentNetwork.swift" "${app_sources}/AgentTools.swift" tests/agent-sandbox-check.swift \
         -o "${test_dir}/studios-agent-check"
     swiftc_args=(-swift-version 6 -warnings-as-errors -parse-as-library "${mlxl3_swiftc_args[@]}")
-    queue_compile studio-workspace -I "${binary_dir}" -I "${binary_dir}/Modules" "${sources[@]}" \
-        "${math_objects[@]}" tests/studio-workspace-check.swift -o "${test_dir}/studio-workspace-check"
+    queue_app_binary studio-workspace "${test_dir}/studio-workspace-check" -I "${binary_dir}" \
+        -I "${binary_dir}/Modules" tests/studio-workspace-check.swift
     swiftc_args=("${studio_args[@]}")
 }
 
@@ -470,19 +501,26 @@ else
 fi
 idle_sources=("${(@)sources:#*/StudioModel.swift}")
 
+# The longest compilations are queued first so the pool finishes sooner; the
+# checks still run in their original order.
 case "${mode}" in
     preferences)
-        queue_preferences
+        queue_app_kit debug
         queue_response_ui
+        queue_preferences
         ;;
     full)
+        queue_app_kit debug
+        queue_app_kit opt -O
+        queue_response_ui
         queue_rest
         queue_preferences
         queue_after_preferences
-        queue_response_ui
         queue_tail
         ;;
     skip-preferences)
+        queue_app_kit debug
+        queue_app_kit opt -O
         queue_rest
         queue_after_preferences
         queue_tail
