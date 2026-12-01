@@ -53,11 +53,15 @@ The DMG is ad-hoc signed. First launch may require approval in System Settings â
 **Most checks were skipped at the maintainer's request to publish quickly.** Each change was checked in its own pull request before merge.
 
 - On this build: the release script built the app and engine; the DMG was checked as described below.
-- **Not run on this source:** the Desktop suite (`check-desktop.sh`), `studio-modes-check`, Rust test suites, GPU tests. The app of this DMG was not launched. CI of `main` for this source is not read as green in these notes.
+- **Not run on this source:** the Desktop suite (`check-desktop.sh`), `studio-modes-check`, Rust test suites, GPU tests. The app of this DMG was not launched. CI of `main` for this source had not finished when this release was published, and `Regression checks` already failed on the two previous `main` commits (one Lab assertion of `studio-modes-check`, "Reject two identical targets"): two identical thinking targets may not be refused in Lab.
 
 ## Source and download
 
-_Filled in after the build._
+- Source: [`3a8f8d7cc`](https://github.com/0xZKnw/mlxl3/commit/3a8f8d7cc) (tag `v2.2.0`).
+- `MLXL3-Desktop-v2.2.0-b91-Apple-Silicon.dmg`: 244,406,691 bytes, SHA-256 `519a927feb0c88c1a4489187e87c7687e49f4f96d1f372288de2694e6fdb70b8`.
+- `MLXL3-Desktop-v2.2.0-b91-Apple-Silicon.dmg.sha256`: 109 bytes.
+- Bundled engine: MLXL3 engine 2.0.40 (`engine-v2.0.40`).
+- This DMG: `hdiutil verify` valid, `codesign --deep --strict` passed on the app of the mounted DMG, version 2.2.0 / build 91, `build-info` has commit `3a8f8d7cc` with no tracked changes, MLX 0.32.2 and engine 2.0.40 (`engine-v2.0.40`); the five engine files are identical to those of the engine archive (`mlxl3` SHA-256 `c8f0dc8e0c155491d305acdc4a88333ae719a3cd439f731e2e80d8419fe25008`).
 
 ## Acknowledgements
 

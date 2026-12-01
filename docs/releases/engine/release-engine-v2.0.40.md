@@ -37,11 +37,16 @@ Install the archive through the Desktop engine updater, or extract all its files
 **Most checks were skipped at the maintainer's request to publish quickly.** Each change was checked in its own pull request before merge (see the PRs for their tests, oracles and Kani harnesses).
 
 - On the released sources: the shipped `mlx,chat` engine was built by the release script; the archive was checked as described under Artifacts.
-- **Not run on the released sources:** `cargo test` suites, GPU tests, Kani, any model run with this archive. CI of `main` for this source is not read as green in these notes.
+- **Not run on the released sources:** `cargo test` suites, GPU tests, Kani, any model run with this archive. CI of `main` for this source had not finished when this release was published, and `Regression checks` already failed on the two previous `main` commits (one `studio-modes-check` assertion of the Lab, "Reject two identical targets").
 
 ## Artifacts
 
-_Filled in after the build._
+| File | Size | SHA-256 |
+|---|---|---|
+| `MLXL3-Engine-v2.0.40-arm64.tar.gz` | 69,381,146 bytes | `a1259b6b6f0c1c415f49918fe25954041740cb0552e24ccba7a34fcd4dfb866f` |
+| `MLXL3-Engine-v2.0.40-arm64.tar.gz.sha256` | 100 bytes | |
+
+Source: `3a8f8d7cc` (tag `engine-v2.0.40`). The archive was extracted into a new directory: `mlxl3` passes a strict signature check and is arm64 (15,716,304 bytes, SHA-256 `c8f0dc8e0c155491d305acdc4a88333ae719a3cd439f731e2e80d8419fe25008`); `mlxl3 runtime-info` reports version 2.0.40, commit `3a8f8d7cc828`, backend `mlx`, bridge protocol 1. Its five files are identical to those bundled in Desktop 2.2.0. **No model was loaded with this binary.**
 
 ## Thanks
 
