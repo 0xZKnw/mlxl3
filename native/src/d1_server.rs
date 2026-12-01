@@ -143,6 +143,16 @@ fn error(status: StatusCode, message: impl Into<String>) -> Response<Body> {
     )
 }
 
+/// Equal bytes, in a time that depends on the lengths only.
+fn same_bytes(given: &[u8], expected: &[u8]) -> bool {
+    given.len() == expected.len()
+        && given
+            .iter()
+            .zip(expected)
+            .fold(0u8, |different, (a, b)| different | (a ^ b))
+            == 0
+}
+
 /// Whether a request carries exactly the bearer key (no key configured: always).
 fn authorized(headers: &hyper::HeaderMap, key: &str) -> bool {
     if key.is_empty() {
@@ -150,13 +160,80 @@ fn authorized(headers: &hyper::HeaderMap, key: &str) -> bool {
     }
     let mut values = headers.get_all("authorization").iter();
     match (values.next(), values.next()) {
-        (Some(value), None) => value.to_str().ok() == Some(format!("Bearer {key}").as_str()),
+        (Some(value), None) => same_bytes(value.as_bytes(), format!("Bearer {key}").as_bytes()),
         _ => false,
     }
 }
 
+/// `host[:port]` of this machine: `localhost` or a loopback address, with nothing else in it.
+fn loopback_authority(authority: &str) -> bool {
+    if authority
+        .bytes()
+        .any(|b| matches!(b, b'@' | b'/' | b'?' | b'#'))
+    {
+        return false;
+    }
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let Some((host, suffix)) = rest.split_once(']') else {
+            return false;
+        };
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        match suffix.strip_prefix(':') {
+            Some(port) => (host, Some(port)),
+            None if suffix.is_empty() => (host, None),
+            None => return false,
+        }
+    } else if let Some((host, port)) = authority.split_once(':') {
+        (host, Some(port))
+    } else {
+        (authority, None)
+    };
+    if port.is_some_and(|port| {
+        port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err()
+    }) {
+        return false;
+    }
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// SEC-2026-12-01-ORIGIN: without a key the API listens on loopback only, but a web page open
+/// in the user's browser reaches loopback too, and `access-control-allow-origin: *` let it read
+/// the answers. Such a request names its page in `Origin` and, through a rebound DNS name, that
+/// name in `Host`: both must be this machine. A request with the key keeps any origin. Same
+/// rule as the chat server (`openai.rs`).
+fn refused_without_key(headers: &hyper::HeaderMap) -> Option<&'static str> {
+    let local = |name: &str, accept: fn(&str) -> bool| {
+        let mut values = headers.get_all(name).iter();
+        match (values.next(), values.next()) {
+            (None, _) => true,
+            (Some(value), None) => value.to_str().is_ok_and(accept),
+            _ => false,
+        }
+    };
+    if !local("host", loopback_authority) {
+        return Some("Host is not allowed without an API key");
+    }
+    if !local("origin", |origin| {
+        origin.split_once("://").is_some_and(|(scheme, authority)| {
+            (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+                && loopback_authority(authority)
+        })
+    }) {
+        return Some("Origin is not allowed without an API key");
+    }
+    None
+}
+
 async fn handle(request: Request<Body>, state: Arc<State>) -> Result<Response<Body>, Infallible> {
     let path = request.uri().path().to_owned();
+    if state.api_key.is_empty()
+        && let Some(message) = refused_without_key(request.headers())
+    {
+        return Ok(error(StatusCode::FORBIDDEN, message));
+    }
     if request.method() == hyper::Method::OPTIONS {
         return Ok(Response::builder()
             .status(StatusCode::NO_CONTENT)
@@ -344,6 +421,67 @@ mod tests {
         assert!(!authorized(&headers, "kk"));
         headers.append("authorization", "Bearer k".parse().unwrap());
         assert!(!authorized(&headers, "k"));
+    }
+
+    #[test]
+    fn keyless_api_answers_only_this_machine() {
+        let headers = |pairs: &[(&'static str, &str)]| {
+            let mut headers = hyper::HeaderMap::new();
+            for (name, value) in pairs {
+                headers.append(*name, value.parse().unwrap());
+            }
+            headers
+        };
+        for local in [
+            vec![],
+            vec![("host", "127.0.0.1:8000")],
+            vec![("host", "LOCALHOST")],
+            vec![("host", "[::1]:8000")],
+            vec![
+                ("host", "localhost:8000"),
+                ("origin", "http://localhost:3000"),
+            ],
+            vec![("host", "127.0.0.1"), ("origin", "https://127.0.0.1:5173")],
+            vec![("host", "localhost"), ("origin", "http://[::1]")],
+        ] {
+            assert_eq!(refused_without_key(&headers(&local)), None, "{local:?}");
+        }
+        for remote in [
+            vec![
+                ("host", "localhost:8000"),
+                ("origin", "https://evil.example"),
+            ],
+            vec![("host", "localhost:8000"), ("origin", "null")],
+            vec![
+                ("host", "localhost"),
+                ("origin", "http://localhost.evil.example"),
+            ],
+            vec![
+                ("host", "localhost"),
+                ("origin", "http://127.0.0.1@evil.example"),
+            ],
+            vec![("host", "localhost"), ("origin", "http://localhost:3000/")],
+            vec![("host", "localhost"), ("origin", "file://localhost")],
+            vec![
+                ("host", "localhost"),
+                ("origin", "http://localhost"),
+                ("origin", "https://evil.example"),
+            ],
+            vec![("host", "evil.example")],
+            vec![("host", "192.168.1.20:8000")],
+            vec![("host", "localhost:99999")],
+            vec![("host", "localhost"), ("host", "evil.example")],
+            vec![("host", "evil.example"), ("host", "localhost")],
+        ] {
+            assert!(
+                refused_without_key(&headers(&remote)).is_some(),
+                "{remote:?}"
+            );
+        }
+        assert!(same_bytes(b"Bearer k", b"Bearer k"));
+        assert!(!same_bytes(b"Bearer k", b"Bearer K"));
+        assert!(!same_bytes(b"Bearer k", b"Bearer kk"));
+        assert!(!same_bytes(b"", b"Bearer k"));
     }
 
     #[test]

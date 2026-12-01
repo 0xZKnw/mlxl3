@@ -9,6 +9,7 @@ enabled and no implicit BOS (templates insert their own BOS when they need it).
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -65,6 +66,85 @@ def load(model_dir: str | Path) -> tuple[str, dict]:
         return source, special
     raise TemplateError("the checkpoint has no chat template (chat_template.jinja, "
                         "chat_template.json or tokenizer_config.json)")
+
+
+# SEC-2026-12-01-MARKERS: the tokenizer splits its added tokens out of any text it encodes, so a
+# chat marker typed in a message, a document or a tool result would become the control token itself
+# and open a turn of its own. Text that does not come from the template is rendered with every such
+# marker broken by a zero-width space after its first character, which keeps it ordinary text.
+_SEPARATOR = "\u200b"
+_TAGS = frozenset(("<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>",
+                   "</tool_response>", "<tools>", "</tools>", "<start_of_turn>", "<end_of_turn>"))
+# ExLlamaV3's text alias of an image embedding: only the worker may write one into a prompt.
+_IMAGE_ALIAS = r"<\$EMB_\d+\$>"
+
+
+def protocol_marker(content: str, special: bool) -> bool:
+    """Added tokens with a role in the chat protocol; plain added vocabulary is left alone."""
+    if len(content) < 2 or not content.strip():
+        return False
+    return (special or (content.startswith("<|") and content.endswith(">"))
+            or (content.startswith("<") and content.endswith("|>")) or content in _TAGS)
+
+
+def load_markers(model_dir: str | Path) -> re.Pattern:
+    """The pattern of every chat marker the checkpoint's tokenizer declares."""
+    root = Path(model_dir)
+    found = set()
+
+    def add(entries):
+        for entry in entries:
+            if (isinstance(entry, dict) and isinstance(entry.get("content"), str)
+                    and protocol_marker(entry["content"], entry.get("special") is True)):
+                found.add(entry["content"])
+
+    for name, key in (("tokenizer.json", "added_tokens"), ("tokenizer_config.json", "added_tokens_decoder")):
+        path = root / name
+        if not path.is_file():
+            continue
+        try:
+            entries = json.loads(path.read_text(encoding="utf-8")).get(key)
+        except (OSError, ValueError, AttributeError) as error:
+            raise TemplateError(f"unreadable {name}: {error}") from None
+        if isinstance(entries, dict):
+            entries = list(entries.values())
+        if isinstance(entries, list):
+            add(entries)
+    # leftmost-first alternation: the longest marker has to come first
+    ordered = sorted(found, key=lambda marker: (-len(marker), marker))
+    return re.compile("|".join([re.escape(marker) for marker in ordered] + [_IMAGE_ALIAS]))
+
+
+def literal(text: str, markers: re.Pattern) -> str:
+    """`text` with every marker broken; breaking one can leave another that started inside it."""
+    for _ in range(64):
+        text, count = markers.subn(lambda found: found[0][0] + _SEPARATOR + found[0][1:], text)
+        if not count:
+            return text
+    raise TemplateError("a chat marker in the message text could not be made literal")
+
+
+def literal_messages(messages: list, tools: list | None, markers: re.Pattern) -> tuple[list, list | None]:
+    """System, user and tool text and every string of the tool definitions, made literal.
+
+    Assistant messages are the model's own output and keep their markers (thinking, calls).
+    Call it before the image aliases are written into the text.
+    """
+    def walk(value):
+        if isinstance(value, str):
+            return literal(value, markers)
+        if isinstance(value, list):
+            return [walk(item) for item in value]
+        if isinstance(value, dict):
+            return {key: walk(item) for key, item in value.items()}
+        return value
+
+    out = []
+    for message in messages:
+        if message.get("role") != "assistant" and isinstance(message.get("content"), str):
+            message = {**message, "content": literal(message["content"], markers)}
+        out.append(message)
+    return out, (walk(tools) if tools else tools)
 
 
 def _raise(message):
