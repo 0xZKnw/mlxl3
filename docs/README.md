@@ -15,6 +15,8 @@ organized by subject; their date, revision, and status matter more than their lo
 
 ## Directory layout
 
+- [Use MLXL3 with other tools](integrations.md): Continue, Zed, OpenCode and
+  the OpenAI SDKs against the local server, with what works today
 - [Engine and configuration](engine/README.md)
 - [Desktop and interface](desktop/README.md)
 - Models: [Qwen](modeles/qwen/README.md), [LFM](modeles/lfm/README.md),

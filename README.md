@@ -179,6 +179,8 @@ curl http://127.0.0.1:8000/v1/chat/completions \
 
 A non-loopback host always requires an API key. `mlxl3 --help` lists every command, including `inspect`, `mcp` and the speculative-decoding helpers. Details are in the [engine documentation](native/README.md).
 
+**Use it from other tools.** Continue, Zed, the OpenAI SDKs and other OpenAI-compatible clients can chat with the served model. Tool calling over HTTP is not supported yet, so agent modes that need it (OpenCode, Continue's Agent mode) don't work. Setup and limits are in [Use MLXL3 with other tools](docs/integrations.md).
+
 ## Privacy and security
 
 - Inference, history and generated images are stored locally (on macOS under `~/Library/Application Support/io.mlxl3.desktop`).
