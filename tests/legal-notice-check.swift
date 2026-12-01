@@ -10,6 +10,14 @@ import Foundation
         }
         let repo = "https://github.com/0xZKnw/mlxl3"
         check(LegalNotice.licenseIdentifier == "GPL-3.0-or-later", "Wrong license identifier")
+        check(LegalNotice.repository.absoluteString == repo, "Wrong repository URL")
+        // Settings → License offers a star link that opens the repository itself.
+        let settings = try String(
+            contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .appending(path: "../apps/MLXL3Studio/Sources/MLXL3Studio/AppSettingsView.swift"), encoding: .utf8)
+        let starButton = try Regex(
+            #"Button \{ NSWorkspace\.shared\.open\(LegalNotice\.repository\) \} label: \{\s*Label\(L\("Étoile sur GitHub", "Star on GitHub"\), systemImage: "star"\)\s*\}\s*\.buttonStyle\(\.studio\(\.quiet, height: 24\)\)\s*\.accessibilityIdentifier\("settings\.star"\)"#)
+        check(settings.contains(starButton), "Settings must offer the GitHub star link")
         for (version, expected) in [
             ("2.2.1", "\(repo)/tree/v2.2.1"),
             ("1.0.0", "\(repo)/tree/v1.0.0"),

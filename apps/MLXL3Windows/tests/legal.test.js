@@ -47,3 +47,11 @@ test("the installer ships the license and the settings page shows the notice", (
   for (const id of ["legal-copyright", "open-license", "open-source"]) assert.ok(html.includes(`id="${id}"`), id);
   assert.ok(html.includes('data-i18n="licenseNotice"'));
 });
+
+test("settings offer a star link that opens the repository", () => {
+  const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
+  assert.ok(html.includes('id="open-star"'));
+  assert.ok(html.includes('data-i18n="supportNotice"') && html.includes('data-i18n="starOnGitHub"'));
+  const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
+  assert.match(app, /\$\("open-star"\)\.onclick = \(\) => invoke\("open_url", \{ url: REPOSITORY_URL \}\)/);
+});
