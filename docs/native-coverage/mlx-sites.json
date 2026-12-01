@@ -1,9 +1,4 @@
 {
-  ".github/workflows/apple-compatibility.yml": {
-    "MLXL3_MLX_ROOT": 2,
-    "array::tests": 1,
-    "mlx": 6
-  },
   ".github/workflows/check.yml": {
     "mlx": 1
   },
@@ -11,9 +6,9 @@
     "ponyexl3": 3
   },
   ".github/workflows/rust.yml": {
-    "MLXL3_MLX_ROOT": 11,
-    "array::tests": 2,
-    "mlx": 31,
+    "MLXL3_MLX_ROOT": 6,
+    "array::tests": 4,
+    "mlx": 20,
     "mlx_enabled": 1
   },
   "Cargo.toml": {
@@ -4263,6 +4258,7 @@
   },
   "native/src/tokenizer.rs": {
     ".finish": 1,
+    ".start": 2,
     "config MLXL3_FLASH_MODEL": 1,
     "config MLXL3_INKLING_MODEL": 4,
     "config MLXL3_TEST_PYTHON": 2,

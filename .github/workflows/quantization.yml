@@ -9,8 +9,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: quantization-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
-  cancel-in-progress: true
+  # Superseded PR pushes are cancelled; each push to main keeps its own verdict.
+  group: quantization-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   packing-proof:
