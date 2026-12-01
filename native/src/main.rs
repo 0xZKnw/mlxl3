@@ -3004,13 +3004,15 @@ fn render_dialogue(
     verbatim: bool,
 ) -> Result<(String, Vec<mlxl3_native::lfm3::PreparedImage>)> {
     let render = |messages: &[Value]| {
+        // SEC-2026-12-01-MARKERS: before the image placeholders are written into the text
+        let (messages, tools) = tokenizer.literal_messages(messages, tools)?;
         let (prepared, images) =
-            mlxl3_native::vision_input::prepare_messages_as(messages, image_format)?;
+            mlxl3_native::vision_input::prepare_messages_as(&messages, image_format)?;
         let preserve_thinking = PRESERVE_THINKING_REQUESTED.with(std::cell::Cell::get);
         let rendered = REASONING_REQUESTED.with(|effort| {
             tokenizer.render_values_with_template_options(
                 &Value::Array(prepared),
-                Some(tools),
+                Some(&tools),
                 effort.borrow().as_deref(),
                 mlxl3_native::tokenizer::resolve_preserve_thinking(preserve_thinking),
             )
@@ -7629,8 +7631,9 @@ fn native_chat(
         let image_format = model
             .supports_images()
             .then_some(mlxl3_native::vision_input::ImageFormat::Lfm3);
+        let (literal, _) = tokenizer.literal_messages(&messages, &[])?;
         let (prepared, images) =
-            mlxl3_native::vision_input::prepare_messages_as(&messages, image_format)?;
+            mlxl3_native::vision_input::prepare_messages_as(&literal, image_format)?;
         #[cfg(not(feature = "mlx"))]
         let _ = &images;
         let rendered = tokenizer.render_values(&json!(prepared), None)?;

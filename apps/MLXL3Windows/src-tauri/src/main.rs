@@ -1045,19 +1045,34 @@ async fn pick_attachments(app: AppHandle) -> Reply<Vec<Attachment>> {
     .map_err(|e| e.to_string())
 }
 
+/// The argument `explorer.exe` receives for a link written by the model: an http(s) URL with a
+/// host, without whitespace, double quotes or backslashes. SEC-2026-12-01-LINK: `explorer.exe` splits
+/// its argument at commas (`/select,path`), so a comma is sent percent-encoded and what follows
+/// it can never be read as a second argument or a local path.
+fn browser_argument(url: &str) -> Result<String> {
+    let lower = url.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"));
+    ensure!(
+        rest.is_some_and(|rest| rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '['))
+            && url.len() <= 2048
+            && !url
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\\'),
+        "only http and https links can be opened"
+    );
+    Ok(url.replace(',', "%2C"))
+}
+
 /// A link clicked in an answer: http(s) only, opened in the default browser.
 #[tauri::command]
 fn open_url(url: String) -> Reply<()> {
     reply((|| {
-        let lower = url.to_ascii_lowercase();
-        ensure!(
-            (lower.starts_with("https://") || lower.starts_with("http://"))
-                && url.len() <= 2048
-                && !url
-                    .chars()
-                    .any(|c| c.is_whitespace() || c.is_control() || c == '"'),
-            "only http and https links can be opened"
-        );
+        let url = browser_argument(&url)?;
         let mut command = supervisor::process(&tool("explorer.exe", &[&url]));
         supervisor::spawn_detached(&mut command).context("opening the browser")?;
         Ok(())
@@ -1745,4 +1760,50 @@ fn main() {
             stop_engine(&state);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::browser_argument;
+
+    #[test]
+    fn links_reach_explorer_as_one_plain_url() {
+        assert_eq!(
+            browser_argument("https://example.com/a?b=1&c=%20d#e").unwrap(),
+            "https://example.com/a?b=1&c=%20d#e"
+        );
+        assert_eq!(
+            browser_argument("HTTP://[::1]:8080/x").unwrap(),
+            "HTTP://[::1]:8080/x"
+        );
+        assert_eq!(
+            browser_argument("https://en.wikipedia.org/wiki/Schrödinger's_cat").unwrap(),
+            "https://en.wikipedia.org/wiki/Schrödinger's_cat"
+        );
+        // explorer.exe would read what follows a comma as another argument
+        assert_eq!(
+            browser_argument("https://example.com/a,b,/select,C:/Windows/System32/calc.exe")
+                .unwrap(),
+            "https://example.com/a%2Cb%2C/select%2CC:/Windows/System32/calc.exe"
+        );
+        for refused in [
+            "",
+            "https://",
+            "https:///C:/Windows/System32/calc.exe",
+            "https://,C:/x.exe",
+            "file:///C:/Windows/System32/calc.exe",
+            "C:\\Windows\\System32\\calc.exe",
+            "\\\\server\\share\\x.exe",
+            "ms-msdt:/id",
+            "javascript:alert(1)",
+            "https://example.com/a b",
+            "https://example.com/\"x\"",
+            "https://example.com\\..\\x",
+            "https://example.com/\u{0}",
+            " https://example.com",
+        ] {
+            assert!(browser_argument(refused).is_err(), "{refused:?}");
+        }
+        assert!(browser_argument(&format!("https://e.com/{}", "a".repeat(2048))).is_err());
+    }
 }

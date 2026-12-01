@@ -535,12 +535,18 @@ async fn handle_inner(request: Request<Body>, state: Arc<State>) -> Response<Bod
     if !state.api_key.is_empty() && request.headers().get_all("authorization").iter().count() != 1 {
         return error(StatusCode::UNAUTHORIZED, "Invalid API key");
     }
+    // SEC-2026-12-01-KEY: compared in a time that does not depend on the first wrong byte
     if !state.api_key.is_empty()
-        && request
-            .headers()
-            .get("authorization")
-            .and_then(|v| v.to_str().ok())
-            != Some(format!("Bearer {}", state.api_key).as_str())
+        && !request.headers().get("authorization").is_some_and(|given| {
+            let expected = format!("Bearer {}", state.api_key);
+            given.len() == expected.len()
+                && given
+                    .as_bytes()
+                    .iter()
+                    .zip(expected.as_bytes())
+                    .fold(0u8, |different, (a, b)| different | (a ^ b))
+                    == 0
+        })
     {
         return error(StatusCode::UNAUTHORIZED, "Invalid API key");
     }

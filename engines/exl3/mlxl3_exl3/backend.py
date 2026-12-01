@@ -81,6 +81,7 @@ class Exl3Backend:
         self._torch = torch
         self._exl3 = exllamav3
         self.template, self.special = chat_template.load(model_dir)
+        self.markers = chat_template.load_markers(model_dir)
         self.config = Config.from_directory(model_dir)
         self.model_limit = int(getattr(self.config, "max_position_embeddings", 0) or DEFAULT_CONTEXT)
         self.context = resolve_context(context_length, self.model_limit)
@@ -157,9 +158,12 @@ class Exl3Backend:
 
     def generate(self, request: dict, should_stop: Callable[[], bool]) -> Iterator[dict]:
         from exllamav3 import Job
-        messages, embeddings = self._embed_images(request["messages"])
+        # SEC-2026-12-01-MARKERS: before the image aliases are written into the text
+        messages, tools = chat_template.literal_messages(
+            request["messages"], request.get("tools"), self.markers)
+        messages, embeddings = self._embed_images(messages)
         text = chat_template.render(self.template, self.special, messages,
-                                    request.get("enable_thinking"), request.get("tools"))
+                                    request.get("enable_thinking"), tools)
         extra = {"embeddings": embeddings} if embeddings else {}
         input_ids = self.tokenizer.encode(text, add_bos=False, encode_special_tokens=True, **extra)
         prompt_tokens = int(input_ids.shape[-1])

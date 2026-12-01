@@ -425,6 +425,7 @@ fn reason(status: u16) -> &'static str {
         204 => "No Content",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         411 => "Length Required",
         413 => "Payload Too Large",
@@ -496,7 +497,78 @@ fn send(out: &mut dyn Write, status: u16, value: Value) -> u16 {
     status
 }
 
+/// `host[:port]` of this machine: `localhost` or a loopback address, with nothing else in it.
+fn loopback_authority(authority: &str) -> bool {
+    if authority
+        .bytes()
+        .any(|b| matches!(b, b'@' | b'/' | b'?' | b'#'))
+    {
+        return false;
+    }
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let Some((host, suffix)) = rest.split_once(']') else {
+            return false;
+        };
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        match suffix.strip_prefix(':') {
+            Some(port) => (host, Some(port)),
+            None if suffix.is_empty() => (host, None),
+            None => return false,
+        }
+    } else if let Some((host, port)) = authority.split_once(':') {
+        (host, Some(port))
+    } else {
+        (authority, None)
+    };
+    if port.is_some_and(|port| {
+        port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err()
+    }) {
+        return false;
+    }
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// A page served by this machine (`http(s)://localhost`, a loopback address, any port).
+fn local_origin(origin: &str) -> bool {
+    origin.split_once("://").is_some_and(|(scheme, authority)| {
+        (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            && loopback_authority(authority)
+    })
+}
+
+/// SEC-2026-12-01-ORIGIN: without a key the server listens on loopback only, but a web page
+/// open in the user's browser reaches loopback too. Such a request names its page in `Origin`
+/// and, when the page got here through a rebound DNS name, that name in `Host`: both must be
+/// this machine. A request with the key is authenticated and keeps any origin. Mirrors the
+/// Mac engine (`native/src/openai.rs`).
+fn refused_without_key(request: &Request) -> Option<&'static str> {
+    let named = |name: &'static str| {
+        request
+            .headers
+            .iter()
+            .filter(move |(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    };
+    if named("host").count() > 1 || named("host").any(|host| !loopback_authority(host)) {
+        return Some("Host is not allowed without an API key");
+    }
+    if named("origin").count() > 1 || named("origin").any(|origin| !local_origin(origin)) {
+        return Some("Origin is not allowed without an API key");
+    }
+    None
+}
+
 fn respond(out: &mut impl Write, request: &Request, engine: &dyn Engine, api_key: &str) -> u16 {
+    if api_key.is_empty()
+        && let Some(message) = refused_without_key(request)
+    {
+        return send(out, 403, error_body(message));
+    }
     if request.method == "OPTIONS" {
         let _ = out.write_all(b"HTTP/1.1 204 No Content\r\naccess-control-allow-origin: *\r\naccess-control-allow-methods: GET, POST, OPTIONS\r\naccess-control-allow-headers: authorization, content-type\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
         return 204;
@@ -1032,9 +1104,94 @@ mod tests {
             .map(|k| format!("Authorization: Bearer {k}\r\n"))
             .unwrap_or_default();
         format!(
-            "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n{auth}Content-Length: {}\r\n\r\n{body}",
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost:8080\r\n{auth}Content-Length: {}\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    #[test]
+    fn keyless_server_answers_only_this_machine() {
+        let engine = Fake::new();
+        let get = |key: &str, headers: &str| {
+            let auth = if key.is_empty() {
+                ""
+            } else {
+                "Authorization: Bearer k\r\n"
+            };
+            call(
+                engine.as_ref(),
+                key,
+                &format!("GET /v1/models HTTP/1.1\r\n{auth}{headers}\r\n"),
+            )
+            .0
+        };
+        // local clients, with or without a browser
+        for headers in [
+            "",
+            "Host: 127.0.0.1:8080\r\n",
+            "Host: LOCALHOST\r\n",
+            "Host: [::1]:8080\r\n",
+            "Host: localhost:8080\r\nOrigin: http://localhost:3000\r\n",
+            "Host: 127.0.0.1\r\nOrigin: https://127.0.0.1:5173\r\n",
+            "Host: localhost\r\nOrigin: http://[::1]\r\n",
+        ] {
+            assert_eq!(get("", headers), 200, "{headers:?}");
+        }
+        // a page of another site, a rebound DNS name, or a request that hides behind two values
+        for headers in [
+            "Host: localhost:8080\r\nOrigin: https://evil.example\r\n",
+            "Host: localhost:8080\r\nOrigin: null\r\n",
+            "Host: localhost:8080\r\nOrigin: http://localhost.evil.example\r\n",
+            "Host: localhost:8080\r\nOrigin: http://127.0.0.1@evil.example\r\n",
+            "Host: localhost:8080\r\nOrigin: http://localhost:3000/\r\n",
+            "Host: localhost:8080\r\nOrigin: file://localhost\r\n",
+            "Host: localhost:8080\r\nOrigin: http://localhost\r\nOrigin: https://evil.example\r\n",
+            "Host: evil.example\r\n",
+            "Host: evil.example:8080\r\nOrigin: http://evil.example:8080\r\n",
+            "Host: 192.168.1.20:8080\r\n",
+            "Host: localhost:99999\r\n",
+            "Host: localhost\r\nHost: evil.example\r\n",
+            "Host: evil.example\r\nHost: localhost\r\n",
+        ] {
+            assert_eq!(get("", headers), 403, "{headers:?}");
+            // the key authenticates the client: any origin and host may then call
+            assert_eq!(get("k", headers), 200, "{headers:?}");
+        }
+        // the page's own requests: a preflight and a body sent as a "simple" form post
+        let preflight = call(
+            engine.as_ref(),
+            "",
+            "OPTIONS /v1/chat/completions HTTP/1.1\r\nHost: localhost:8080\r\nOrigin: https://evil.example\r\nAccess-Control-Request-Method: POST\r\n\r\n",
+        );
+        assert_eq!(preflight.0, 403);
+        let body = body("m", json!({})).to_string();
+        let simple = call(
+            engine.as_ref(),
+            "",
+            &format!(
+                "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost:8080\r\nOrigin: https://evil.example\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        assert_eq!(simple.0, 403);
+        assert!(simple.1.contains("Origin is not allowed"), "{}", simple.1);
+        // the same body from a page of this machine is answered
+        let allowed = call(
+            engine.as_ref(),
+            "",
+            &format!(
+                "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost:8080\r\nOrigin: http://localhost:3000\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        assert_eq!(allowed.0, 200, "{}", allowed.1);
+        assert!(allowed.1.contains("hello world"));
+        let local = call(
+            engine.as_ref(),
+            "",
+            "OPTIONS /v1/chat/completions HTTP/1.1\r\nHost: localhost:8080\r\nOrigin: http://localhost:3000\r\n\r\n",
+        );
+        assert_eq!(local.0, 204);
     }
 
     #[test]

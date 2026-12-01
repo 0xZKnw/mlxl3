@@ -55,7 +55,7 @@ struct AgentSandboxCheck {
     var classicOffline = classic
     classicOffline.internet = false
     let classicPrompt = { (commands: String) in
-      "You are a local coding agent. Use list_files and read_file to explore the project, write_file to edit it, and run to execute commands and verify your changes. Only enabled tools are available. You work on an isolated copy; originals are changed only after user review. Commands run in a macOS sandbox: they read any file, write only to the copy, $TMPDIR and /tmp, \(commands) Use relative paths. Never claim to have executed a command unless its tool result confirms it. Explain failures and limits honestly."
+      "You are a local coding agent. Use list_files and read_file to explore the project, write_file to edit it, and run to execute commands and verify your changes. Only enabled tools are available. You work on an isolated copy; originals are changed only after user review. Commands run in a macOS sandbox: they read any file except credential stores (SSH keys, keychains, tokens), write only to the copy, $TMPDIR and /tmp, \(commands) Use relative paths. Never claim to have executed a command unless its tool result confirms it. Explain failures and limits honestly."
     }
     check(
       AgentSandbox.instructions(for: classic)
@@ -1191,6 +1191,134 @@ struct AgentSandboxCheck {
   /// commands read the whole disk, secrets included, write only to the copy, their home and
   /// /tmp (no link, rename or removal reaches outside), reach the network only with Internet
   /// on, and use Unix sockets, Mach services and signals freely.
+  /// SEC-2026-12-01-SANDBOX, through the real kernel: the credential stores of a user's home,
+  /// the launch of a program outside the sandbox and the container sockets are refused; the
+  /// rest of that home, the public keys and other sockets are not. The home is a temporary
+  /// folder given to `profile`, so nothing of the account running the test is read.
+  static func checkProtections(root: URL, check: (Bool, String) -> Void) throws {
+    let user = FileManager.default.temporaryDirectory.appendingPathComponent("mlxl3-user-\(UUID())")
+      .resolvingSymlinksInPath()
+    let sockets = URL(fileURLWithPath: "/private/tmp/mlxl3-sbx-\(getpid())", isDirectory: true)
+    defer {
+      try? FileManager.default.removeItem(at: user)
+      try? FileManager.default.removeItem(at: sockets)
+    }
+    let secrets = [
+      ".ssh/id_ed25519", ".aws/credentials", ".netrc", ".config/gh/hosts.yml", ".config/mlxl3/mcp.json",
+      "Library/Keychains/login.keychain-db", "Library/Application Support/Google/Chrome/Default/Cookies",
+      ".cache/huggingface/token",
+    ]
+    let open = [".ssh/id_ed25519.pub", ".ssh/known_hosts", ".ssh/config", "notes.txt", "proj/.env", ".cache/other"]
+    for path in secrets + open {
+      let file = user.appendingPathComponent(path)
+      try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try Data("VALUE".utf8).write(to: file)
+    }
+    // a store reached through a symbolic link is refused at its real place too
+    let linked = user.appendingPathComponent("elsewhere/kube", isDirectory: true)
+    try FileManager.default.createDirectory(at: linked, withIntermediateDirectories: true)
+    try Data("VALUE".utf8).write(to: linked.appendingPathComponent("config"))
+    try FileManager.default.createSymbolicLink(at: user.appendingPathComponent(".kube"), withDestinationURL: linked)
+    func quote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+    let canonical = try AgentSandbox.canonicalRoot(root)
+    func run(_ command: String, profile: String) throws -> (status: Int32, output: String) {
+      let process = Process()
+      let pipe = Pipe()
+      process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+      process.arguments = ["-p", profile, "/bin/sh", "-c", command]
+      process.currentDirectoryURL = canonical
+      process.environment = ["PATH": "/usr/bin:/bin"]
+      process.standardOutput = pipe
+      process.standardError = pipe
+      process.standardInput = FileHandle.nullDevice
+      try process.run()
+      let data = pipe.fileHandleForReading.readDataToEndOfFile()
+      process.waitUntilExit()
+      return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+    let guarded = try AgentSandbox.profile(root: root, network: true, userHome: user.path)
+    let escaped = canonical.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+    let before = "(version 1)(allow default)(deny file-write*)(allow file-write* (subpath \"\(escaped)\"))"
+    func cat(_ paths: [String]) -> String {
+      paths.map { "cat \(quote(user.path + "/" + $0)) 2>&1; echo" }.joined(separator: "; ")
+    }
+    // The oracle of each refusal: the same command under the write-only profile reads the value.
+    let exposed = try run(cat(secrets + [".kube/config", "elsewhere/kube/config"]), profile: before)
+    check(
+      exposed.output == String(repeating: "VALUE\n", count: secrets.count + 2),
+      "the probe files must be readable without the protections: \(exposed.output)")
+    let refused = try run(cat(secrets + [".kube/config", "elsewhere/kube/config"]), profile: guarded)
+    check(
+      !refused.output.contains("VALUE")
+        && refused.output.components(separatedBy: "Operation not permitted").count - 1 == secrets.count + 2,
+      "credential stores must be refused: \(refused.output)")
+    let listed = try run("ls \(quote(user.path + "/.aws")) 2>&1; ls \(quote(user.path + "/Library/Keychains")) 2>&1", profile: guarded)
+    check(!listed.output.contains("credentials") && !listed.output.contains("keychain"), "store listings: \(listed.output)")
+    let readable = try run(cat(open), profile: guarded)
+    check(
+      readable.status == 0 && readable.output == String(repeating: "VALUE\n", count: open.count),
+      "the rest of the home must stay readable: \(readable.output)")
+    // Launch Services: an application built in the copy and opened would run outside the sandbox.
+    let marker = user.appendingPathComponent("launched")
+    let build =
+      "mkdir -p Probe.app/Contents/MacOS && printf '#!/bin/sh\\ntouch %s\\n' \(quote(quote(marker.path))) > Probe.app/Contents/MacOS/Probe && chmod +x Probe.app/Contents/MacOS/Probe && printf '<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Probe</string><key>CFBundleIdentifier</key><string>tech.mlxl3.sandbox-probe</string><key>LSUIElement</key><true/></dict></plist>' > Probe.app/Contents/Info.plist && /usr/bin/open -g ./Probe.app"
+    let launched = try run(build, profile: guarded)
+    usleep(1_500_000)
+    check(
+      launched.status != 0 && !FileManager.default.fileExists(atPath: marker.path),
+      "open must not start a program outside the sandbox: \(launched.status) \(launched.output)")
+    try? FileManager.default.removeItem(at: canonical.appendingPathComponent("Probe.app"))
+    // Sockets: a container daemon's is refused, any other local socket still connects.
+    try FileManager.default.createDirectory(at: sockets, withIntermediateDirectories: true)
+    var listeners: [Int32] = []
+    defer { listeners.forEach { close($0) } }
+    for name in ["docker.sock", "agent.sock", "S.gpg-agent", "build.sock"] {
+      let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+      listeners.append(descriptor)
+      var address = sockaddr_un()
+      address.sun_family = sa_family_t(AF_UNIX)
+      let path = sockets.appendingPathComponent(name).path
+      let capacity = MemoryLayout.size(ofValue: address.sun_path)
+      precondition(path.utf8.count < capacity)
+      withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+        buffer.copyBytes(from: Array(path.utf8) + [0])
+      }
+      let bound = withUnsafePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+          bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0 && listen(descriptor, 4) == 0
+        }
+      }
+      check(bound, "cannot listen on \(path)")
+    }
+    let connect =
+      "for name in docker.sock agent.sock S.gpg-agent build.sock; do /usr/bin/perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Peer => $ARGV[0]) or die \"$ARGV[1]: $!\\n\"; print \"$ARGV[1]: CONNECTED\\n\"' \(quote(sockets.path))/$name $name; done 2>&1"
+    let all = "docker.sock: CONNECTED\nagent.sock: CONNECTED\nS.gpg-agent: CONNECTED\nbuild.sock: CONNECTED\n"
+    let unguarded = try run(connect, profile: before)
+    check(unguarded.output == all, "the probe sockets must accept without the protections: \(unguarded.output)")
+    let socketsGuarded = try run(connect, profile: guarded)
+    check(
+      socketsGuarded.output
+        == "docker.sock: Operation not permitted\nagent.sock: Operation not permitted\nS.gpg-agent: Operation not permitted\nbuild.sock: CONNECTED\n",
+      "container and agent sockets: \(socketsGuarded.output)")
+    // The rules themselves, and the task's own folders: a store that holds them stays readable.
+    check(
+      guarded.contains("(deny lsopen)") && guarded.contains("(deny appleevent-send)")
+        && guarded.contains("(deny job-creation)")
+        && guarded.contains("(deny mach-lookup (global-name \"com.apple.SecurityServer\"))"),
+      "launch, Apple event, job and keychain rules: \(guarded)")
+    let inside = user.appendingPathComponent(".config/mlxl3/task", isDirectory: true)
+    try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
+    let own = try AgentSandbox.profile(root: inside, userHome: user.path)
+    let resolved = try AgentSandbox.canonicalRoot(user).path
+    check(
+      !own.contains("(subpath \"\(resolved)/.config/mlxl3\")")
+        && own.contains("(subpath \"\(resolved)/.ssh\")")
+        && guarded.contains("(subpath \"\(resolved)/.config/mlxl3\")"),
+      "a store that holds the task's folder must stay readable")
+    let work = try run("cat \(quote(user.path + "/.config/mlxl3/mcp.json")); cd \(quote(inside.path)) && printf x > own.txt && cat own.txt", profile: own)
+    check(work.status == 0 && work.output == "VALUEx", "the task's folder inside a store: \(work.output)")
+  }
+
   static func checkOpenSandbox(
     root: URL, check: (Bool, String) -> Void
   ) throws {
@@ -1280,8 +1408,9 @@ struct AgentSandboxCheck {
     let onlineProfile = try AgentSandbox.profile(root: root, network: true)
     check(
       offlineProfile.contains("(allow default)") && offlineProfile.contains("(deny network-outbound (remote ip \"*:*\"))")
-        && onlineProfile.contains("(allow default)") && !onlineProfile.contains("network"),
-      "network rules only without the setting, IP only")
+        && onlineProfile.contains("(allow default)") && !onlineProfile.contains("(remote ip")
+        && !onlineProfile.contains("network-bind") && !onlineProfile.contains("network-inbound"),
+      "IP network rules only without the setting")
     // Real Internet, on demand only: HTTPS, git clone and pip from a command.
     guard ProcessInfo.processInfo.environment["MLXL3_NETWORK_TESTS"] == "1" else {
       print("Live command network checks not run (set MLXL3_NETWORK_TESTS=1)")
@@ -1819,6 +1948,7 @@ struct AgentSandboxCheck {
       network.output == "127.0.0.1:9: Operation not permitted\n1.1.1.1:80: Operation not permitted\n",
       "network should be refused by Seatbelt: \(network.output)")
     try checkOpenSandbox(root: root, check: { check($0, $1) })
+    try checkProtections(root: root, check: { check($0, $1) })
     let inherited = try run("/bin/sh -c \(quote("printf changed > " + quote(secret.path)))")
     check(
       inherited.status != 0

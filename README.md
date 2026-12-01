@@ -135,6 +135,10 @@ and changes made after review are refused.
 
 File reading, writing and command execution have separate permissions. Native
 macOS sandboxing confines the built-in tools to the task workspace. Commands
+can read other files but not credential stores (SSH private keys, keychains,
+cloud, browser and Hugging Face credentials, `~/.config/mlxl3`). They cannot
+query the keychain, open apps through Launch Services, or connect to Docker
+and key-agent sockets. Commands
 default to a five-second limit, adjustable from 1–30 seconds. External MCP
 servers have their own permissions and trust boundary.
 
