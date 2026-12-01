@@ -17,7 +17,7 @@
   <a href="https://github.com/0xZKnw/mlxl3/releases/latest"><img alt="Latest Desktop release" src="https://img.shields.io/github/v/release/0xZKnw/mlxl3?label=desktop&style=flat-square&color=7c5cff"></a>
   <a href="https://github.com/0xZKnw/mlxl3/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/0xZKnw/mlxl3/total?style=flat-square&color=7c5cff"></a>
   <img alt="Platforms" src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows-1f1f1f?style=flat-square">
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/0xZKnw/mlxl3?style=flat-square&color=1f1f1f"></a>
+  <a href="LICENSE"><img alt="GPL-3.0-or-later license" src="https://img.shields.io/github/license/0xZKnw/mlxl3?style=flat-square&color=1f1f1f"></a>
   <a href="https://discord.gg/9hU46NVNnY"><img alt="Discord" src="https://img.shields.io/badge/discord-join-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
 </p>
 
@@ -260,4 +260,4 @@ MLXL3 builds on [Apple MLX](https://github.com/ml-explore/mlx) (array runtime), 
 
 ## License
 
-MLXL3 is released under the [MIT license](LICENSE). Upstream components and model weights keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+MLXL3 is free software released under the [GNU General Public License, version 3 or later](LICENSE) (`GPL-3.0-or-later`). You may redistribute and modify it under those terms; it comes with no warranty. Releases published before 2026-12-01 remain available under the [MIT license](LICENSES/MLXL3-MIT.txt) they shipped with. Upstream components and model weights keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

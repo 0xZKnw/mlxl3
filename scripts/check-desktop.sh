@@ -285,6 +285,8 @@ queue_tail() {
         tests/aurora-shader-check.swift -o "${test_dir}/aurora-shader-check"
     queue_compile cli-command -O "${app_sources}/CLICommand.swift" \
         tests/cli-command-check.swift -o "${test_dir}/cli-command-check"
+    queue_compile legal-notice -O "${app_sources}/LegalNotice.swift" \
+        tests/legal-notice-check.swift -o "${test_dir}/legal-notice-check"
     queue_compile download-progress -O "${app_sources}/ModelDownloadProgress.swift" \
         tests/download-progress-check.swift -o "${test_dir}/download-progress-check"
     queue_compile mtp-tuning -O "${app_sources}/MTPTuning.swift" \
@@ -444,6 +446,8 @@ run_tail() {
     # bridge (large pipe output, line progress, cancellation and stderr errors).
     await_compile cli-command
     "${test_dir}/cli-command-check" "${test_python}"
+    await_compile legal-notice
+    "${test_dir}/legal-notice-check"
     await_compile download-progress
     "${test_dir}/download-progress-check"
     await_compile mtp-tuning
