@@ -92,7 +92,7 @@ def test_invalid_parts_are_rejected(value):
         ci.parse_part(value)
 
 
-def test_workflow_matrix_runs_every_shard_part_exactly_once():
+def test_workflow_matrix_runs_every_part_of_all_proofs_exactly_once():
     workflow = (ROOT / ".github/workflows/rust.yml").read_text()
     entries = re.findall(
         r"^\s+- \{ shard: (\w+), part: (\d+), parts: (\d+) \}$", workflow, re.MULTILINE
@@ -101,7 +101,8 @@ def test_workflow_matrix_runs_every_shard_part_exactly_once():
     by_shard = {}
     for shard, part, parts in entries:
         by_shard.setdefault(shard, []).append((int(part), int(parts)))
-    assert set(by_shard) == set(ci.SHARDS)
+    # One shard covering every proof, balanced by recorded durations.
+    assert set(by_shard) == {"all"}
     names = all_proof_names()
     for shard, parts in by_shard.items():
         counts = {count for _, count in parts}
@@ -109,8 +110,64 @@ def test_workflow_matrix_runs_every_shard_part_exactly_once():
         (count,) = counts
         assert sorted(index for index, _ in parts) == list(range(1, count + 1))
         assert count <= len(ci.select_names(names, shard))
+    assert "--shard ${{ matrix.shard }} --balance measured" in workflow
     assert "--part ${{ matrix.part }}/${{ matrix.parts }}" in workflow
     assert "continue-on-error" not in workflow
+
+
+def test_measured_parts_partition_all_proofs_and_bound_the_longest_part():
+    seconds = ci.measured_seconds()
+    names = sorted(set(all_proof_names()) | set(seconds))
+    for count in range(1, 17):
+        parts = [
+            ci.select_balanced_part(names, (index, count), seconds) for index in range(1, 1 + count)
+        ]
+        flat = [name for part in parts for name in part]
+        assert len(flat) == len(set(flat)) == len(names)
+        assert set(flat) == set(names)
+        assert all(part == sorted(part) for part in parts)
+        loads = [sum(seconds.get(name, 0) for name in part) for part in parts]
+        known = [seconds[name] for name in names if name in seconds]
+        # Greedy longest-first bound: no part exceeds the mean by more than one proof.
+        assert max(loads) <= sum(known) / count + max(known) + 1e-6
+    # Deterministic, independent of input order and duplicates.
+    assert ci.select_balanced_part(list(reversed(names)), (3, 12), seconds) == (
+        ci.select_balanced_part(names, (3, 12), seconds)
+    )
+
+
+def test_measured_parts_assign_unrecorded_proofs_and_follow_longest_first():
+    seconds = {"a": 10.0, "b": 6.0, "c": 5.0, "d": 4.0}
+    parts = [ci.select_balanced_part(["a", "b", "c", "d", "new"], (i, 2), seconds) for i in (1, 2)]
+    # "new" weighs the median recorded duration (6). Longest first: a(10) -> 1,
+    # b(6) -> 2, new(6) -> 2 (6 < 10), c(5) -> 1 (10 < 12), d(4) -> 2 (12 < 15).
+    assert parts == [["a", "c"], ["b", "d", "new"]]
+    with pytest.raises(ValueError, match="zero"):
+        ci.select_balanced_part(["a"], (2, 2), seconds)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"seconds": {}},
+        {"seconds": {"a": 0}},
+        {"seconds": {"a": float("nan")}},
+        {"seconds": {"a": True}},
+    ],
+)
+def test_invalid_duration_records_are_rejected(tmp_path, monkeypatch, payload):
+    path = tmp_path / "durations.json"
+    path.write_text(json.dumps(payload))
+    monkeypatch.setattr(ci, "DURATIONS", path)
+    with pytest.raises(ValueError, match="duration"):
+        ci.measured_seconds()
+
+
+def test_recorded_durations_cover_every_required_and_separate_target_proof():
+    seconds = ci.measured_seconds()
+    assert set(ci.required_names()) <= set(seconds)
+    assert set(ci.TARGETS) <= set(seconds)
 
 
 def test_separately_targeted_harnesses_are_real_unlisted_declarations():
@@ -620,6 +677,21 @@ def test_cli_part_runs_only_its_slice_and_records_it(fake_cargo):
     assert ci.API_HARNESS in core and "core::a" in core
     assert [r["name"] for r in report["proofs"]] == core[1::3]
     assert report["part"] == "2/3" and report["status"] == "success"
+
+
+def test_cli_measured_part_runs_its_balanced_slice_and_records_it(fake_cargo):
+    assert (
+        ci.main(
+            ["--shard", "all", "--balance", "measured", "--part", "2/3", "--report-dir", "results"]
+        )
+        == 0
+    )
+    report = json.loads(Path("results/report.json").read_text())
+    every = sorted(name for names in report["assignment"].values() for name in names)
+    expected = ci.select_balanced_part(every, (2, 3), ci.measured_seconds())
+    assert [r["name"] for r in report["proofs"]] == expected
+    assert report["part"] == "2/3" and report["balance"] == "measured"
+    assert report["status"] == "success"
 
 
 @pytest.mark.parametrize("environment", ["FAKE_DUPLICATE", "FAKE_ICE"])

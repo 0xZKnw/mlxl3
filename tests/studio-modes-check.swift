@@ -130,9 +130,11 @@ extension StudioModel {
         "Use the native off switch when supported and a short target otherwise")
     }
     let targetLimit = LabComparison.thinkingOutputLimit
+    let promptBeforeRejection = comparison.prompt
     studio.startLabComparison(left: first.name, right: first.name, prompt: "same", budget: targetLimit,
                               thinkingTargets: (.brief, .brief))
-    check(!comparison.isRunning && comparison.prompt == "identical ☕ prompt", "Reject two identical targets")
+    check(!comparison.isRunning && comparison.prompt == promptBeforeRejection && promptBeforeRejection != "same",
+      "Reject two identical targets")
     studio.startLabComparison(left: second.name, right: second.name, prompt: "same", budget: targetLimit,
                               thinkingTargets: (.brief, .extended))
     check(!comparison.isRunning, "Reject thinking comparisons for a model that has no thinking control")

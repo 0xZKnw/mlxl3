@@ -46,6 +46,8 @@ MAX_PARTS = 64
 # hosted runners; 12 GiB still bounds CBMC while leaving headroom to compile.
 MEMORY_BYTES = 12 * 1024**3
 OBLIGATIONS = Path(__file__).with_name("kani_obligations.json")
+# Per-harness wall seconds from a recorded CI run; only used to balance parts.
+DURATIONS = Path(__file__).with_name("kani_durations.json")
 
 
 def required_names():
@@ -123,6 +125,47 @@ def select_part(names, part):
     """Deterministic round-robin over sorted names: the N parts are disjoint and cover all."""
     index, count = part
     selected = [n for i, n in enumerate(sorted(names)) if i % count == index - 1]
+    if not selected:
+        raise ValueError(f"part {index}/{count} selected zero harnesses")
+    return selected
+
+
+def measured_seconds():
+    seconds = json.loads(DURATIONS.read_text()).get("seconds")
+    if (
+        not isinstance(seconds, dict)
+        or not seconds
+        or not all(
+            isinstance(name, str)
+            and isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+            and value > 0
+            for name, value in seconds.items()
+        )
+    ):
+        raise ValueError("invalid Kani duration record")
+    return seconds
+
+
+def select_balanced_part(names, part, seconds):
+    """Longest-first assignment to the least loaded part, from measured durations.
+
+    Deterministic (ties broken by name, then by part index); the N parts are
+    disjoint and cover all names. A harness without a recorded duration counts as
+    the median recorded one, so new proofs are still assigned.
+    """
+    index, count = part
+    known = sorted(seconds[name] for name in names if name in seconds)
+    default = known[len(known) // 2] if known else 1.0
+    weight = {name: seconds.get(name, default) for name in names}
+    loads = [0.0] * count
+    members = [[] for _ in range(count)]
+    for name in sorted(set(names), key=lambda name: (-weight[name], name)):
+        slot = min(range(count), key=lambda k: (loads[k], k))
+        loads[slot] += weight[name]
+        members[slot].append(name)
+    selected = sorted(members[index - 1])
     if not selected:
         raise ValueError(f"part {index}/{count} selected zero harnesses")
     return selected
@@ -341,6 +384,12 @@ def main(argv=None):
     parser.add_argument("--timeout", type=positive_seconds, default=600)
     parser.add_argument("--budget", type=positive_seconds, default=2700)
     parser.add_argument("--part", type=parse_part, default=(1, 1), help="K/N subset of the shard")
+    parser.add_argument(
+        "--balance",
+        choices=("names", "measured"),
+        default="names",
+        help="split parts round-robin by name, or by recorded proof durations",
+    )
     args = parser.parse_args(argv)
     directory = args.report_dir
     directory.mkdir(parents=True, exist_ok=True)
@@ -351,6 +400,7 @@ def main(argv=None):
         "status": "incomplete",
         "shard": args.shard,
         "part": "{}/{}".format(*args.part),
+        "balance": args.balance,
         "address_space_limit_bytes": MEMORY_BYTES,
         "per_harness_seconds": args.timeout,
         "total_budget_seconds": args.budget,
@@ -379,7 +429,11 @@ def main(argv=None):
             raise ValueError("a separately targeted harness appeared in the library inventory")
         names = sorted(names + list(TARGETS))
         report["assignment"] = {shard: select_names(names, shard) for shard in SHARDS}
-        selected = select_part(select_names(names, args.shard), args.part)
+        shard_names = select_names(names, args.shard)
+        if args.balance == "measured":
+            selected = select_balanced_part(shard_names, args.part, measured_seconds())
+        else:
+            selected = select_part(shard_names, args.part)
         report["proofs"] = [proof_record(name) for name in selected]
         save_report(path, report)
         return (

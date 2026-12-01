@@ -19,6 +19,7 @@ def project(tmp_path):
         "scripts/build-engine.sh",
         "scripts/package_engine.py",
         "Cargo.toml",
+        "LICENSE",
         "LICENSES/MTPLX-NOTICE.txt",
         "LICENSES/TensorFold-NOTICE.txt",
         "LICENSES/Apache-2.0.txt",

@@ -5,7 +5,16 @@ import re
 from pathlib import Path
 
 from test_kani_ci import (
+    test_invalid_duration_records_are_rejected as _invalid_durations,
+)
+from test_kani_ci import (
     test_invalid_parts_are_rejected as _invalid_part,
+)
+from test_kani_ci import (
+    test_measured_parts_assign_unrecorded_proofs_and_follow_longest_first as _longest_first,
+)
+from test_kani_ci import (
+    test_measured_parts_partition_all_proofs_and_bound_the_longest_part as _measured_parts,
 )
 from test_kani_ci import (
     test_parts_partition_every_shard_disjointly_and_completely as _parts,
@@ -14,13 +23,16 @@ from test_kani_ci import (
     test_real_baseline_inventory_has_complete_disjoint_shards as _baseline,
 )
 from test_kani_ci import (
+    test_recorded_durations_cover_every_required_and_separate_target_proof as _durations,
+)
+from test_kani_ci import (
     test_required_obligations_preserve_baseline_and_complete_partitions as _required,
 )
 from test_kani_ci import (
     test_separately_targeted_harnesses_are_real_unlisted_declarations as _targets,
 )
 from test_kani_ci import (
-    test_workflow_matrix_runs_every_shard_part_exactly_once as _matrix,
+    test_workflow_matrix_runs_every_part_of_all_proofs_exactly_once as _matrix,
 )
 
 from scripts.kani_ci import required_names
@@ -42,6 +54,15 @@ def test_shard_parts_are_portable():
 
 def test_workflow_shard_matrix_is_portable():
     _matrix()
+
+
+def test_measured_parts_are_portable(tmp_path, monkeypatch):
+    _measured_parts()
+    _longest_first()
+    _durations()
+    for payload in ({}, {"seconds": {}}, {"seconds": {"a": 0}}, {"seconds": {"a": True}}):
+        with monkeypatch.context() as patch:
+            _invalid_durations(tmp_path, patch, payload)
 
 
 def test_separately_targeted_harnesses_are_portable():
