@@ -34,7 +34,9 @@ Desktop **2.2.0 / build 91** bundles MLXL3 engine **2.0.40**, built from this so
 
 ## Windows
 
-The Windows installer attached to this release (built by CI from this tag) adds:
+**Update, 2026-12-01:** the Windows build of this tag failed in CI (a library test, then a corrupted download), so no Windows installer is attached here. It ships with [Desktop 2.2.1](https://github.com/0xZKnw/mlxl3/releases/tag/v2.2.1), which fixes the cause.
+
+The Windows installer of 2.2 adds:
 
 - a clear refusal of NVIDIA GPUs older than compute capability 7.5 (GTX 10 series and older) instead of a CUDA error at load;
 - an error instead of an endless spinner when the engine speaks an incompatible bridge protocol;
