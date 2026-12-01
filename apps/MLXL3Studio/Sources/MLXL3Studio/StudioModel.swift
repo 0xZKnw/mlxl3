@@ -879,6 +879,21 @@ final class StudioModel: ObservableObject {
         }
     }
 
+    /// Forgets what the previous engine/model reported about MTP, DFlash and DSpark.
+    private func clearSpeculativeCapabilities() {
+        dflashActive = nil
+        dflashSupported = nil
+        mtpActive = nil
+        mtpSupported = nil
+        dsparkSupported = nil
+        dsparkDefault = nil
+        cancelDSparkDrafter()
+        mtpSamplingSupported = nil
+        dflashSamplingSupported = nil
+        mtpAutoDownloadSupported = nil
+        mtpConfigureSupported = false
+    }
+
     private func cancelDSparkDrafter() {
         dsparkDrafterOperation = UUID()
         dsparkDrafterTask?.cancel(); dsparkDrafterTask = nil
@@ -1450,19 +1465,9 @@ final class StudioModel: ObservableObject {
         activeRequestID = nil
         activeResponseID = nil
         readyInfo = nil
-        dflashActive = nil
         runtimeIdentity = nil
         runtimeQwenProfile = nil
-        dflashSupported = nil
-        mtpActive = nil
-        mtpSupported = nil
-        dsparkSupported = nil
-        dsparkDefault = nil
-        cancelDSparkDrafter()
-        mtpSamplingSupported = nil
-        dflashSamplingSupported = nil
-        mtpAutoDownloadSupported = nil
-        mtpConfigureSupported = false
+        clearSpeculativeCapabilities()
         memorySaverSupported = false
         // Unloading interrupts an automatic Tune without counting as a failure.
         pendingSendAfterAutoTune = nil
@@ -1815,12 +1820,6 @@ final class StudioModel: ObservableObject {
             mcpUpdating = false
             mcpErrors = ["connexion": error.localizedDescription]
         }
-    }
-
-    func openMCPConfiguration() {
-        guard !isPreview else { return }
-        prepareMCPConfiguration()
-        NSWorkspace.shared.open(mcpConfigurationURL)
     }
 
     private func prepareMCPConfiguration() {
@@ -2519,19 +2518,9 @@ final class StudioModel: ObservableObject {
         dflashDraftPath = selectedModel.flatMap { preferences.string(forKey: "studio.dflashDraft.\($0.path)") }
             ?? (selectedModelName == dflashLegacyModelName ? preferences.string(forKey: "studio.dflashDraftPath") ?? "" : "")
         dflashTuneRows = []; dflashMode = 1
-        dflashActive = nil
-        dflashSupported = nil
         engineFlashDFlashLivePromptCache = false
-        mtpActive = nil
-        mtpSupported = nil
-        dsparkSupported = nil
-        dsparkDefault = nil
-        cancelDSparkDrafter()
-        mtpSamplingSupported = nil
-        dflashSamplingSupported = nil
-        mtpAutoDownloadSupported = nil
+        clearSpeculativeCapabilities()
         cancelMTPPreparation()
-        mtpConfigureSupported = false
         restoreMTPPreference()
         restoreReasoningPreference()
         engineReasoningSupported = false
@@ -3341,23 +3330,6 @@ extension StudioModel {
         let folder = state.source.map { URL(fileURLWithPath: $0, isDirectory: true) }
         attachedFolderCache = (id, folder)
         return folder
-    }
-
-    func chooseAgentProject() {
-        guard selectedMode == .agent, let id = selectedConversationID,
-              !isGenerating, !agentStudioBusy, attachedAgentFolder == nil, agentFolder == nil else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = L("Rattacher", "Attach")
-        panel.message = L("L’agent travaillera sur une copie dans cette conversation. Vous pourrez examiner les changements avant de les appliquer au dossier.",
-                          "The Agent will work on a copy in this conversation. You can review changes before applying them to the folder.")
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task {
-            guard selectedConversationID == id else { return }
-            await openAgentProject(url)
-        }
     }
 
     func openAgentProject(_ source: URL) async {

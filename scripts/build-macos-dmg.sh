@@ -22,8 +22,7 @@ fi
 hdiutil create \
     -volname "MLXL3 Desktop" \
     -srcfolder "${staging_dir}" \
-    -format UDZO \
-    -imagekey zlib-level=9 \
+    -format ULFO \
     "${dmg_path}"
 
 print "DMG autonome créé : ${dmg_path}"

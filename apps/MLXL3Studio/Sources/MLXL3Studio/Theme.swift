@@ -342,18 +342,6 @@ struct GlassPillButtonStyle: ButtonStyle {
     }
 }
 
-struct PrimaryGlassButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(StudioTheme.onAccent.opacity(0.88))
-            .background(StudioTheme.ink.opacity(configuration.isPressed ? 0.7 : 1),
-                        in: RoundedRectangle(cornerRadius: 7))
-            .opacity(isEnabled ? 1 : 0.35)
-    }
-}
-
 struct StatusDot: View {
     let state: EngineState
 
@@ -452,14 +440,5 @@ struct StudioSidebarHeader: View {
                 .accessibilityAddTraits(.isHeader)
         }
         .padding(.horizontal, 17).padding(.top, graphite ? 42 : 38).padding(.bottom, 16)
-    }
-}
-
-struct StudioPanelHeader: View {
-    let title: String
-    let detail: String
-
-    var body: some View {
-        StudioPageHeader(title: title, detail: detail)
     }
 }

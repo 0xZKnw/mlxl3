@@ -32,6 +32,11 @@ fi
 rm -rf "${app_dir}" "${legacy_app_dir}"
 install -d "${app_dir}/Contents/MacOS" "${app_dir}/Contents/Resources"
 install -m 755 "${binary_dir}/MLXL3Studio" "${app_dir}/Contents/MacOS/MLXL3Studio"
+# Local symbols are two thirds of the binary (15 MB). Keep them in a dSYM beside the
+# app, outside the DMG, so crash reports can still be symbolicated; code is unchanged.
+rm -rf "${repo_dir}/dist/MLXL3Studio.dSYM"
+dsymutil "${binary_dir}/MLXL3Studio" -o "${repo_dir}/dist/MLXL3Studio.dSYM"
+strip -x "${app_dir}/Contents/MacOS/MLXL3Studio"
 install -m 644 "${package_dir}/Resources/Info.plist" "${app_dir}/Contents/Info.plist"
 install -m 644 "${package_dir}/Resources/marked.umd.js" "${package_dir}/Resources/marked.LICENSE" "${package_dir}/Resources/AppIcon.png" "${app_dir}/Contents/Resources/"
 # GPL-3.0-or-later: every distributed app carries the license and notices.
@@ -40,6 +45,7 @@ ditto "${repo_dir}/LICENSES" "${app_dir}/Contents/Resources/LICENSES"
 sh "${repo_dir}/scripts/copy-image21-resources.sh" "${app_dir}/Contents/Resources/Image21"
 ditto "${runtime_dist_dir}" "${app_dir}/Contents/Resources/runtime"
 ditto "${repo_dir}/build/quantizer/mlxl3-quantize" "${app_dir}/Contents/Resources/quantizer"
+"${script_dir}/dedupe-quantizer-mlx.sh" "${app_dir}/Contents/Resources"
 "${python_bin}" "${script_dir}/build_manifest.py" "${app_dir}/Contents/Resources/build-info.json"
 
 "${script_dir}/build-app-icon.sh" "${package_dir}/Resources/AppDockIcon.png" "${app_dir}/Contents/Resources/MLXL3DockV2.icns"

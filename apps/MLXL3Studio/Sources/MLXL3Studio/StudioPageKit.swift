@@ -26,33 +26,36 @@ extension StudioTheme {
 // MARK: - Sidebar
 
 /// Hover, press and selection for a page sidebar row: the main sidebar's fills.
+/// A row that already tracks its own hover (the main sidebar) passes it in `hovered`.
 struct StudioRowStyle: ButtonStyle {
     var selected = false
     var radius = StudioPageMetrics.radius
+    var hovered: Bool? = nil
 
     func makeBody(configuration: Configuration) -> some View {
-        Surface(configuration: configuration, selected: selected, radius: radius)
+        Surface(configuration: configuration, selected: selected, radius: radius, hovered: hovered)
     }
 
     private struct Surface: View {
         let configuration: ButtonStyle.Configuration
         let selected: Bool
         let radius: CGFloat
+        let hovered: Bool?
         @Environment(\.isEnabled) private var enabled
         @Environment(\.studioStyle) private var style
-        @State private var hovered = false
+        @State private var ownHover = false
 
         var body: some View {
             let fill = !enabled ? (selected ? 0.05 : 0)
                 : configuration.isPressed ? 0.11
                 : selected ? (style.isGraphite ? 0.085 : 0.075)
-                : hovered ? 0.045 : 0
+                : (hovered ?? ownHover) ? 0.045 : 0
             configuration.label
                 .background(StudioTheme.contrast.opacity(fill),
                             in: RoundedRectangle(cornerRadius: radius, style: .continuous))
                 .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                 .opacity(enabled ? 1 : selected ? 0.8 : 0.45)
-                .onHover { hovered = $0 }
+                .onHover { if hovered == nil { ownHover = $0 } }
         }
     }
 }

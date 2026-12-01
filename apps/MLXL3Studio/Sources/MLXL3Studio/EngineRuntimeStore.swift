@@ -186,14 +186,6 @@ enum EngineRuntimeStore {
     !receivedReady && protocolMismatch
   }
 
-  static func useBundled(root: URL = root) throws {
-    let pointer = root.appendingPathComponent("current.json")
-    if FileManager.default.fileExists(atPath: pointer.path) {
-      try FileManager.default.removeItem(at: pointer)
-      NotificationCenter.default.post(name: identityChanged, object: nil)
-    }
-  }
-
   static func readManifest(_ directory: URL) throws -> Manifest {
     let url = directory.appendingPathComponent("engine.json")
     try requireRegularFile(url, maximum: 64 * 1_024)

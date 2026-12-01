@@ -257,7 +257,7 @@ enum EditorLexicalCache {
 
   nonisolated static func update(_ source: String, language raw: String, diff: Bool,
                                 previous: Cache? = nil) -> Result {
-    let language = normalized(raw)
+    let language = SyntaxHighlighter.normalized(raw)
     let old = previous.flatMap { $0.language == language && $0.diff == diff ? $0 : nil }
     let parts = source.components(separatedBy: "\n")
     let texts = parts.enumerated().map { $0.element + ($0.offset + 1 < parts.count ? "\n" : "") }
@@ -433,24 +433,6 @@ enum EditorLexicalCache {
       } else { index += 1 }
     }
     return state
-  }
-
-  nonisolated private static func normalized(_ raw: String) -> String {
-    let language = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-    return switch language {
-    case "htm", "xhtml": "html"
-    case "scss", "sass", "less": "css"
-    case "js", "jsx", "mjs", "cjs": "javascript"
-    case "ts", "tsx": "typescript"
-    case "py": "python"
-    case "rs": "rust"
-    case "sh", "zsh", "shell": "bash"
-    case "yml": "yaml"
-    case "md": "markdown"
-    case "c++", "cc", "hpp": "cpp"
-    case "cs": "csharp"
-    default: language
-    }
   }
 }
 
