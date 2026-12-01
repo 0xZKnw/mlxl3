@@ -53,16 +53,39 @@ jobs:
           path: build/proofs
           if-no-files-found: ignore
 
-  desktop-preferences:
-    # Desktop builds with Xcode 27 and the macOS 27 SDK (scripts/desktop-swift-toolchain.sh).
+  # Desktop ships with Xcode 27 and the macOS 27 SDK (scripts/desktop-swift-toolchain.sh):
+  # this job builds the app that way and type-checks every source with warnings as errors.
+  desktop-sdk27:
     runs-on: xcode-27
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and type-check the Desktop sources with the macOS 27 SDK
+        shell: zsh {0}
+        run: |
+          set -euo pipefail
+          source scripts/desktop-swift-toolchain.sh
+          swift build --package-path apps/MLXL3Studio "${mlxl3_swift_build_args[@]}"
+          bin="$(swift build --package-path apps/MLXL3Studio "${mlxl3_swift_build_args[@]}" --show-bin-path)"
+          swiftc -typecheck -warnings-as-errors -swift-version 6 -parse-as-library "${mlxl3_swiftc_args[@]}" \
+            -I "$bin" -I "$bin/Modules" apps/MLXL3Studio/Sources/MLXL3Studio/*.swift
+
+  desktop-preferences:
+    runs-on: macos-26
     # Cold Swift builds can take 15 minutes before the final AppKit fixtures run.
     timeout-minutes: 25
     env:
       MLXL3_SKIP_METAL_CHECK: '1'
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
+      # The checks read the rendered app with Vision OCR, whose accurate model does
+      # not compile on the xcode-27 image (macOS 27.0.1: e5rt compiler failure,
+      # nilError; OCR probe runs 46655507121 and the one after it), so they run on
+      # macOS 26 with its newest SDK; desktop-sdk27 builds the shipped SDK 27 variant.
+      - name: Use the runner's macOS SDK
+        run: echo "MLXL3_MACOS_SDK=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
       - name: Check image downloads, installed models, generation and history
         run: |
           source_dir=apps/MLXL3Studio/Sources/MLXL3Studio
@@ -81,15 +104,20 @@ jobs:
       - run: scripts/check-desktop.sh --preferences-only
 
   desktop-and-protocol:
-    runs-on: xcode-27
+    runs-on: macos-26
     # Was 65: app-source checks now link one shared module instead of each
     # recompiling every source, and pytest runs on every core.
     timeout-minutes: 45
     env:
       MLXL3_SKIP_METAL_CHECK: '1'
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
+      # The checks read the rendered app with Vision OCR, whose accurate model does
+      # not compile on the xcode-27 image (macOS 27.0.1: e5rt compiler failure,
+      # nilError; OCR probe runs 46655507121 and the one after it), so they run on
+      # macOS 26 with its newest SDK; desktop-sdk27 builds the shipped SDK 27 variant.
+      - name: Use the runner's macOS SDK
+        run: echo "MLXL3_MACOS_SDK=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
