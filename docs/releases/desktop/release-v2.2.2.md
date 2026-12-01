@@ -22,13 +22,17 @@ Requires **Apple Silicon and macOS 26.2+**. Download the DMG below, check for up
 
 ## Verification and limits
 
-- Build change ([#241](https://github.com/0xZKnw/mlxl3/pull/241)), on an Apple M5 with macOS 27.2 and Xcode 27.2: 41 Python tests of the toolchain selector and the bundle manifest pass, and three deliberate mutations are each caught. A release build records `minos 26.0` / `sdk 27.2`, and a binary recording SDK 26.0 is rejected.
+- Build change ([#241](https://github.com/0xZKnw/mlxl3/pull/241) and `e2b6631c8`, which also records the SDK version in `build-info`, since Xcode's SDK folder is named `MacOSX.sdk`), on an Apple M5 with macOS 27.2 and Xcode 27.2: 48 Python tests of the toolchain selector and the bundle manifest pass, and four deliberate mutations are each caught. A release build records `minos 26.0` / `sdk 27.2`, and a binary recording SDK 26.0 is rejected.
 - Desktop suite (`scripts/check-desktop.sh`) built with the macOS 27.2 SDK: it stops at the known Lab check `Reject two identical targets` after 14 passing stages. Unmodified `main` built with SDK 26.5 stops at the same place, and main CI fails on it since 2026-11-30: a pre-existing issue, not fixed in this release. The stages after it did not run.
+- `main` CI: `native-coverage` fails since `95b4c7d7b` (the `native/src/tokenizer.rs` coverage inventory was not updated) and `desktop-and-protocol` on the Lab check above; both predate this release and are not fixed here.
 - **Not verified:** the app of this DMG was not launched, and macOS 27 framework behavior with the new SDK was not reviewed visually. Rust engine suites and GPU tests were not run (engine unchanged). CI for the Desktop jobs now runs on GitHub's `xcode-27` image, on macOS 27, and no longer on macOS 26.
 
 ## Source and download
 
-To be completed after the build.
+- Source: [`e2b6631c8`](https://github.com/0xZKnw/mlxl3/commit/e2b6631c8) (tag `v2.2.2`).
+- `MLXL3-Desktop-v2.2.2-b93-Apple-Silicon.dmg`: 243,339,532 bytes, SHA-256 `2dcef41711147e3c043f93aea37a503c7346d1d64f8309405f14499f34044938`.
+- `MLXL3-Desktop-v2.2.2-b93-Apple-Silicon.dmg.sha256`: 109 bytes.
+- This DMG: `hdiutil verify` valid; on the app of the mounted DMG, `codesign --deep --strict` passed, version 2.2.2 / build 93, minimum macOS 26.2, arm64, `vtool` shows `minos 26.0` / `sdk 27.2` for `MLXL3Studio`. `build-info` has commit `e2b6631c8` with no tracked changes, `swift_sdk_version` 27.2, MLX 0.32.2 and engine 2.0.40 (`engine-v2.0.40`). The bundled `mlxl3` is rebuilt from this source (SHA-256 `11efe008326b5e24a3eae731520babbd8566a7fe73f0dfb796269c2d26f83bd5`, `runtime-info` 2.0.40, bridge protocol 1, MLX and chat enabled), so it is not byte-identical to the binary of the published engine archive. The app carries `LICENSE` (GPL-3.0), `LICENSES/` and `THIRD_PARTY_NOTICES.md`.
 
 ## Acknowledgements
 
