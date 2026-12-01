@@ -110,6 +110,36 @@ def test_selected_desktop_sdk_is_recorded_through_its_versioned_link(project, tm
     result, destination = run(project, MLXL3_DESKTOP_SDK=str(generic))
     assert result.returncode == 0, result.stderr
     assert json.loads(destination.read_text())["swift_sdk"] == "/fixture/SDK"
+    assert json.loads(destination.read_text())["swift_sdk_version"] is None
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ('{"Version": "27.2", "CanonicalName": "macosx27.2"}', "27.2"),
+        ('{"Version": "26.5"}', "26.5"),
+        ('{"Version": ""}', None),
+        ('{"Version": 27}', None),
+        ("[]", None),
+        ("not json", None),
+        (None, None),
+    ],
+)
+def test_sdk_version_comes_from_the_xcode_style_unversioned_folder(
+    project, tmp_path, settings, expected
+):
+    setup_runtime(project, "mlx")
+    # Xcode: MacOSX.sdk is the folder, MacOSX27.2.sdk only links to it.
+    folder = tmp_path / "SDKs/MacOSX.sdk"
+    folder.mkdir(parents=True)
+    (tmp_path / "SDKs/MacOSX27.2.sdk").symlink_to(folder.name)
+    if settings is not None:
+        (folder / "SDKSettings.json").write_text(settings)
+    result, destination = run(project, MLXL3_MACOS_SDK="", MLXL3_DESKTOP_SDK=str(folder))
+    assert result.returncode == 0, result.stderr
+    data = json.loads(destination.read_text())
+    assert data["swift_sdk"] == str(folder.resolve())
+    assert data["swift_sdk_version"] == expected
 
 
 @pytest.mark.parametrize(

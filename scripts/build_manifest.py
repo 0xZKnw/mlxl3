@@ -61,6 +61,19 @@ def engine_snapshot(runtime: Path) -> dict:
     }
 
 
+def sdk_version(sdk: str) -> str | None:
+    """The Version of the SDK's SDKSettings.json, or None when it cannot be read.
+
+    Xcode names its SDK folder MacOSX.sdk (MacOSX27.2.sdk is a link to it), so the
+    path alone does not tell which SDK built the app.
+    """
+    try:
+        version = json.loads((Path(sdk) / "SDKSettings.json").read_text()).get("Version")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return version if isinstance(version, str) and version else None
+
+
 def build_info(root: Path, runtime: Path, sdk: str) -> dict:
     engine = engine_snapshot(runtime)
     info = plistlib.loads((root / "apps/MLXL3Studio/Resources/Info.plist").read_bytes())
@@ -78,6 +91,7 @@ def build_info(root: Path, runtime: Path, sdk: str) -> dict:
         "quantizer_runtime": "PonyExl3 + MLX",
         "signing": "ad-hoc; not notarized",
         "swift_sdk": sdk,
+        "swift_sdk_version": sdk_version(sdk),
     }
 
 
@@ -92,7 +106,7 @@ def main():
         or os.environ.get("MLXL3_DESKTOP_SDK")
         or subprocess.check_output(["xcrun", "--show-sdk-path"], text=True).strip()
     )
-    # Xcode's MacOSX.sdk is a link to the versioned SDK; record the version.
+    # Command Line Tools' MacOSX.sdk links to the versioned folder; record that folder.
     if Path(sdk).is_dir():
         sdk = str(Path(sdk).resolve())
     # This is the runtime already copied into the disposable application's bundle.
