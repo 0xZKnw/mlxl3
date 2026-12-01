@@ -23,7 +23,10 @@ Requires **Apple Silicon and macOS 26.2+**. Download the DMG below, or check for
 
 ## Source and download
 
-_Filled in after the build._
+- Source: [`54d03b5bf`](https://github.com/0xZKnw/mlxl3/commit/54d03b5bf) (tag `v2.2.1`).
+- `MLXL3-Desktop-v2.2.1-b92-Apple-Silicon.dmg`: 255,131,528 bytes, SHA-256 `6f8adb4d7667413e8a2fb4bcf7ab9dae026b72896bed5179a4a6dc71271a3a63`.
+- `MLXL3-Desktop-v2.2.1-b92-Apple-Silicon.dmg.sha256`: 109 bytes.
+- This DMG: `hdiutil verify` valid, `codesign --deep --strict` passed on the app of the mounted DMG, version 2.2.1 / build 92, `build-info` has commit `54d03b5bf` with no tracked changes, MLX 0.32.2 and engine 2.0.40 (`engine-v2.0.40`). The bundled `mlxl3` is rebuilt from this source (SHA-256 `cf71bc486bf93cc1c7176fd08147aae6d6dd44c688f422c88fc0923be1827213`, `runtime-info` 2.0.40, commit `54d03b5bfddd`), so it is not byte-identical to the binary of the published engine archive (same engine sources, different build stamp).
 
 ## Acknowledgements
 
