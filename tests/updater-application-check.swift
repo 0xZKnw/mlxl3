@@ -185,6 +185,13 @@ extension UpdateManager {
         let destination = root.appendingPathComponent("InstalledFixture.app")
         try files.createDirectory(at: destination, withIntermediateDirectories: true)
         try Data("previous app".utf8).write(to: destination.appendingPathComponent("sentinel"))
+        // An earlier backup and one orphaned by an interrupted update: both are full app copies.
+        let olderBackup = root.appendingPathComponent("InstalledFixture.app.mlxl3-backup")
+        let orphan = root.appendingPathComponent("InstalledFixture.app.mlxl3-backup.previous-12345")
+        let unrelated = root.appendingPathComponent("InstalledFixture.app.previous-keep")
+        for directory in [olderBackup, orphan, unrelated] {
+            try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
         let script = root.appendingPathComponent("install-fixture.zsh")
         try UpdateManager.installerScript.write(to: script, atomically: true, encoding: .utf8)
         do {
@@ -203,6 +210,8 @@ extension UpdateManager {
         precondition(!files.fileExists(atPath: script.path))
         let remaining = try files.contentsOfDirectory(atPath: root.path)
         precondition(remaining.allSatisfy { !$0.contains(".mlxl3-stage-") })
+        precondition(remaining.allSatisfy { !$0.contains(".mlxl3-backup.previous-") }, "stale app backups remain")
+        precondition(files.fileExists(atPath: unrelated.path))
         print("Installer boundaries passed: signed Mach-O engine activation and disposable app replacement/backup")
     }
 }

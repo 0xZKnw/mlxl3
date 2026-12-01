@@ -904,8 +904,11 @@ fi
 /usr/bin/open -n "$destination_app" || exit 25
 replacing=0
 echo "new application installed; previous application retained"
-# Keep a single backup: the one replaced by this update is no longer needed.
-/bin/rm -rf "${backup_app}.previous-${$}"
+# Keep a single backup: older ones, including any left by an interrupted
+# update, are no longer needed (each one is a full copy of the app).
+for stale in "${backup_app}".previous-*(N); do
+    /bin/rm -rf "$stale"
+done
 
 /bin/rm -f "$0"
 """#

@@ -664,27 +664,3 @@ struct UpdateTransferView: View {
         ByteCountFormatter.string(fromByteCount: Int64(max(0, min(Double(Int64.max / 2), value))), countStyle: .file)
     }
 }
-
-struct UpdateStatusButton: View {
-    @ObservedObject var updater: UpdateManager
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .frame(width: 30, height: 30)
-                if updater.hasAvailableUpdate {
-                    Circle()
-                        .fill(StudioTheme.accent)
-                        .frame(width: 7, height: 7)
-                        .overlay(Circle().stroke(StudioTheme.sidebar, lineWidth: 1.5))
-                        .offset(x: 1, y: -1)
-                }
-            }
-        }
-        .buttonStyle(RoundGlassButtonStyle())
-        .help(updater.hasAvailableUpdate ? L("Mise à jour prête", "Update ready") : L("Réglages", "Settings"))
-    }
-}

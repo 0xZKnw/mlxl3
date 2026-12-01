@@ -322,36 +322,6 @@ private struct SidebarView: View {
 }
 
 /// Hover, press and selection share one fill so every sidebar row answers alike.
-/// Hover is instant: rows are passed over all day and should not shimmer.
-private struct SidebarRowStyle: ButtonStyle {
-    var selected = false
-    var hovered = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        Surface(configuration: configuration, selected: selected, hovered: hovered)
-    }
-
-    private struct Surface: View {
-        let configuration: ButtonStyle.Configuration
-        let selected: Bool
-        let hovered: Bool
-        @Environment(\.isEnabled) private var enabled
-        @Environment(\.studioStyle) private var style
-
-        var body: some View {
-            let fill = !enabled ? (selected ? 0.05 : 0)
-                : configuration.isPressed ? 0.11
-                : selected ? (style.isGraphite ? 0.085 : 0.075)
-                : hovered ? 0.045 : 0
-            configuration.label
-                .background(StudioTheme.contrast.opacity(fill),
-                            in: RoundedRectangle(cornerRadius: SidebarMetrics.radius, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: SidebarMetrics.radius, style: .continuous))
-                .opacity(enabled ? 1 : selected ? 0.8 : 0.45)
-        }
-    }
-}
-
 extension StudioMode {
     var displayTitle: String { self == .decision ? L("Décision", "Decision") : title }
 }
@@ -392,7 +362,7 @@ private struct SidebarNavRow: View {
             .frame(height: SidebarMetrics.row)
             .contentShape(Rectangle())
         }
-        .buttonStyle(SidebarRowStyle(selected: selected, hovered: hovered))
+        .buttonStyle(StudioRowStyle(selected: selected, radius: SidebarMetrics.radius, hovered: hovered))
         .onHover { hovered = $0 }
         .help(detail ?? shortcut.map { "\(title) · \($0)" } ?? title)
         .accessibilityLabel(title)
@@ -449,7 +419,7 @@ private struct SidebarScopeMenu: View {
                 .contentShape(Rectangle())
             }
             .menuStyle(.button)
-            .buttonStyle(SidebarRowStyle(hovered: hovered))
+            .buttonStyle(StudioRowStyle(radius: SidebarMetrics.radius, hovered: hovered))
             .menuIndicator(.hidden)
             .fixedSize(horizontal: true, vertical: false)
             .onHover { hovered = $0 }
@@ -652,7 +622,7 @@ private struct SidebarConversationItem: View {
                 .frame(height: SidebarMetrics.row)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(SidebarRowStyle(selected: selected, hovered: hovered))
+        .buttonStyle(StudioRowStyle(selected: selected, radius: SidebarMetrics.radius, hovered: hovered))
         .overlay(alignment: .trailing) {
             if hovered { actionsMenu.padding(.trailing, 3) }
         }
@@ -760,7 +730,7 @@ private struct SidebarFooter: View {
                 .frame(height: 30)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(SidebarRowStyle(hovered: hovered))
+            .buttonStyle(StudioRowStyle(radius: SidebarMetrics.radius, hovered: hovered))
             .onHover { hovered = $0 }
             .help(L("Gérer et télécharger des modèles", "Manage and download models"))
 

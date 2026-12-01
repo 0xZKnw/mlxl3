@@ -1011,7 +1011,8 @@ enum SyntaxHighlighter {
         return "(?:" + values.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|") + ")"
     }
 
-    nonisolated private static func normalized(_ rawLanguage: String?) -> String {
+    /// Canonical fence language ("js" → "javascript"); shared by the code editor.
+    nonisolated static func normalized(_ rawLanguage: String?) -> String {
         let language = rawLanguage?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return switch language {
         case "htm", "xhtml": "html"

@@ -11,6 +11,7 @@ export PYTHONPATH="$PWD/src:$PWD/scripts:$PWD/benchmarks:$vendor${PYTHONPATH:+:$
     --collect-submodules mlx_lm.models --collect-all mlx --collect-data mlxl3_quantizer \
     --hidden-import quantize_lfm26 --hidden-import quantize_lfm25_moe --hidden-import quantize_ling \
     --hidden-import eval_lfm25_quality --hidden-import huggingface_hub \
+    --exclude-module scipy --exclude-module PIL \
     --add-data "$vendor/LICENSE:PonyExl3Notices" --add-data "$vendor/NOTICE:PonyExl3Notices" \
     scripts/quantization_studio.py
 "${python_bin}" - <<'PY'
