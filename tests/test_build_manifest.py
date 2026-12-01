@@ -22,6 +22,7 @@ def project(tmp_path):
         "scripts/build_manifest.py",
         "scripts/package_engine.py",
         "Cargo.toml",
+        "LICENSE",
         "LICENSES/MTPLX-NOTICE.txt",
         "LICENSES/TensorFold-NOTICE.txt",
         "LICENSES/Apache-2.0.txt",
@@ -94,6 +95,21 @@ def test_metadata_uses_verified_artifact_with_unset_or_stale_build_flag(project,
     }
     assert data["quantizer_runtime"] == "PonyExl3 + MLX"
     assert data["swift_sdk"] == "/fixture/SDK" and data["commit"]
+
+
+def test_selected_desktop_sdk_is_recorded_through_its_versioned_link(project, tmp_path):
+    setup_runtime(project, "mlx")
+    versioned = tmp_path / "SDKs/MacOSX27.2.sdk"
+    versioned.mkdir(parents=True)
+    generic = tmp_path / "SDKs/MacOSX.sdk"
+    generic.symlink_to(versioned.name)
+    result, destination = run(project, MLXL3_MACOS_SDK="", MLXL3_DESKTOP_SDK=str(generic))
+    assert result.returncode == 0, result.stderr
+    assert json.loads(destination.read_text())["swift_sdk"] == str(versioned.resolve())
+    # An explicit MLXL3_MACOS_SDK override still wins over the selected SDK.
+    result, destination = run(project, MLXL3_DESKTOP_SDK=str(generic))
+    assert result.returncode == 0, result.stderr
+    assert json.loads(destination.read_text())["swift_sdk"] == "/fixture/SDK"
 
 
 @pytest.mark.parametrize(

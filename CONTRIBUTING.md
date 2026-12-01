@@ -57,7 +57,11 @@ MLXL3_TEST_PYTHON="$PWD/.venv/bin/python" scripts/check-e2e.sh
 
 The E2E script runs Python and the native Desktop/protocol checks. For a focused
 Desktop preferences change, `scripts/check-desktop.sh --preferences-only` is also
-available. `MLXL3_MACOS_SDK` can select an installed compatible SDK.
+available. Desktop builds and checks use Xcode 27 and the macOS 27 SDK: with
+Command Line Tools selected, `scripts/desktop-swift-toolchain.sh` switches to
+`/Applications/Xcode.app` (their SwiftUI macro plugin is missing), and
+`DEVELOPER_DIR` picks another Xcode. `MLXL3_MACOS_SDK` still forces a specific
+installed SDK, such as 26.5.
 
 Add a regression that fails before a bug fix and exercises the production path.
 Test boundaries and errors as well as the successful case. Rust logic changes

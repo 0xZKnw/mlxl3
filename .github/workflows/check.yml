@@ -65,11 +65,13 @@ jobs:
       - run: python -m ruff format --check scripts/build_manifest.py tests/test_build_manifest.py tests/test_engine_builder.py
       - run: python -m ruff check scripts/build_manifest.py tests/test_build_manifest.py tests/test_engine_builder.py
   desktop-preferences:
-    runs-on: macos-26
+    # Desktop builds with Xcode 27 and the macOS 27 SDK (scripts/desktop-swift-toolchain.sh).
+    runs-on: xcode-27
     # Cold Swift builds can take 15 minutes before the final AppKit fixtures run.
     timeout-minutes: 25
     env:
       MLXL3_SKIP_METAL_CHECK: '1'
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
       - name: Check image downloads, installed models, generation and history
@@ -90,10 +92,11 @@ jobs:
       - run: scripts/check-desktop.sh --preferences-only
 
   desktop-and-protocol:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 65
     env:
       MLXL3_SKIP_METAL_CHECK: '1'
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -106,6 +109,12 @@ jobs:
           python -m ruff check scripts/copy-test-runtime.py tests/test_copy_test_runtime.py
           python -m ruff format --check scripts/copy-test-runtime.py tests/test_copy_test_runtime.py
           zsh -n scripts/build-desktop-test.sh
+      - name: Check the Desktop Swift toolchain selector
+        run: |
+          zsh -n scripts/desktop-swift-toolchain.sh
+          python -m ruff check tests/test_desktop_swift_toolchain.py
+          python -m ruff format --check tests/test_desktop_swift_toolchain.py
+          python -m pytest -q tests/test_desktop_swift_toolchain.py
       # desktop-preferences runs the remaining Desktop units, so together the two
       # jobs execute scripts/check-desktop.sh once.
       - run: scripts/check-e2e.sh --skip-preferences

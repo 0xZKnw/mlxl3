@@ -152,15 +152,10 @@ await_compile() {
     print "Compiled ${name} in ${seconds} s"
 }
 
-# CI normally selects the active Xcode toolchain. A local Command Line Tools
-# install can opt into an installed SDK explicitly (for example 26.5).
-swift_args=(--package-path apps/MLXL3Studio)
-swiftc_args=(-warnings-as-errors -swift-version 6 -parse-as-library -module-cache-path "${test_dir}/modules")
-if [[ -n "${MLXL3_MACOS_SDK:-}" ]]; then
-    # shortcut: native honors this SDK override; revisit when Swift Build handles cached modules correctly.
-    swift_args+=(--build-system native --sdk "${MLXL3_MACOS_SDK}")
-    swiftc_args+=(-sdk "${MLXL3_MACOS_SDK}")
-fi
+# Xcode and the macOS 27 SDK, or the SDK named by MLXL3_MACOS_SDK (for example 26.5).
+source scripts/desktop-swift-toolchain.sh
+swift_args=(--package-path apps/MLXL3Studio "${mlxl3_swift_build_args[@]}")
+swiftc_args=(-warnings-as-errors -swift-version 6 -parse-as-library -module-cache-path "${test_dir}/modules" "${mlxl3_swiftc_args[@]}")
 swift build "${swift_args[@]}"
 binary_dir="$(swift build "${swift_args[@]}" --show-bin-path)"
 sources=(apps/MLXL3Studio/Sources/MLXL3Studio/*.swift)
@@ -298,14 +293,12 @@ queue_tail() {
     # Binaries of check-studios.sh and check-studio-workspace.sh (same flags as there).
     local -a studio_args
     studio_args=("${swiftc_args[@]}")
-    swiftc_args=(-swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path "${test_dir}/modules")
-    [[ -n "${MLXL3_MACOS_SDK:-}" ]] && swiftc_args+=(-sdk "${MLXL3_MACOS_SDK}")
+    swiftc_args=(-swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path "${test_dir}/modules" "${mlxl3_swiftc_args[@]}")
     swiftc_args+=(-I "${binary_dir}" -I "${binary_dir}/Modules")
     queue_compile studios "${sources[@]}" "${math_objects[@]}" tests/studios-check.swift -o "${test_dir}/studios-check"
     queue_compile studios-agent "${app_sources}/AgentSandbox.swift" "${app_sources}/AgentJavaScript.swift" "${app_sources}/AgentNetwork.swift" "${app_sources}/AgentTools.swift" tests/agent-sandbox-check.swift \
         -o "${test_dir}/studios-agent-check"
-    swiftc_args=(-swift-version 6 -warnings-as-errors -parse-as-library)
-    [[ -n "${MLXL3_MACOS_SDK:-}" ]] && swiftc_args+=(-sdk "${MLXL3_MACOS_SDK}")
+    swiftc_args=(-swift-version 6 -warnings-as-errors -parse-as-library "${mlxl3_swiftc_args[@]}")
     queue_compile studio-workspace -I "${binary_dir}" -I "${binary_dir}/Modules" "${sources[@]}" \
         "${math_objects[@]}" tests/studio-workspace-check.swift -o "${test_dir}/studio-workspace-check"
     swiftc_args=("${studio_args[@]}")

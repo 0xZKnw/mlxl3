@@ -15,9 +15,8 @@ if ${launch} && /usr/bin/pgrep -x MLXL3Studio >/dev/null; then
     exit 1
 fi
 cd "${repo_dir}"
-args=(--configuration release --package-path apps/MLXL3Studio)
-sdk="${MLXL3_MACOS_SDK:-/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk}"
-[[ -d "${sdk}" ]] && args+=(--sdk "${sdk}")
+source "${repo_dir}/scripts/desktop-swift-toolchain.sh"
+args=(--configuration release --package-path apps/MLXL3Studio "${mlxl3_swift_build_args[@]}")
 swift build "${args[@]}"
 binary_dir="$(swift build "${args[@]}" --show-bin-path)"
 mkdir -p build dist

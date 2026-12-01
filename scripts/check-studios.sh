@@ -10,13 +10,9 @@ export PYTHONPATH="$PWD/src:$PWD/scripts:$PWD/benchmarks:$PWD/apps/MLXL3Studio/V
 studios_bin="${MLXL3_STUDIOS_CHECK_BIN:-}"
 agent_bin="${MLXL3_STUDIOS_AGENT_BIN:-}"
 if [[ -z "${studios_bin}" || -z "${agent_bin}" ]]; then
-    swift_args=(--package-path apps/MLXL3Studio)
-    swiftc_args=(-swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path "${test_dir}/modules")
-    if [[ -n "${MLXL3_MACOS_SDK:-}" ]]; then
-        # shortcut: keep the same explicit-SDK backend as check-desktop.sh until Swift Build honors it.
-        swift_args+=(--build-system native --sdk "${MLXL3_MACOS_SDK}")
-        swiftc_args+=(-sdk "${MLXL3_MACOS_SDK}")
-    fi
+    source scripts/desktop-swift-toolchain.sh
+    swift_args=(--package-path apps/MLXL3Studio "${mlxl3_swift_build_args[@]}")
+    swiftc_args=(-swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path "${test_dir}/modules" "${mlxl3_swiftc_args[@]}")
     swift build "${swift_args[@]}"
     binary_dir="$(swift build "${swift_args[@]}" --show-bin-path)"
     swiftc_args+=(-I "${binary_dir}" -I "${binary_dir}/Modules")
