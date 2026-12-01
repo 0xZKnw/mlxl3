@@ -171,6 +171,9 @@ pub fn model_id(path: &str) -> String {
 /// Write via a uniquely named sibling temporary file, flushed to disk before it replaces
 /// `path`: a crash or power loss leaves either the old or the new content, never an empty
 /// file, and two writers never share a temporary file.
+/// Renames retried on a Windows sharing refusal; the waits add up to about 6.4 s.
+const PERSIST_RETRIES: u64 = 50;
+
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let parent = path.parent().context("path has no parent")?;
@@ -184,7 +187,24 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .tempfile_in(parent)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|error| error.error)?;
+    // Windows refuses to replace a file while another rename onto it (or an antivirus or
+    // indexer handle) is in flight: `Access is denied`. Retry briefly instead of failing.
+    let mut attempt: u64 = 0;
+    loop {
+        match tmp.persist(path) {
+            Ok(_) => break,
+            Err(error)
+                if cfg!(windows)
+                    && error.error.kind() == std::io::ErrorKind::PermissionDenied
+                    && attempt < PERSIST_RETRIES =>
+            {
+                tmp = error.file;
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5 * attempt));
+            }
+            Err(error) => return Err(error.error.into()),
+        }
+    }
     // Directory entries are made durable on Unix; Windows cannot open a directory as a file.
     #[cfg(unix)]
     std::fs::File::open(parent)?.sync_all()?;
