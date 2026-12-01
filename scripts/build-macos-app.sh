@@ -8,17 +8,20 @@ app_dir="${repo_dir}/dist/MLXL3 Desktop.app"
 legacy_app_dir="${repo_dir}/dist/MLXL3 Studio.app"
 runtime_dist_dir="${repo_dir}/build/rust-runtime"
 python_bin="${MLXL3_BUILD_PYTHON:-${repo_dir}/.venv/bin/python}"
-if [[ -z "${MLXL3_MACOS_SDK:-}" && -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk ]]; then
-    export MLXL3_MACOS_SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
-fi
 "${script_dir}/build-engine.sh"
 
-swift_args=(--configuration release --package-path "${package_dir}")
-if [[ -n "${MLXL3_MACOS_SDK:-}" ]]; then
-    swift_args+=(--sdk "${MLXL3_MACOS_SDK}")
-fi
+# Selects Xcode and the macOS 27 SDK, or the SDK named by MLXL3_MACOS_SDK.
+source "${script_dir}/desktop-swift-toolchain.sh"
+swift_args=(--configuration release --package-path "${package_dir}" "${mlxl3_swift_build_args[@]}")
 swift build "${swift_args[@]}"
 binary_dir="$(swift build "${swift_args[@]}" --show-bin-path)"
+# The SDK recorded in the binary decides AppKit/SwiftUI linked-on-or-after behavior.
+recorded_sdk="$(vtool -show-build "${binary_dir}/MLXL3Studio" | awk '$1 == "sdk" { print $2; exit }')"
+expected_sdk="$(plutil -extract Version raw -o - "${MLXL3_DESKTOP_SDK}/SDKSettings.plist")"
+if [[ "${recorded_sdk}" != "${expected_sdk}" ]]; then
+    print -u2 "MLXL3Studio enregistre le SDK ${recorded_sdk:-absent} au lieu de ${expected_sdk} (${MLXL3_DESKTOP_SDK})."
+    exit 1
+fi
 MLXL3_BUILD_PYTHON="${python_bin}" "${script_dir}/build-quantizer.sh"
 
 if [[ "${app_dir}" != "${repo_dir}/dist/MLXL3 Desktop.app" ]]; then

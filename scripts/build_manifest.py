@@ -86,10 +86,15 @@ def main():
     parser.add_argument("destination", type=Path)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
+    # MLXL3_DESKTOP_SDK is the SDK scripts/desktop-swift-toolchain.sh selected.
     sdk = (
         os.environ.get("MLXL3_MACOS_SDK")
+        or os.environ.get("MLXL3_DESKTOP_SDK")
         or subprocess.check_output(["xcrun", "--show-sdk-path"], text=True).strip()
     )
+    # Xcode's MacOSX.sdk is a link to the versioned SDK; record the version.
+    if Path(sdk).is_dir():
+        sdk = str(Path(sdk).resolve())
     # This is the runtime already copied into the disposable application's bundle.
     payload = build_info(root, args.destination.parent / "runtime", sdk)
     args.destination.write_text(json.dumps(payload, indent=2) + "\n")

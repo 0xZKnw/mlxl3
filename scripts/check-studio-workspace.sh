@@ -7,12 +7,9 @@ trap 'rm -rf "${test_dir}"' EXIT
 workspace_bin="${MLXL3_STUDIO_WORKSPACE_BIN:-}"
 if [[ -z "${workspace_bin}" ]]; then
   workspace_bin="${test_dir}/workspace-check"
-  swift_args=(--package-path apps/MLXL3Studio)
-  swiftc_args=(-swift-version 6 -warnings-as-errors -parse-as-library)
-  if [[ -n "${MLXL3_MACOS_SDK:-}" ]]; then
-    swift_args+=(--sdk "${MLXL3_MACOS_SDK}")
-    swiftc_args+=(-sdk "${MLXL3_MACOS_SDK}")
-  fi
+  source scripts/desktop-swift-toolchain.sh
+  swift_args=(--package-path apps/MLXL3Studio "${mlxl3_swift_build_args[@]}")
+  swiftc_args=(-swift-version 6 -warnings-as-errors -parse-as-library "${mlxl3_swiftc_args[@]}")
   swift build "${swift_args[@]}"
   bin="$(swift build "${swift_args[@]}" --show-bin-path)"
   sources=(apps/MLXL3Studio/Sources/MLXL3Studio/*.swift)
