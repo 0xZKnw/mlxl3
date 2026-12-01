@@ -49,7 +49,7 @@
 | Hardware | Apple Silicon (M-series) | NVIDIA GPU (CUDA) · AMD GPU through WSL2 *(experimental)* |
 | Engine | MLXL3 engine: Rust, [Apple MLX](https://github.com/ml-explore/mlx) and custom Metal kernels | Upstream [ExLlamaV3](https://github.com/turboderp-org/exllamav3) in a private, managed Python runtime |
 | App | Native SwiftUI | [Tauri](https://tauri.app/) |
-| Install | DMG or one-line installer, with the `mlxl3` CLI | `setup.exe` installer |
+| Install | DMG, one-line installer or Homebrew, with the `mlxl3` CLI | `setup.exe` installer |
 
 Both apps share the same design, the same EXL3 model format and the same bridge protocol between app and engine. The macOS app is the reference: new features usually land there first. Each [release](https://github.com/0xZKnw/mlxl3/releases/latest) states which platform it covers.
 
@@ -60,6 +60,15 @@ Both apps share the same design, the same EXL3 model format and the same bridge 
 ```sh
 curl -fsSL https://mlxl3.0xzknw.tech/install.sh | bash
 ```
+
+Or with [Homebrew](https://github.com/0xZKnw/homebrew-mlxl3):
+
+```sh
+brew install --cask 0xzknw/mlxl3/mlxl3-desktop   # Desktop app
+brew install 0xzknw/mlxl3/mlxl3                  # command-line engine only
+```
+
+Use these full names: Homebrew only loads a third-party tap's packages once trusted, and installing by full name trusts them. The tap follows each release.
 
 Or download the `.dmg` from the [latest release](https://github.com/0xZKnw/mlxl3/releases/latest) and drag **MLXL3 Desktop** into Applications. Everything the app needs (engine, MLX, Metal assets, conversion environment) is bundled: no Python, Homebrew or MLX install required.
 
@@ -133,7 +142,7 @@ On Windows, the app runs the architectures supported by the bundled ExLlamaV3 re
 
 ## Command line and API
 
-The macOS installer adds `mlxl3` to your shell. With the DMG, use the bundled binary at `/Applications/MLXL3 Desktop.app/Contents/Resources/runtime/mlxl3`.
+The macOS installer adds `mlxl3` to your shell, and `brew install 0xzknw/mlxl3/mlxl3` installs it on its own, without the app. With the DMG, use the bundled binary at `/Applications/MLXL3 Desktop.app/Contents/Resources/runtime/mlxl3`.
 
 ```sh
 mlxl3 hub search LFM3                         # browse, download and resume EXL3 models
