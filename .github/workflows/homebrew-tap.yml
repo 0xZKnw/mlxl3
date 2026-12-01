@@ -1,0 +1,39 @@
+name: Homebrew tap update
+# Starts the Bump workflow of 0xZKnw/homebrew-mlxl3 as soon as a release is
+# published, so `brew upgrade` sees it without waiting for the tap's own
+# three-hourly check. The tap reads the releases itself: this job only asks it
+# to look now.
+#
+# Needs the HOMEBREW_TAP_TOKEN secret: a fine-grained token limited to the
+# 0xZKnw/homebrew-mlxl3 repository with "Actions: Read and write".
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew-tap
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    # The tap only follows stable releases.
+    if: github.repository == '0xZKnw/mlxl3' && github.event.release.prerelease != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Start the tap's Bump workflow
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || 'manual run' }}
+        run: |
+          set -euo pipefail
+          if [[ -z $GH_TOKEN ]]; then
+            echo "::warning title=Homebrew tap not updated now::HOMEBREW_TAP_TOKEN is not set. The tap picks up $TAG at its next scheduled check (at most 3 hours)."
+            exit 0
+          fi
+          gh workflow run bump.yml --repo 0xZKnw/homebrew-mlxl3 --ref main
+          echo "Started the Bump workflow of 0xZKnw/homebrew-mlxl3 for $TAG."

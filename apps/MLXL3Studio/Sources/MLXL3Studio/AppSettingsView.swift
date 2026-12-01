@@ -487,6 +487,38 @@ private struct UpdateSettingsCard: View {
                     .disabled(updater.isInstalling)
                 }
             }
+
+            SettingSection(
+                title: L("Licence", "License"), icon: "doc.text",
+                footer: L(
+                    "Les composants tiers et les modèles gardent leurs propres licences.",
+                    "Third-party components and models keep their own licenses.")
+            ) {
+                SettingRow(
+                    title: LegalNotice.copyright,
+                    detail: L(
+                        "MLXL3 est un logiciel libre : vous pouvez le redistribuer et le modifier selon les termes de la GNU General Public License, version 3 ou ultérieure. Il est fourni sans aucune garantie.",
+                        "MLXL3 is free software: you can redistribute and modify it under the terms of the GNU General Public License, version 3 or later. It comes with absolutely no warranty.")
+                ) {
+                    HStack(spacing: 8) {
+                        Button(L("Licence", "License")) { NSWorkspace.shared.open(LegalNotice.licenseURL()) }
+                            .buttonStyle(.studio(.quiet, height: 24))
+                            .accessibilityIdentifier("settings.license")
+                        Button(L("Code source", "Source code")) {
+                            NSWorkspace.shared.open(LegalNotice.sourceURL(version: updater.currentVersion))
+                        }
+                        .buttonStyle(.studio(.quiet, height: 24))
+                        .accessibilityIdentifier("settings.source")
+                    }
+                }
+                SettingRow(
+                    title: "Powered by MTPLX",
+                    detail: L("Décodage spéculatif MTP, par Youssof Altoukhi.", "MTP speculative decoding, by Youssof Altoukhi.")
+                ) {
+                    Link("github.com/youssofal/mtplx", destination: LegalNotice.mtplx)
+                        .font(.system(size: 12))
+                }
+            }
         }
     }
 

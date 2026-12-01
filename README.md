@@ -17,7 +17,7 @@
   <a href="https://github.com/0xZKnw/mlxl3/releases/latest"><img alt="Latest Desktop release" src="https://img.shields.io/github/v/release/0xZKnw/mlxl3?label=desktop&style=flat-square&color=7c5cff"></a>
   <a href="https://github.com/0xZKnw/mlxl3/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/0xZKnw/mlxl3/total?style=flat-square&color=7c5cff"></a>
   <img alt="Platforms" src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows-1f1f1f?style=flat-square">
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/0xZKnw/mlxl3?style=flat-square&color=1f1f1f"></a>
+  <a href="LICENSE"><img alt="GPL-3.0-or-later license" src="https://img.shields.io/github/license/0xZKnw/mlxl3?style=flat-square&color=1f1f1f"></a>
   <a href="https://discord.gg/9hU46NVNnY"><img alt="Discord" src="https://img.shields.io/badge/discord-join-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
 </p>
 
@@ -49,7 +49,7 @@
 | Hardware | Apple Silicon (M-series) | NVIDIA GPU (CUDA) · AMD GPU through WSL2 *(experimental)* |
 | Engine | MLXL3 engine: Rust, [Apple MLX](https://github.com/ml-explore/mlx) and custom Metal kernels | Upstream [ExLlamaV3](https://github.com/turboderp-org/exllamav3) in a private, managed Python runtime |
 | App | Native SwiftUI | [Tauri](https://tauri.app/) |
-| Install | DMG or one-line installer, with the `mlxl3` CLI | `setup.exe` installer |
+| Install | DMG, one-line installer or Homebrew, with the `mlxl3` CLI | `setup.exe` installer |
 
 Both apps share the same design, the same EXL3 model format and the same bridge protocol between app and engine. The macOS app is the reference: new features usually land there first. Each [release](https://github.com/0xZKnw/mlxl3/releases/latest) states which platform it covers.
 
@@ -60,6 +60,15 @@ Both apps share the same design, the same EXL3 model format and the same bridge 
 ```sh
 curl -fsSL https://mlxl3.0xzknw.tech/install.sh | bash
 ```
+
+Or with [Homebrew](https://github.com/0xZKnw/homebrew-mlxl3):
+
+```sh
+brew install --cask 0xzknw/mlxl3/mlxl3-desktop   # Desktop app
+brew install 0xzknw/mlxl3/mlxl3                  # command-line engine only
+```
+
+Use these full names: Homebrew only loads a third-party tap's packages once trusted, and installing by full name trusts them. The tap follows each release.
 
 Or download the `.dmg` from the [latest release](https://github.com/0xZKnw/mlxl3/releases/latest) and drag **MLXL3 Desktop** into Applications. Everything the app needs (engine, MLX, Metal assets, conversion environment) is bundled: no Python, Homebrew or MLX install required.
 
@@ -133,7 +142,7 @@ On Windows, the app runs the architectures supported by the bundled ExLlamaV3 re
 
 ## Command line and API
 
-The macOS installer adds `mlxl3` to your shell. With the DMG, use the bundled binary at `/Applications/MLXL3 Desktop.app/Contents/Resources/runtime/mlxl3`.
+The macOS installer adds `mlxl3` to your shell, and `brew install 0xzknw/mlxl3/mlxl3` installs it on its own, without the app. With the DMG, use the bundled binary at `/Applications/MLXL3 Desktop.app/Contents/Resources/runtime/mlxl3`.
 
 ```sh
 mlxl3 hub search LFM3                         # browse, download and resume EXL3 models
@@ -260,4 +269,4 @@ MLXL3 builds on [Apple MLX](https://github.com/ml-explore/mlx) (array runtime), 
 
 ## License
 
-MLXL3 is released under the [MIT license](LICENSE). Upstream components and model weights keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+MLXL3 is free software released under the [GNU General Public License, version 3 or later](LICENSE) (`GPL-3.0-or-later`). You may redistribute and modify it under those terms; it comes with no warranty. Releases published before 2026-12-01 remain available under the [MIT license](LICENSES/MLXL3-MIT.txt) they shipped with. Upstream components and model weights keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
