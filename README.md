@@ -42,6 +42,18 @@
 - **More than a chat box.** An agent that edits real projects under review, image generation, single-pass decision models, a local API server and a lab to measure it all, in one native app.
 - **Honest engineering.** Every optimization is recorded with its protocol, failures included, in a public [optimization journal](opti.md). Release notes state what was verified and what was not.
 
+## Performance
+
+Measured on one Apple M5 (10-core GPU, 24 GB) with the macOS engine. Each figure links to its full protocol and limits; results depend on the model, the prompt and your Mac.
+
+| Model | Measurement | Result |
+| --- | --- | --- |
+| **Inkling 2 Mini** · 26B MoE, 3.4B active · EXL3 3.33 bpw | Decode: coding prompt, 1,200 tokens, temperature 1, 4 passes, on battery | **37.6 tok/s** with the DFlash2 drafter (32.9–40.2) · 28.4 tok/s with prompt lookup only · [engine 2.0.32](docs/releases/engine/release-engine-v2.0.32.md) |
+| **Inkling 2 Mini** · same checkpoint | Prefill: prompt of about 1,135 tokens, fresh process per run, on battery | **269–294 tok/s** · first token in 3.9–4.2 s · [engine 2.0.36](docs/releases/engine/release-engine-v2.0.36.md) |
+| **LFM2.5 24B-A2B** · EXL3 4.15 bpw | WikiText-2 perplexity against the BF16 model, llama.cpp protocol (8 × 1,024 tokens, 4,088 labels) | **+4.61 %** with a **12.44 GB** file, vs +4.50 % for GGUF UD-Q4_K_XL at 14.88 GB · [report (French)](docs/modeles/lfm/lfm25-measurements-2026-10-14.md) |
+
+Speeds were measured on the engine release that introduced each change, not re-measured on the latest one. The perplexity comparison shows the same quality within noise for a file about 16 % smaller; it is a single model and corpus, not proof that EXL3 beats GGUF in general, and it says nothing about agent or coding quality.
+
 ## Platforms
 
 | | **macOS** | **Windows** |
