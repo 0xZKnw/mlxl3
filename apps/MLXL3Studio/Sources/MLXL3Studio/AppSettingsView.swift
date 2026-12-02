@@ -512,6 +512,18 @@ private struct UpdateSettingsCard: View {
                     }
                 }
                 SettingRow(
+                    title: L("Soutenir MLXL3", "Support MLXL3"),
+                    detail: L(
+                        "MLXL3 est gratuit et open source. Une étoile sur GitHub aide d’autres personnes à le découvrir.",
+                        "MLXL3 is free and open source. A star on GitHub helps other people find it.")
+                ) {
+                    Button { NSWorkspace.shared.open(LegalNotice.repository) } label: {
+                        Label(L("Étoile sur GitHub", "Star on GitHub"), systemImage: "star")
+                    }
+                    .buttonStyle(.studio(.quiet, height: 24))
+                    .accessibilityIdentifier("settings.star")
+                }
+                SettingRow(
                     title: "Powered by MTPLX",
                     detail: L("Décodage spéculatif MTP, par Youssof Altoukhi.", "MTP speculative decoding, by Youssof Altoukhi.")
                 ) {

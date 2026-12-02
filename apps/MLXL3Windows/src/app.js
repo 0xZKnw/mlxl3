@@ -4,7 +4,7 @@ import { paint as paintAurora } from "./aurora.js";
 import { pickLanguage, translator } from "./i18n.js";
 import { SoftAurora } from "./soft-aurora.js";
 import { icon, monogram } from "./icons.js";
-import { COPYRIGHT, licenseUrl, sourceUrl } from "./legal.js";
+import { COPYRIGHT, licenseUrl, REPOSITORY_URL, sourceUrl } from "./legal.js";
 import { addSample, chartPoints, exportJson, history, labSample, latestByModel, METRICS, models as labModels, restoreSamples } from "./lab.js";
 import { engineMessages, escapeHtml, formatBytes, formatStats, renderMarkdown, splitThinking } from "./render.js";
 import {
@@ -2259,6 +2259,7 @@ function wire() {
   $("update-notes").onclick = () => invoke("open_release_page").catch(fail);
   $("open-license").onclick = () => invoke("open_url", { url: licenseUrl(system?.app_version) }).catch(fail);
   $("open-source").onclick = () => invoke("open_url", { url: sourceUrl(system?.app_version) }).catch(fail);
+  $("open-star").onclick = () => invoke("open_url", { url: REPOSITORY_URL }).catch(fail);
 
   // modes, projects, workspace page
   for (const button of document.querySelectorAll("[data-mode]")) button.onclick = () => selectMode(button.dataset.mode);
