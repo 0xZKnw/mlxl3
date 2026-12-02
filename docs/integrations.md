@@ -9,7 +9,7 @@ MLXL3 serves the loaded model behind an **OpenAI-compatible Chat Completions API
 | Your own code (OpenAI SDKs, `curl`) | Works, including [tool calling](#tool-calling) |
 | [Continue](#continue) | Chat and Edit work. Agent mode uses tool calling, not yet checked with Continue. Autocomplete does not work. |
 | [Zed](#zed) | Works with tools turned off for the model. Tools on: not yet checked. |
-| [OpenCode](#opencode) | Not yet checked with tool calling; it also sends several requests at once |
+| [OpenCode](#opencode) | Works, with tool calling (Mac engine) |
 
 ## 1. Start the server
 
@@ -175,7 +175,36 @@ Add an OpenAI-compatible provider in `settings.json` and turn tools off for the 
 
 ## OpenCode
 
-Not checked yet. OpenCode always sends tool definitions, which older MLXL3 engines rejected with `OpenAI tool calls are not supported by MLXL3`; engines with [tool calling](#tool-calling) accept them. OpenCode also sends several requests at once, which MLXL3 answers with "busy" retries.
+OpenCode needs [tool calling](#tool-calling), so it works with the Mac engine only (older engines and the Windows app reject its requests with `OpenAI tool calls are not supported by MLXL3`). Add MLXL3 as a provider in `opencode.json` (in your project, or in `~/.config/opencode/`):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "mlxl3/YOUR-MODEL-ID",
+  "small_model": "mlxl3/YOUR-MODEL-ID",
+  "provider": {
+    "mlxl3": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "MLXL3",
+      "options": {
+        "baseURL": "http://127.0.0.1:8000/v1",
+        "apiKey": "YOUR-MLXL3-KEY",
+        "timeout": false
+      },
+      "models": {
+        "YOUR-MODEL-ID": {
+          "name": "MLXL3",
+          "tool_call": true,
+          "limit": { "context": 32768, "output": 8192 }
+        }
+      }
+    }
+  }
+}
+```
+
+- Set `limit.context` to the context length the server runs with. OpenCode's system prompt and tool definitions take several thousand tokens, so give it at least 32k.
+- `small_model` keeps OpenCode's background requests (session titles) on MLXL3 instead of another provider. MLXL3 runs one generation at a time; a request that arrives while another runs gets a "busy" 429.
 
 ## Troubleshooting
 
@@ -198,4 +227,8 @@ On 2026-12-01, against `mlxl3 serve` with engine 2.0.40 and Inkling 2 Mini (EXL3
 - **Continue** and **Zed** were not run. Requests with the same fields they send (built from their source code: Continue with `maxStopWords: 0`, Zed with tools off) were accepted and streamed to the end.
 - **OpenCode 2.2.6** was run against the server and failed with the tool-call error described above.
 - The Python examples were not run.
-- **Tool calling** was added afterwards and checked without a running model: unit tests of the HTTP mapping and of the engine's turn loop against a simulated engine, and the prompts the Qwen 3.6, Qwen 3.8 and Inkling 2 chat templates render for a tool history, compared with Hugging Face `transformers`. It was not yet run with a loaded model or an agent client.
+- **Tool calling** was added afterwards. On 2026-12-02, on the same Mac, with Qwen 3.6 35B-A3B (EXL3 2.49 bpw) and Inkling 2 Mini (EXL3 3.33 bpw), served with a 32k context:
+  - Raw requests checked a call (whole and streamed), the follow-up answer after a `tool` result, two calls in one reply, `parallel_tool_calls: false`, `tool_choice: "none"`, the rejected `"required"`, and plain chat afterwards. All passed on both models.
+  - **OpenCode 2.2.6** (with the configuration above) read a file to answer a question, and wrote a Python file then ran it with its shell tool, on both models.
+  - The prompts the Qwen 3.6, Qwen 3.8 and Inkling 2 chat templates render for a tool history were compared with Hugging Face `transformers`.
+  - **Continue** Agent mode and **Zed** with tools on were not run.
