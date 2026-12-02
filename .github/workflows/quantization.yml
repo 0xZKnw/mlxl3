@@ -138,10 +138,23 @@ jobs:
           crosshair check tests/lfm25_profile_contracts.py --report_all --per_condition_timeout=20 > build/proofs/profile-crosshair.log 2>&1
           cat build/proofs/profile-crosshair.log
           python -c "from pathlib import Path; text = Path('build/proofs/profile-crosshair.log').read_text(); assert text.count('info: Confirmed over all paths.') == 3, text"
+      - name: Verify the Inkling disk estimates
+        shell: bash
+        run: |
+          mkdir -p build/proofs
+          check_contract() {
+            local report="build/proofs/$1.log"
+            crosshair check "quantization_studio.$1" --report_all --per_condition_timeout=20 2>&1 | tee "$report"
+            awk -v expected="$2" '
+              /: info: Confirmed over all paths\.$/ { confirmed++; next }
+              /: (info|warning|error):/ { failed = 1 }
+              END { exit (failed || confirmed != expected) }
+            ' "$report"
+          }
+          check_contract inkling_row_bytes 2
+          check_contract inkling_candidate_bytes 3
       - name: Search for counterexamples to routed calibration alignment
         run: |
-          crosshair check quantization_studio.inkling_row_bytes --report_all --per_condition_timeout=20
-          crosshair check quantization_studio.inkling_candidate_bytes --report_all --per_condition_timeout=20
           crosshair check tests/lfm25_calibration_contracts.py --report_all --per_condition_timeout=20 > build/proofs/calibration-crosshair.log 2>&1
           cat build/proofs/calibration-crosshair.log
           python -c "from pathlib import Path; text = Path('build/proofs/calibration-crosshair.log').read_text(); assert text.count('info: Confirmed over all paths.') == 3, text"

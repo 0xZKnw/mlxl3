@@ -292,10 +292,23 @@
       "symbolic_search": "two formula conditions on capture size and three on staged candidates confirmed by CrossHair; progress matched for both formats with 1 <= i <= n <= 9; floating quality gate conditions not confirmed in 15 seconds per condition"
     },
     "local_checks": "cargo fmt, strict Clippy (chat, mlx+chat, mlx+direct-metal+chat, all targets), Ruff, MLX inventory, git diff --check",
-    "remote_ci": "local branch not pushed; no CI run for the changed code"
+    "remote_ci": "local branch not pushed; no CI run for the changed code",
+    "ci_proof_report_gate": {
+      "scope": "Replay of the two historical CrossHair reports through the exact GitHub Actions shell step, with six negative controls. The verifier itself was not rerun.",
+      "replay_exit_codes": {
+        "historical reports": 0,
+        "empty rows": 1,
+        "uncertain rows": 1,
+        "missing candidate": 1,
+        "extra uncertainty": 1,
+        "tool error": 17,
+        "empty candidates": 1
+      },
+      "previous_step_on_uncertain_rows": 0
+    }
   },
   "source_sha256": {
-    ".github/workflows/quantization.yml": "af85cc1cc8daf9c333f423560b851849defafec5cadfa95ec393efe72fc404f3",
+    ".github/workflows/quantization.yml": "f9eaf5c6ea897b7d7cffeeea26ac7c697b40c555c0e8ec76e3bf2d55cfc553b8",
     "README.md": "c8e1c159b1c15e49346ad721163e7414676dcc22dbd3134fb865dca201502c72",
     "apps/MLXL3Studio/Sources/MLXL3Studio/QuantizationStudio.swift": "71cb4fbaaa89e7971ce80a4c30a0c9ff5a34013a91e9dc03ca847a2f44253374",
     "benchmarks/eval_lfm25_quality.py": "0331f13e5f1181ce75a86d7f2d7a1a4221e0a2b217f04f5cc1e96b581046b7a4",
