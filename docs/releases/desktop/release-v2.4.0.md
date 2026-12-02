@@ -1,8 +1,8 @@
 # MLXL3 Desktop 2.4.0
 
-**A new typeface for the whole app, OpenMono, with language and file icons.**
+**A new typeface for the whole app, OpenMono, with language and file icons. Image to SVG now stops when the model loops.**
 
-Desktop **2.4.0 / build 97** bundles MLXL3 engine **[2.0.42](https://github.com/0xZKnw/mlxl3/releases/tag/engine-v2.0.42)**, unchanged since Desktop 2.3.2.
+Desktop **2.4.0 / build 97** bundles MLXL3 engine **[2.0.43](https://github.com/0xZKnw/mlxl3/releases/tag/engine-v2.0.43)**.
 
 ## New
 
@@ -18,6 +18,7 @@ Desktop **2.4.0 / build 97** bundles MLXL3 engine **[2.0.42](https://github.com/
   - **Attachments** show the icon of their file type (code, PDF, image, audio, archive and more).
   - **Agent tool calls** show the file's own icon when the agent reads or writes a file (for example the Perl camel for `stats.pl`), and an action icon otherwise (shell, search, folder, web, tools).
   - A language or file the app does not know keeps the previous SF Symbol.
+- **Image to SVG stops when the model loops.** With engine 2.0.43, a drawing where Unlimited-SVG keeps writing the same part over and over is stopped, and the drawing is kept up to the loop. The result line then says *stopped: the model was repeating itself*. See the [engine notes](https://github.com/0xZKnw/mlxl3/releases/tag/engine-v2.0.43).
 
 ## Installation
 
@@ -44,6 +45,7 @@ The fonts add about 10 MB to the app. If they are missing, the app falls back to
   - every page in light mode, by eye;
   - Windows, which keeps its own fonts.
 - Live network checks were not run (`MLXL3_NETWORK_TESTS` unset), as in previous releases.
+- **Loop stop:** checked when the feature was written (see the engine notes); no further tests for this release, at the maintainer's request.
 
 ## Source and download
 
@@ -51,7 +53,8 @@ Filled in after the build.
 
 ## Acknowledgements
 
-- [0xZKnw](https://github.com/0xZKnw) for the request and for choosing the width and weight.
+- [0xZKnw](https://github.com/0xZKnw) for the request, for choosing the width and weight, and for reporting the SVG loop.
 - [Anomaly](https://github.com/anomalyco) for [OpenMono and OpenMono Nerd](https://github.com/anomalyco/openmono) (SIL OFL 1.1), and [Belleve Invis](https://github.com/be5invis) for [Iosevka](https://github.com/be5invis/Iosevka), which OpenMono is built on.
 - [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts) (Ryan L McIntyre), [Seti-UI](https://github.com/jesseweed/seti-ui) (Jesse Weed) and [Codicons](https://github.com/microsoft/vscode-codicons) (Microsoft) for the icons; each set's license ships with the app.
+- [Baidu](https://huggingface.co/baidu) for [Unlimited-SVG](https://huggingface.co/baidu/Unlimited-SVG) (MIT).
 - [Apple MLX](https://github.com/ml-explore/mlx), [ExLlamaV3](https://github.com/turboderp-org/exllamav3), [Tauri](https://tauri.app), [Homebrew](https://brew.sh).
