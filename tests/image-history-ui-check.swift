@@ -324,7 +324,7 @@ struct ImageHistoryInterfaceCheck {
         let older = try await words()
         try expect(["prompt unavailable", "512", "29"], in: older)
         try await download(older, filename: "Image-29.png", accept: false)
-        guard !older.contains(where: { $0.text.contains("reuse settings") }) else {
+        guard !older.contains(where: { $0.text.contains("reuse") }) else {
             throw HistoryUIError(message: "A legacy PNG offered to reuse unknown settings")
         }
         try click("all images", in: older)
@@ -349,7 +349,8 @@ struct ImageHistoryInterfaceCheck {
         let narrow = try await words()
         try expect(["a cobalt blue teapot"], in: narrow)
         try click("a cobalt blue teapot", in: narrow)
-        try click("reuse settings", in: await words())
+        // Vision reads OpenMono's "Reuse settings" as two words; "reuse" is the button's alone.
+        try click("reuse", in: await words())
         try await Task.sleep(for: .milliseconds(120))
         guard engine.prompt == "A cobalt blue teapot", engine.variant == .base, engine.size == .square(512), engine.steps == 17, engine.seed == 371,
               !engine.running, fileManager.fileExists(atPath: saved.fileURL.path),
@@ -361,7 +362,7 @@ struct ImageHistoryInterfaceCheck {
         let twoKDetails = try await words()
         try expect(["variant", "turbo", "2048", "492"], in: twoKDetails)
         try await download(twoKDetails, filename: "Image-492.png", accept: true, source: fast.fileURL)
-        try click("reuse settings", in: twoKDetails)
+        try click("reuse", in: twoKDetails)
         try expect(["8 steps", "installed on this", "2048"], in: await words())
         guard engine.variant == .turbo && engine.prompt == "A mint bicycle" && engine.steps == 8 && engine.seed == 492
               && engine.modelDirectory == fixtures.catalog.destination(for: .turbo)

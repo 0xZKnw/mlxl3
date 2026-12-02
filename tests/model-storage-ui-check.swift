@@ -108,7 +108,7 @@ import Vision
             }
         }
         let library = try read(await snapshot())
-        guard let link = library.first(where: { $0.text.contains("manage storage") }) else {
+        guard let link = library.first(where: { $0.text.hasSuffix("storage") }) else {
             preconditionFailure("Library did not offer storage management: \(library.map(\.text))")
         }
         click(link)

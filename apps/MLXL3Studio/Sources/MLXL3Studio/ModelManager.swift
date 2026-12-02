@@ -101,7 +101,7 @@ struct ModelManagerView: View {
             } footer: {
                 // The space the registered models take is the way into its management page.
                 StudioNavList {
-                    StudioNavRow(icon: "internaldrive", title: L("Gérer le stockage", "Manage storage"), selected: page == .storage,
+                    StudioNavRow(icon: "internaldrive", title: L("Stockage", "Storage"), selected: page == .storage,
                                  badge: studio.models.isEmpty ? nil
                                      : ByteCountFormatter.string(fromByteCount: studio.models.reduce(0) { $0 + $1.sizeBytes }, countStyle: .file)) {
                         openStorage()

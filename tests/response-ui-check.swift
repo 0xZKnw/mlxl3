@@ -190,8 +190,9 @@ extension CodeBlockView {
         "HTML header comparison changed scale")
       var changed = 0
       // Only the mode-switch area; exclude Writing/Copy and the native code body.
+      // OpenMono's "Écriture…" starts at x = 660, so the area stops at 650.
       for y in (75 * a.pixelsHigh / 600)..<(108 * a.pixelsHigh / 600) {
-        for x in (535 * a.pixelsWide / 800)..<(670 * a.pixelsWide / 800) {
+        for x in (535 * a.pixelsWide / 800)..<(650 * a.pixelsWide / 800) {
           guard let first = a.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
             let second = b.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
           else { preconditionFailure("Missing header pixels") }
@@ -525,6 +526,16 @@ extension CodeBlockView {
       separator: " ")
   }
 
+  /// The whole capture, then its lower half again: on a page of dense monospace
+  /// text Vision can drop a line, often the last. The tail sits at the bottom of
+  /// the pinned view, so the marker still has to be painted inside this capture.
+  fileprivate static func recognizedTailCPU(_ image: CGImage) throws -> String {
+    let half = image.height / 2
+    guard let lower = image.cropping(to: CGRect(x: 0, y: half, width: image.width, height: image.height - half))
+    else { return try recognizedCPU(image) }
+    return try recognizedCPU(image) + " " + recognizedCPU(lower)
+  }
+
   @MainActor private static func checkLongVisibility() async throws {
     func report(_ text: String) {
       FileHandle.standardError.write(Data(("Long visibility: " + text + "\n").utf8))
@@ -686,7 +697,7 @@ extension CodeBlockView {
       let firstInk = firstSnapshot.ink
       let firstImage = firstSnapshot.image
       let firstText = try await Task.detached(priority: .utility) {
-        try Self.recognizedCPU(firstImage)
+        try Self.recognizedTailCPU(firstImage)
       }.value
       let firstFound = normalized(firstText).contains(normalized(marker))
       report(
@@ -702,7 +713,7 @@ extension CodeBlockView {
         let settledInk = settledSnapshot.ink
         let settledImage = settledSnapshot.image
         let settledText = try await Task.detached(priority: .utility) {
-          try Self.recognizedCPU(settledImage)
+          try Self.recognizedTailCPU(settledImage)
         }.value
         let settledFound = normalized(settledText).contains(normalized(marker))
         let recovered = settledFound && settledInk >= 40
