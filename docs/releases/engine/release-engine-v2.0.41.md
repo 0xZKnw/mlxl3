@@ -39,6 +39,7 @@ Install the archive through the Desktop engine updater, or extract all its files
 - **Tool calling:** see [#248](https://github.com/0xZKnw/mlxl3/pull/248). It was tested with a scripted model, a fake bridge and template oracles against `transformers`. It was not run with tools on a loaded model or with the agent clients themselves.
 - On the released sources: `cargo fmt`; Clippy `-D warnings` for `mlx,chat`, `chat`, `direct-metal,chat` and `hybrid-dispatch`; the five Unlimited-SVG GPU tests (selected explicitly, alone on the GPU) passed with the figures above; `mlxl3 svg` from **this archive** on the icon gave the same SVG, byte for byte, as the development build.
 - **Not run:** Kani, and full `cargo test` suites beyond the targeted ones above.
+- **CI of `main` for this source had not finished when this release was published** (published without waiting, at the maintainer's request).
 
 ## Artifacts
 

@@ -40,6 +40,7 @@ The **Images** page, and so Image to SVG, is shown on Macs that meet the Images 
   - **Not verified:** the page was not reviewed visually in a running app, and there is no automated UI test of it. The Photo style was not validated on photos.
 - The lighter-app figures come from [#243](https://github.com/0xZKnw/mlxl3/pull/243) and were not measured again on this DMG.
 - **Not run:** Kani, and the full local `check-desktop.sh` suite (CI runs it).
+- **CI of `main` for this source had not finished when this release was published** (published without waiting, at the maintainer's request).
 
 ## Source and download
 
