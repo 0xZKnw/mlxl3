@@ -45,7 +45,9 @@ ditto "${repo_dir}/LICENSES" "${app_dir}/Contents/Resources/LICENSES"
 sh "${repo_dir}/scripts/copy-image21-resources.sh" "${app_dir}/Contents/Resources/Image21"
 ditto "${runtime_dist_dir}" "${app_dir}/Contents/Resources/runtime"
 ditto "${repo_dir}/build/quantizer/mlxl3-quantize" "${app_dir}/Contents/Resources/quantizer"
-"${script_dir}/dedupe-quantizer-mlx.sh" "${app_dir}/Contents/Resources"
+# The converter loads libmlx.dylib and mlx.metallib from this runtime (see build-quantizer.sh).
+[[ -f "${app_dir}/Contents/Resources/quantizer/mlx.metallib" ]]
+"${app_dir}/Contents/Resources/quantizer/mlxl3-convert" runtime-info >/dev/null
 "${python_bin}" "${script_dir}/build_manifest.py" "${app_dir}/Contents/Resources/build-info.json"
 
 "${script_dir}/build-app-icon.sh" "${package_dir}/Resources/AppDockIcon.png" "${app_dir}/Contents/Resources/MLXL3DockV2.icns"

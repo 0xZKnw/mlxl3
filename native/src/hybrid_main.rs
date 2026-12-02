@@ -77,6 +77,11 @@ fn run(args: cli::Cli) -> Result<()> {
             cli::Command::QuantizeTiles { .. }
                 | cli::Command::QuantizeWorker { .. }
                 | cli::Command::ConvertMatmul { .. }
+                | cli::Command::LdlqMatrix { .. }
+                | cli::Command::LdlqWorker { .. }
+                | cli::Command::PrepareLdl { .. }
+                | cli::Command::QuantizeModule { .. }
+                | cli::Command::ConvertModel { .. }
         ),
     };
     let base = registry::default_path()?

@@ -50,6 +50,7 @@ mod view;
 pub use view::{MatrixView, TensorStorage};
 pub mod convert_matmul;
 mod fixed_residency;
+pub mod ldlq;
 mod projection;
 pub mod quantize;
 pub use projection::{

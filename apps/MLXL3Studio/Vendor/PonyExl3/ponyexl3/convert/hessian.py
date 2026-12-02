@@ -470,6 +470,44 @@ def ldlq_inner_matrix(
             compute_proxy=compute_proxy,
         )
 
+    if search_backend == "native" and not collect_states:
+        from mlxl3_quantizer import ldlq as native_ldlq
+
+        if os.environ.get("MLXL3_NATIVE_LDLQ_MATRIX", "1") != "0" and native_ldlq.fits(
+            rows, cols, buf_size_rows, feedback_rows
+        ):
+            packed, reconstructed = native_ldlq.converter_ldlq(
+                inner,
+                l_factor,
+                k=k,
+                cb=cb,
+                buf_size_rows=buf_size_rows,
+                feedback_rows=feedback_rows,
+            )
+            weight = inner.astype(np.float32, copy=False)
+            delta = reconstructed - weight
+            mse = float(np.mean(delta * delta))
+            ref_rms = float(np.sqrt(np.mean(weight * weight))) + 1e-20
+            stats = {
+                "inner_mse": mse,
+                "inner_rel_rms": float(np.sqrt(mse) / ref_rms),
+                "pack_roundtrip": True,
+                "ldlq_feedback_rows": float(feedback_rows),
+                "native_ldlq_matrix": True,
+            }
+            if hessian is not None and compute_proxy:
+                proxy = hessian_proxy_stats(delta, hessian, reference=weight)
+                stats.update(
+                    {
+                        "hessian_proxy_sse": proxy.proxy_sse,
+                        "hessian_proxy_mse": proxy.proxy_mse,
+                        "hessian_proxy_rel_rms": proxy.proxy_rel_rms,
+                    }
+                )
+            return LDLQResult(
+                packed=packed, states=None, reconstructed=reconstructed, stats=stats
+            )
+
     if search_backend == "native":
         from mlxl3_quantizer.feedback import converter_matmul as product
     else:

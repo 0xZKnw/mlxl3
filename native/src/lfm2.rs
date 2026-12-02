@@ -197,6 +197,8 @@ pub(crate) struct Projection {
     bias: Option<Array>,
     logical_input: i32,
     logical_output: i32,
+    /// Checkpoint module key, read by calibration capture only.
+    name: Box<str>,
 }
 
 impl Projection {
@@ -291,6 +293,7 @@ impl Projection {
             bias,
             logical_input: input,
             logical_output: output,
+            name: prefix.into(),
         })
     }
 
@@ -300,6 +303,7 @@ impl Projection {
             "projection expects {} logical inputs",
             self.logical_input
         );
+        crate::calibration_capture::observe(&self.name, x)?;
         let value = match &self.weights {
             ProjectionWeights::Affine(linear) => linear.forward(x)?,
             ProjectionWeights::Exl3(linear) => {
@@ -2322,6 +2326,15 @@ impl Lfm2 {
         Ok(profile.into_json())
     }
 
+    /// Final normed hidden states `[1, T, D]` of one sequence from an empty cache
+    /// (calibration capture). The cache is reset before and after.
+    pub(crate) fn calibration_hidden(&mut self, tokens: &[u32]) -> Result<Array> {
+        self.reset();
+        let hidden = self.forward_with(tokens, None, |_, hidden, _| hidden.try_clone());
+        self.reset();
+        hidden
+    }
+
     pub fn reset(&mut self) {
         self.offset = 0;
         for layer in &mut self.layers {
@@ -2343,6 +2356,7 @@ mod flash_hc_tests {
             logical_output: weight.shape()[0],
             weights: ProjectionWeights::Dense(weight),
             bias: None,
+            name: "test".into(),
         }
     }
 

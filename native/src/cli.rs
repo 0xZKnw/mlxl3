@@ -76,6 +76,138 @@ pub(crate) enum Command {
         #[arg(long)]
         full_fp32: bool,
     },
+    /// Run the whole LDLQ feedback recursion of one inner matrix on one Metal device.
+    LdlqMatrix {
+        inner: PathBuf,
+        factor: PathBuf,
+        output: PathBuf,
+        #[arg(long)]
+        rows: u32,
+        #[arg(long)]
+        cols: u32,
+        #[arg(long)]
+        k: u32,
+        #[arg(long, default_value_t = 0)]
+        codebook: u32,
+        #[arg(long, default_value_t = 128)]
+        buf_rows: u32,
+        #[arg(long, default_value_t = 16)]
+        feedback_rows: u32,
+        #[arg(long, default_value_t = 512 * 1024 * 1024)]
+        max_scratch_bytes: u64,
+    },
+    /// Capture per-module calibration rows by running a source (BF16) LFM2/LFM3 checkpoint
+    /// over a text through the engine's forward pass; writes F16 `.safetensors`.
+    CaptureCalibration {
+        source: PathBuf,
+        output: PathBuf,
+        /// UTF-8 calibration text.
+        #[arg(long)]
+        text: PathBuf,
+        #[arg(long, default_value_t = 250)]
+        rows: usize,
+        #[arg(long, default_value_t = 2048)]
+        seq_len: usize,
+        #[arg(long)]
+        max_seqs: Option<usize>,
+    },
+    /// Next-token logits of a BF16 source checkpoint over a validation text, as FP32
+    /// `.npy` `[tokens - 1, vocab]` (the teacher of the studio's quality validation).
+    TeacherLogits {
+        source: PathBuf,
+        output: PathBuf,
+        /// UTF-8 validation text.
+        #[arg(long)]
+        text: PathBuf,
+        #[arg(long, default_value_t = 257)]
+        max_tokens: usize,
+    },
+    /// Convert a dense safetensors checkpoint to an EXL3 bundle from captured calibration
+    /// rows: discovery, candidate measurement, bit allocation and HF-standard shards.
+    ConvertModel {
+        source: PathBuf,
+        output: PathBuf,
+        /// Per-module calibration rows (`calibration.safetensors`).
+        #[arg(long)]
+        calibration: PathBuf,
+        /// Target weighted bits per weight of the quantized linears.
+        #[arg(long)]
+        bits: f64,
+        #[arg(long, default_value_t = 6)]
+        head_bits: u32,
+        /// `mcg`, `mul1` or `3inst`.
+        #[arg(long, default_value = "mcg")]
+        codebook: String,
+        /// `generic`, `lfm2`, `lfm3`, `lfm2_moe` or `ling`.
+        #[arg(long, default_value = "generic")]
+        family: String,
+        #[arg(long, default_value_t = 5.0)]
+        shard_size_gb: f64,
+        #[arg(long, default_value_t = 0.025)]
+        sigma_reg: f64,
+        #[arg(long, default_value_t = 128)]
+        buf_rows: u32,
+        #[arg(long, default_value_t = 16)]
+        feedback_rows: u32,
+        #[arg(long, default_value_t = 512 * 1024 * 1024)]
+        max_scratch_bytes: u64,
+        /// Module prefix kept unquantized (repeatable).
+        #[arg(long)]
+        exclude: Vec<String>,
+    },
+    /// Quantize one linear module: `[outputs, inputs]` weight and calibration rows to EXL3
+    /// scales and trellis.
+    QuantizeModule {
+        source: PathBuf,
+        activations: PathBuf,
+        output: PathBuf,
+        #[arg(long)]
+        inputs: u32,
+        #[arg(long)]
+        outputs: u32,
+        #[arg(long)]
+        activation_rows: u32,
+        #[arg(long)]
+        k: u32,
+        #[arg(long, default_value_t = 0)]
+        codebook: u32,
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+        #[arg(long, default_value_t = 0.025)]
+        sigma_reg: f64,
+        #[arg(long, default_value_t = 0.0)]
+        hessian_shrinkage: f64,
+        #[arg(long, default_value_t = 128)]
+        buf_rows: u32,
+        #[arg(long, default_value_t = 16)]
+        feedback_rows: u32,
+        #[arg(long, default_value_t = 512 * 1024 * 1024)]
+        max_scratch_bytes: u64,
+        #[arg(long)]
+        skip_global_scale: bool,
+        /// Also report the measurement statistics (public and output errors).
+        #[arg(long)]
+        metrics: bool,
+    },
+    /// Calibration Hessian, damping and block LDL factor of one module's inner activations.
+    PrepareLdl {
+        activations: PathBuf,
+        output: PathBuf,
+        #[arg(long)]
+        rows: u32,
+        #[arg(long)]
+        features: u32,
+        #[arg(long, default_value_t = 0.025)]
+        sigma_reg: f64,
+        #[arg(long, default_value_t = 0.0)]
+        hessian_shrinkage: f64,
+    },
+    /// Resident whole-matrix LDLQ service: one process for every matrix of a conversion.
+    LdlqWorker {
+        root: PathBuf,
+        #[arg(long, default_value_t = 512 * 1024 * 1024)]
+        max_scratch_bytes: u64,
+    },
     /// Feed a JSON array of text chunks on stdin; return reasoning/answer fragments.
     Split {
         #[arg(long, default_value = "")]

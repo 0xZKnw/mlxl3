@@ -93,7 +93,7 @@ fn conversion_matmul_addresses_stay_inside_planned_arrays() {
 }
 
 #[cfg(all(target_os = "macos", feature = "direct-metal"))]
-fn read_values(path: &std::path::Path, values: usize) -> anyhow::Result<Vec<f32>> {
+pub(crate) fn read_values(path: &std::path::Path, values: usize) -> anyhow::Result<Vec<f32>> {
     use anyhow::ensure;
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;

@@ -413,8 +413,8 @@ struct QuantizationStudioView: View {
         }
         Text(
           L(
-            "Les modèles d’inférence sont éjectés avant conversion. Les poids source restent inchangés et la sortie doit être un nouveau dossier. LFM2, LFM2-MoE et Ling natif disposent d’adaptateurs ; les autres architectures peuvent être lisibles par le moteur sans être convertibles ici.",
-            "Interactive models are unloaded before conversion. Source weights remain unchanged and output must be a new folder. LFM2, LFM2-MoE and native Ling have adapters; other architectures may run in the engine without being convertible here."
+            "Les modèles d’inférence sont éjectés avant conversion. Les poids source restent inchangés et la sortie doit être un nouveau dossier. LFM2 et LFM3 (denses) sont convertis par le moteur natif ; les autres architectures, dont LFM2-MoE et Ling, peuvent être lisibles par le moteur sans être convertibles ici.",
+            "Interactive models are unloaded before conversion. Source weights remain unchanged and output must be a new folder. Dense LFM2 and LFM3 are converted by the native engine; other architectures, including LFM2-MoE and Ling, may run in the engine without being convertible here."
           )
         ).font(.system(size: 12)).foregroundStyle(StudioTheme.quiet).fixedSize(horizontal: false, vertical: true)
       }.padding(.horizontal, 32).padding(.top, 40).padding(.bottom, 36)
@@ -527,7 +527,7 @@ struct QuantizationStudioView: View {
       }
       HStack {
         Toggle(L("Validation KL / perplexité", "KL / perplexity validation"), isOn: $validate)
-          .toggleStyle(.checkbox).disabled(source.modelType == "bailing_hybrid")
+          .toggleStyle(.checkbox)
           .onChange(of: validate) { _, enabled in if !enabled { quantizer.settings.validation = "" }
           }
         hint(
