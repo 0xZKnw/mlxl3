@@ -200,6 +200,143 @@ fn run_tiles_with(
     result
 }
 
+/// Input bytes of one LDLQ matrix request, or `None` outside the bounded protocol.
+pub fn ldlq_plan(rows: u32, cols: u32, buf_rows: u32, feedback_rows: u32) -> Option<(u64, u64)> {
+    let aligned = |v: u32| v > 0 && v.is_multiple_of(16);
+    if !(aligned(rows) && aligned(cols) && aligned(buf_rows) && aligned(feedback_rows))
+        || feedback_rows > buf_rows
+        || rows > 65536
+    {
+        return None;
+    }
+    let inner = u64::from(rows) * u64::from(cols) * 4;
+    let factor = u64::from(rows) * u64::from(rows) * 4;
+    (inner <= 4 << 30 && factor <= 4 << 30).then_some((inner, factor))
+}
+
+#[test]
+fn ldlq_requests_reject_unaligned_inverted_or_oversized_shapes() {
+    assert_eq!(
+        ldlq_plan(2048, 1536, 128, 16),
+        Some((12_582_912, 16_777_216))
+    );
+    assert_eq!(ldlq_plan(16, 16, 16, 16), Some((1024, 1024)));
+    for bad in [
+        [0, 16, 16, 16],
+        [16, 0, 16, 16],
+        [24, 16, 16, 16],
+        [16, 24, 16, 16],
+        [16, 16, 16, 32],
+        [16, 16, 0, 16],
+        [16, 16, 16, 8],
+        [65552, 16, 16, 16],
+        [32768, 32784, 16, 16],
+    ] {
+        assert_eq!(ldlq_plan(bad[0], bad[1], bad[2], bad[3]), None, "{bad:?}");
+    }
+}
+
+/// `shape` is `[rows, cols, k, codebook, buf_rows, feedback_rows]`.
+#[cfg(all(target_os = "macos", feature = "direct-metal"))]
+pub fn run_ldlq(
+    inner: &std::path::Path,
+    factor: &std::path::Path,
+    destination: &std::path::Path,
+    shape: [u32; 6],
+    scratch: u64,
+) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use std::{
+        io::Write,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+    let [rows, cols, k, codebook, buf_rows, feedback_rows] = shape;
+    ensure!((2..=8).contains(&k), "invalid quantizer K");
+    let (inner_bytes, factor_bytes) = ldlq_plan(rows, cols, buf_rows, feedback_rows)
+        .context("invalid LDLQ shape, row buffer or feedback group")?;
+    let cb = crate::codec::Codebook::try_from(codebook)?;
+    ensure!(
+        !destination.try_exists()?,
+        "output directory already exists"
+    );
+    let weight = crate::convert_matmul::read_values(inner, (inner_bytes / 4) as usize)?;
+    let l = crate::convert_matmul::read_values(factor, (factor_bytes / 4) as usize)?;
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let stage = tempfile::Builder::new()
+        .prefix(".mlxl3-ldlq-")
+        .tempdir_in(parent)?;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let mut signals = Vec::new();
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGUSR1] {
+        match signal_hook::flag::register(signal, cancelled.clone()) {
+            Ok(id) => signals.push(id),
+            Err(error) => {
+                for id in signals {
+                    signal_hook::low_level::unregister(id);
+                }
+                return Err(error.into());
+            }
+        }
+    }
+    let result = (|| -> anyhow::Result<()> {
+        let output = crate::gpu::ldlq::ldlq_matrix(
+            &weight,
+            &l,
+            rows as usize,
+            cols as usize,
+            k,
+            cb,
+            buf_rows as usize,
+            feedback_rows as usize,
+            scratch,
+            &cancelled,
+        )?;
+        let packed_words = rows as usize / 16 * (cols as usize / 16) * 16 * k as usize;
+        ensure!(
+            output.reconstructed.len() == weight.len() && output.packed.len() == packed_words,
+            "incomplete LDLQ result"
+        );
+        for (name, data) in [
+            (
+                "reconstructed.f32",
+                output
+                    .reconstructed
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "packed.u16",
+                output.packed.iter().flat_map(|v| v.to_le_bytes()).collect(),
+            ),
+        ] {
+            let mut out = std::fs::File::create(stage.path().join(name))?;
+            out.write_all(&data)?;
+            out.sync_all()?;
+        }
+        ensure!(!cancelled.load(Ordering::Relaxed), "conversion cancelled");
+        let report = serde_json::json!({"schema":1,"status":"complete","rows":rows,"cols":cols,"k":k,"codebook":codebook,"buf_rows":buf_rows,"feedback_rows":feedback_rows,"max_scratch_bytes":scratch,"values":weight.len(),"packed_words":packed_words,"arithmetic":output.arithmetic});
+        std::fs::write(
+            stage.path().join("report.json"),
+            serde_json::to_vec(&report)?,
+        )?;
+        publish_directory(stage.path(), destination)?;
+        let _ = stage.keep();
+        println!("{report}");
+        Ok(())
+    })();
+    for signal in signals {
+        signal_hook::low_level::unregister(signal);
+    }
+    result
+}
+
 /// Only canonical, sequential u64 IDs are accepted. Paths/config never come from stdin.
 pub fn worker_request_id(line: &[u8], previous: u64) -> Option<u64> {
     if line.len() > 21 || line.last() != Some(&b'\n') {

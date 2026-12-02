@@ -1483,6 +1483,33 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("converter matrix multiplication requires native Metal on macOS");
             }
         }
+        Command::LdlqMatrix {
+            inner,
+            factor,
+            output,
+            rows,
+            cols,
+            k,
+            codebook,
+            buf_rows,
+            feedback_rows,
+            max_scratch_bytes,
+        } => {
+            #[cfg(all(target_os = "macos", feature = "direct-metal"))]
+            mlxl3_native::quantize::run_ldlq(
+                &inner,
+                &factor,
+                &output,
+                [rows, cols, k, codebook, buf_rows, feedback_rows],
+                max_scratch_bytes,
+            )?;
+            #[cfg(not(all(target_os = "macos", feature = "direct-metal")))]
+            {
+                let _ = (inner, factor, output, rows, cols, k, codebook);
+                let _ = (buf_rows, feedback_rows, max_scratch_bytes);
+                bail!("LDLQ matrix conversion requires native Metal on macOS");
+            }
+        }
         Command::RuntimeInfo => {
             println!(
                 "{}",

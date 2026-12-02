@@ -76,6 +76,26 @@ pub(crate) enum Command {
         #[arg(long)]
         full_fp32: bool,
     },
+    /// Run the whole LDLQ feedback recursion of one inner matrix on one Metal device.
+    LdlqMatrix {
+        inner: PathBuf,
+        factor: PathBuf,
+        output: PathBuf,
+        #[arg(long)]
+        rows: u32,
+        #[arg(long)]
+        cols: u32,
+        #[arg(long)]
+        k: u32,
+        #[arg(long, default_value_t = 0)]
+        codebook: u32,
+        #[arg(long, default_value_t = 128)]
+        buf_rows: u32,
+        #[arg(long, default_value_t = 16)]
+        feedback_rows: u32,
+        #[arg(long, default_value_t = 512 * 1024 * 1024)]
+        max_scratch_bytes: u64,
+    },
     /// Feed a JSON array of text chunks on stdin; return reasoning/answer fragments.
     Split {
         #[arg(long, default_value = "")]
