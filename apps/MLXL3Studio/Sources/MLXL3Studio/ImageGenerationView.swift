@@ -103,7 +103,7 @@ struct ImageGenerationView: View {
                 }
             }
         }
-        .font(.system(size: 13))
+        .font(StudioFonts.mono(13))
         .foregroundStyle(StudioTheme.ink)
         .background { StudioAurora(animated: false).background(StudioTheme.canvas) }
         .onExitCommand(perform: goBack)
@@ -150,8 +150,8 @@ struct ImageGenerationView: View {
 
     private var modelPicker: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L("Modèle", "Model")).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(StudioTheme.secondary)
-            Text("Qwen-Image-2.1").font(.system(size: 14, weight: .semibold))
+            Text(L("Modèle", "Model")).font(StudioFonts.mono(12.5, weight: .semibold)).foregroundStyle(StudioTheme.secondary)
+            Text("Qwen-Image-2.1").font(StudioFonts.mono(14, weight: .semibold))
             Picker(L("Version du modèle", "Model variant"), selection: $engine.pickerVariant) {
                 Text("Turbo").tag(Image21Variant.turbo)
                 Text("Base").tag(Image21Variant.base)
@@ -163,11 +163,11 @@ struct ImageGenerationView: View {
                  ? L("Recommandé pour générer rapidement, en 8 étapes.", "Recommended for fast generation in 8 steps.")
                  : L("De 2 à 50 étapes pour ajuster le rendu ou recréer une image Base.",
                      "Choose 2 to 50 steps to adjust the result or recreate a Base image."))
-                .font(.system(size: 12)).foregroundStyle(StudioTheme.secondary)
+                .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             modelInstallation
             if let error = engine.folderError {
-                Text(error).font(.caption).foregroundStyle(StudioTheme.warning)
+                Text(error).font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.warning)
             }
             if !engine.isDownloading && engine.modelAvailability != .checking {
                 Button {
@@ -179,7 +179,7 @@ struct ImageGenerationView: View {
                     }
                 } label: {
                     Label(L("Choisir un dossier local…", "Choose a local folder…"), systemImage: "folder")
-                        .font(.system(size: 12))
+                        .font(StudioFonts.mono(12))
                 }
                 .buttonStyle(.plain).foregroundStyle(StudioTheme.secondary)
                 .disabled(engine.running).accessibilityIdentifier("images.model")
@@ -190,10 +190,10 @@ struct ImageGenerationView: View {
     @ViewBuilder private var modelInstallation: some View {
         switch engine.modelAvailability {
         case .checking:
-            Text(L("Recherche sur ce Mac…", "Checking this Mac…")).font(.caption).foregroundStyle(StudioTheme.secondary)
+            Text(L("Recherche sur ce Mac…", "Checking this Mac…")).font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.secondary)
         case let .installed(url):
             Label(L("Installé sur ce Mac", "Installed on this Mac"), systemImage: "checkmark.circle.fill")
-                .font(.system(size: 12, weight: .medium)).foregroundStyle(StudioTheme.success)
+                .font(StudioFonts.mono(12, weight: .medium)).foregroundStyle(StudioTheme.success)
                 .help(url.path).accessibilityIdentifier("images.installed")
         case let .downloading(completed, total):
             VStack(alignment: .leading, spacing: 5) {
@@ -209,13 +209,13 @@ struct ImageGenerationView: View {
                     Text(Self.storage(completed) + " / " + Self.storage(total)).monospacedDigit()
                 }
             }
-            .font(.caption).foregroundStyle(StudioTheme.secondary)
+            .font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.secondary)
         case let .missing(bytes):
             downloadButton(L("Télécharger", "Download"), bytes: bytes)
         case let .paused(bytes):
             downloadButton(L("Reprendre", "Resume"), bytes: bytes)
         case let .failed(message, bytes):
-            Text(message).font(.caption).foregroundStyle(StudioTheme.warning).textSelection(.enabled)
+            Text(message).font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.warning).textSelection(.enabled)
             downloadButton(L("Réessayer", "Retry"), bytes: bytes)
         }
     }
@@ -240,11 +240,11 @@ struct ImageGenerationView: View {
 
     private var settings: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(L("Réglages", "Settings")).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(StudioTheme.secondary)
-            Text(L("Taille de l’image (px)", "Image size (px)")).font(.system(size: 12.5))
+            Text(L("Réglages", "Settings")).font(StudioFonts.mono(12.5, weight: .semibold)).foregroundStyle(StudioTheme.secondary)
+            Text(L("Taille de l’image (px)", "Image size (px)")).font(StudioFonts.mono(12.5))
             if engine.editing {
                 Label("\(ImageEditReference.size) × \(ImageEditReference.size) px", systemImage: "lock")
-                    .font(.system(size: 12).monospacedDigit())
+                    .font(StudioFonts.mono(12).monospacedDigit())
                     .foregroundStyle(StudioTheme.secondary)
                     .accessibilityIdentifier("images.editSize")
             } else {
@@ -254,7 +254,7 @@ struct ImageGenerationView: View {
                 .pickerStyle(.menu).labelsHidden().accessibilityIdentifier("images.size")
                 if engine.offersLowMemory(at: engine.size) {
                     Toggle(L("Réduire la mémoire", "Reduce memory use"), isOn: lowMemory)
-                        .font(.system(size: 12.5))
+                        .font(StudioFonts.mono(12.5))
                         .help(engine.variant == .turbo
                               ? L("Réduit la mémoire utilisée lors du décodage final de l’image.",
                                   "Uses less memory during the final image decode.")
@@ -265,11 +265,11 @@ struct ImageGenerationView: View {
             }
             if engine.variant == .base && !engine.editing {
                 Stepper(value: $engine.baseSteps, in: 2...50) {
-                    Text(L("\(engine.steps) étapes", "\(engine.steps) steps")).font(.system(size: 12.5)).monospacedDigit()
+                    Text(L("\(engine.steps) étapes", "\(engine.steps) steps")).font(StudioFonts.mono(12.5)).monospacedDigit()
                 }
                 .padding(.vertical, 4)
             }
-            Text(L("Graine", "Seed")).font(.system(size: 12.5))
+            Text(L("Graine", "Seed")).font(StudioFonts.mono(12.5))
             HStack(spacing: 6) {
                 TextField(L("Graine", "Seed"), value: $engine.seed, format: .number.grouping(.never))
                     .studioField(monospaced: true)
@@ -302,7 +302,7 @@ struct ImageGenerationView: View {
         VStack(spacing: 10) {
             HStack {
                 Text(previewTitle)
-                    .font(.system(size: 12.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
+                    .font(StudioFonts.mono(12.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
                 Spacer()
                 if !engine.running, let url = engine.result?.savedURL {
                     Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: {
@@ -322,14 +322,14 @@ struct ImageGenerationView: View {
                 if engine.running {
                     VStack(spacing: 12) {
                         ProgressView().controlSize(.small)
-                        Text(engine.status).font(.system(size: 12.5)).foregroundStyle(StudioTheme.secondary)
+                        Text(engine.status).font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
                     }
                 } else if let image = displayedPreview {
                     Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
                         .accessibilityLabel(engine.result != nil || engine.editing ? previewTitle
                             : L("Exemple généré avec Qwen Image, une théière bleue", "Qwen Image example of a blue teapot"))
                 } else {
-                    Image(systemName: "photo").font(.largeTitle).foregroundStyle(StudioTheme.quiet)
+                    Image(systemName: "photo").font(StudioFonts.mono(26)).foregroundStyle(StudioTheme.quiet)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -350,7 +350,7 @@ struct ImageGenerationView: View {
                     } else if let referencePreviewImage {
                         Image(nsImage: referencePreviewImage).resizable().scaledToFit()
                     } else {
-                        Image(systemName: "photo.badge.plus").font(.system(size: 15))
+                        Image(systemName: "photo.badge.plus").font(StudioFonts.mono(15))
                             .foregroundStyle(StudioTheme.secondary)
                     }
                 }
@@ -359,8 +359,8 @@ struct ImageGenerationView: View {
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(engine.referenceImage?.name ?? L("Image de référence", "Reference image"))
-                        .font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                    Text(referenceHint).font(.system(size: 11.5)).foregroundStyle(StudioTheme.secondary)
+                        .font(StudioFonts.mono(12, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                    Text(referenceHint).font(StudioFonts.mono(11.5)).foregroundStyle(StudioTheme.secondary)
                         .lineLimit(2)
                 }
                 Spacer(minLength: 0)
@@ -388,7 +388,7 @@ struct ImageGenerationView: View {
                 }
             }
             if let error = engine.referenceError {
-                Text(error).font(.caption).foregroundStyle(StudioTheme.failure)
+                Text(error).font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.failure)
                     .textSelection(.enabled)
             }
         }
@@ -429,13 +429,13 @@ struct ImageGenerationView: View {
             TextField(engine.editing ? L("Décris ce qui doit changer…", "Describe what to change…")
                                      : L("Décris l’image à générer…", "Describe the image to generate…"),
                       text: $engine.prompt, axis: .vertical)
-                .textFieldStyle(.plain).font(.system(size: 14)).lineLimit(2...4).disabled(engine.running)
+                .textFieldStyle(.plain).font(StudioFonts.mono(14)).lineLimit(2...4).disabled(engine.running)
                 .accessibilityIdentifier("images.prompt")
             if let error = engine.error {
-                Text(error).font(.system(size: 12.5)).foregroundStyle(StudioTheme.failure)
+                Text(error).font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.failure)
                     .textSelection(.enabled).lineLimit(3).help(error)
             } else if !engine.running && !engine.status.isEmpty {
-                Text(engine.status).font(.system(size: 12.5)).foregroundStyle(StudioTheme.secondary)
+                Text(engine.status).font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
             }
             HStack(spacing: 12) {
                 Text(engine.editing
@@ -443,7 +443,7 @@ struct ImageGenerationView: View {
                          "Vision components download on the first edit.")
                      : L("Environ 5 Go de composants partagés au premier lancement.",
                          "First use downloads about 5 GB of shared components."))
-                    .font(.system(size: 12)).foregroundStyle(StudioTheme.quiet)
+                    .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
                 Spacer()
                 if engine.running {
                     Button(L("Annuler", "Cancel"), action: engine.cancel)

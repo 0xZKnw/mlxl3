@@ -167,8 +167,8 @@ struct InlineHTMLPreview: View {
         HTMLWebView(view: webView, pageZoom: pageZoom)
       } else if let error {
         VStack(spacing: 12) {
-          Image(systemName: "exclamationmark.triangle").font(.system(size: 24))
-          Text(error).font(.system(size: 12)).textSelection(.enabled)
+          Image(systemName: "exclamationmark.triangle").font(StudioFonts.mono(24))
+          Text(error).font(StudioFonts.mono(12)).textSelection(.enabled)
         }.foregroundStyle(StudioTheme.secondary).padding(24)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {

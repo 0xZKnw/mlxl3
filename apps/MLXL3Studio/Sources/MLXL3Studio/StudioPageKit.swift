@@ -72,16 +72,16 @@ struct StudioNavRow: View {
         Button(action: action) {
             HStack(spacing: 9) {
                 Image(systemName: icon)
-                    .font(.system(size: 13, weight: selected ? .medium : .regular))
+                    .font(StudioFonts.mono(13, weight: selected ? .medium : .regular))
                     .frame(width: 18)
                     .foregroundStyle(selected ? StudioTheme.ink : StudioTheme.quiet)
                 Text(title)
-                    .font(.system(size: 13, weight: selected ? .medium : .regular))
+                    .font(StudioFonts.mono(13, weight: selected ? .medium : .regular))
                     .foregroundStyle(selected ? StudioTheme.ink : StudioTheme.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if let badge {
-                    Text(badge).font(.system(size: 11)).monospacedDigit()
+                    Text(badge).font(StudioFonts.mono(11)).monospacedDigit()
                         .foregroundStyle(StudioTheme.quiet)
                 }
             }
@@ -173,7 +173,7 @@ struct StudioPageHeader<Trailing: View>: View {
                     .foregroundStyle(StudioTheme.ink)
                     .accessibilityAddTraits(.isHeader)
                 if let detail, !detail.isEmpty {
-                    Text(detail).font(.system(size: 13.5)).foregroundStyle(StudioTheme.secondary)
+                    Text(detail).font(StudioFonts.mono(13.5)).foregroundStyle(StudioTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -198,10 +198,10 @@ struct StudioSectionTitle: View {
     var body: some View {
         HStack(spacing: 7) {
             if let icon {
-                Image(systemName: icon).font(.system(size: 12)).foregroundStyle(StudioTheme.quiet)
+                Image(systemName: icon).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
                     .frame(width: 16).accessibilityHidden(true)
             }
-            Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(StudioTheme.ink)
+            Text(title).font(StudioFonts.mono(13, weight: .semibold)).foregroundStyle(StudioTheme.ink)
         }
         .padding(.horizontal, 2)
         .accessibilityElement(children: .combine)
@@ -268,12 +268,12 @@ struct SettingSection<Content: View>: View {
                 .padding(.horizontal, 16)
                 .studioCard(padding: 0)
             if let footer {
-                Text(footer).font(.system(size: 12)).foregroundStyle(StudioTheme.quiet)
+                Text(footer).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 2)
             }
         }
-        .font(.system(size: 13))
+        .font(StudioFonts.mono(13))
     }
 }
 
@@ -287,13 +287,13 @@ struct SettingRow<Control: View>: View {
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
             if let icon {
-                Image(systemName: icon).font(.system(size: 13)).foregroundStyle(StudioTheme.quiet)
+                Image(systemName: icon).font(StudioFonts.mono(13)).foregroundStyle(StudioTheme.quiet)
                     .frame(width: 18).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(StudioTheme.ink)
+                Text(title).font(StudioFonts.mono(13, weight: .medium)).foregroundStyle(StudioTheme.ink)
                 if let detail, !detail.isEmpty {
-                    Text(detail).font(.system(size: 12)).foregroundStyle(StudioTheme.secondary)
+                    Text(detail).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -333,11 +333,11 @@ struct StudioReading: View {
             Text(label).foregroundStyle(StudioTheme.secondary)
             Spacer(minLength: 0)
             Text(value)
-                .font(monospaced ? .system(size: 12, design: .monospaced) : .system(size: 13))
+                .font(monospaced ? StudioFonts.mono(12) : StudioFonts.mono(13))
                 .monospacedDigit().multilineTextAlignment(.trailing)
                 .foregroundStyle(StudioTheme.ink).textSelection(.enabled)
         }
-        .font(.system(size: 13))
+        .font(StudioFonts.mono(13))
         .accessibilityElement(children: .combine)
     }
 }
@@ -385,7 +385,7 @@ struct StudioButtonStyle: ButtonStyle {
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
             configuration.label
-                .font(.system(size: 12.5, weight: .medium))
+                .font(StudioFonts.mono(12.5, weight: .medium))
                 .lineLimit(1)
                 .foregroundStyle(foreground)
                 .padding(.horizontal, 12)
@@ -420,7 +420,7 @@ struct StudioIconButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: icon).font(.system(size: 12.5))
+            Image(systemName: icon).font(StudioFonts.mono(12.5))
                 .foregroundStyle(destructive ? StudioTheme.failure : StudioTheme.secondary)
                 .frame(width: 28, height: 28).contentShape(Rectangle())
         }
@@ -438,7 +438,7 @@ private struct StudioFieldSurface: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         content
             .textFieldStyle(.plain)
-            .font(monospaced ? .system(size: 12.5, design: .monospaced) : .system(size: 13))
+            .font(monospaced ? StudioFonts.mono(12.5) : StudioFonts.mono(13))
             .focused($focused)
             .padding(.horizontal, 10).padding(.vertical, 6)
             .frame(minHeight: StudioPageMetrics.control)
@@ -495,9 +495,9 @@ struct StudioNotice: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 9) {
-            Image(systemName: icon).font(.system(size: 12, weight: .medium)).foregroundStyle(color)
+            Image(systemName: icon).font(StudioFonts.mono(12, weight: .medium)).foregroundStyle(color)
                 .accessibilityHidden(true)
-            Text(text).font(.system(size: 12.5)).foregroundStyle(kind == .info ? StudioTheme.secondary : StudioTheme.ink)
+            Text(text).font(StudioFonts.mono(12.5)).foregroundStyle(kind == .info ? StudioTheme.secondary : StudioTheme.ink)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -520,7 +520,7 @@ struct StudioStatusPill: View {
             } else {
                 Circle().fill(color).frame(width: 7, height: 7).accessibilityHidden(true)
             }
-            Text(text).font(.system(size: 12, weight: .medium)).foregroundStyle(StudioTheme.secondary)
+            Text(text).font(StudioFonts.mono(12, weight: .medium)).foregroundStyle(StudioTheme.secondary)
         }
         .padding(.horizontal, 10).frame(height: 24)
         .background(StudioTheme.contrast.opacity(0.05), in: Capsule())
@@ -537,16 +537,16 @@ struct StudioEmptyState<Actions: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Image(systemName: icon).font(.system(size: 19, weight: .regular))
+            Image(systemName: icon).font(StudioFonts.mono(19, weight: .regular))
                 .foregroundStyle(StudioTheme.secondary)
                 .frame(width: 44, height: 44)
                 .background(StudioTheme.contrast.opacity(0.055), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .accessibilityHidden(true)
-            Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(StudioTheme.ink)
+            Text(title).font(StudioFonts.mono(15, weight: .semibold)).foregroundStyle(StudioTheme.ink)
                 .multilineTextAlignment(.center)
                 .padding(.top, 14)
             if let detail {
-                Text(detail).font(.system(size: 12.5)).foregroundStyle(StudioTheme.secondary)
+                Text(detail).font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 360)
@@ -579,9 +579,9 @@ struct StudioCopyField: View {
     var body: some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(label).font(.system(size: 11.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
+                Text(label).font(StudioFonts.mono(11.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
                 Text(secret && !revealed ? String(repeating: "•", count: min(28, max(8, value.count))) : shown ?? value)
-                    .font(.system(size: 12.5, design: .monospaced))
+                    .font(StudioFonts.mono(12.5))
                     .foregroundStyle(StudioTheme.ink)
                     .lineLimit(secret ? 1 : 3).truncationMode(.middle)
                     .textSelection(.enabled)

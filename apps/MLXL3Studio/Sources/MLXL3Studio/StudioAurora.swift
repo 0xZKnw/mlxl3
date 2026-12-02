@@ -117,7 +117,7 @@ struct StudioAurora: View {
       (1.05, 0.93, 9, 0.61, 0.64), (0.34, 0.67, -26, 0.52, -0.03),
     ]
 
-  // The still print and the animated alphabet use the same Menlo typeface.
+  // The still print and the animated alphabet use the same typeface (OpenMono, else Menlo).
   static let artwork: (still: CGImage, light: CGImage, alphabet: CGImage, type: CGImage) = {
     let width = 740
     let height = 620
@@ -173,7 +173,10 @@ struct StudioAurora: View {
     plate.interpolationQuality = .high
     let lightImage = glow.makeImage()!
     plate.draw(lightImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-    let font = CTFontCreateWithName("Menlo" as CFString, 7, nil)
+    // OpenMono when the app registered it (StudioFonts), else Menlo.
+    let openMono = CTFontCreateWithName("OpenMono-Regular" as CFString, 7, nil)
+    let font = CTFontCopyPostScriptName(openMono) as String == "OpenMono-Regular"
+      ? openMono : CTFontCreateWithName("Menlo" as CFString, 7, nil)
     let alphabet = Array(".:-=+xX".utf16)
     var glyphs = [CGGlyph](repeating: 0, count: alphabet.count)
     CTFontGetGlyphsForCharacters(font, alphabet, &glyphs, glyphs.count)

@@ -49,7 +49,7 @@ struct WorkspaceManagerView: View {
             }
             .id(selectedTab)
         }
-        .font(.system(size: 13))
+        .font(StudioFonts.mono(13))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { StudioAurora(animated: true).background(StudioTheme.canvas) }.foregroundStyle(StudioTheme.ink)
         .onExitCommand { studio.showWorkspace = false }
@@ -93,9 +93,9 @@ struct WorkspaceManagerView: View {
                     }
                     VStack(alignment: .leading, spacing: 8) {
                         Text(L("Instructions propres à ce projet", "Instructions for this project"))
-                            .font(.system(size: 13, weight: .medium))
+                            .font(StudioFonts.mono(13, weight: .medium))
                         TextEditor(text: projectBinding(\.instructions)).scrollContentBackground(.hidden)
-                            .font(.system(size: 13))
+                            .font(StudioFonts.mono(13))
                             .padding(8).frame(minHeight: 120)
                             .background(StudioTheme.contrast.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(StudioTheme.edge, lineWidth: 0.5).allowsHitTesting(false) }
@@ -206,12 +206,12 @@ struct WorkspaceManagerView: View {
                     .buttonStyle(.studio)
                     if studio.libraryImporting { ProgressView().controlSize(.small) }
                     Spacer()
-                    Text("\(documents.count) / 128").font(.system(size: 12)).monospacedDigit()
+                    Text("\(documents.count) / 128").font(StudioFonts.mono(12)).monospacedDigit()
                         .foregroundStyle(StudioTheme.quiet)
                         .help(L("Documents du projet, sur 128 au maximum", "Project documents, out of 128 at most"))
                 }.disabled(studio.libraryImporting)
                 HStack(spacing: 7) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(StudioTheme.quiet)
+                    Image(systemName: "magnifyingglass").font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
                     TextField(L("Rechercher un passage…", "Find a passage…"), text: $query).textFieldStyle(.plain)
                 }
                 .studioField()
@@ -220,7 +220,7 @@ struct WorkspaceManagerView: View {
                         "Recherche locale par mots. Les passages pertinents sont joints à chaque question ; vérifiez les citations dans la réponse.",
                         "Local keyword search. Relevant passages accompany each question; verify the citations in the answer."
                     )
-                ).font(.system(size: 12)).foregroundStyle(StudioTheme.quiet).fixedSize(horizontal: false, vertical: true)
+                ).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet).fixedSize(horizontal: false, vertical: true)
                 if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     if documents.isEmpty {
                         StudioEmptyState(
@@ -233,7 +233,7 @@ struct WorkspaceManagerView: View {
                         StudioRowList(rowPadding: 6) {
                             ForEach(documents) { document in
                                 HStack(spacing: 9) {
-                                    Image(systemName: "doc.text").font(.system(size: 13)).foregroundStyle(StudioTheme.quiet)
+                                    Image(systemName: "doc.text").font(StudioFonts.mono(13)).foregroundStyle(StudioTheme.quiet)
                                         .frame(width: 18)
                                     Text(document.fileName).lineLimit(1).truncationMode(.middle)
                                     Spacer()
@@ -259,8 +259,8 @@ struct WorkspaceManagerView: View {
                                     source = result
                                 } label: {
                                     VStack(alignment: .leading, spacing: 5) {
-                                        Text(result.label).font(.system(size: 13, weight: .semibold))
-                                        Text(result.text).font(.system(size: 12.5)).foregroundStyle(StudioTheme.secondary)
+                                        Text(result.label).font(StudioFonts.mono(13, weight: .semibold))
+                                        Text(result.text).font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
                                             .lineLimit(4).multilineTextAlignment(.leading)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -297,7 +297,7 @@ struct DocumentSourceView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(source.label).font(.headline)
+                Text(source.label).font(StudioFonts.mono(13, weight: .semibold))
                 Spacer()
                 Button(L("Fermer", "Close")) { dismiss() }.buttonStyle(.studio).keyboardShortcut(.cancelAction)
             }
@@ -311,7 +311,7 @@ struct DocumentSourceView: View {
                 L(
                     "Extrait conservé au moment de la réponse. Le fichier original peut avoir changé.",
                     "Excerpt saved with the answer. The original file may have changed.")
-            ).font(.system(size: 12)).foregroundStyle(StudioTheme.quiet)
+            ).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
         }.padding(24).frame(width: 720, height: 560)
             .background(StudioTheme.canvas).foregroundStyle(StudioTheme.ink)
     }
@@ -380,7 +380,7 @@ struct ModelAdviceView: View {
                 Spacer(minLength: 8)
                 Text(L("Estimation mémoire", "Memory estimate")).foregroundStyle(StudioTheme.secondary)
             }
-        }.font(.caption).padding(10)
+        }.font(StudioFonts.mono(10)).padding(10)
             .background(StudioTheme.contrast.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }

@@ -362,3 +362,24 @@ Model cards use [Marked 18.0.14](https://github.com/markedjs/marked/tree/v18.0.1
 to render GitHub-flavored Markdown. Copyright 2018–2026 MarkedJS and
 2011–2018 Christopher Jeffrey; MIT license. The complete license is in
 `apps/MLXL3Studio/Resources/marked.LICENSE` and is included with the desktop app.
+
+## OpenMono and OpenMono Nerd
+
+Source: <https://github.com/anomalyco/openmono> (release v1.001).
+
+MLXL3 Desktop for macOS bundles six unmodified OpenMono styles (Regular,
+Medium, MediumItalic, SemiBold, Bold, BoldItalic) and OpenMono Nerd Regular
+in `apps/MLXL3Studio/Resources/Fonts/`. OpenMono is the app's typeface;
+OpenMono Nerd draws the language, file and tool icons. OpenMono is derived from
+Iosevka. Copyright (c) 2015-2026, Renzhi Li (aka. Belleve Invis); Copyright (c)
+2025, Ahmed Hatem; Copyright (c) 2026, Anomaly. Both fonts are licensed under
+the SIL Open Font License, Version 1.1; a copy is shipped next to the fonts as
+`OpenMono-OFL.txt`.
+
+OpenMono Nerd adds the Nerd Fonts icons (Nerd Fonts patcher v3.5.1), scaled to
+one cell; each icon set keeps its own license (MIT, OFL-1.1, Apache-2.0,
+CC-BY-4.0, Unlicense). `Fonts/OpenMonoNerd-licenses/NERD-FONTS.md` lists the
+sets, their code points, copyright lines and sources, and the folder holds each
+license text as published by OpenMono. MLXL3 uses Seti-UI icons (MIT, Copyright
+(c) 2014 Jesse Weed), Nerd Fonts custom icons (MIT, Copyright (c) 2014 Ryan L
+McIntyre) and Codicons (CC-BY-4.0, Copyright (c) Microsoft Corporation).

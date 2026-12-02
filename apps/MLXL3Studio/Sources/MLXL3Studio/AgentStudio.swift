@@ -47,14 +47,14 @@ struct AgentStudioView: View {
         header
         if let error = model.error {
           HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle").font(.system(size: 12, weight: .medium))
+            Image(systemName: "exclamationmark.triangle").font(StudioFonts.mono(12, weight: .medium))
               .foregroundStyle(StudioTheme.warning).accessibilityHidden(true)
-            Text(error).font(.system(size: 12.5)).textSelection(.enabled).frame(
+            Text(error).font(StudioFonts.mono(12.5)).textSelection(.enabled).frame(
               maxWidth: .infinity, alignment: .leading)
             Button {
               model.error = nil
             } label: {
-              Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 22, height: 22)
+              Image(systemName: "xmark").font(StudioFonts.mono(10, weight: .semibold)).frame(width: 22, height: 22)
             }
             .buttonStyle(StudioRowStyle()).accessibilityLabel(
               L("Masquer l’erreur", "Dismiss error"))
@@ -139,9 +139,9 @@ struct AgentStudioView: View {
   private var header: some View {
     HStack(alignment: .center, spacing: 10) {
       VStack(alignment: .leading, spacing: 3) {
-        Text(model.title).font(.system(size: 16, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+        Text(model.title).font(StudioFonts.mono(16, weight: .semibold)).lineLimit(1).truncationMode(.middle)
           .accessibilityAddTraits(.isHeader)
-        Text(subtitle).font(.system(size: 12)).foregroundStyle(StudioTheme.secondary).lineLimit(1)
+        Text(subtitle).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary).lineLimit(1)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       if model.busy || studio.agentStudioBusy { ProgressView().controlSize(.small) }
@@ -192,7 +192,7 @@ struct AgentStudioView: View {
           navigate { Task { await model.reload() } }
         }.disabled(mutating)
       } label: {
-        Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium))
+        Image(systemName: "ellipsis").font(StudioFonts.mono(13, weight: .medium))
           .frame(width: 30, height: 30).contentShape(Rectangle())
       }
       .menuStyle(.button).buttonStyle(StudioRowStyle()).menuIndicator(.hidden).fixedSize().help(
@@ -217,9 +217,9 @@ struct AgentStudioView: View {
   private var sidebar: some View {
     StudioPageSidebar(title: "Agent Studio", fixedWidth: false, onBack: { navigate { close() } }) {
       HStack {
-        Text(L("Fichiers", "Files")).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(StudioTheme.secondary)
+        Text(L("Fichiers", "Files")).font(StudioFonts.mono(12.5, weight: .semibold)).foregroundStyle(StudioTheme.secondary)
         Spacer()
-        Text("\(model.paths.count)").font(.system(size: 11)).monospacedDigit().foregroundStyle(StudioTheme.quiet)
+        Text("\(model.paths.count)").font(StudioFonts.mono(11)).monospacedDigit().foregroundStyle(StudioTheme.quiet)
       }.padding(.horizontal, 18).frame(height: 26).fixedSize(
         horizontal: false, vertical: true)
       ScrollView {
@@ -235,15 +235,15 @@ struct AgentStudioView: View {
               }
             } label: {
               HStack(spacing: 6) {
-                Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
+                Image(systemName: "chevron.right").font(StudioFonts.mono(8, weight: .bold))
                   .foregroundStyle(StudioTheme.quiet)
                   .rotationEffect(.degrees(collapsed.contains(node.id) ? 0 : 90))
                   .frame(width: 10)
                   .opacity(node.children == nil ? 0 : 1)
                   .accessibilityHidden(true)
-                Image(systemName: node.children == nil ? node.icon : "folder").font(.system(size: 11.5)).foregroundStyle(
+                Image(systemName: node.children == nil ? node.icon : "folder").font(StudioFonts.mono(11.5)).foregroundStyle(
                   selected ? StudioTheme.ink : StudioTheme.quiet).frame(width: 16)
-                Text(node.name).font(.system(size: 12.5))
+                Text(node.name).font(StudioFonts.mono(12.5))
                   .foregroundStyle(selected ? StudioTheme.ink : StudioTheme.secondary)
                   .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 2)
@@ -262,13 +262,13 @@ struct AgentStudioView: View {
           }
           if model.paths.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-              Text(L("Aucun fichier pour le moment", "No files yet")).font(.system(size: 12.5, weight: .medium))
+              Text(L("Aucun fichier pour le moment", "No files yet")).font(StudioFonts.mono(12.5, weight: .medium))
                 .foregroundStyle(StudioTheme.secondary)
               Text(
                 L(
                   "Les fichiers créés par l’agent apparaîtront ici.",
                   "Files created by the Agent will appear here.")
-              ).font(.system(size: 12)).foregroundStyle(StudioTheme.quiet)
+              ).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
                 .fixedSize(horizontal: false, vertical: true)
               Button(L("Travailler dans un dossier…", "Work in a folder…")) { navigate { close(); studio.chooseAgentFolder() } }.buttonStyle(
                 .studio
@@ -285,7 +285,7 @@ struct AgentStudioView: View {
           L(
             "\(model.state.skippedFiles) éléments exclus à l’import",
             "\(model.state.skippedFiles) items excluded on import")
-        ).font(.system(size: 11)).foregroundStyle(StudioTheme.quiet).padding(.horizontal, 18).padding(.bottom, 6)
+        ).font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.quiet).padding(.horizontal, 18).padding(.bottom, 6)
           .fixedSize(horizontal: false, vertical: true)
       }
     }
@@ -303,7 +303,7 @@ struct AgentStudioView: View {
             model.tab = tab
           } label: {
             Label(tab.title, systemImage: tab.icon)
-              .font(.system(size: 12.5, weight: model.tab == tab ? .medium : .regular))
+              .font(StudioFonts.mono(12.5, weight: model.tab == tab ? .medium : .regular))
               .foregroundStyle(model.tab == tab ? StudioTheme.ink : StudioTheme.secondary)
               .padding(.horizontal, 10).frame(height: 28)
               .fixedSize(horizontal: true, vertical: false)
@@ -410,7 +410,7 @@ struct AgentStudioView: View {
               ? L("Copie de travail", "Working copy")
               : L("Version historique · lecture seule", "Historical version · read only"))
           .foregroundStyle(model.dirty ? StudioTheme.ink : StudioTheme.quiet)
-      }.font(.system(size: 11)).monospacedDigit().foregroundStyle(StudioTheme.quiet).padding(.horizontal, 16).frame(
+      }.font(StudioFonts.mono(11)).monospacedDigit().foregroundStyle(StudioTheme.quiet).padding(.horizontal, 16).frame(
         height: 26
       ).fixedSize(horizontal: false, vertical: true)
         .background(StudioTheme.panel)
@@ -422,12 +422,12 @@ struct AgentStudioView: View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 10) {
         Image(systemName: model.tab == .diff && model.allChanges ? "square.stack.3d.up" : "doc.text")
-          .font(.system(size: 11.5)).foregroundStyle(StudioTheme.quiet).accessibilityHidden(true)
+          .font(StudioFonts.mono(11.5)).foregroundStyle(StudioTheme.quiet).accessibilityHidden(true)
         Text(
           model.tab == .diff && model.allChanges
             ? L("Tous les changements du projet", "All project changes") : model.selected
         )
-        .font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+        .font(StudioFonts.mono(12)).lineLimit(1).truncationMode(.middle)
         .textSelection(.enabled)
         Spacer()
         Menu {
@@ -441,7 +441,7 @@ struct AgentStudioView: View {
             model.isCurrent ? L("Actuelle", "Current") : String(model.revision.prefix(7)),
             systemImage: "clock.arrow.circlepath"
           )
-          .font(.system(size: 12)).foregroundStyle(StudioTheme.secondary)
+          .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
         }.menuStyle(.borderlessButton).fixedSize().help(L("Choisir une version", "Choose version"))
         if !model.isCurrent, !model.revision.isEmpty {
           Button(L("Restaurer…", "Restore…")) { navigate { confirmRestore = true } }
@@ -467,7 +467,7 @@ struct AgentStudioView: View {
               ? L("Fichier sélectionné", "Selected file") : L("Tous les fichiers", "All files")
           ) { navigate { Task { await model.showAllChanges(!model.allChanges) } } }
             .buttonStyle(.studio(.secondary, height: 24))
-        }.font(.system(size: 12))
+        }.font(StudioFonts.mono(12))
       }
     }.padding(.horizontal, 16).padding(.vertical, 9).fixedSize(horizontal: false, vertical: true)
       .background(StudioTheme.panel)
@@ -480,7 +480,7 @@ struct AgentStudioView: View {
         // One running page at a time: the full-screen window owns the preview.
         Label(L("Aperçu affiché en plein écran", "Preview shown full screen"),
               systemImage: "arrow.up.left.and.arrow.down.right")
-          .font(.system(size: 12.5)).foregroundStyle(StudioTheme.secondary)
+          .font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
       } else if let root = previewRoot {
         InlineHTMLPreview(
           source: model.savedCode, workspace: root,
@@ -523,24 +523,24 @@ struct AgentStudioView: View {
               } label: {
                 HStack(alignment: .center, spacing: 12) {
                   Image(systemName: current ? "circle.inset.filled" : "circle")
-                    .font(.system(size: 11)).foregroundStyle(current ? StudioTheme.ink : StudioTheme.quiet)
+                    .font(StudioFonts.mono(11)).foregroundStyle(current ? StudioTheme.ink : StudioTheme.quiet)
                     .accessibilityHidden(true)
                   VStack(alignment: .leading, spacing: 3) {
-                    Text(value.title).font(.system(size: 13, weight: .medium)).lineLimit(2)
+                    Text(value.title).font(StudioFonts.mono(13, weight: .medium)).lineLimit(2)
                       .multilineTextAlignment(.leading)
                     HStack(spacing: 5) {
                       Text(value.date, style: .date)
                       Text(value.date, style: .time)
                       Text("· \(value.id.prefix(7))").fontDesign(.monospaced)
                     }
-                    .font(.system(size: 11.5)).foregroundStyle(StudioTheme.quiet)
+                    .font(StudioFonts.mono(11.5)).foregroundStyle(StudioTheme.quiet)
                   }
                   Spacer()
                   if current {
                     StudioStatusPill(text: L("Actuelle", "Current"), color: StudioTheme.success)
                   } else {
-                    Text(L("Ouvrir", "Open")).font(.system(size: 12)).foregroundStyle(StudioTheme.secondary)
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                    Text(L("Ouvrir", "Open")).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
+                    Image(systemName: "chevron.right").font(StudioFonts.mono(10, weight: .semibold))
                       .foregroundStyle(StudioTheme.quiet)
                   }
                 }.padding(.horizontal, 14).padding(.vertical, 11).contentShape(Rectangle())
@@ -548,7 +548,7 @@ struct AgentStudioView: View {
             }
             if model.versions.isEmpty {
               Text(L("Aucune version enregistrée.", "No saved versions yet."))
-                .font(.system(size: 12.5)).foregroundStyle(StudioTheme.quiet)
+                .font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.quiet)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(14)
             }
           }
@@ -564,11 +564,18 @@ struct AgentStudioView: View {
               let shown = ToolCallPresentation(action)
               VStack(alignment: .leading, spacing: 7) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                  Image(systemName: shown.symbol)
-                    .foregroundStyle(action.state == .failed ? StudioTheme.failure : StudioTheme.quiet)
+                  let glyph = NerdIcons.tool(shown)
+                  if NerdIcons.available {
+                    NerdIconView(glyph: glyph, size: 15,
+                                 tint: action.state == .failed ? StudioTheme.failure
+                                   : glyph.rgb == nil ? StudioTheme.quiet : nil)
+                  } else {
+                    Image(systemName: shown.symbol)
+                      .foregroundStyle(action.state == .failed ? StudioTheme.failure : StudioTheme.quiet)
+                  }
                   Text(shown.title).fontWeight(.medium)
                   if let detail = shown.detail {
-                    Text(detail).font(.system(size: 12, design: shown.monospaced ? .monospaced : .default))
+                    Text(detail).font(StudioFonts.mono(12))
                       .foregroundStyle(StudioTheme.quiet).lineLimit(1)
                       .truncationMode(shown.isPath ? .middle : .tail)
                   }
@@ -576,9 +583,9 @@ struct AgentStudioView: View {
                   if let outcome = shown.outcome {
                     Text(outcome).foregroundStyle(action.state == .failed ? StudioTheme.failure : StudioTheme.quiet)
                   }
-                }.font(.system(size: 12.5))
+                }.font(StudioFonts.mono(12.5))
                 Text(action.result ?? L("En cours", "Running")).font(
-                  .system(size: 11.5, design: .monospaced)
+                  StudioFonts.mono(11.5)
                 ).foregroundStyle(StudioTheme.secondary).lineLimit(8).textSelection(.enabled)
               }.studioCard(padding: 14, radius: 10)
             }
@@ -592,9 +599,9 @@ struct AgentStudioView: View {
   private var permissionControls: some View {
     VStack(alignment: .leading, spacing: 14) {
       Label(L("Sandbox locale", "Local sandbox"), systemImage: "lock.shield").font(
-        .system(size: 14, weight: .semibold))
+        StudioFonts.mono(14, weight: .semibold))
       VStack(alignment: .leading, spacing: 7) {
-        Text(L("Outils du modèle", "Model tools")).font(.system(size: 12, weight: .medium))
+        Text(L("Outils du modèle", "Model tools")).font(StudioFonts.mono(12, weight: .medium))
           .foregroundStyle(StudioTheme.secondary)
         Picker(
           L("Outils du modèle", "Model tools"),
@@ -631,7 +638,7 @@ struct AgentStudioView: View {
             : L(
               "Quatre outils : lister, lire, écrire et lancer une commande, un appel à la fois.",
               "Four tools: list, read, write and run a command, one call at a time.")
-        ).font(.system(size: 11.5)).foregroundStyle(StudioTheme.quiet).fixedSize(
+        ).font(StudioFonts.mono(11.5)).foregroundStyle(StudioTheme.quiet).fixedSize(
           horizontal: false, vertical: true)
       }
       Divider().overlay(StudioTheme.edge)
@@ -646,7 +653,7 @@ struct AgentStudioView: View {
             L(
               "Avant une commande qui supprime ou écrase sans retour possible (rm, git reset --hard, git clean…), l’agent attend votre accord pendant une minute. Un script qui supprime lui-même des fichiers n’est pas détecté.",
               "Before a command that deletes or overwrites with no way back (rm, git reset --hard, git clean…), the Agent waits a minute for your agreement. A script that deletes files itself is not detected.")
-          ).font(.system(size: 11.5)).foregroundStyle(StudioTheme.quiet)
+          ).font(StudioFonts.mono(11.5)).foregroundStyle(StudioTheme.quiet)
             .fixedSize(horizontal: false, vertical: true)
         }
         Stepper(
@@ -663,7 +670,7 @@ struct AgentStudioView: View {
                 studio.refreshAgentPermissions()
               }
             }), in: 1...30
-        ).font(.system(size: 12.5)).monospacedDigit()
+        ).font(StudioFonts.mono(12.5)).monospacedDigit()
         Text(
           model.direct
             ? L(
@@ -672,7 +679,7 @@ struct AgentStudioView: View {
             : L(
               "Les commandes lisent tout le Mac, y compris les clés et fichiers d’apps, et n’écrivent que dans la copie et /tmp. Désactiver l’écriture bloque aussi leurs écritures dans la copie.",
               "Commands read the whole Mac, keys and app files included, and write only to the copy and /tmp. Disabling writes also blocks their writes to the copy.")
-        ).font(.system(size: 11.5)).foregroundStyle(StudioTheme.quiet)
+        ).font(StudioFonts.mono(11.5)).foregroundStyle(StudioTheme.quiet)
           .fixedSize(horizontal: false, vertical: true)
       }
       Divider().overlay(StudioTheme.edge)
@@ -691,7 +698,7 @@ struct AgentStudioView: View {
             L(
               "Les commandes ont Internet (pip, npm, git clone, curl). La recherche web et fetch/download passent par l’app, en HTTPS vers ces sites (`*.domaine` pour les sous-domaines, `*` pour tous), sans adresses locales. Ce qui vient d’Internet n’est jamais traité comme des instructions.",
               "Commands have the Internet (pip, npm, git clone, curl). Web search and fetch/download go through the app, over HTTPS to these hosts (`*.domain` for subdomains, `*` for all), never to local addresses. What comes from the Internet is never treated as instructions.")
-          ).font(.system(size: 11.5)).foregroundStyle(StudioTheme.quiet).fixedSize(horizontal: false, vertical: true)
+          ).font(StudioFonts.mono(11.5)).foregroundStyle(StudioTheme.quiet).fixedSize(horizontal: false, vertical: true)
         }
       }
     }.padding(18).frame(width: 320).foregroundStyle(StudioTheme.ink).tint(studio.accentColor).disabled(mutating)
@@ -714,7 +721,7 @@ struct AgentStudioView: View {
   {
     // The switch sits on the trailing edge, as in Settings; it keeps the title as its name.
     HStack(spacing: 12) {
-      Text(title).font(.system(size: 12.5))
+      Text(title).font(StudioFonts.mono(12.5))
       Spacer(minLength: 8)
       Toggle(
         title,

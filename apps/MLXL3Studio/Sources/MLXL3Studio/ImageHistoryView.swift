@@ -50,7 +50,7 @@ struct ImageHistoryView: View {
             if engine.isLoadingHistory {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text(L("Chargement des images…", "Loading images…")).font(.system(size: 12.5))
+                    Text(L("Chargement des images…", "Loading images…")).font(StudioFonts.mono(12.5))
                         .foregroundStyle(StudioTheme.secondary)
                 }
             } else if engine.historyError == nil {
@@ -73,9 +73,9 @@ struct ImageHistoryView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(StudioTheme.edge.opacity(0.7), lineWidth: 0.5) }
                                 .padding(.bottom, 3)
-                            Text(title(item)).font(.system(size: 13, weight: .medium))
+                            Text(title(item)).font(StudioFonts.mono(13, weight: .medium))
                                 .lineLimit(2).multilineTextAlignment(.leading)
-                            Text(date(item)).font(.system(size: 12)).foregroundStyle(StudioTheme.quiet)
+                            Text(date(item)).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
                         }
                         .contentShape(Rectangle())
                     }
@@ -122,10 +122,10 @@ struct ImageHistoryView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if let prompt = item.prompt {
                         StudioSectionTitle(title: L("Prompt", "Prompt"))
-                        Text(prompt).font(.system(size: 13)).textSelection(.enabled)
+                        Text(prompt).font(StudioFonts.mono(13)).textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
-                        Text(L("Prompt non enregistré", "Prompt unavailable")).font(.system(size: 13))
+                        Text(L("Prompt non enregistré", "Prompt unavailable")).font(StudioFonts.mono(13))
                             .foregroundStyle(StudioTheme.secondary)
                     }
                 }
@@ -180,7 +180,7 @@ struct ImageHistoryView: View {
             Text(label).foregroundStyle(StudioTheme.secondary)
             Text(value).monospacedDigit().textSelection(.enabled)
         }
-        .font(.system(size: 12.5)).accessibilityElement(children: .combine)
+        .font(StudioFonts.mono(12.5)).accessibilityElement(children: .combine)
     }
 
     private func date(_ item: GeneratedImageRecord) -> String {
@@ -206,7 +206,7 @@ private struct SavedImagePreview: View {
                     .aspectRatio(contentMode: thumbnail ? .fill : .fit)
             } else if failed {
                 Label(L("Aperçu indisponible", "Preview unavailable"), systemImage: "photo")
-                    .font(.system(size: 12)).foregroundStyle(StudioTheme.secondary)
+                    .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
             } else {
                 ProgressView().controlSize(.small)
             }

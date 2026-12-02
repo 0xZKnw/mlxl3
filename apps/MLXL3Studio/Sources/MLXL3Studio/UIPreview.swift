@@ -134,6 +134,37 @@ extension StudioModel {
             studio.selectMode(.agent)
             studio.selectedConversationID = task.id
         }
+        // Typography QA for the bundled mono font: inline code, code blocks, labels.
+        if ProcessInfo.processInfo.arguments.contains("--ui-preview-code") {
+            let conversation = Conversation(title: "Typographie du code", messages: [
+                ChatMessage(role: .user, content: "Montre-moi comment lire un tenseur avec `mlx` en Rust puis en Python.",
+                            attachments: [ChatAttachment(fileName: "logits.rs", text: "fn main() {}", fileBytes: 12),
+                                          ChatAttachment(fileName: "bench.py", text: "print(1)", fileBytes: 8),
+                                          ChatAttachment(fileName: "rapport.pdf", text: "Rapport", fileBytes: 7)]),
+                ChatMessage(role: .assistant, content: """
+                Appelle `Array::eval()` avant `as_slice::<f32>()`, sinon la lecture **force** une synchronisation implicite. Les options `--max-tokens 512` et `MLXL3_MACOS_SDK` restent inchangées.
+
+                ```rust
+                fn read_logits(array: &Array) -> Result<Vec<f32>, Error> {
+                    array.eval()?;
+                    let values = array.as_slice::<f32>();
+                    assert!(values.iter().all(|v| v.is_finite()), "logits != finite");
+                    Ok(values.to_vec()) // 0O 1lI |= => <=
+                }
+                ```
+
+                ```python
+                import mlx.core as mx
+
+                logits = model(tokens)[:, -1, :]
+                mx.eval(logits)
+                print(f"{logits.shape} -> {logits.dtype}")
+                ```
+                """)
+            ])
+            studio.conversations = [conversation]
+            studio.selectedConversationID = conversation.id
+        }
         if ProcessInfo.processInfo.arguments.contains("--ui-preview-stress") {
             let response = ChatMessage(role: .assistant, content: "", isStreaming: true)
             let conversation = Conversation(title: "QA · long streaming", messages: [ChatMessage(role: .user, content: "Generate a large HTML file"), response])

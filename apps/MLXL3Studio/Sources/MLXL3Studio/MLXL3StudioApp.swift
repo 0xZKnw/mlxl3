@@ -49,6 +49,16 @@ struct MLXL3StudioApp: App {
                 exit(1)
             }
         }
+        if ProcessInfo.processInfo.arguments.contains("--check-fonts") {
+            do {
+                print(try FontsCheck.run())
+                exit(0)
+            } catch {
+                print("Font checks failed: \(error)")
+                exit(1)
+            }
+        }
+        _ = StudioFonts.monoAvailable
         let preview = Self.previewProcess
         _studio = StateObject(wrappedValue: preview ? StudioModel.uiPreview() : StudioModel(unified: true))
     }

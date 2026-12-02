@@ -57,6 +57,8 @@ ditto "${repo_dir}/build/quantizer/mlxl3-quantize" "${app_dir}/Contents/Resource
 # directory conventions.
 math_bundle="${package_dir}/Vendor/SwiftMath/Sources/SwiftMath/mathFonts.bundle"
 ditto "${math_bundle}" "${app_dir}/Contents/Resources/mathFonts.bundle"
+# OpenMono (SIL OFL 1.1) is registered at launch by StudioFonts.swift.
+ditto "${package_dir}/Resources/Fonts" "${app_dir}/Contents/Resources/Fonts"
 
 codesign --force --deep --sign - --no-strict "${app_dir}"
 codesign --verify --deep --strict "${app_dir}"

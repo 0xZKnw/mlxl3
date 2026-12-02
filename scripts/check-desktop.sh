@@ -455,6 +455,7 @@ run_after_preferences() {
 
     "${binary_dir}/MLXL3Studio" --check-chat-timeline
     "${binary_dir}/MLXL3Studio" --check-mcp-preferences
+    "${binary_dir}/MLXL3Studio" --check-fonts
 
     # Exercise the real Swift bridge against a subprocess: callback ordering,
     # stale-generation suppression, reload, cancellation and crash handling.

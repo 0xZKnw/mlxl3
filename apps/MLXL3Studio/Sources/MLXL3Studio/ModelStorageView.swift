@@ -85,7 +85,7 @@ struct ModelStorageView: View {
                         } else if loading {
                             HStack(spacing: 10) {
                                 ProgressView().controlSize(.small)
-                                Text(L("Analyse des dossiers…", "Scanning folders…")).font(.system(size: 12.5))
+                                Text(L("Analyse des dossiers…", "Scanning folders…")).font(StudioFonts.mono(12.5))
                                     .foregroundStyle(StudioTheme.secondary)
                             }
                         }
@@ -96,7 +96,7 @@ struct ModelStorageView: View {
                 .task(id: refreshID) { await refresh(proxy) }
             }
         }
-        .font(.system(size: 13))
+        .font(StudioFonts.mono(13))
         .onChange(of: studio.models) { refreshID += 1 }
         .onChange(of: library.pending) { refreshID += 1 }
         .onChange(of: imageModelPath) { refreshID += 1 }
@@ -120,10 +120,10 @@ struct ModelStorageView: View {
 
     private func summary(_ inventory: ModelStorageInventory) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(L("Espace utilisé", "Space used")).font(.system(size: 12, weight: .medium))
+            Text(L("Espace utilisé", "Space used")).font(StudioFonts.mono(12, weight: .medium))
                 .foregroundStyle(StudioTheme.secondary)
             Text(bytes(inventory.totalBytes))
-                .font(.system(size: 36, weight: .semibold)).tracking(-0.6).monospacedDigit()
+                .font(StudioFonts.mono(36, weight: .semibold)).tracking(-0.6).monospacedDigit()
             Text(inventory.sharedBytes > 0
                  ? L("sur le disque, dont \(bytes(inventory.sharedBytes)) partagés", "on disk, including \(bytes(inventory.sharedBytes)) shared")
                  : L("sur le disque", "on disk"))
@@ -164,18 +164,18 @@ struct ModelStorageView: View {
                                     .lineLimit(2).multilineTextAlignment(.leading)
                                 if narrow || !item.canRemoveFiles {
                                     Text(item.complete ? bytes(item.allocatedBytes) : L("Taille incomplète", "Size incomplete"))
-                                        .font(.system(size: 12)).foregroundStyle(StudioTheme.quiet)
+                                        .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
                                 }
                             }
                             Spacer(minLength: 5)
                             if item.canRemoveFiles {
                                 VStack(alignment: .trailing, spacing: 2) {
                                     Text(bytes(item.reclaimableBytes)).fontWeight(.medium).monospacedDigit()
-                                    Text(L("récupérables (est.)", "recoverable (est.)")).font(.system(size: 12)).foregroundStyle(StudioTheme.quiet)
+                                    Text(L("récupérables (est.)", "recoverable (est.)")).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
                                 }
                             }
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 9.5, weight: .semibold)).foregroundStyle(StudioTheme.quiet)
+                                .font(StudioFonts.mono(9.5, weight: .semibold)).foregroundStyle(StudioTheme.quiet)
                                 .rotationEffect(.degrees(selected ? 90 : 0))
                         }
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 11).padding(.horizontal, 14)
@@ -203,9 +203,9 @@ struct ModelStorageView: View {
                     Image(systemName: "folder")
                     Text((item.path as NSString).abbreviatingWithTildeInPath)
                         .lineLimit(1).truncationMode(.middle)
-                    Image(systemName: "arrow.up.right").font(.system(size: 9))
+                    Image(systemName: "arrow.up.right").font(StudioFonts.mono(9))
                 }
-                .font(.system(size: 12)).foregroundStyle(StudioTheme.secondary)
+                .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
             }
             .buttonStyle(.plain).help(item.path)
             .accessibilityLabel(L("Afficher dans le Finder", "Show in Finder") + ", " + item.path)
@@ -233,7 +233,7 @@ struct ModelStorageView: View {
             }
             .padding(.top, 3)
         }
-        .font(.system(size: 12.5)).foregroundStyle(StudioTheme.secondary)
+        .font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14).padding(.top, 4).padding(.bottom, 14)
     }

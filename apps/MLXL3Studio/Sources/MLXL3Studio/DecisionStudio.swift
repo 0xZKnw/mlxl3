@@ -930,7 +930,7 @@ private struct DecisionButton: View {
   var body: some View {
     Button(action: action) {
       Label(title, systemImage: icon)
-        .font(.system(size: 12, weight: .medium))
+        .font(StudioFonts.mono(12, weight: .medium))
         .padding(.horizontal, 12).frame(height: 32)
     }
     .buttonStyle(StudioToolbarStyle(materialOpacity: prominent ? 1 : 0.8))
@@ -987,26 +987,26 @@ private struct DecisionEmptyView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       VStack(alignment: .leading, spacing: 4) {
-        Text(L("Aucun modèle de décision", "No decision model yet")).font(.system(size: 15, weight: .semibold))
+        Text(L("Aucun modèle de décision", "No decision model yet")).font(StudioFonts.mono(15, weight: .semibold))
         Text(
           L(
             "Téléchargez d1 depuis les modèles recommandés : il apparaîtra ici, prêt à charger.",
             "Download d1 from the recommended models: it will show up here, ready to load.")
-        ).font(.system(size: 12.5)).foregroundStyle(StudioTheme.secondary)
+        ).font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
       }
       HStack(spacing: 12) {
         ForEach(ModelLibrary.decisionModels) { model in
           Button { studio.openRecommendedModel(model) } label: {
             HStack(alignment: .center, spacing: 12) {
-              Image(systemName: model.symbol).font(.system(size: 17, weight: .light)).foregroundStyle(StudioTheme.ink)
+              Image(systemName: model.symbol).font(StudioFonts.mono(17, weight: .light)).foregroundStyle(StudioTheme.ink)
                 .frame(width: 38, height: 38)
                 .background(StudioTheme.contrast.opacity(0.055), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
               VStack(alignment: .leading, spacing: 3) {
-                Text(model.title).font(.system(size: 14, weight: .semibold))
-                Text(model.parameters).font(.system(size: 12)).foregroundStyle(StudioTheme.secondary).lineLimit(1)
+                Text(model.title).font(StudioFonts.mono(14, weight: .semibold))
+                Text(model.parameters).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary).lineLimit(1)
               }
               Spacer(minLength: 8)
-              Image(systemName: "arrow.down.circle").font(.system(size: 15)).foregroundStyle(StudioTheme.secondary)
+              Image(systemName: "arrow.down.circle").font(StudioFonts.mono(15)).foregroundStyle(StudioTheme.secondary)
                 .accessibilityLabel(L("Télécharger", "Download"))
             }
             .padding(12).frame(maxWidth: 300, alignment: .leading)
@@ -1070,11 +1070,11 @@ private struct DecisionModelBar: View {
             Image(systemName: decision.selectedModel?.audio == true ? "waveform" : "photo")
               .foregroundStyle(StudioTheme.accent)
             Text(decision.selectedModel?.name ?? L("Choisir un modèle", "Choose a model"))
-              .font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
+              .font(StudioFonts.mono(13, weight: .medium)).lineLimit(1).truncationMode(.middle)
             if let model = decision.selectedModel {
-              Text(inputs(model)).font(.system(size: 12)).foregroundStyle(StudioTheme.quiet)
+              Text(inputs(model)).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
             }
-            Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(StudioTheme.quiet)
+            Image(systemName: "chevron.down").font(StudioFonts.mono(8, weight: .semibold)).foregroundStyle(StudioTheme.quiet)
           }
           .padding(.horizontal, 12).frame(height: 32)
         }
@@ -1084,7 +1084,7 @@ private struct DecisionModelBar: View {
         switch decision.state {
         case .loading:
           ProgressView().controlSize(.small)
-          Text(L("Chargement…", "Loading…")).font(.system(size: 12)).foregroundStyle(StudioTheme.secondary)
+          Text(L("Chargement…", "Loading…")).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
         case .ready:
           StudioStatusPill(text: L("Chargé", "Loaded"), color: StudioTheme.success)
           StudioIconButton(icon: "eject", label: L("Décharger le modèle et libérer la mémoire", "Unload the model and free memory")) {
@@ -1121,12 +1121,12 @@ private struct DecisionPlaygroundView: View {
             Button(title) { decision.draft = draft; decision.clearOutcome() }
           }
         }
-        .menuStyle(.borderlessButton).fixedSize().font(.system(size: 12))
+        .menuStyle(.borderlessButton).fixedSize().font(StudioFonts.mono(12))
         .foregroundStyle(StudioTheme.secondary)
       } content: {
         ZStack(alignment: .topLeading) {
           TextEditor(text: $decision.draft.state)
-            .font(.system(size: 13, design: decision.draft.stateIsJSON ? .monospaced : .default))
+            .font(StudioFonts.mono(13))
             .frame(minHeight: 96)
             .scrollContentBackground(.hidden)
             .accessibilityIdentifier("decision.state")
@@ -1136,7 +1136,7 @@ private struct DecisionPlaygroundView: View {
                 "Texte ou JSON sur lequel décider (facultatif avec une image ou un son)",
                 "Text or JSON to decide about (optional with a picture or a sound)")
             )
-            .font(.system(size: 13)).foregroundStyle(StudioTheme.quiet).padding(.horizontal, 5).allowsHitTesting(false)
+            .font(StudioFonts.mono(13)).foregroundStyle(StudioTheme.quiet).padding(.horizontal, 5).allowsHitTesting(false)
           }
         }
         .padding(8)
@@ -1153,7 +1153,7 @@ private struct DecisionPlaygroundView: View {
         } label: {
           Label(L("Ajouter", "Add"), systemImage: "plus")
         }
-        .menuStyle(.borderlessButton).fixedSize().font(.system(size: 12))
+        .menuStyle(.borderlessButton).fixedSize().font(StudioFonts.mono(12))
         .accessibilityIdentifier("decision.addQuestion")
       } content: {
         ForEach($decision.draft.questions) { $question in
@@ -1164,7 +1164,7 @@ private struct DecisionPlaygroundView: View {
         }
         if decision.draft.questions.isEmpty {
           Text(L("Ajoutez une question pour commencer.", "Add a question to start."))
-            .font(.system(size: 12.5)).foregroundStyle(StudioTheme.quiet)
+            .font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.quiet)
             .frame(maxWidth: .infinity, alignment: .leading)
             .studioCard(padding: 14, radius: 10)
         }
@@ -1184,7 +1184,7 @@ private struct DecisionPlaygroundView: View {
           decision.server.active
             ? L("Le serveur de décision utilise le modèle.", "The decision server is using the model.")
             : L("⌘↩ · le modèle se charge au besoin", "⌘↩ · loads the model if needed")
-        ).font(.system(size: 12)).foregroundStyle(StudioTheme.quiet)
+        ).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
       }
       if let outcome = decision.outcome {
         DecisionResultsView(outcome: outcome, draft: decision.draft)
@@ -1222,9 +1222,9 @@ private struct DecisionPlaygroundView: View {
           } else {
             Image(systemName: "waveform").frame(width: 26, height: 26)
           }
-          Text(item.label).font(.system(size: 12)).lineLimit(1).frame(maxWidth: 120, alignment: .leading)
+          Text(item.label).font(StudioFonts.mono(12)).lineLimit(1).frame(maxWidth: 120, alignment: .leading)
           Button { decision.draft.media.removeAll { $0.id == item.id } } label: {
-            Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).frame(width: 18, height: 18)
+            Image(systemName: "xmark").font(StudioFonts.mono(9, weight: .semibold)).frame(width: 18, height: 18)
           }
           .buttonStyle(StudioRowStyle(radius: 5)).help(L("Retirer", "Remove"))
           .accessibilityLabel(L("Retirer ", "Remove ") + item.label)
@@ -1247,7 +1247,7 @@ private struct DecisionPlaygroundView: View {
       .buttonStyle(.studio(.quiet, height: 26))
       Spacer()
       if decision.draft.stateIsJSON {
-        Text("JSON").font(.system(size: 11, weight: .semibold)).foregroundStyle(StudioTheme.quiet)
+        Text("JSON").font(StudioFonts.mono(11, weight: .semibold)).foregroundStyle(StudioTheme.quiet)
           .padding(.horizontal, 6).frame(height: 20)
           .background(StudioTheme.contrast.opacity(0.07), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
           .help(L("L’état est lu comme du JSON.", "The state is read as JSON."))
@@ -1275,13 +1275,13 @@ private struct DecisionQuestionEditor: View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
         TextField(L("nom", "name"), text: $question.name)
-          .font(.system(size: 12, design: .monospaced)).frame(width: 110)
+          .font(StudioFonts.mono(12)).frame(width: 110)
           .help(L("Nom de la réponse dans le JSON", "Name of the answer in the JSON"))
         Picker("", selection: $question.kind) {
           ForEach(DecisionQuestionKind.allCases) { Text($0.title).tag($0) }
         }.labelsHidden().fixedSize()
         if let spoken = question.spokenPath {
-          Label(URL(fileURLWithPath: spoken).lastPathComponent, systemImage: "waveform").font(.system(size: 12.5)).lineLimit(1)
+          Label(URL(fileURLWithPath: spoken).lastPathComponent, systemImage: "waveform").font(StudioFonts.mono(12.5)).lineLimit(1)
           Button(L("Écrire", "Type")) { question.spokenPath = nil }.buttonStyle(.studio(.quiet, height: 26))
           Spacer()
         } else {
@@ -1369,7 +1369,7 @@ private struct DecisionResultsView: View {
         Text(
           "\(outcome.inputTokens) " + L("tokens lus · 0 généré · ", "tokens read · 0 generated · ")
             + String(format: "%.0f ms", outcome.elapsedMilliseconds)
-        ).font(.system(size: 12)).monospacedDigit().foregroundStyle(StudioTheme.quiet).accessibilityIdentifier("decision.usage")
+        ).font(StudioFonts.mono(12)).monospacedDigit().foregroundStyle(StudioTheme.quiet).accessibilityIdentifier("decision.usage")
       }
       VStack(alignment: .leading, spacing: 14) {
         ForEach(outcome.order, id: \.self) { name in
@@ -1400,10 +1400,10 @@ private struct DecisionResultsView: View {
           }
         }
         DisclosureGroup(L("JSON brut", "Raw JSON"), isExpanded: $showRaw) {
-          Text(outcome.raw).font(.system(size: 11.5, design: .monospaced)).textSelection(.enabled)
+          Text(outcome.raw).font(StudioFonts.mono(11.5)).textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
         }
-        .font(.system(size: 12.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
+        .font(StudioFonts.mono(12.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
       }.studioCard(padding: 16)
     }
   }
@@ -1416,7 +1416,7 @@ private struct DecisionAnswerRow: View {
 
   private func bar(_ label: String, _ value: Double, strong: Bool) -> some View {
     HStack(spacing: 8) {
-      Text(label).font(.system(size: 12.5, weight: strong ? .medium : .regular))
+      Text(label).font(StudioFonts.mono(12.5, weight: strong ? .medium : .regular))
         .foregroundStyle(strong ? StudioTheme.ink : StudioTheme.secondary)
         .frame(width: 150, alignment: .leading).lineLimit(1)
       GeometryReader { geometry in
@@ -1426,7 +1426,7 @@ private struct DecisionAnswerRow: View {
             .frame(width: max(2, geometry.size.width * min(max(value, 0), 1)))
         }
       }.frame(height: 8)
-      Text(String(format: "%.1f %%", value * 100)).font(.system(size: 12)).monospacedDigit()
+      Text(String(format: "%.1f %%", value * 100)).font(StudioFonts.mono(12)).monospacedDigit()
         .foregroundStyle(strong ? StudioTheme.ink : StudioTheme.secondary).frame(width: 64, alignment: .trailing)
     }
   }
@@ -1444,8 +1444,8 @@ private struct DecisionAnswerRow: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 8) {
-        Text(name).font(.system(size: 12.5, weight: .semibold, design: .monospaced)).foregroundStyle(StudioTheme.secondary)
-        Text(headline).font(.system(size: 14, weight: .semibold)).foregroundStyle(StudioTheme.ink)
+        Text(name).font(StudioFonts.mono(12.5, weight: .semibold)).foregroundStyle(StudioTheme.secondary)
+        Text(headline).font(StudioFonts.mono(14, weight: .semibold)).foregroundStyle(StudioTheme.ink)
       }
       switch answer["type"] as? String {
       case "noul":
@@ -1518,7 +1518,7 @@ private struct DecisionAnswerRow: View {
     hit.font = .body.bold()
     attributed.append(hit)
     attributed.append(AttributedString(piece(end..<min(scalars.count, end + 60))))
-    return Text(attributed).font(.callout).foregroundStyle(StudioTheme.secondary).lineLimit(3)
+    return Text(attributed).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary).lineLimit(3)
   }
 }
 
@@ -1600,13 +1600,13 @@ private struct DecisionServerView: View {
           }
           VStack(alignment: .leading, spacing: 6) {
             Text("GET /health · GET /v1/models · GET /v1/capabilities · POST /v1/decide")
-              .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(StudioTheme.secondary)
+              .font(StudioFonts.mono(11.5)).foregroundStyle(StudioTheme.secondary)
               .textSelection(.enabled)
             Text(
               L(
                 "Corps : {\"state\": …, \"questions\": {nom: question}, \"media\": [{\"type\": \"image\"|\"audio\", \"url\": \"data:…\"}]}. Une nouvelle clé est générée à chaque démarrage.",
                 "Body: {\"state\": …, \"questions\": {name: question}, \"media\": [{\"type\": \"image\"|\"audio\", \"url\": \"data:…\"}]}. A new key is generated at each start.")
-            ).font(.system(size: 12)).foregroundStyle(StudioTheme.quiet).textSelection(.enabled)
+            ).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet).textSelection(.enabled)
               .fixedSize(horizontal: false, vertical: true)
           }
         }
@@ -1615,12 +1615,12 @@ private struct DecisionServerView: View {
       if !server.log.isEmpty {
         DisclosureGroup(L("Journal du serveur", "Server log")) {
           ScrollView {
-            Text(server.log).font(.system(size: 11.5, design: .monospaced)).textSelection(.enabled)
+            Text(server.log).font(StudioFonts.mono(11.5)).textSelection(.enabled)
               .frame(maxWidth: .infinity, alignment: .leading)
           }
           .frame(maxHeight: 220).studioCard(padding: 12).padding(.top, 8)
         }
-        .font(.system(size: 12.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
+        .font(StudioFonts.mono(12.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
       }
     }
   }

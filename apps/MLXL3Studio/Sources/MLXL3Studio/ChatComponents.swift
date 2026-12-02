@@ -130,7 +130,7 @@ struct MessagesView: View {
             proxy.scrollTo("conversation-bottom", anchor: .bottom)
           } label: {
             Label(L("Dernier message", "Latest message"), systemImage: "arrow.down")
-              .font(.system(size: 11, weight: .medium))
+              .font(StudioFonts.mono(11, weight: .medium))
               .padding(.horizontal, 14).padding(.vertical, 9)
           }
           .buttonStyle(GlassPillButtonStyle())
@@ -180,7 +180,7 @@ private struct MessageView: View {
                 if !style.isGraphite {
                     HStack(spacing: 9) {
                         Text(L("Vous", "You"))
-                            .font(.system(size: 11, weight: .medium))
+                            .font(StudioFonts.mono(11, weight: .medium))
                             .foregroundStyle(StudioTheme.quiet)
                     }
                 }
@@ -189,7 +189,7 @@ private struct MessageView: View {
                 }
                 if !message.content.isEmpty && style.isGraphite {
                   Text(message.content)
-                    .font(.system(size: 15 * textScale, weight: .regular, design: conversationFont.design))
+                    .font(conversationFont.font(size: 15 * textScale, weight: .regular))
                     .foregroundStyle(StudioTheme.ink)
                     .lineSpacing(5 * textScale)
                     .textSelection(.enabled)
@@ -202,7 +202,7 @@ private struct MessageView: View {
                     }
                 } else if !message.content.isEmpty {
                   Text(message.content)
-                    .font(.system(size: 15 * textScale, weight: .medium, design: conversationFont.design))
+                    .font(conversationFont.font(size: 15 * textScale, weight: .medium))
                     .foregroundStyle(StudioTheme.ink)
                     .lineSpacing(5 * textScale)
                     .textSelection(.enabled)
@@ -255,7 +255,7 @@ private struct AssistantMessageView: View {
                     HStack(spacing: 7) {
                         MonogramMark(size: 15)
                         Text("MLXL3")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(StudioFonts.mono(11, weight: .medium))
                             .foregroundStyle(StudioTheme.secondary)
                         Spacer(minLength: 8)
                     }
@@ -290,7 +290,7 @@ private struct AssistantMessageView: View {
 
                 if let error = message.error {
                     Label(error, systemImage: "exclamationmark.circle")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(StudioFonts.mono(12, weight: .medium))
                         .foregroundStyle(StudioTheme.failure)
                 }
 
@@ -300,7 +300,7 @@ private struct AssistantMessageView: View {
                             ForEach(message.sources) { source in
                                 Button { citedSource = source } label: {
                                     Label(source.label, systemImage: "doc.text")
-                                        .font(.system(size: 11.5, weight: .medium))
+                                        .font(StudioFonts.mono(11.5, weight: .medium))
                                         .lineLimit(1)
                                         .padding(.horizontal, 10)
                                         .frame(height: 26)
@@ -320,7 +320,7 @@ private struct AssistantMessageView: View {
                         AgentTurnResultRow(workspace: agentWorkspace, result: result)
                     case .failure(let error):
                         Label(L("Résultat du tour indisponible", "Turn result unavailable"), systemImage: "exclamationmark.circle")
-                            .font(.caption).foregroundStyle(StudioTheme.secondary)
+                            .font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.secondary)
                             .help(error.localizedDescription).accessibilityHint(error.localizedDescription)
                     default:
                         EmptyView()
@@ -442,13 +442,24 @@ private struct ActivityIcon: View {
     @Environment(\.conversationTextScale) private var textScale
     let symbol: String
     var color: Color = StudioTheme.quiet
+    /// OpenMono Nerd icon drawn instead of the SF Symbol when the font is there;
+    /// a brand-coloured icon keeps its colour unless the call failed.
+    var glyph: NerdGlyph? = nil
+    var failed = false
 
     var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 11 * textScale, weight: .medium))
-            .foregroundStyle(color)
-            .frame(width: ActivityMetrics.iconWidth)
-            .accessibilityHidden(true)
+        Group {
+            if let glyph, NerdIcons.available {
+                NerdIconView(glyph: glyph, size: 15 * textScale,
+                             tint: failed || glyph.rgb == nil ? color : nil)
+            } else {
+                Image(systemName: symbol)
+                    .font(StudioFonts.mono(11 * textScale, weight: .medium))
+                    .foregroundStyle(color)
+            }
+        }
+        .frame(width: ActivityMetrics.iconWidth)
+        .accessibilityHidden(true)
     }
 }
 
@@ -458,7 +469,7 @@ private struct ActivityChevron: View {
 
     var body: some View {
         Image(systemName: "chevron.right")
-            .font(.system(size: 8.5, weight: .bold))
+            .font(StudioFonts.mono(8.5, weight: .bold))
             .foregroundStyle(StudioTheme.quiet)
             .rotationEffect(.degrees(expanded ? 90 : 0))
             .opacity(visible || expanded ? 1 : 0)
@@ -490,7 +501,7 @@ private struct PendingActivityRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: ActivityMetrics.spacing) {
             ActivityIcon(symbol: "circle.dotted")
-            StudioShimmerText(text: label, font: .system(size: 13 * textScale, weight: .medium))
+            StudioShimmerText(text: label, font: StudioFonts.mono(13 * textScale, weight: .medium))
         }
         .padding(.vertical, 3)
         .accessibilityElement(children: .combine)
@@ -523,10 +534,10 @@ private struct PrefillActivityRow: View {
                 text: live ? localizedProgress(part.text)
                     : interrupted ? L("Lecture du contexte interrompue", "Context reading interrupted")
                     : L("Contexte lu", "Read the context"),
-                font: .system(size: 13 * textScale, weight: .medium), active: live)
+                font: StudioFonts.mono(13 * textScale, weight: .medium), active: live)
                 .lineLimit(2)
             Text(ActivityMetrics.duration(elapsed))
-                .font(.system(size: 12 * textScale))
+                .font(StudioFonts.mono(12 * textScale))
                 .monospacedDigit()
                 .foregroundStyle(StudioTheme.quiet)
         }
@@ -572,34 +583,35 @@ private struct ToolCallRow: View {
     private func line(_ shown: ToolCallPresentation, expandable: Bool) -> some View {
         let failed = activity.state == .failed
         return HStack(alignment: .firstTextBaseline, spacing: ActivityMetrics.spacing) {
-            ActivityIcon(symbol: shown.symbol, color: failed ? StudioTheme.failure : StudioTheme.quiet)
+            ActivityIcon(symbol: shown.symbol, color: failed ? StudioTheme.failure : StudioTheme.quiet,
+                         glyph: NerdIcons.tool(shown), failed: failed)
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                StudioShimmerText(text: shown.title, font: .system(size: 13 * textScale, weight: .medium),
+                StudioShimmerText(text: shown.title, font: StudioFonts.mono(13 * textScale, weight: .medium),
                                   active: activity.state == .running)
                     .layoutPriority(1)
                 if let detail = shown.detail {
                     Text(detail)
-                        .font(shown.monospaced ? .system(size: 12 * textScale, design: .monospaced)
-                              : .system(size: 13 * textScale))
+                        .font(shown.monospaced ? StudioFonts.mono(12 * textScale)
+                              : StudioFonts.mono(13 * textScale))
                         .foregroundStyle(StudioTheme.quiet)
                         .lineLimit(1)
                         .truncationMode(shown.isPath ? .middle : .tail)
                 }
                 if let source = shown.source {
                     Text("· \(source)")
-                        .font(.system(size: 12 * textScale))
+                        .font(StudioFonts.mono(12 * textScale))
                         .foregroundStyle(StudioTheme.quiet)
                         .lineLimit(1)
                         .layoutPriority(1)
                 }
                 if let outcome = shown.outcome {
                     Text(outcome)
-                        .font(.system(size: 12 * textScale, weight: .medium))
+                        .font(StudioFonts.mono(12 * textScale, weight: .medium))
                         .foregroundStyle(failed ? StudioTheme.failure : StudioTheme.quiet)
                         .fixedSize()
                 } else if activity.state != .running, let elapsed, elapsed >= 1 {
                     Text(ActivityMetrics.duration(elapsed))
-                        .font(.system(size: 12 * textScale))
+                        .font(StudioFonts.mono(12 * textScale))
                         .monospacedDigit()
                         .foregroundStyle(StudioTheme.quiet)
                         .fixedSize()
@@ -659,12 +671,12 @@ private struct ToolCallSection: View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 4) {
                 Text(title)
-                    .font(.system(size: 11 * textScale, weight: .medium))
+                    .font(StudioFonts.mono(11 * textScale, weight: .medium))
                     .foregroundStyle(StudioTheme.quiet)
                 Spacer(minLength: 8)
                 if long {
                     Button(full ? L("Réduire", "Show less") : L("Tout afficher", "Show all")) { full.toggle() }
-                        .font(.system(size: 11 * textScale, weight: .medium))
+                        .font(StudioFonts.mono(11 * textScale, weight: .medium))
                         .padding(.horizontal, 7).frame(height: 22)
                         .buttonStyle(StudioControlStyle())
                 }
@@ -674,7 +686,7 @@ private struct ToolCallSection: View {
                     copied = true
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(StudioFonts.mono(10.5, weight: .medium))
                         .frame(width: 22, height: 22)
                 }
                 .buttonStyle(StudioControlStyle())
@@ -692,7 +704,7 @@ private struct ToolCallSection: View {
                     Text(text).lineLimit(lines)
                 }
             }
-            .font(.system(size: 11.5 * textScale, design: .monospaced))
+            .font(StudioFonts.mono(11.5 * textScale))
             .foregroundStyle(StudioTheme.secondary)
             .lineSpacing(2)
             .textSelection(.enabled)
@@ -745,7 +757,7 @@ private struct ThinkingBlock: View, Equatable {
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: ActivityMetrics.spacing) {
                     ActivityIcon(symbol: "brain")
-                    StudioShimmerText(text: title, font: .system(size: 13 * textScale, weight: .medium),
+                    StudioShimmerText(text: title, font: StudioFonts.mono(13 * textScale, weight: .medium),
                                       active: streaming)
                     ActivityChevron(expanded: expanded, visible: hovered)
                 }
@@ -807,8 +819,8 @@ private struct ThinkingTextChunk: View, Equatable {
     var body: some View {
         SmoothTokenText(content: Text(source), source: source, streaming: streaming)
             // Graphite: proportional type, de-emphasised; mono belongs to code.
-            .font(style.isGraphite ? .system(size: 13 * textScale, weight: .regular)
-                  : .system(size: 11.5 * textScale, weight: .regular, design: .monospaced))
+            .font(style.isGraphite ? StudioFonts.mono(13 * textScale, weight: .regular)
+                  : StudioFonts.mono(11.5 * textScale, weight: .regular))
             .foregroundStyle(style.isGraphite ? StudioTheme.contrast.opacity(0.62) : StudioTheme.secondary)
             .lineSpacing((style.isGraphite ? 4 : 3) * textScale)
             .textSelection(.enabled)
@@ -874,7 +886,7 @@ private struct MetricChip: View {
                 Text(value).foregroundStyle(StudioTheme.secondary)
                 Text(label).foregroundStyle(StudioTheme.quiet)
             }
-            .font(.system(size: 11))
+            .font(StudioFonts.mono(11))
             .frame(height: 22)
             .monospacedDigit()
             .accessibilityElement(children: .combine)
@@ -886,13 +898,13 @@ private struct MetricChip: View {
     private var chip: some View {
         HStack(spacing: 5) {
             Image(systemName: icon)
-                .font(.system(size: 8, weight: .semibold))
+                .font(StudioFonts.mono(8, weight: .semibold))
             Text(value)
                 .foregroundStyle(StudioTheme.contrast.opacity(0.72))
             Text(label)
                 .foregroundStyle(StudioTheme.quiet)
         }
-        .font(.system(size: 9, weight: .medium, design: .rounded))
+        .font(StudioFonts.mono(9, weight: .medium))
         .padding(.horizontal, 8)
         .frame(height: 24)
         .monospacedDigit()
@@ -927,9 +939,16 @@ struct ChatAttachmentView: View {
                         .frame(width: image.size.width * scale, height: image.size.height * scale)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                 } else {
-                    Label(attachment.fileName, systemImage: fileIcon)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    if NerdIcons.available, let icon = attachment.isAudioTranscript
+                        ? NerdIcons.kinds["audio"] : NerdIcons.file(attachment.fileName) {
+                        Label { Text(attachment.fileName) } icon: { NerdIconView(glyph: icon, size: 16) }
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } else {
+                        Label(attachment.fileName, systemImage: fileIcon)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
             }
             .buttonStyle(.plain)
@@ -937,10 +956,10 @@ struct ChatAttachmentView: View {
             .help(previewTitle)
             .popover(isPresented: $showPreview) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(attachment.fileName).font(.headline)
+                    Text(attachment.fileName).font(StudioFonts.mono(13, weight: .semibold))
                     if attachment.isAudioTranscript {
                         Text(L("Transcription locale", "On-device transcript"))
-                            .font(.subheadline)
+                            .font(StudioFonts.mono(11))
                             .foregroundStyle(StudioTheme.secondary)
                     }
                     if let data = attachment.image?.data, let image = NSImage(data: data) {
@@ -949,7 +968,7 @@ struct ChatAttachmentView: View {
                     } else {
                         ScrollView {
                             Text(attachment.text)
-                                .font(.system(size: 12, design: .monospaced))
+                                .font(StudioFonts.mono(12))
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -960,14 +979,14 @@ struct ChatAttachmentView: View {
             }
             if attachment.image == nil, let onRemove {
                 Button(action: onRemove) {
-                    Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+                    Image(systemName: "xmark").font(StudioFonts.mono(9, weight: .semibold))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(L("Retirer \(attachment.fileName)", "Remove \(attachment.fileName)"))
                 .help(L("Retirer le fichier", "Remove file"))
             }
         }
-        .font(.system(size: 11))
+        .font(StudioFonts.mono(11))
         .foregroundStyle(StudioTheme.secondary)
         .padding(.horizontal, attachment.image == nil ? 11 : 0)
         .padding(.vertical, attachment.image == nil ? 8 : 0)
@@ -975,7 +994,7 @@ struct ChatAttachmentView: View {
         .overlay(alignment: .topTrailing) {
             if attachment.image != nil, let onRemove {
                 Button(action: onRemove) {
-                    Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+                    Image(systemName: "xmark").font(StudioFonts.mono(9, weight: .semibold))
                         .foregroundStyle(.white).frame(width: 22, height: 22)
                         .background(.black.opacity(0.65), in: Circle())
                 }
@@ -1022,7 +1041,7 @@ struct ComposerView: View {
                     Button(L("Annuler", "Cancel"), action: studio.cancelChatFileImport)
                         .buttonStyle(.plain)
                 }
-                .font(.system(size: 11))
+                .font(StudioFonts.mono(11))
                 .foregroundStyle(StudioTheme.secondary)
                 .padding(.horizontal, 18)
                 .padding(.top, 12)
@@ -1036,7 +1055,7 @@ struct ComposerView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(L("Fermer l’erreur d’import", "Dismiss import error"))
                 }
-                .font(.system(size: 11))
+                .font(StudioFonts.mono(11))
                 .foregroundStyle(.orange)
                 .padding(.horizontal, 18)
                 .padding(.top, 12)
@@ -1046,7 +1065,7 @@ struct ComposerView: View {
                     : studio.selectedMode == .agent ? L("Décrivez votre tâche…", "Describe your task…")
                     : L("Écrivez un message…", "Write a message…"), text: $studio.draft, axis: .vertical)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 15))
+                    .font(StudioFonts.mono(15))
                     .lineLimit(1...6)
                     .focused($focused)
                     .padding(.vertical, 5)
@@ -1076,7 +1095,7 @@ struct ComposerView: View {
             .padding(.bottom, 3)
 
             if let reason = studio.sendBlockReason {
-                Text(reason).font(.caption).foregroundStyle(StudioTheme.secondary)
+                Text(reason).font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.secondary)
                     .padding(.horizontal, 18).padding(.bottom, 6)
                     .accessibilityLabel(reason)
             }
@@ -1240,7 +1259,7 @@ private struct ReasoningMenu: View {
                     .foregroundStyle(level == .none ? StudioTheme.quiet : studio.accentColor)
                 Text(currentLabel)
             }
-            .font(.system(size: 12, weight: .medium))
+            .font(StudioFonts.mono(12, weight: .medium))
             .padding(.horizontal, 9)
             .frame(height: 28)
             .background(StudioTheme.panel, in: Capsule())
@@ -1274,7 +1293,7 @@ private struct ComposerAgentControls: View {
                     }
                 } label: {
                     Label(folder.lastPathComponent, systemImage: "folder")
-                        .font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                        .font(StudioFonts.mono(12, weight: .medium)).lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: 140).fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 7).frame(height: 28)
                 }
@@ -1309,7 +1328,7 @@ private struct ComposerAgentControls: View {
             .accessibilityValue(internet ? L("activé", "on") : L("coupé", "off"))
             .accessibilityIdentifier("agent.composer.internet")
         }
-        .font(.system(size: 13))
+        .font(StudioFonts.mono(13))
     }
 }
 
@@ -1348,7 +1367,7 @@ private struct ComposerFooterView: View {
                     }
                 } label: {
                     Label(L("Outils", "Tools"), systemImage: "plus")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(StudioFonts.mono(12, weight: .medium))
                         .padding(.horizontal, 9)
                         .frame(height: 28)
                         .background(StudioTheme.panel, in: Capsule())
@@ -1388,7 +1407,7 @@ private struct ComposerFooterView: View {
                     }
                     Button(action: studio.stopGeneration) {
                         Image(systemName: "stop.fill")
-                            .font(.system(size: 10, weight: .bold))
+                            .font(StudioFonts.mono(10, weight: .bold))
                             .foregroundStyle(StudioTheme.onAccent)
                             .frame(width: 31, height: 31)
                     }
@@ -1398,7 +1417,7 @@ private struct ComposerFooterView: View {
                 } else {
                     Button(action: studio.send) {
                         Image(systemName: "arrow.up")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(StudioFonts.mono(12, weight: .bold))
                             .foregroundStyle(StudioTheme.onAccent)
                             .frame(width: 31, height: 31)
                     }
@@ -1408,7 +1427,7 @@ private struct ComposerFooterView: View {
                     .accessibilityLabel(L("Envoyer le message", "Send message"))
                 }
             }
-            .font(.system(size: 13, weight: .regular))
+            .font(StudioFonts.mono(13, weight: .regular))
             .foregroundStyle(StudioTheme.quiet)
             .padding(.horizontal, 18)
             .padding(.bottom, 10)

@@ -9,13 +9,13 @@ struct SVGVectorizeSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(L("Modèle", "Model")).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(StudioTheme.secondary)
-                Text("Unlimited-SVG · EXL3 8 bpw").font(.system(size: 12.5))
+                Text(L("Modèle", "Model")).font(StudioFonts.mono(12.5, weight: .semibold)).foregroundStyle(StudioTheme.secondary)
+                Text("Unlimited-SVG · EXL3 8 bpw").font(StudioFonts.mono(12.5))
                 installation
             }
             Rectangle().fill(StudioTheme.edge).frame(height: 0.5).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 8) {
-                Text(L("Style d’image", "Image style")).font(.system(size: 12.5, weight: .semibold))
+                Text(L("Style d’image", "Image style")).font(StudioFonts.mono(12.5, weight: .semibold))
                     .foregroundStyle(StudioTheme.secondary)
                 Picker(L("Style d’image", "Image style"), selection: $vectorizer.style) {
                     ForEach(SVGStyle.allCases) { Text($0.title).tag($0) }
@@ -26,7 +26,7 @@ struct SVGVectorizeSettings: View {
                      ? L("Échantillonnage à 0,6 : plus fidèle sur les photos.", "Sampling at 0.6: better on photos.")
                      : L("Décodage glouton : icônes, logos, illustrations, graphiques.",
                          "Greedy decoding: icons, logos, illustrations, charts."))
-                    .font(.system(size: 11.5)).foregroundStyle(StudioTheme.quiet).fixedSize(horizontal: false, vertical: true)
+                    .font(StudioFonts.mono(11.5)).foregroundStyle(StudioTheme.quiet).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -34,10 +34,10 @@ struct SVGVectorizeSettings: View {
     @ViewBuilder private var installation: some View {
         switch vectorizer.availability {
         case .checking:
-            Text(L("Recherche sur ce Mac…", "Checking this Mac…")).font(.caption).foregroundStyle(StudioTheme.secondary)
+            Text(L("Recherche sur ce Mac…", "Checking this Mac…")).font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.secondary)
         case let .installed(url):
             Label(L("Installé sur ce Mac", "Installed on this Mac"), systemImage: "checkmark.circle.fill")
-                .font(.system(size: 12, weight: .medium)).foregroundStyle(StudioTheme.success)
+                .font(StudioFonts.mono(12, weight: .medium)).foregroundStyle(StudioTheme.success)
                 .help(url.path).accessibilityIdentifier("svg.installed")
         case let .downloading(completed, total):
             VStack(alignment: .leading, spacing: 5) {
@@ -51,11 +51,11 @@ struct SVGVectorizeSettings: View {
                 Text(ByteCountFormatter.string(fromByteCount: completed, countStyle: .file) + " / "
                      + ByteCountFormatter.string(fromByteCount: total, countStyle: .file)).monospacedDigit()
             }
-            .font(.caption).foregroundStyle(StudioTheme.secondary)
+            .font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.secondary)
         case .missing:
             downloadButton(L("Télécharger", "Download"))
         case let .failed(message):
-            Text(message).font(.caption).foregroundStyle(StudioTheme.warning).textSelection(.enabled)
+            Text(message).font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.warning).textSelection(.enabled)
             downloadButton(L("Réessayer", "Retry"))
         }
     }
@@ -112,7 +112,7 @@ struct SVGVectorizePane: View {
                                                       @ViewBuilder content: () -> Content) -> some View {
         VStack(spacing: 10) {
             HStack {
-                Text(title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
+                Text(title).font(StudioFonts.mono(12.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
                 Spacer()
                 trailing()
             }
@@ -136,8 +136,8 @@ struct SVGVectorizePane: View {
                 .accessibilityLabel(L("Image source", "Source image"))
         } else {
             VStack(spacing: 10) {
-                Image(systemName: "photo.badge.plus").font(.largeTitle).foregroundStyle(StudioTheme.quiet)
-                Text(L("Glisse une image ici", "Drop an image here")).font(.system(size: 12.5)).foregroundStyle(StudioTheme.secondary)
+                Image(systemName: "photo.badge.plus").font(StudioFonts.mono(26)).foregroundStyle(StudioTheme.quiet)
+                Text(L("Glisse une image ici", "Drop an image here")).font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
             }
         }
     }
@@ -154,12 +154,12 @@ struct SVGVectorizePane: View {
                             .monospacedDigit().foregroundStyle(StudioTheme.quiet)
                     }
                 }
-                .font(.system(size: 12.5))
+                .font(StudioFonts.mono(12.5))
                 // Before the first shape (the model writes its <defs> first) the code being written is shown.
                 if showsCode || (vectorizer.livePreview == nil && !vectorizer.liveText.isEmpty) {
                     ScrollView {
                         Text(String(vectorizer.liveText.suffix(6000)))
-                            .font(.system(size: 11, design: .monospaced)).foregroundStyle(StudioTheme.secondary)
+                            .font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                     }
                     .defaultScrollAnchor(.bottom)
@@ -171,7 +171,7 @@ struct SVGVectorizePane: View {
                         .accessibilityLabel(L("SVG en cours d’écriture", "SVG being written"))
                         .accessibilityIdentifier("svg.livePreview")
                 } else {
-                    Image(systemName: "scribble.variable").font(.largeTitle).foregroundStyle(StudioTheme.quiet)
+                    Image(systemName: "scribble.variable").font(StudioFonts.mono(26)).foregroundStyle(StudioTheme.quiet)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
@@ -179,7 +179,7 @@ struct SVGVectorizePane: View {
         } else if let result = vectorizer.result {
             if showsCode {
                 ScrollView {
-                    Text(result.svg).font(.system(size: 11, design: .monospaced))
+                    Text(result.svg).font(StudioFonts.mono(11))
                         .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(14)
                 }
             } else if let image = vectorizer.resultPreview {
@@ -187,10 +187,10 @@ struct SVGVectorizePane: View {
                     .accessibilityLabel(L("Rendu du SVG", "Rendered SVG"))
             } else {
                 Text(L("Aperçu indisponible : affiche le code.", "Preview unavailable: show the code."))
-                    .font(.system(size: 12.5)).foregroundStyle(StudioTheme.secondary)
+                    .font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
             }
         } else {
-            Image(systemName: "scribble.variable").font(.largeTitle).foregroundStyle(StudioTheme.quiet)
+            Image(systemName: "scribble.variable").font(StudioFonts.mono(26)).foregroundStyle(StudioTheme.quiet)
         }
     }
 
@@ -232,7 +232,7 @@ struct SVGVectorizePane: View {
                         .foregroundStyle(StudioTheme.quiet).lineLimit(1).truncationMode(.middle)
                 }
             }
-            .font(.system(size: 12.5))
+            .font(StudioFonts.mono(12.5))
             Spacer()
             if vectorizer.running {
                 Button(L("Annuler", "Cancel"), action: vectorizer.cancel).buttonStyle(.studio)

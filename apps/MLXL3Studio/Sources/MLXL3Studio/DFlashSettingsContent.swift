@@ -27,11 +27,11 @@ struct DFlashToolbarControl: View {
                 }
                 Text("DFlash2")
                 Text(badge)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(StudioFonts.mono(10, weight: .medium))
                     .foregroundStyle(studio.dflashDownloadError != nil ? Color.orange
                                      : studio.dflash2Enabled || studio.dflashDownloading ? studio.accentColor : StudioTheme.quiet)
             }
-            .font(.system(size: 11, weight: .semibold))
+            .font(StudioFonts.mono(11, weight: .semibold))
             .padding(.horizontal, 8).frame(height: 30)
         }
         .buttonStyle(WorkspaceControlStyle(selected: presented))
@@ -46,7 +46,7 @@ struct DFlashToolbarControl: View {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack {
                         Label(L("Accélération", "Acceleration"), systemImage: "bolt.fill")
-                            .font(.system(size: 18, weight: .semibold))
+                            .font(StudioFonts.mono(18, weight: .semibold))
                         Spacer()
                         Button { presented = false } label: { Image(systemName: "xmark").frame(width: 24, height: 24) }
                             .buttonStyle(StudioControlStyle()).accessibilityLabel(L("Fermer", "Close"))
@@ -97,14 +97,14 @@ struct DFlashSettingsContent: View {
                 get: { studio.dflash2Enabled || studio.dflashDownloading },
                 set: { studio.setDFlash2Enabled($0) }
             )) {
-                Text(L("Activer DFlash2", "Enable DFlash2")).font(.system(size: 13, weight: .semibold))
+                Text(L("Activer DFlash2", "Enable DFlash2")).font(StudioFonts.mono(13, weight: .semibold))
             }
             .toggleStyle(.switch)
             .disabled(studio.isGenerating
                       || (!(studio.dflash2Enabled || studio.dflashDownloading)
                           && (!studio.dflash2Available || !studio.engineState.isReady)))
             .help(L("Choix mémorisé. DFlash2 utilise le décodage déterministe et vérifie chaque proposition avec le modèle cible.", "Remembered. DFlash2 uses deterministic decoding and verifies every proposal with the target model."))
-            Text(status).font(.system(size: 11)).foregroundStyle(StudioTheme.secondary)
+            Text(status).font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.secondary)
                 .accessibilityIdentifier("dflash-state")
             if studio.dflashDownloading {
                 if studio.dflashDownloadTotal > 0 {
@@ -114,7 +114,7 @@ struct DFlashSettingsContent: View {
                     .buttonStyle(GlassPillButtonStyle())
             }
             if let error = studio.dflashDownloadError {
-                Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                Text(error).font(StudioFonts.mono(10)).foregroundStyle(.red).textSelection(.enabled)
                 if !flashNext && !(studio.dflash2Enabled && studio.dflashActive == true) {
                     Button(L("Réessayer l’activation", "Retry activation")) { studio.setDFlash2Enabled(true) }
                         .disabled(studio.isGenerating || studio.dflashDownloading || !studio.dflash2Available || !studio.engineState.isReady)
@@ -127,7 +127,7 @@ struct DFlashSettingsContent: View {
             } else {
                 DisclosureGroup(L("Draft DFlash2 · options avancées", "DFlash2 draft · advanced options")) {
                     VStack(alignment: .leading, spacing: 8) { draftActions }.padding(.top, 6)
-                }.font(.system(size: 10.5))
+                }.font(StudioFonts.mono(10.5))
             }
         }
     }
@@ -149,12 +149,12 @@ struct DFlashSettingsContent: View {
                  "incoai/Qwen3.8-27B-Splash draft: about 1 GB, pinned and verified. The target verifies every token.")
              : L("Un clic prépare le draft adapté au modèle actif. Chaque token est vérifié par la cible.",
                  "One click prepares the draft matching the active model. The target verifies every token."))
-            .font(.system(size: 9.5)).foregroundStyle(StudioTheme.quiet)
+            .font(StudioFonts.mono(9.5)).foregroundStyle(StudioTheme.quiet)
         DFlashDraftButton(title: L("Choisir un draft local…", "Choose a local draft…"),
                           icon: "folder", action: studio.chooseDFlashDraft)
             .disabled(!studio.dflash2Available || studio.isGenerating || studio.dflashDownloading)
         if !studio.dflashDraftPath.isEmpty {
-            Text(studio.dflashDraftPath).font(.caption2).foregroundStyle(StudioTheme.quiet).textSelection(.enabled)
+            Text(studio.dflashDraftPath).font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.quiet).textSelection(.enabled)
         }
     }
 }
@@ -168,7 +168,7 @@ private struct DFlashDraftButton: View {
     var body: some View {
         Button(action: action) {
             Label(title, systemImage: icon)
-                .font(.system(size: 12, weight: .medium))
+                .font(StudioFonts.mono(12, weight: .medium))
                 .padding(.horizontal, 12).frame(height: 32)
         }
         .buttonStyle(StudioToolbarStyle())

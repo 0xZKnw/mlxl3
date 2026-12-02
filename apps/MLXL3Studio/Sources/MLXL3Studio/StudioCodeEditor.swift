@@ -167,7 +167,7 @@ struct StudioCodeEditor: NSViewRepresentable {
                        highlight: Bool, editor: NSTextView) {
       guard let storage = editor.textStorage else { return }
       let attributes: [NSAttributedString.Key: Any] = [
-        .font: NSFont.monospacedSystemFont(ofSize: parent.fontSize, weight: .regular),
+        .font: StudioFonts.nsMono(parent.fontSize),
         .foregroundColor: NSColor(StudioTheme.ink),
       ]
       let paragraph = NSMutableParagraphStyle()
@@ -468,7 +468,7 @@ private final class SourceLineRuler: NSRulerView {
       let label = NSAttributedString(
         string: "\(line + 1)",
         attributes: [
-          .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+          .font: StudioFonts.nsMono(10),
           .foregroundColor: NSColor(StudioTheme.quiet),
         ])
       label.draw(

@@ -33,7 +33,7 @@ struct LabImageUsageView: View {
                             HStack(spacing: 12) {
                                 Text(L("L’historique est inaccessible. Certaines anciennes images peuvent manquer dans ces totaux.",
                                        "History is unavailable. Some older images may be missing from these totals."))
-                                    .font(.system(size: 12)).foregroundStyle(StudioTheme.secondary)
+                                    .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 0)
                                 retryButton
@@ -45,7 +45,7 @@ struct LabImageUsageView: View {
                                      "The mode used for one image in your history is unknown.")
                                  : L("Le mode utilisé est inconnu pour \(count) images de l’historique.",
                                      "The mode used for \(count) images in your history is unknown."))
-                                .font(.system(size: 12)).foregroundStyle(StudioTheme.secondary)
+                                .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -84,7 +84,7 @@ struct LabImageUsageView: View {
                 Text(L("30 derniers jours", "Last 30 days")).gridColumnAlignment(.trailing)
                 Text(L("Depuis le début", "All time")).gridColumnAlignment(.trailing)
             }
-            .font(.system(size: 12, weight: .medium))
+            .font(StudioFonts.mono(12, weight: .medium))
             .foregroundStyle(StudioTheme.secondary)
             .multilineTextAlignment(.trailing)
             Divider().gridCellUnsizedAxes(.horizontal)
@@ -98,11 +98,11 @@ struct LabImageUsageView: View {
         let recentCount = recent.formatted(.number.locale(locale))
         let totalCount = total.formatted(.number.locale(locale))
         return GridRow(alignment: .firstTextBaseline) {
-            Text(variant.title).font(.system(size: 14, weight: .semibold))
+            Text(variant.title).font(StudioFonts.mono(14, weight: .semibold))
             Text(recentCount).foregroundStyle(LabWorkspaceView.outputColor)
             Text(totalCount)
         }
-        .font(.system(size: 18, weight: .medium)).monospacedDigit()
+        .font(StudioFonts.mono(18, weight: .medium)).monospacedDigit()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(variant.title)
         .accessibilityValue(L("\(recentCount) sur les 30 derniers jours, \(totalCount) depuis le début",

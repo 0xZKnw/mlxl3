@@ -606,7 +606,7 @@ private struct MarkdownChunkView: View, Equatable {
         case let .ordered(indent, number, text):
             HStack(alignment: .firstTextBaseline, spacing: 9) {
                 Text(number + ".")
-                    .font(.system(size: 12 * textScale, weight: .bold, design: .rounded))
+                    .font(StudioFonts.mono(12 * textScale, weight: .bold))
                     .foregroundStyle(StudioTheme.contrast.opacity(0.48))
                     .frame(minWidth: 18, alignment: .trailing)
                 animatedText(text, size: 15, weight: .regular)
@@ -660,7 +660,7 @@ private struct MarkdownChunkView: View, Equatable {
             source: source,
             streaming: streaming
         )
-        .font(.system(size: size * textScale, weight: weight, design: conversationFont.design))
+        .font(conversationFont.font(size: size * textScale, weight: weight))
         .foregroundStyle(StudioTheme.contrast.opacity(0.92))
     }
 
@@ -1125,23 +1125,30 @@ struct CodeBlockView: View, Equatable {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
+                // The language's own icon from OpenMono Nerd, in its colour.
+                let icon = NerdIcons.available ? NerdIcons.language(language) : nil
                 if StudioTheme.style.isGraphite {
-                    // The language as written, quietly; no icon, no capitals.
+                    // The language as written, quietly; no capitals.
+                    if let icon { NerdIconView(glyph: icon, size: 16) }
                     Text(language.flatMap { $0.isEmpty ? nil : $0.lowercased() } ?? "code")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(StudioFonts.mono(11.5, weight: .medium))
                         .foregroundStyle(StudioTheme.quiet)
                         .lineLimit(1).truncationMode(.middle)
                 } else {
-                Image(systemName: "chevron.left.forwardslash.chevron.right")
-                    .foregroundStyle(StudioTheme.quiet)
+                if let icon {
+                    NerdIconView(glyph: icon, size: 16)
+                } else {
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .foregroundStyle(StudioTheme.quiet)
+                }
                 Text(language?.uppercased() ?? "CODE")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .font(StudioFonts.mono(11, weight: .medium))
                     .lineLimit(1).truncationMode(.middle)
                 }
                 Spacer(minLength: 8)
                 if streaming {
                     Text(L("Écriture…", "Writing…"))
-                        .font(.system(size: 10)).foregroundStyle(StudioTheme.quiet)
+                        .font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.quiet)
                 }
                 if canPreview {
                     HStack(spacing: 2) {
@@ -1181,7 +1188,7 @@ struct CodeBlockView: View, Equatable {
                 // One running page at a time: the full-screen window owns the preview.
                 Label(L("Aperçu affiché en plein écran", "Preview shown full screen"),
                       systemImage: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 11)).foregroundStyle(StudioTheme.quiet)
+                    .font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.quiet)
                     .frame(maxWidth: .infinity).frame(height: 76)
                     .accessibilityIdentifier("code.fullscreen.placeholder")
             } else if showingPreview && canPreview && studio.studioDocument == nil {
@@ -1209,7 +1216,7 @@ struct CodeBlockView: View, Equatable {
     private func modeButton(_ label: String, icon: String, preview: Bool) -> some View {
         Button { showingPreview = preview } label: {
             Label(label, systemImage: icon)
-                .font(.system(size: 10, weight: .medium))
+                .font(StudioFonts.mono(10, weight: .medium))
                 .padding(.horizontal, 9).frame(height: 26)
                 .foregroundStyle(showingPreview == preview ? StudioTheme.ink : StudioTheme.quiet)
                 .background(showingPreview == preview ? StudioTheme.contrast.opacity(0.085) : .clear,
@@ -1295,7 +1302,7 @@ private struct CodeTextChunkView: View, Equatable {
 
     var body: some View {
         SmoothTokenText(content: Text(SyntaxHighlighter.highlight(source, language: language, prefix: prefix, suffix: suffix, tokens: tokens)), source: source, streaming: streaming)
-            .font(.system(size: 12 * textScale, weight: .regular, design: .monospaced))
+            .font(StudioFonts.mono(12 * textScale, weight: .regular))
             .opacity(streaming ? 0.94 : 1)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1361,7 +1368,7 @@ private struct MarkdownTableView: View {
             source: source,
             streaming: streaming
         )
-        .font(.system(size: 12.5 * textScale, weight: isHeader ? .semibold : .regular, design: .rounded))
+        .font(StudioFonts.mono(12.5 * textScale, weight: isHeader ? .semibold : .regular))
         .foregroundStyle(StudioTheme.contrast.opacity(isHeader ? 0.92 : 0.76))
         .containerRelativeFrame(.horizontal, alignment: frameAlignment(column)) { [count = header.count, scale = textScale] width, _ in
             max(260 * scale, width / CGFloat(max(1, count)) - 24)
@@ -1664,7 +1671,7 @@ private struct LatexBlockView: View {
                 .scrollIndicators(.never)
             } else {
                 Text("$$\n\(latex)\n$$")
-                    .font(.system(size: 12 * textScale, design: .monospaced))
+                    .font(StudioFonts.mono(12 * textScale))
                     .foregroundStyle(StudioTheme.contrast.opacity(0.68))
             }
         }

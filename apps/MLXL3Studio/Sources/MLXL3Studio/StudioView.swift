@@ -160,7 +160,7 @@ private struct SidebarView: View {
                 DownloadNotificationButton(library: studio.modelLibrary)
                 Button(action: studio.newConversation) {
                     Image(systemName: "square.and.pencil")
-                        .font(.system(size: 14))
+                        .font(StudioFonts.mono(14))
                         .frame(width: 30, height: 30)
                         .contentShape(Rectangle())
                 }
@@ -169,7 +169,7 @@ private struct SidebarView: View {
                 .accessibilityLabel(newConversationTitle)
                 .help(newConversationTitle + " · ⌘N")
             }
-            .font(.system(size: 14))
+            .font(StudioFonts.mono(14))
             .frame(height: 30)
             .padding(.horizontal, SidebarMetrics.inset)
             .padding(.top, 14)
@@ -260,7 +260,7 @@ private struct SidebarView: View {
         let graphite = style.isGraphite
         return HStack(spacing: 7) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 12))
+                .font(StudioFonts.mono(12))
                 .foregroundStyle(StudioTheme.quiet)
             TextField(L("Rechercher", "Search"), text: $search)
                 .textFieldStyle(.plain)
@@ -275,12 +275,12 @@ private struct SidebarView: View {
                 .help(L("Effacer la recherche", "Clear search"))
             } else if !searchFocused {
                 Text("⌘K")
-                    .font(.system(size: 11))
+                    .font(StudioFonts.mono(11))
                     .foregroundStyle(StudioTheme.quiet)
                     .accessibilityHidden(true)
             }
         }
-        .font(.system(size: 13))
+        .font(StudioFonts.mono(13))
         .foregroundStyle(StudioTheme.ink)
         .padding(.leading, SidebarMetrics.content)
         .padding(.trailing, 9)
@@ -305,7 +305,7 @@ private struct SidebarView: View {
         VStack(alignment: .leading, spacing: 4) {
             if search.isEmpty {
                 Text(studio.selectedMode == .agent ? L("Aucune tâche", "No tasks yet") : L("Aucune conversation", "No conversations yet"))
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(StudioFonts.mono(12.5, weight: .medium))
                     .foregroundStyle(StudioTheme.secondary)
                 Text(L("Commencez avec ⌘N.", "Start one with ⌘N."))
             } else {
@@ -313,7 +313,7 @@ private struct SidebarView: View {
                     .lineLimit(2)
             }
         }
-        .font(.system(size: 12))
+        .font(StudioFonts.mono(12))
         .foregroundStyle(StudioTheme.quiet)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, SidebarMetrics.content)
@@ -342,16 +342,16 @@ private struct SidebarNavRow: View {
         Button(action: action) {
             HStack(spacing: 9) {
                 Image(systemName: icon)
-                    .font(.system(size: 13, weight: selected ? .medium : .regular))
+                    .font(StudioFonts.mono(13, weight: selected ? .medium : .regular))
                     .frame(width: 18)
                     .foregroundStyle(selected ? StudioTheme.ink : StudioTheme.quiet)
                 Text(title)
-                    .font(.system(size: 13, weight: selected ? .medium : .regular))
+                    .font(StudioFonts.mono(13, weight: selected ? .medium : .regular))
                     .foregroundStyle(selected ? StudioTheme.ink : StudioTheme.secondary)
                 Spacer(minLength: 4)
                 if hovered && enabled, let shortcut {
                     Text(shortcut)
-                        .font(.system(size: 11))
+                        .font(StudioFonts.mono(11))
                         .monospacedDigit()
                         .foregroundStyle(StudioTheme.quiet)
                         .accessibilityHidden(true)
@@ -405,14 +405,14 @@ private struct SidebarScopeMenu: View {
             } label: {
                 HStack(spacing: 6) {
                     if project != nil {
-                        Image(systemName: "folder.fill").font(.system(size: 11))
+                        Image(systemName: "folder.fill").font(StudioFonts.mono(11))
                     }
                     Text(title).lineLimit(1).truncationMode(.tail)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .bold))
+                        .font(StudioFonts.mono(8, weight: .bold))
                         .foregroundStyle(StudioTheme.quiet)
                 }
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(StudioFonts.mono(12.5, weight: .semibold))
                 .foregroundStyle(StudioTheme.secondary)
                 .padding(.horizontal, SidebarMetrics.content)
                 .frame(height: 26)
@@ -439,9 +439,9 @@ private struct SidebarSectionHeader: View {
     var body: some View {
         Group {
             if style.isGraphite {
-                Text(title).font(.system(size: 11, weight: .semibold))
+                Text(title).font(StudioFonts.mono(11, weight: .semibold))
             } else {
-                Text(title.uppercased()).font(.system(size: 9.5, weight: .semibold)).tracking(0.8)
+                Text(title.uppercased()).font(StudioFonts.mono(9.5, weight: .semibold)).tracking(0.8)
             }
         }
         .foregroundStyle(StudioTheme.quiet)
@@ -468,11 +468,11 @@ private struct SidebarFolderHeader: View {
                 HStack(spacing: 6) {
                     Text(group.title).lineLimit(1).truncationMode(.middle)
                     Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                        .font(.system(size: 8, weight: .bold))
+                        .font(StudioFonts.mono(8, weight: .bold))
                         .foregroundStyle(StudioTheme.quiet)
                     Spacer(minLength: 0)
                 }
-                .font(.system(size: 12.5, weight: .medium))
+                .font(StudioFonts.mono(12.5, weight: .medium))
                 .foregroundStyle(StudioTheme.quiet)
                 .padding(.leading, SidebarMetrics.content)
                 .frame(height: SidebarMetrics.row)
@@ -486,7 +486,7 @@ private struct SidebarFolderHeader: View {
             if hovered {
                 Button { studio.newAgentTask(in: group.folder) } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(StudioFonts.mono(11, weight: .semibold))
                         .frame(width: 24, height: 22)
                         .contentShape(Rectangle())
                 }
@@ -572,11 +572,11 @@ private struct AgentFolderMenu: View {
     private func label(_ current: URL?) -> some View {
         let title = current?.lastPathComponent ?? L("Choisir un dossier", "Choose a folder")
         return HStack(spacing: 6) {
-            Image(systemName: current == nil ? "folder.badge.plus" : "folder.fill").font(.system(size: 11))
+            Image(systemName: current == nil ? "folder.badge.plus" : "folder.fill").font(StudioFonts.mono(11))
             Text(title).lineLimit(1).truncationMode(.middle)
-            Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(StudioTheme.quiet)
+            Image(systemName: "chevron.down").font(StudioFonts.mono(8, weight: .bold)).foregroundStyle(StudioTheme.quiet)
         }
-        .font(.system(size: 12, weight: .medium))
+        .font(StudioFonts.mono(12, weight: .medium))
         .foregroundStyle(current == nil ? StudioTheme.secondary : StudioTheme.ink)
         .padding(.horizontal, 10)
         .frame(height: 28)
@@ -603,7 +603,7 @@ private struct SidebarConversationItem: View {
             Text(empty && ["Nouvelle conversation", "New conversation"].contains(conversation.title)
                  ? (conversation.agent ? L("Nouvelle tâche", "New task") : L("Nouvelle conversation", "New conversation"))
                  : conversation.title)
-                .font(.system(size: 13, weight: selected && !style.isGraphite ? .medium : .regular))
+                .font(StudioFonts.mono(13, weight: selected && !style.isGraphite ? .medium : .regular))
                 // An untouched draft recedes so it does not read as one more chat.
                 .foregroundStyle(selected ? StudioTheme.ink : empty ? StudioTheme.quiet : StudioTheme.secondary)
                 .lineLimit(1)
@@ -657,7 +657,7 @@ private struct SidebarConversationItem: View {
     private var actionsMenu: some View {
         Menu { actions } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 12, weight: .semibold))
+                .font(StudioFonts.mono(12, weight: .semibold))
                 .frame(width: 24, height: 22)
                 .contentShape(Rectangle())
         }
@@ -717,11 +717,11 @@ private struct SidebarFooter: View {
             Button { SidebarDestination.models.open(studio) } label: {
                 HStack(spacing: 9) {
                     Image(systemName: SidebarDestination.models.icon)
-                        .font(.system(size: 13))
+                        .font(StudioFonts.mono(13))
                         .frame(width: 18)
                         .foregroundStyle(StudioTheme.quiet)
                     Text(SidebarDestination.models.title)
-                        .font(.system(size: 13))
+                        .font(StudioFonts.mono(13))
                         .foregroundStyle(StudioTheme.secondary)
                     Spacer(minLength: 0)
                 }
@@ -754,7 +754,7 @@ private struct SidebarFooter: View {
                 }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(StudioFonts.mono(13, weight: .medium))
                     .frame(width: 30, height: 30)
                     .contentShape(Rectangle())
             }
@@ -767,7 +767,7 @@ private struct SidebarFooter: View {
 
             Button { SidebarDestination.settings.open(studio) } label: {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 14))
+                    .font(StudioFonts.mono(14))
                     .frame(width: 30, height: 30)
                     .contentShape(Rectangle())
             }
@@ -790,7 +790,7 @@ private struct ChatWorkspaceView: View {
             if case let .failed(message) = studio.engineState {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: "exclamationmark.triangle")
-                    Text(message).font(.caption).textSelection(.enabled)
+                    Text(message).font(StudioFonts.mono(10)).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button(L("Réessayer", "Retry"), action: studio.retrySelectedModel)
                         .disabled(studio.selectedModel == nil)
@@ -846,7 +846,7 @@ private struct WorkspaceHeader: View {
 
             Text(studio.selectedMode.standalone ? studio.selectedMode == .decision ? L("Décision", "Decision") : studio.selectedMode.title
                  : studio.currentConversation?.messages.isEmpty == false ? (studio.currentConversation?.title ?? "Conversation") : studio.selectedMode.title)
-                .font(.system(size: style.isGraphite ? 13 : 12, weight: .medium))
+                .font(StudioFonts.mono(style.isGraphite ? 13 : 12, weight: .medium))
                 .foregroundStyle(style.isGraphite ? StudioTheme.ink : StudioTheme.secondary)
                 .lineLimit(1)
                 .layoutPriority(-1)
@@ -886,7 +886,7 @@ private struct WorkspaceHeader: View {
             // Graphite: the controls sit on the canvas; glass with nothing under it reads as a pill.
             .background { if !style.isGraphite { Color.clear.premiumGlass(radius: 100, materialOpacity: 0.76) } }
         }
-        .font(.system(size: 13))
+        .font(StudioFonts.mono(13))
         .padding(.leading, sidebarVisible ? 22 : 82)
         .padding(.trailing, 18)
         .padding(.vertical, 14)
@@ -928,7 +928,7 @@ private struct AgentTaskBar: View {
             }
             Spacer(minLength: 8)
         }
-        .font(.system(size: 12))
+        .font(StudioFonts.mono(12))
         .foregroundStyle(StudioTheme.secondary)
         .task(id: "\(studio.selectedConversationID?.uuidString ?? "")/\(studio.isGenerating)") {
             htmlFiles = []
@@ -986,7 +986,7 @@ private struct WelcomeView: View {
                     .frame(height: 49)
             }
             Text(agent ? L("Nouvelle tâche", "New task") : greeting)
-                .font(style.isGraphite ? .system(size: 30, weight: .semibold) : .system(size: 44, weight: .regular, design: .serif))
+                .font(style.isGraphite ? StudioFonts.mono(30, weight: .semibold) : StudioFonts.mono(44, weight: .regular))
                 .tracking(style.isGraphite ? -0.7 : -1.5)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(StudioTheme.ink)
@@ -999,7 +999,7 @@ private struct WelcomeView: View {
             if agent {
                 if !studio.mcpErrors.isEmpty {
                     Text(studio.mcpErrors.values.sorted().joined(separator: "\n"))
-                        .font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                        .font(StudioFonts.mono(10)).foregroundStyle(.red).textSelection(.enabled)
                 }
                 AgentTaskBar().padding(.horizontal, 4).padding(.top, 8)
             } else {
@@ -1013,11 +1013,11 @@ private struct WelcomeView: View {
                     Spacer()
                     if let model = studio.selectedModel {
                         Text([model.format, model.size].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(style.isGraphite ? .system(size: 11.5).monospacedDigit() : .system(size: 11, design: .monospaced))
+                            .font(style.isGraphite ? StudioFonts.mono(11.5).monospacedDigit() : StudioFonts.mono(11))
                             .foregroundStyle(style.isGraphite ? StudioTheme.quiet : StudioTheme.secondary)
                     }
                 }
-                .font(.system(size: 12))
+                .font(StudioFonts.mono(12))
                 .foregroundStyle(StudioTheme.secondary)
                 .padding(.horizontal, 4).padding(.top, 8)
             }

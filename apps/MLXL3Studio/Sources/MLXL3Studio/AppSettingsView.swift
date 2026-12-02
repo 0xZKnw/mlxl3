@@ -73,7 +73,7 @@ struct AppSettingsView: View {
             .id(selection)
             .transition(.opacity)
         }
-        .font(.system(size: 13))
+        .font(StudioFonts.mono(13))
         .foregroundStyle(StudioTheme.ink)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { StudioAurora(animated: true).background(StudioTheme.canvas) }
@@ -121,7 +121,7 @@ struct AppSettingsView: View {
                             set: { studio.setCompletionNotificationsEnabled($0) }
                         ))
                     if let status = studio.notificationStatus {
-                        Text(status).font(.system(size: 12)).foregroundStyle(StudioTheme.secondary)
+                        Text(status).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -147,7 +147,7 @@ struct AppSettingsView: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
                         }
-                        .font(.system(size: 12)).foregroundStyle(StudioTheme.secondary)
+                        .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
                     }
                 }
             case .appearance:
@@ -333,7 +333,7 @@ private struct HuggingFaceAccountView: View {
                     "Hugging Face stores your token locally. For a gated model, also accept its license on the website."
                 )
             )
-            .font(.system(size: 12)).foregroundStyle(StudioTheme.quiet)
+            .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
             .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -393,7 +393,7 @@ struct MCPSettingsControls: View {
                     "MCP servers may receive your requests and access the Internet, even when launched locally."
                 )
             )
-            .font(.system(size: 12)).foregroundStyle(StudioTheme.quiet)
+            .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
             .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -410,12 +410,12 @@ private struct UpdateSettingsCard: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center, spacing: 13) {
                     stateIcon
-                        .font(.system(size: 17, weight: .medium))
+                        .font(StudioFonts.mono(17, weight: .medium))
                         .frame(width: 40, height: 40)
                         .background(StudioTheme.contrast.opacity(0.06), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(statusTitle).font(.system(size: 14, weight: .semibold))
-                        Text(statusDetail).font(.system(size: 12.5)).foregroundStyle(StudioTheme.secondary)
+                        Text(statusTitle).font(StudioFonts.mono(14, weight: .semibold))
+                        Text(statusDetail).font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                     }
@@ -458,12 +458,12 @@ private struct UpdateSettingsCard: View {
                     "The app and engine can update separately. Downloads are verified before installation.")
             ) {
                 SettingRow(title: "MLXL3 Desktop", detail: L("L’interface.", "The interface.")) {
-                    Text(updater.currentVersion).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(StudioTheme.secondary)
+                    Text(updater.currentVersion).font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
                         .textSelection(.enabled)
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     SettingRow(title: L("Moteur", "Engine"), detail: engineDetail) {
-                        Text(updater.currentEngineVersion).font(.system(size: 12.5, design: .monospaced))
+                        Text(updater.currentEngineVersion).font(StudioFonts.mono(12.5))
                             .foregroundStyle(StudioTheme.secondary).textSelection(.enabled)
                     }
                     if case .downloading = updater.engineState, let progress = updater.engineDownloadProgress {
@@ -528,7 +528,7 @@ private struct UpdateSettingsCard: View {
                     detail: L("Décodage spéculatif MTP, par Youssof Altoukhi.", "MTP speculative decoding, by Youssof Altoukhi.")
                 ) {
                     Link("github.com/youssofal/mtplx", destination: LegalNotice.mtplx)
-                        .font(.system(size: 12))
+                        .font(StudioFonts.mono(12))
                 }
             }
         }
@@ -663,7 +663,7 @@ struct UpdateTransferView: View {
                         Text(rate.map { bytes($0) + "/s" } ?? L("Calcul du débit…", "Measuring speed…"))
                     }
                 }
-                .font(.system(size: 13, weight: .medium))
+                .font(StudioFonts.mono(13, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(StudioTheme.secondary)
             }

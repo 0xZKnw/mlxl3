@@ -94,12 +94,12 @@ struct AgentTurnResultRow: View {
       Image(systemName: "doc").foregroundStyle(StudioTheme.secondary)
       VStack(alignment: .leading, spacing: 1) {
         Text(file.lastPathComponent)
-          .font(.system(size: 12, weight: .medium))
+          .font(StudioFonts.mono(12, weight: .medium))
           .truncationMode(.middle)
           .lineLimit(1)
         if let separator = path.lastIndex(of: "/") {
           Text(path[..<separator])
-            .font(.system(size: 10.5))
+            .font(StudioFonts.mono(10.5))
             .foregroundStyle(StudioTheme.secondary)
             .truncationMode(.middle)
             .lineLimit(1)
@@ -215,7 +215,7 @@ struct AgentDeliverablePreviewSheet: View {
     VStack(spacing: 0) {
       HStack(spacing: 10) {
         Text(file.url.lastPathComponent)
-          .font(.system(size: 13, weight: .semibold))
+          .font(StudioFonts.mono(13, weight: .semibold))
           .lineLimit(1)
           .truncationMode(.middle)
         Spacer()

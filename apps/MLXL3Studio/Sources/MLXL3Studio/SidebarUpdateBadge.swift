@@ -9,7 +9,7 @@ struct SidebarUpdateBadge: View {
         if updater.hasAvailableUpdate {
             Button(action: action) {
                 Image(systemName: "arrow.down.circle")
-                    .font(.system(size: 13))
+                    .font(StudioFonts.mono(13))
                     .frame(width: 28, height: 28)
             }
             .buttonStyle(StudioControlStyle())

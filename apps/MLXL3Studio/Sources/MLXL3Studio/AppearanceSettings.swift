@@ -11,7 +11,7 @@ struct AppearanceSettings: View {
                         "Chaque style apporte ses couleurs, sa typographie et son fond. L’accent reste modifiable.",
                         "Each style brings its colours, type and background. The accent can still be changed.")
                 )
-                .font(.system(size: 12.5)).foregroundStyle(StudioTheme.secondary)
+                .font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
                 LazyVGrid(
                     columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10
                 ) {
@@ -82,7 +82,7 @@ struct AppearanceSettings: View {
                         Button(L("Utiliser", "Use")) { studio.setAccent(.custom) }
                             .buttonStyle(.studio)
                     } else {
-                        Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold))
+                        Image(systemName: "checkmark").font(StudioFonts.mono(12, weight: .semibold))
                             .foregroundStyle(StudioTheme.secondary)
                             .accessibilityLabel(L("Sélectionnée", "Selected"))
                     }
@@ -153,7 +153,7 @@ private struct AccentSwatch: View {
         Circle().fill(color).frame(width: 22, height: 22)
             .overlay {
                 if selected {
-                    Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
+                    Image(systemName: "checkmark").font(StudioFonts.mono(10, weight: .bold))
                         .foregroundStyle(StudioTheme.onAccent)
                 }
             }
@@ -202,7 +202,7 @@ private struct MiniWindow: View {
             .background(palette.sidebar)
             VStack(spacing: 5) {
                 Spacer()
-                Text("Aa").font(serif ? .system(size: 18, design: .serif) : .system(size: 16, weight: .semibold))
+                Text("Aa").font(serif ? StudioFonts.mono(18) : StudioFonts.mono(16, weight: .semibold))
                     .foregroundStyle(palette.ink)
                 RoundedRectangle(cornerRadius: 4)
                     .fill(palette.raised)
@@ -225,7 +225,7 @@ private struct GlyphRows: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(0..<9, id: \.self) { row in
                 Text(String(repeating: [":-=+xX+=-:", "-=+xXx+=-:", ".:-=+x+=-:"][row % 3], count: 6))
-                    .font(.system(size: 6, design: .monospaced)).lineLimit(1).fixedSize()
+                    .font(StudioFonts.mono(6)).lineLimit(1).fixedSize()
             }
         }
     }
@@ -273,12 +273,12 @@ private struct StylePreview: View {
                 .overlay { RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(StudioTheme.edge, lineWidth: 0.5) }
                 .accessibilityHidden(true)
             HStack {
-                Text(style.title).font(.system(size: 13, weight: selected ? .semibold : .regular))
+                Text(style.title).font(StudioFonts.mono(13, weight: selected ? .semibold : .regular))
                 Spacer()
                 if selected { Image(systemName: "checkmark.circle.fill") }
             }
             .foregroundStyle(StudioTheme.ink)
-            Text(style.detail).font(.system(size: 11)).foregroundStyle(StudioTheme.secondary)
+            Text(style.detail).font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.secondary)
                 .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -322,7 +322,7 @@ private struct ThemePreview: View {
             .overlay { RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(StudioTheme.edge, lineWidth: 0.5) }
             .accessibilityHidden(true)
             HStack {
-                Text(theme.title).font(.system(size: 13, weight: selected ? .semibold : .regular))
+                Text(theme.title).font(StudioFonts.mono(13, weight: selected ? .semibold : .regular))
                 Spacer()
                 if selected { Image(systemName: "checkmark.circle.fill") }
             }

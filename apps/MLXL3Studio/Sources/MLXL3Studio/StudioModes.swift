@@ -293,7 +293,7 @@ struct ServerWorkspaceView: View {
           detail: studio.selectedModel == nil
             ? L("Choisissez un modèle dans la barre du haut.", "Choose a model in the top bar.") : nil
         ) {
-          Text(studio.selectedModelName ?? "—").font(.system(size: 13))
+          Text(studio.selectedModelName ?? "—").font(StudioFonts.mono(13))
             .foregroundStyle(StudioTheme.secondary).lineLimit(1).truncationMode(.middle)
         }
         SettingRow(
@@ -375,7 +375,7 @@ struct ServerWorkspaceView: View {
                 "A new key is generated at each start. Use it as the Bearer token in your application.")
           ) {
             Text("GET /v1/models\nPOST /v1/chat/completions")
-              .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(StudioTheme.secondary)
+              .font(StudioFonts.mono(11.5)).foregroundStyle(StudioTheme.secondary)
               .multilineTextAlignment(.trailing).textSelection(.enabled)
           }
         }
@@ -384,14 +384,14 @@ struct ServerWorkspaceView: View {
       if !server.log.isEmpty {
         DisclosureGroup(L("Journal du serveur", "Server log")) {
           ScrollView {
-            Text(server.log).font(.system(size: 11.5, design: .monospaced)).textSelection(.enabled)
+            Text(server.log).font(StudioFonts.mono(11.5)).textSelection(.enabled)
               .frame(maxWidth: .infinity, alignment: .leading)
           }
           .frame(maxHeight: 220)
           .studioCard(padding: 12)
           .padding(.top, 8)
         }
-        .font(.system(size: 12.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
+        .font(StudioFonts.mono(12.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
       }
     }
   }

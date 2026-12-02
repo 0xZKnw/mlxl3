@@ -25,7 +25,7 @@ struct LabGenerationsView: View {
                     .accessibilityIdentifier("lab.history.model")
                     Text(samples.count == 1 ? L("1 génération", "1 generation")
                          : L("\(samples.count) générations", "\(samples.count) generations"))
-                        .font(.system(size: 12)).monospacedDigit().foregroundStyle(StudioTheme.quiet)
+                        .font(StudioFonts.mono(12)).monospacedDigit().foregroundStyle(StudioTheme.quiet)
                 }
                 Spacer(minLength: 0)
                 Button(action: studio.exportLab) {
@@ -89,25 +89,25 @@ private struct LabGenerationRow: View {
             } label: {
                 HStack(alignment: .center, spacing: 11) {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(StudioFonts.mono(9.5, weight: .semibold))
                         .foregroundStyle(StudioTheme.quiet)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                         .frame(width: 12)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(sample.model).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                        Text(sample.model).font(StudioFonts.mono(13, weight: .medium)).lineLimit(1)
                             .truncationMode(.middle).help(sample.model)
                         let date = sample.date.formatted(.dateTime.year().month(.abbreviated).day().hour().minute().locale(locale))
                         Text("\(date) · \(sample.mode)")
-                            .font(.system(size: 12)).foregroundStyle(StudioTheme.secondary)
+                            .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
                     }
                     Spacer(minLength: 8)
                     let tokens = sample.stats.generatedTokens.formatted(.number.locale(locale))
                     Text(L("\(tokens) tokens", "\(tokens) tokens"))
-                        .font(.system(size: 12)).monospacedDigit().foregroundStyle(StudioTheme.quiet)
+                        .font(StudioFonts.mono(12)).monospacedDigit().foregroundStyle(StudioTheme.quiet)
                     if let rate = LabDecodeUsage.measurement(sample.stats) {
                         let speed = rate.average.formatted(.number.precision(.fractionLength(1)).locale(locale))
-                        Text("\(speed) tok/s").font(.system(size: 13, weight: .medium)).monospacedDigit()
+                        Text("\(speed) tok/s").font(StudioFonts.mono(13, weight: .medium)).monospacedDigit()
                             .frame(minWidth: 84, alignment: .trailing)
                             .accessibilityLabel(L("Décodage à \(speed) tokens par seconde", "Decode at \(speed) tokens per second"))
                     } else {
@@ -179,7 +179,7 @@ private struct LabGenerationDetails: View {
     }
 
     private func caption(_ text: String) -> some View {
-        Text(text).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(StudioTheme.quiet)
+        Text(text).font(StudioFonts.mono(11.5, weight: .semibold)).foregroundStyle(StudioTheme.quiet)
             .padding(.bottom, 1).accessibilityAddTraits(.isHeader)
     }
 
@@ -234,12 +234,12 @@ struct LabHardwareView: View {
         let interfaceShare = min(1 - engineShare, Double(interface ?? 0) / total)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                Text(L("Mémoire utilisée par MLXL3", "Memory used by MLXL3")).font(.system(size: 12, weight: .medium))
+                Text(L("Mémoire utilisée par MLXL3", "Memory used by MLXL3")).font(StudioFonts.mono(12, weight: .medium))
                     .foregroundStyle(StudioTheme.secondary)
                 Spacer(minLength: 8)
                 Text(L("sur \(labBytes(physical, locale: locale)) de mémoire unifiée",
                        "of \(labBytes(physical, locale: locale)) unified memory"))
-                    .font(.system(size: 12)).foregroundStyle(StudioTheme.quiet)
+                    .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
             }
             GeometryReader { geometry in
                 HStack(spacing: 2) {
@@ -270,8 +270,8 @@ struct LabHardwareView: View {
     private func share(_ title: String, _ value: String, _ color: Color) -> some View {
         HStack(spacing: 7) {
             Circle().fill(color).frame(width: 7, height: 7).accessibilityHidden(true)
-            Text(title).font(.system(size: 12)).foregroundStyle(StudioTheme.secondary)
-            Text(value).font(.system(size: 13, weight: .medium)).monospacedDigit()
+            Text(title).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
+            Text(value).font(StudioFonts.mono(13, weight: .medium)).monospacedDigit()
         }
         .accessibilityElement(children: .combine)
     }
