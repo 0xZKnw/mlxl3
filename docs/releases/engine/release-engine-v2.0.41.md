@@ -37,12 +37,15 @@ Install the archive through the Desktop engine updater, or extract all its files
   - The quantization itself (ExLlamaV3, 32 held-out images, 97,660 positions): mean KL 2.6e-4 vs 1.2e-2 for the official model in BF16.
   - A real run on an icon: 691 tokens to `</svg>`, well-formed XML, rendered identically to the source. Indicative timings from one unrepeated run: vision 2.9 s, image prefill 2.8 s, about 72 tok/s decoding, 1.1 GB peak RSS.
 - **Tool calling:** see [#248](https://github.com/0xZKnw/mlxl3/pull/248). It was tested with a scripted model, a fake bridge and template oracles against `transformers`. It was not run with tools on a loaded model or with the agent clients themselves.
-- On the released sources: `cargo fmt`, and Clippy `-D warnings` for `mlx,chat`, `chat`, `direct-metal,chat` and `hybrid-dispatch`.
+- On the released sources: `cargo fmt`; Clippy `-D warnings` for `mlx,chat`, `chat`, `direct-metal,chat` and `hybrid-dispatch`; the five Unlimited-SVG GPU tests (selected explicitly, alone on the GPU) passed with the figures above; `mlxl3 svg` from **this archive** on the icon gave the same SVG, byte for byte, as the development build.
 - **Not run:** Kani, and full `cargo test` suites beyond the targeted ones above.
 
 ## Artifacts
 
-To be completed with the built files.
+- Source: [`7a38291c0`](https://github.com/0xZKnw/mlxl3/commit/7a38291c0) (tag `engine-v2.0.41`).
+- `MLXL3-Engine-v2.0.41-arm64.tar.gz`: 69,517,641 bytes, SHA-256 `a3a6db331980401065c3a3b6ae135eb1b933be26c0a72791e7c4161b31f7b227`.
+- `MLXL3-Engine-v2.0.41-arm64.tar.gz.sha256`: 100 bytes.
+- Extracted into a fresh folder: `mlxl3` passes `codesign --verify --strict`, arm64, 16,001,056 bytes, SHA-256 `4ee7bb0d15bc320c646e714d2bae640ab434a7f7032f969d86ca58a7978233d7`. `runtime-info`: 2.0.41, commit `7a38291c0c43`, bridge protocol 1, MLX and chat enabled. The five files are identical to the runtime bundled in Desktop 2.3.0.
 
 ## Acknowledgements
 

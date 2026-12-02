@@ -43,7 +43,16 @@ The **Images** page, and so Image to SVG, is shown on Macs that meet the Images 
 
 ## Source and download
 
-To be completed with the built files.
+- Source: [`7a38291c0`](https://github.com/0xZKnw/mlxl3/commit/7a38291c0) (tag `v2.3.0`).
+- `MLXL3-Desktop-v2.3.0-b94-Apple-Silicon.dmg`: 154,927,331 bytes, SHA-256 `7d73eaf35dbbbfdd0b28bf6730664c9c8a30c8234d51c30af0e44e39dabefa17`.
+- `MLXL3-Desktop-v2.3.0-b94-Apple-Silicon.dmg.sha256`: 109 bytes.
+- This DMG:
+  - `hdiutil verify` valid.
+  - The app of the mounted DMG passes `codesign --deep --strict`: version 2.3.0 / build 94, minimum macOS 26.2, arm64. `vtool` shows `minos 26.0` / `sdk 27.2`.
+  - `build-info`: commit `7a38291c0` with no tracked changes, `swift_sdk_version` 27.2.
+  - Its runtime (`mlxl3`, MLX libraries, `engine.json`) is byte-identical to the [engine 2.0.41](https://github.com/0xZKnw/mlxl3/releases/tag/engine-v2.0.41) archive. `runtime-info`: 2.0.41, bridge protocol 1.
+  - The app carries `LICENSE` (GPL-3.0), `LICENSES/` and `THIRD_PARTY_NOTICES.md`.
+  - The DMG is 155 MB, against 243 MB for 2.2.2.
 
 ## Acknowledgements
 
