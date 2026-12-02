@@ -38,14 +38,23 @@ pub struct LdlqMatrix {
     pub arithmetic: &'static str,
 }
 
-struct Products {
+/// Device state kept between matrices: one resident process serves a whole conversion.
+pub struct LdlqEngine {
     device: Device,
     queue: CommandQueue,
     pipeline: ConverterMatmul,
+    /// Only the last search is retained: its scratch may hold the whole budget.
+    quantizer: Option<(u32, Codebook, TileQuantizer)>,
+}
+
+struct Products<'a> {
+    device: &'a Device,
+    queue: &'a CommandQueue,
+    pipeline: &'a ConverterMatmul,
     factor: metal::Buffer,
 }
 
-impl Products {
+impl Products<'_> {
     /// `left` views the retained factor; `right` is a host `[k, n]` row-major matrix.
     fn run(
         &self,
@@ -67,7 +76,7 @@ impl Products {
         result.try_reserve_exact(m as usize * n)?;
         result.resize(m as usize * n, 0f32);
         objc::rc::autoreleasepool(|| -> Result<()> {
-            let right_buffer = upload(&self.device, right)?;
+            let right_buffer = upload(self.device, right)?;
             for row in (0..m as usize).step_by(block_rows) {
                 let rows = block_rows.min(m as usize - row);
                 for col in (0..n).step_by(block_cols) {
@@ -95,7 +104,7 @@ impl Products {
                     };
                     let output = MatrixView {
                         buffer: buffer(
-                            &self.device,
+                            self.device,
                             (rows * cols * 4) as u64,
                             Storage::StorageModeShared,
                         )?,
@@ -135,8 +144,7 @@ impl Products {
     }
 }
 
-/// Quantize `inner` (`[rows, cols]`, row-major) against the unit-lower factor `l`.
-/// Outputs are the reconstructed inner matrix and the packed `[rows/16, cols/16, 16k]` trellis.
+/// One matrix on a fresh engine; see [`LdlqEngine::run`].
 #[allow(clippy::too_many_arguments)]
 pub fn ldlq_matrix(
     inner: &[f32],
@@ -150,163 +158,208 @@ pub fn ldlq_matrix(
     scratch_bytes: u64,
     cancelled: &AtomicBool,
 ) -> Result<LdlqMatrix> {
-    ensure!(
-        rows > 0
-            && cols > 0
-            && rows.is_multiple_of(16)
-            && cols.is_multiple_of(16)
-            && rows <= 1 << 20
-            && cols <= 1 << 24
-            && inner.len() == rows.checked_mul(cols).context("matrix extent overflow")?
-            && l.len() == rows.checked_mul(rows).context("factor extent overflow")?,
-        "invalid LDLQ matrix or factor shape"
-    );
-    ensure!(
-        buf_rows > 0
-            && buf_rows.is_multiple_of(16)
-            && feedback_rows > 0
-            && feedback_rows.is_multiple_of(16)
-            && feedback_rows <= buf_rows,
-        "invalid LDLQ row buffer or feedback group"
-    );
-    ensure!(
-        inner.iter().chain(l).all(|v| v.is_finite()),
-        "LDLQ inputs must be finite"
-    );
-    ensure!(!cancelled.load(Ordering::Relaxed), "conversion cancelled");
-    let quantizer = TileQuantizer::new(k, codebook)?;
-    let device = Device::system_default().context("no Metal device")?;
-    let mut factor = Vec::new();
-    factor.try_reserve_exact(l.len())?;
-    factor.extend_from_slice(l);
-    for d in 0..rows {
-        factor[d * rows + d] = 0.0;
+    LdlqEngine::new()?.run(
+        inner,
+        l,
+        rows,
+        cols,
+        k,
+        codebook,
+        buf_rows,
+        feedback_rows,
+        scratch_bytes,
+        cancelled,
+    )
+}
+
+impl LdlqEngine {
+    pub fn new() -> Result<Self> {
+        let device = Device::system_default().context("no Metal device")?;
+        Ok(Self {
+            queue: device.new_command_queue(),
+            pipeline: ConverterMatmul::new(&device, false)?,
+            device,
+            quantizer: None,
+        })
     }
-    let products = Products {
-        queue: device.new_command_queue(),
-        pipeline: ConverterMatmul::new(&device, false)?,
-        factor: upload(&device, &factor)?,
-        device,
-    };
-    drop(factor);
-    let stride = rows as i64;
-    let perm = codec::permutation();
-    let tiles_n = cols / 16;
-    let words = 16 * k as usize;
-    let mut reconstructed = vec![0f32; inner.len()];
-    let mut cache = vec![0f32; inner.len()];
-    let mut packed = vec![0u16; rows / 16 * tiles_n * words];
-    let mut tiles = Vec::new();
-    let profile = std::env::var_os("MLXL3_LDLQ_PROFILE").is_some();
-    let started = std::time::Instant::now();
-    let (mut product_time, mut search_time) =
-        (std::time::Duration::ZERO, std::time::Duration::ZERO);
-    let mut j = rows;
-    while j > 0 {
-        let i = j.saturating_sub(buf_rows);
-        let mut bj = j - i;
-        while bj > 0 {
-            let bi = bj.saturating_sub(feedback_rows);
-            let (top, bottom, group) = (i + bi, i + bj, bj - bi);
-            let mut target = cache[top * cols..bottom * cols].to_vec();
-            if bottom < j {
-                let error: Vec<f32> = inner[bottom * cols..j * cols]
+
+    /// Quantize `inner` (`[rows, cols]`, row-major) against the unit-lower factor `l`.
+    /// Outputs are the reconstructed inner matrix and the packed `[rows/16, cols/16, 16k]` trellis.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run(
+        &mut self,
+        inner: &[f32],
+        l: &[f32],
+        rows: usize,
+        cols: usize,
+        k: u32,
+        codebook: Codebook,
+        buf_rows: usize,
+        feedback_rows: usize,
+        scratch_bytes: u64,
+        cancelled: &AtomicBool,
+    ) -> Result<LdlqMatrix> {
+        ensure!(
+            rows > 0
+                && cols > 0
+                && rows.is_multiple_of(16)
+                && cols.is_multiple_of(16)
+                && rows <= 1 << 20
+                && cols <= 1 << 24
+                && inner.len() == rows.checked_mul(cols).context("matrix extent overflow")?
+                && l.len() == rows.checked_mul(rows).context("factor extent overflow")?,
+            "invalid LDLQ matrix or factor shape"
+        );
+        ensure!(
+            buf_rows > 0
+                && buf_rows.is_multiple_of(16)
+                && feedback_rows > 0
+                && feedback_rows.is_multiple_of(16)
+                && feedback_rows <= buf_rows,
+            "invalid LDLQ row buffer or feedback group"
+        );
+        ensure!(
+            inner.iter().chain(l).all(|v| v.is_finite()),
+            "LDLQ inputs must be finite"
+        );
+        ensure!(!cancelled.load(Ordering::Relaxed), "conversion cancelled");
+        if !matches!(&self.quantizer, Some((a, b, _)) if *a == k && *b == codebook) {
+            // Release the previous scratch before the next search allocates its own.
+            self.quantizer = None;
+            self.quantizer = Some((k, codebook, TileQuantizer::new(k, codebook)?));
+        }
+        let quantizer = &self.quantizer.as_ref().context("no trellis search")?.2;
+        let device = &self.device;
+        let mut factor = Vec::new();
+        factor.try_reserve_exact(l.len())?;
+        factor.extend_from_slice(l);
+        for d in 0..rows {
+            factor[d * rows + d] = 0.0;
+        }
+        let products = Products {
+            queue: &self.queue,
+            pipeline: &self.pipeline,
+            factor: upload(device, &factor)?,
+            device,
+        };
+        drop(factor);
+        let stride = rows as i64;
+        let perm = codec::permutation();
+        let tiles_n = cols / 16;
+        let words = 16 * k as usize;
+        let mut reconstructed = vec![0f32; inner.len()];
+        let mut cache = vec![0f32; inner.len()];
+        let mut packed = vec![0u16; rows / 16 * tiles_n * words];
+        let mut tiles = Vec::new();
+        let profile = std::env::var_os("MLXL3_LDLQ_PROFILE").is_some();
+        let started = std::time::Instant::now();
+        let (mut product_time, mut search_time) =
+            (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let mut j = rows;
+        while j > 0 {
+            let i = j.saturating_sub(buf_rows);
+            let mut bj = j - i;
+            while bj > 0 {
+                let bi = bj.saturating_sub(feedback_rows);
+                let (top, bottom, group) = (i + bi, i + bj, bj - bi);
+                let mut target = cache[top * cols..bottom * cols].to_vec();
+                if bottom < j {
+                    let error: Vec<f32> = inner[bottom * cols..j * cols]
+                        .iter()
+                        .zip(&reconstructed[bottom * cols..j * cols])
+                        .map(|(w, q)| w - q)
+                        .collect();
+                    // Transposed view: element (a, b) is L[bottom + b, top + a].
+                    let clock = std::time::Instant::now();
+                    let product = products.run(
+                        MatrixLayout {
+                            shape: [group as u32, (j - bottom) as u32],
+                            strides: [1, stride],
+                            offset: (bottom * rows + top) as i64,
+                        },
+                        &error,
+                        cols,
+                        cancelled,
+                    )?;
+                    product_time += clock.elapsed();
+                    for (t, p) in target.iter_mut().zip(product) {
+                        *t += p;
+                    }
+                }
+                for (t, w) in target.iter_mut().zip(&inner[top * cols..bottom * cols]) {
+                    *t += *w;
+                }
+                ensure!(
+                    target.iter().all(|v| v.is_finite()),
+                    "nonfinite LDLQ feedback rows"
+                );
+                tiles.clear();
+                tiles.try_reserve_exact(target.len())?;
+                for tile_row in 0..group / 16 {
+                    for tile_col in 0..tiles_n {
+                        tiles.extend(perm.iter().map(|p| {
+                            target[(tile_row * 16 + p / 16) * cols + tile_col * 16 + p % 16]
+                        }));
+                    }
+                }
+                let clock = std::time::Instant::now();
+                let (decoded, states) = quantizer.quantize(&tiles, scratch_bytes, cancelled)?;
+                search_time += clock.elapsed();
+                let block = codec::pack(&states, k as usize)?;
+                let start = top / 16 * tiles_n * words;
+                packed[start..start + block.len()].copy_from_slice(&block);
+                let rows_out = &mut reconstructed[top * cols..bottom * cols];
+                for (tile, values) in decoded.as_chunks::<256>().0.iter().enumerate() {
+                    let (tile_row, tile_col) = (tile / tiles_n, tile % tiles_n);
+                    for (p, value) in perm.iter().zip(values) {
+                        rows_out[(tile_row * 16 + p / 16) * cols + tile_col * 16 + p % 16] = *value;
+                    }
+                }
+                bj = bi;
+            }
+            if i > 0 {
+                let error: Vec<f32> = inner[i * cols..j * cols]
                     .iter()
-                    .zip(&reconstructed[bottom * cols..j * cols])
+                    .zip(&reconstructed[i * cols..j * cols])
                     .map(|(w, q)| w - q)
                     .collect();
-                // Transposed view: element (a, b) is L[bottom + b, top + a].
+                // Transposed view: element (a, b) is L[i + b, a].
                 let clock = std::time::Instant::now();
                 let product = products.run(
                     MatrixLayout {
-                        shape: [group as u32, (j - bottom) as u32],
+                        shape: [i as u32, (j - i) as u32],
                         strides: [1, stride],
-                        offset: (bottom * rows + top) as i64,
+                        offset: (i * rows) as i64,
                     },
                     &error,
                     cols,
                     cancelled,
                 )?;
                 product_time += clock.elapsed();
-                for (t, p) in target.iter_mut().zip(product) {
-                    *t += p;
+                for (c, p) in cache[..i * cols].iter_mut().zip(product) {
+                    *c += p;
                 }
             }
-            for (t, w) in target.iter_mut().zip(&inner[top * cols..bottom * cols]) {
-                *t += *w;
-            }
-            ensure!(
-                target.iter().all(|v| v.is_finite()),
-                "nonfinite LDLQ feedback rows"
+            j = i;
+        }
+        if profile {
+            eprintln!(
+                "ldlq profile: total {:.3}s products {:.3}s search {:.3}s",
+                started.elapsed().as_secs_f64(),
+                product_time.as_secs_f64(),
+                search_time.as_secs_f64()
             );
-            tiles.clear();
-            tiles.try_reserve_exact(target.len())?;
-            for tile_row in 0..group / 16 {
-                for tile_col in 0..tiles_n {
-                    tiles.extend(
-                        perm.iter().map(|p| {
-                            target[(tile_row * 16 + p / 16) * cols + tile_col * 16 + p % 16]
-                        }),
-                    );
-                }
-            }
-            let clock = std::time::Instant::now();
-            let (decoded, states) = quantizer.quantize(&tiles, scratch_bytes, cancelled)?;
-            search_time += clock.elapsed();
-            let block = codec::pack(&states, k as usize)?;
-            let start = top / 16 * tiles_n * words;
-            packed[start..start + block.len()].copy_from_slice(&block);
-            let rows_out = &mut reconstructed[top * cols..bottom * cols];
-            for (tile, values) in decoded.as_chunks::<256>().0.iter().enumerate() {
-                let (tile_row, tile_col) = (tile / tiles_n, tile % tiles_n);
-                for (p, value) in perm.iter().zip(values) {
-                    rows_out[(tile_row * 16 + p / 16) * cols + tile_col * 16 + p % 16] = *value;
-                }
-            }
-            bj = bi;
         }
-        if i > 0 {
-            let error: Vec<f32> = inner[i * cols..j * cols]
-                .iter()
-                .zip(&reconstructed[i * cols..j * cols])
-                .map(|(w, q)| w - q)
-                .collect();
-            // Transposed view: element (a, b) is L[i + b, a].
-            let clock = std::time::Instant::now();
-            let product = products.run(
-                MatrixLayout {
-                    shape: [i as u32, (j - i) as u32],
-                    strides: [1, stride],
-                    offset: (i * rows) as i64,
-                },
-                &error,
-                cols,
-                cancelled,
-            )?;
-            product_time += clock.elapsed();
-            for (c, p) in cache[..i * cols].iter_mut().zip(product) {
-                *c += p;
-            }
-        }
-        j = i;
-    }
-    if profile {
-        eprintln!(
-            "ldlq profile: total {:.3}s products {:.3}s search {:.3}s",
-            started.elapsed().as_secs_f64(),
-            product_time.as_secs_f64(),
-            search_time.as_secs_f64()
+        ensure!(
+            reconstructed.iter().all(|v| v.is_finite()),
+            "nonfinite LDLQ reconstruction"
         );
+        Ok(LdlqMatrix {
+            reconstructed,
+            packed,
+            arithmetic: products.pipeline.arithmetic,
+        })
     }
-    ensure!(
-        reconstructed.iter().all(|v| v.is_finite()),
-        "nonfinite LDLQ reconstruction"
-    );
-    Ok(LdlqMatrix {
-        reconstructed,
-        packed,
-        arithmetic: products.pipeline.arithmetic,
-    })
 }
 
 #[cfg(test)]

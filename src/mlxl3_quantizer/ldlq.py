@@ -1,15 +1,17 @@
 """Whole-matrix LDLQ through one native engine process, without MLX."""
 
+import atexit
 import json
 import math
 import os
+import shutil
 import tempfile
 from operator import index
 from pathlib import Path
 
 import numpy as np
 
-from .process import run_native
+from .process import TileWorker, run_native
 
 _LIMIT = 4 << 30
 
@@ -46,8 +48,13 @@ def ldlq_matrix_native(
     max_scratch_bytes=512 * 1024 * 1024,
     timeout=3600.0,
     cancel_check=None,
+    _service=None,
 ):
-    """Return the packed `[rows/16, cols/16, 16k]` trellis and reconstructed inner matrix."""
+    """Return the packed `[rows/16, cols/16, 16k]` trellis and reconstructed inner matrix.
+
+    `_service` is an owned `(TileWorker, root)` resident engine; the caller must
+    close it after any exception, since its request stream is then undefined.
+    """
     k, cb, scratch = index(k), index(cb), index(max_scratch_bytes)
     buf, feedback = index(buf_size_rows), index(feedback_rows)
     weight = np.asarray(inner, dtype=np.float32)
@@ -68,39 +75,62 @@ def ldlq_matrix_native(
     if cancel_check is not None:
         cancel_check()
     words = rows // 16 * (cols // 16) * 16 * k
-    with tempfile.TemporaryDirectory(prefix="mlxl3-native-ldlq-") as directory:
-        root = Path(directory)
+    if _service is None:
+        holder = tempfile.TemporaryDirectory(prefix="mlxl3-native-ldlq-")
+        root = Path(holder.name)
+    else:
+        # One directory per sequential request; removed below, whatever happens.
+        root = _service[1] / str(_service[0].request_id + 1)
+        root.mkdir()
+    try:
         np.ascontiguousarray(weight, dtype="<f4").tofile(root / "inner.f32")
         np.ascontiguousarray(factor, dtype="<f4").tofile(root / "factor.f32")
         output = root / "result"
-        response = run_native(
-            [
-                str(executable),
-                "ldlq-matrix",
-                str(root / "inner.f32"),
-                str(root / "factor.f32"),
-                str(output),
-                "--rows",
-                str(rows),
-                "--cols",
-                str(cols),
-                "--k",
-                str(k),
-                "--codebook",
-                str(cb),
-                "--buf-rows",
-                str(buf),
-                "--feedback-rows",
-                str(feedback),
-                "--max-scratch-bytes",
-                str(scratch),
-            ],
-            root=root,
-            timeout=timeout,
-            cancel_check=cancel_check,
-            label="LDLQ matrix",
-        )
-        report = json.loads(response)
+        if _service is None:
+            response = run_native(
+                [
+                    str(executable),
+                    "ldlq-matrix",
+                    str(root / "inner.f32"),
+                    str(root / "factor.f32"),
+                    str(output),
+                    "--rows",
+                    str(rows),
+                    "--cols",
+                    str(cols),
+                    "--k",
+                    str(k),
+                    "--codebook",
+                    str(cb),
+                    "--buf-rows",
+                    str(buf),
+                    "--feedback-rows",
+                    str(feedback),
+                    "--max-scratch-bytes",
+                    str(scratch),
+                ],
+                root=root,
+                timeout=timeout,
+                cancel_check=cancel_check,
+                label="LDLQ matrix",
+            )
+            report = json.loads(response)
+        else:
+            envelope = json.loads(
+                _service[0].request(
+                    timeout=timeout,
+                    cancel_check=cancel_check,
+                    payload=f" {rows} {cols} {k} {cb} {buf} {feedback}",
+                )
+            )
+            if (
+                not isinstance(envelope, dict)
+                or set(envelope) != {"id", "report"}
+                or type(envelope["id"]) is not int
+                or envelope["id"] != _service[0].request_id
+            ):
+                raise ValueError("foreign native LDLQ worker response")
+            report = envelope["report"]
         arithmetic = report.get("arithmetic") if isinstance(report, dict) else None
         expected = {
             "schema": 1,
@@ -146,6 +176,11 @@ def ldlq_matrix_native(
         packed = np.fromfile(output / "packed.u16", dtype="<u2").reshape(
             rows // 16, cols // 16, 16 * k
         )
+    finally:
+        if _service is None:
+            holder.cleanup()
+        else:
+            shutil.rmtree(root, ignore_errors=True)
     if not np.isfinite(reconstructed).all():
         raise ValueError("nonfinite native LDLQ result")
     if cancel_check is not None:
@@ -162,8 +197,52 @@ def fits(rows: int, cols: int, buf_rows: int, feedback_rows: int) -> bool:
     return True
 
 
+_SCRATCH = 512 * 1024 * 1024
+# The conversion's resident engine: (executable, worker, temporary root), or None.
+_SERVICE = None
+
+
+def close_service():
+    """Kill and reap the resident engine, then remove its request root."""
+    global _SERVICE
+    service, _SERVICE = _SERVICE, None
+    if service is not None:
+        try:
+            service[1].close()
+        finally:
+            service[2].cleanup()
+
+
+atexit.register(close_service)
+
+
+def _resident(executable):
+    """The resident engine for `executable`, started on first use."""
+    global _SERVICE
+    if _SERVICE is not None and (
+        _SERVICE[0] != executable or _SERVICE[1].process.poll() is not None
+    ):
+        close_service()
+    if _SERVICE is None:
+        holder = tempfile.TemporaryDirectory(prefix="mlxl3-ldlq-worker-")
+        try:
+            root = Path(holder.name).resolve(strict=True)
+            worker = TileWorker(
+                [str(executable), "ldlq-worker", str(root), "--max-scratch-bytes", str(_SCRATCH)]
+            )
+        except BaseException:
+            holder.cleanup()
+            raise
+        _SERVICE = (executable, worker, holder)
+    return _SERVICE[1], Path(_SERVICE[2].name).resolve(strict=True)
+
+
 def converter_ldlq(inner, l_factor, *, k, cb, buf_size_rows, feedback_rows):
-    """Converter entry: explicit engine, shared single-flight lock, no MLX fallback."""
+    """Converter entry: explicit engine, shared single-flight lock, no MLX fallback.
+
+    One resident engine serves every matrix of the process unless
+    `MLXL3_NATIVE_LDLQ_SERVICE=0` asks for one engine process per matrix.
+    """
     from ponyexl3.convert.cancel import raise_if_requested
 
     from .native import _converter_lock
@@ -171,8 +250,14 @@ def converter_ldlq(inner, l_factor, *, k, cb, buf_size_rows, feedback_rows):
     engine = os.environ.get("MLXL3_NATIVE_ENGINE")
     if not engine:
         raise RuntimeError("native conversion requires MLXL3_NATIVE_ENGINE")
+    flag = os.environ.get("MLXL3_NATIVE_LDLQ_SERVICE", "1")
+    if flag not in {"0", "1"}:
+        raise RuntimeError("MLXL3_NATIVE_LDLQ_SERVICE must be 0 or 1")
     with _converter_lock(raise_if_requested):
         try:
+            service = None
+            if flag == "1":
+                service = _resident(Path(engine).expanduser().resolve(strict=True))
             return ldlq_matrix_native(
                 inner,
                 l_factor,
@@ -181,8 +266,15 @@ def converter_ldlq(inner, l_factor, *, k, cb, buf_size_rows, feedback_rows):
                 engine=engine,
                 buf_size_rows=buf_size_rows,
                 feedback_rows=feedback_rows,
+                max_scratch_bytes=_SCRATCH,
                 cancel_check=raise_if_requested,
+                _service=service,
             )
         except (OSError, ValueError) as exc:
             # A failed native child is fatal; the driver must not skip the module.
+            close_service()
             raise RuntimeError(f"native LDLQ service failed: {exc}") from exc
+        except BaseException:
+            # Cancellation, deadline or a dead worker: its stream cannot be reused.
+            close_service()
+            raise

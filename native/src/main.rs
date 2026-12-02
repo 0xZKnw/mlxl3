@@ -1510,6 +1510,18 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("LDLQ matrix conversion requires native Metal on macOS");
             }
         }
+        Command::LdlqWorker {
+            root,
+            max_scratch_bytes,
+        } => {
+            #[cfg(all(target_os = "macos", feature = "direct-metal"))]
+            mlxl3_native::quantize::run_ldlq_worker(&root, max_scratch_bytes)?;
+            #[cfg(not(all(target_os = "macos", feature = "direct-metal")))]
+            {
+                let _ = (root, max_scratch_bytes);
+                bail!("LDLQ worker requires native Metal on macOS");
+            }
+        }
         Command::RuntimeInfo => {
             println!(
                 "{}",

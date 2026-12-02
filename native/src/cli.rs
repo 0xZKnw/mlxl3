@@ -96,6 +96,12 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 512 * 1024 * 1024)]
         max_scratch_bytes: u64,
     },
+    /// Resident whole-matrix LDLQ service: one process for every matrix of a conversion.
+    LdlqWorker {
+        root: PathBuf,
+        #[arg(long, default_value_t = 512 * 1024 * 1024)]
+        max_scratch_bytes: u64,
+    },
     /// Feed a JSON array of text chunks on stdin; return reasoning/answer fragments.
     Split {
         #[arg(long, default_value = "")]

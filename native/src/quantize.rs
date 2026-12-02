@@ -236,23 +236,38 @@ fn ldlq_requests_reject_unaligned_inverted_or_oversized_shapes() {
     }
 }
 
-/// `shape` is `[rows, cols, k, codebook, buf_rows, feedback_rows]`.
 #[cfg(all(target_os = "macos", feature = "direct-metal"))]
-pub fn run_ldlq(
-    inner: &std::path::Path,
-    factor: &std::path::Path,
-    destination: &std::path::Path,
+fn cancellation_flag() -> anyhow::Result<(
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    Vec<signal_hook::SigId>,
+)> {
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut signals = Vec::new();
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGUSR1] {
+        match signal_hook::flag::register(signal, cancelled.clone()) {
+            Ok(id) => signals.push(id),
+            Err(error) => {
+                for id in signals {
+                    signal_hook::low_level::unregister(id);
+                }
+                return Err(error.into());
+            }
+        }
+    }
+    Ok((cancelled, signals))
+}
+
+/// Read one request, run it on `engine` and publish its directory atomically.
+#[cfg(all(target_os = "macos", feature = "direct-metal"))]
+fn ldlq_request(
+    engine: &mut crate::gpu::ldlq::LdlqEngine,
+    [inner, factor, destination]: [&std::path::Path; 3],
     shape: [u32; 6],
     scratch: u64,
-) -> anyhow::Result<()> {
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> anyhow::Result<serde_json::Value> {
     use anyhow::{Context, ensure};
-    use std::{
-        io::Write,
-        sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        },
-    };
+    use std::{io::Write, sync::atomic::Ordering};
     let [rows, cols, k, codebook, buf_rows, feedback_rows] = shape;
     ensure!((2..=8).contains(&k), "invalid quantizer K");
     let (inner_bytes, factor_bytes) = ldlq_plan(rows, cols, buf_rows, feedback_rows)
@@ -271,70 +286,196 @@ pub fn run_ldlq(
     let stage = tempfile::Builder::new()
         .prefix(".mlxl3-ldlq-")
         .tempdir_in(parent)?;
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let mut signals = Vec::new();
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGUSR1] {
-        match signal_hook::flag::register(signal, cancelled.clone()) {
-            Ok(id) => signals.push(id),
-            Err(error) => {
-                for id in signals {
-                    signal_hook::low_level::unregister(id);
-                }
-                return Err(error.into());
-            }
-        }
+    let output = engine.run(
+        &weight,
+        &l,
+        rows as usize,
+        cols as usize,
+        k,
+        cb,
+        buf_rows as usize,
+        feedback_rows as usize,
+        scratch,
+        cancelled,
+    )?;
+    let packed_words = rows as usize / 16 * (cols as usize / 16) * 16 * k as usize;
+    ensure!(
+        output.reconstructed.len() == weight.len() && output.packed.len() == packed_words,
+        "incomplete LDLQ result"
+    );
+    for (name, data) in [
+        (
+            "reconstructed.f32",
+            output
+                .reconstructed
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect::<Vec<_>>(),
+        ),
+        (
+            "packed.u16",
+            output.packed.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        ),
+    ] {
+        let mut out = std::fs::File::create(stage.path().join(name))?;
+        out.write_all(&data)?;
+        out.sync_all()?;
     }
-    let result = (|| -> anyhow::Result<()> {
-        let output = crate::gpu::ldlq::ldlq_matrix(
-            &weight,
-            &l,
-            rows as usize,
-            cols as usize,
-            k,
-            cb,
-            buf_rows as usize,
-            feedback_rows as usize,
+    ensure!(!cancelled.load(Ordering::Relaxed), "conversion cancelled");
+    let report = serde_json::json!({"schema":1,"status":"complete","rows":rows,"cols":cols,"k":k,"codebook":codebook,"buf_rows":buf_rows,"feedback_rows":feedback_rows,"max_scratch_bytes":scratch,"values":weight.len(),"packed_words":packed_words,"arithmetic":output.arithmetic});
+    std::fs::write(
+        stage.path().join("report.json"),
+        serde_json::to_vec(&report)?,
+    )?;
+    publish_directory(stage.path(), destination)?;
+    let _ = stage.keep();
+    Ok(report)
+}
+
+/// `shape` is `[rows, cols, k, codebook, buf_rows, feedback_rows]`.
+#[cfg(all(target_os = "macos", feature = "direct-metal"))]
+pub fn run_ldlq(
+    inner: &std::path::Path,
+    factor: &std::path::Path,
+    destination: &std::path::Path,
+    shape: [u32; 6],
+    scratch: u64,
+) -> anyhow::Result<()> {
+    let (cancelled, signals) = cancellation_flag()?;
+    let result = objc::rc::autoreleasepool(|| {
+        let mut engine = crate::gpu::ldlq::LdlqEngine::new()?;
+        ldlq_request(
+            &mut engine,
+            [inner, factor, destination],
+            shape,
             scratch,
             &cancelled,
-        )?;
-        let packed_words = rows as usize / 16 * (cols as usize / 16) * 16 * k as usize;
-        ensure!(
-            output.reconstructed.len() == weight.len() && output.packed.len() == packed_words,
-            "incomplete LDLQ result"
-        );
-        for (name, data) in [
-            (
-                "reconstructed.f32",
-                output
-                    .reconstructed
-                    .iter()
-                    .flat_map(|v| v.to_le_bytes())
-                    .collect::<Vec<_>>(),
-            ),
-            (
-                "packed.u16",
-                output.packed.iter().flat_map(|v| v.to_le_bytes()).collect(),
-            ),
-        ] {
-            let mut out = std::fs::File::create(stage.path().join(name))?;
-            out.write_all(&data)?;
-            out.sync_all()?;
-        }
-        ensure!(!cancelled.load(Ordering::Relaxed), "conversion cancelled");
-        let report = serde_json::json!({"schema":1,"status":"complete","rows":rows,"cols":cols,"k":k,"codebook":codebook,"buf_rows":buf_rows,"feedback_rows":feedback_rows,"max_scratch_bytes":scratch,"values":weight.len(),"packed_words":packed_words,"arithmetic":output.arithmetic});
-        std::fs::write(
-            stage.path().join("report.json"),
-            serde_json::to_vec(&report)?,
-        )?;
-        publish_directory(stage.path(), destination)?;
-        let _ = stage.keep();
-        println!("{report}");
-        Ok(())
-    })();
+        )
+    });
     for signal in signals {
         signal_hook::low_level::unregister(signal);
     }
-    result
+    println!("{}", result?);
+    Ok(())
+}
+
+/// `id rows cols k codebook buf_rows feedback_rows\n`: canonical decimals, single spaces,
+/// sequential ID. Paths never come from stdin.
+pub fn ldlq_worker_request(line: &[u8], previous: u64) -> Option<(u64, [u32; 6])> {
+    if line.len() > 88 || line.last() != Some(&b'\n') {
+        return None;
+    }
+    let mut fields = line[..line.len() - 1].split(|byte| *byte == b' ');
+    let mut head = fields.next()?.to_vec();
+    head.push(b'\n');
+    let id = worker_request_id(&head, previous)?;
+    let mut shape = [0u32; 6];
+    for slot in &mut shape {
+        let digits = fields.next()?;
+        if digits.is_empty()
+            || digits.len() > 10
+            || (digits[0] == b'0' && digits.len() > 1)
+            || !digits.iter().all(u8::is_ascii_digit)
+        {
+            return None;
+        }
+        let mut value = 0u32;
+        for digit in digits {
+            value = value
+                .checked_mul(10)?
+                .checked_add(u32::from(digit - b'0'))?;
+        }
+        *slot = value;
+    }
+    fields.next().is_none().then_some((id, shape))
+}
+
+/// Resident whole-matrix LDLQ service: device, pipelines and scratch outlive each matrix.
+/// Any invalid request or failure ends the process; the owner never reuses a failed worker.
+#[cfg(all(target_os = "macos", feature = "direct-metal"))]
+pub fn run_ldlq_worker(root: &std::path::Path, scratch: u64) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use std::io::{BufRead, Read, Write};
+    ensure!(root.is_dir() && !root.is_symlink(), "invalid worker root");
+    let root = root.canonicalize()?;
+    let (cancelled, _signals) = cancellation_flag()?;
+    let mut engine = objc::rc::autoreleasepool(crate::gpu::ldlq::LdlqEngine::new)?;
+    let mut stdin = std::io::stdin().lock();
+    let mut stdout = std::io::stdout().lock();
+    let mut previous = 0;
+    loop {
+        let mut line = Vec::new();
+        let count = (&mut stdin).take(89).read_until(b'\n', &mut line)?;
+        if count == 0 {
+            return Ok(());
+        }
+        let (id, shape) =
+            ldlq_worker_request(&line, previous).context("invalid LDLQ worker request")?;
+        let request = root.join(id.to_string());
+        ensure!(
+            request.is_dir() && !request.is_symlink(),
+            "invalid request directory"
+        );
+        let (inner, factor) = (request.join("inner.f32"), request.join("factor.f32"));
+        for input in [&inner, &factor] {
+            ensure!(
+                input.is_file() && !input.is_symlink(),
+                "invalid request input"
+            );
+        }
+        let report = objc::rc::autoreleasepool(|| {
+            ldlq_request(
+                &mut engine,
+                [&inner, &factor, &request.join("result")],
+                shape,
+                scratch,
+                &cancelled,
+            )
+        })?;
+        writeln!(stdout, "{}", serde_json::json!({"id":id,"report":report}))?;
+        stdout.flush()?;
+        previous = id;
+    }
+}
+
+#[test]
+fn ldlq_worker_requests_are_canonical_sequential_and_bounded() {
+    assert_eq!(
+        ldlq_worker_request(b"1 2048 1536 4 1 128 16\n", 0),
+        Some((1, [2048, 1536, 4, 1, 128, 16]))
+    );
+    assert_eq!(
+        ldlq_worker_request(b"8 16 4294967295 2 0 16 16\n", 7),
+        Some((8, [16, u32::MAX, 2, 0, 16, 16]))
+    );
+    let longest =
+        b"18446744073709551615 4294967295 4294967295 4294967295 4294967295 4294967295 4294967295\n";
+    assert!(longest.len() <= 88);
+    assert_eq!(
+        ldlq_worker_request(longest, u64::MAX - 1),
+        Some((u64::MAX, [u32::MAX; 6]))
+    );
+    for line in [
+        b"".as_slice(),
+        b"1 2048 1536 4 1 128 16",
+        b"1 2048 1536 4 1 128\n",
+        b"1 2048 1536 4 1 128 16 0\n",
+        b"1  2048 1536 4 1 128 16\n",
+        b"1 2048 1536 4 1 128 16 \n",
+        b" 1 2048 1536 4 1 128 16\n",
+        b"2 2048 1536 4 1 128 16\n",
+        b"01 2048 1536 4 1 128 16\n",
+        b"1 02048 1536 4 1 128 16\n",
+        b"1 4294967296 1536 4 1 128 16\n",
+        b"1 -16 1536 4 1 128 16\n",
+        b"1 +16 1536 4 1 128 16\n",
+        b"1 2048 1536 4 1 128 16\r\n",
+        b"1 ../x 1536 4 1 128 16\n",
+        b"1\t2048 1536 4 1 128 16\n",
+    ] {
+        assert_eq!(ldlq_worker_request(line, 0), None, "{line:?}");
+    }
+    assert_eq!(ldlq_worker_request(b"1 16 16 4 0 16 16\n", u64::MAX), None);
 }
 
 /// Only canonical, sequential u64 IDs are accepted. Paths/config never come from stdin.

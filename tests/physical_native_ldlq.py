@@ -2,8 +2,12 @@
 
 Physical Metal test: run alone on the GPU. Each backend runs in its own exited
 child process. `group` is the qualified per-feedback-group native path, `matrix`
-the single-process engine loop, `metal` the MLX loop with the upstream search and
-`production` the same loop with the search the Desktop adapters install.
+one engine process per matrix, `service` the resident engine process, `metal` the
+MLX loop with the upstream search and `production` the same loop with the search
+the Desktop adapters install. `--calls N` repeats the call inside each child: the
+first call pays the launch or kernel compilation, the others are the steady state.
+With `service`, one more child sends every case twice through a single engine, so
+K, codebook and shape change between requests.
 """
 
 import argparse
@@ -55,12 +59,10 @@ def inputs(rows, cols, seed):
     return inner, np.ascontiguousarray(factor, dtype=np.float32)
 
 
-def child(work, backend, case):
-    _rows, _cols, k, cb, buf, feedback = case
+def child(work, backend, cases, calls):
     from ponyexl3.convert import hessian
     from ponyexl3.ref.codebook import CodebookMode
 
-    data = np.load(work / "inputs.npz")
     mlx = backend in ("metal", "production")
     if backend == "production":
         # The search the Desktop adapters install over the upstream one.
@@ -70,35 +72,63 @@ def child(work, backend, case):
 
         metal_search.quantize_tiles_mlx = quantize_tiles_mlx
     if not mlx:
-        os.environ["MLXL3_NATIVE_LDLQ_MATRIX"] = "1" if backend == "matrix" else "0"
-    started = time.perf_counter()
-    result = hessian.ldlq_inner_matrix(
-        data["inner"],
-        data["factor"],
-        k=k,
-        cb=CodebookMode(cb),
-        search_backend="metal" if mlx else "native",
-        buf_size_rows=buf,
-        feedback_rows=feedback,
-        collect_states=False,
-        compute_proxy=False,
-    )
-    elapsed = time.perf_counter() - started
+        os.environ["MLXL3_NATIVE_LDLQ_MATRIX"] = "0" if backend == "group" else "1"
+        os.environ["MLXL3_NATIVE_LDLQ_SERVICE"] = "1" if backend == "service" else "0"
+    sequence = len(cases) > 1
+    for call in range(calls):
+        for number, case in enumerate(cases):
+            _rows, _cols, k, cb, buf, feedback = case
+            folder = work / f"case-{number:02d}" if sequence else work
+            data = np.load(folder / "inputs.npz")
+            started = time.perf_counter()
+            result = hessian.ldlq_inner_matrix(
+                data["inner"],
+                data["factor"],
+                k=k,
+                cb=CodebookMode(cb),
+                search_backend="metal" if mlx else "native",
+                buf_size_rows=buf,
+                feedback_rows=feedback,
+                collect_states=False,
+                compute_proxy=False,
+            )
+            elapsed = time.perf_counter() - started
+            if bool(result.stats.get("native_ldlq_matrix", False)) != (
+                backend in ("matrix", "service")
+            ):
+                raise RuntimeError("unexpected LDLQ implementation was selected")
+            name = f"{backend}-sequence" if sequence else backend
+            packed = np.asarray(result.packed, dtype=np.uint16)
+            reconstructed = np.asarray(result.reconstructed, dtype=np.float32)
+            if call:
+                previous = np.load(folder / f"{name}.npz")
+                if not (
+                    np.array_equal(previous["packed"], packed)
+                    and np.array_equal(
+                        previous["reconstructed"].view(np.uint32), reconstructed.view(np.uint32)
+                    )
+                ):
+                    raise RuntimeError(f"{backend} call {call} differs from its first call")
+                seconds = json.loads((folder / f"{name}.json").read_text())["seconds"]
+            else:
+                np.savez(folder / f"{name}.npz", packed=packed, reconstructed=reconstructed)
+                seconds = []
+            (folder / f"{name}.json").write_text(json.dumps({"seconds": [*seconds, elapsed]}))
     if not mlx and "mlx.core" in sys.modules:
         raise RuntimeError("native LDLQ imported MLX")
-    if bool(result.stats.get("native_ldlq_matrix", False)) != (backend == "matrix"):
-        raise RuntimeError("unexpected LDLQ implementation was selected")
-    np.savez(
-        work / f"{backend}.npz",
-        packed=np.asarray(result.packed, dtype=np.uint16),
-        reconstructed=np.asarray(result.reconstructed, dtype=np.float32),
-    )
-    (work / f"{backend}.json").write_text(json.dumps({"seconds": elapsed}))
+    if backend == "service":
+        from mlxl3_quantizer import ldlq
+
+        if ldlq._SERVICE is None or ldlq._SERVICE[1].request_id != calls * len(cases):
+            raise RuntimeError("the resident engine did not serve every request")
 
 
-def run(work, backend, case, engine, timeout):
+def run(work, backend, cases, engine, timeout, calls):
+    """Run one child; a single case returns its outputs and per-call seconds."""
     env = dict(os.environ, MLXL3_NATIVE_ENGINE=str(engine))
     env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), str(VENDOR)])
+    for name in ("MLXL3_NATIVE_LDLQ_MATRIX", "MLXL3_NATIVE_LDLQ_SERVICE"):
+        env.pop(name, None)
     for stale in (work / f"{backend}.npz", work / f"{backend}.json"):
         stale.unlink(missing_ok=True)
     process = subprocess.run(
@@ -110,7 +140,9 @@ def run(work, backend, case, engine, timeout):
             "--work",
             str(work),
             "--case",
-            json.dumps(case),
+            json.dumps(cases),
+            "--calls",
+            str(calls),
         ],
         env=env,
         capture_output=True,
@@ -120,12 +152,13 @@ def run(work, backend, case, engine, timeout):
     )
     if process.returncode != 0:
         raise RuntimeError(f"{backend} failed: {process.stderr[-2000:]}")
+    if len(cases) > 1:
+        return None
     data = np.load(work / f"{backend}.npz")
-    return (
-        data["packed"],
-        data["reconstructed"],
-        json.loads((work / f"{backend}.json").read_text())["seconds"],
-    )
+    seconds = json.loads((work / f"{backend}.json").read_text())["seconds"]
+    if len(seconds) != calls:
+        raise RuntimeError(f"{backend} reported {len(seconds)} of {calls} calls")
+    return data["packed"], data["reconstructed"], seconds
 
 
 def compare(case, reference, candidate):
@@ -155,17 +188,20 @@ def main():
     parser.add_argument("--set", choices=sorted(CASES), default="smoke")
     parser.add_argument("--backends", default="group,matrix,metal")
     parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--calls", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=3600)
     args = parser.parse_args()
+    if args.calls < 1 or args.repeats < 1:
+        parser.error("--calls and --repeats must be positive")
     if args.child:
-        child(args.work, args.child, tuple(json.loads(args.case)))
+        child(args.work, args.child, [tuple(c) for c in json.loads(args.case)], args.calls)
         return
     sys.path[:0] = [str(ROOT / "src"), str(VENDOR)]
     backends = args.backends.split(",")
     if (
         args.engine is None
         or len(backends) < 2
-        or set(backends) - {"group", "matrix", "metal", "production"}
+        or set(backends) - {"group", "matrix", "service", "metal", "production"}
     ):
         parser.error("--engine and at least two known backends are required")
     engine = args.engine.resolve(strict=True)
@@ -177,6 +213,7 @@ def main():
         "set": args.set,
         "backends": backends,
         "repeats": args.repeats,
+        "calls": args.calls,
         "engine_sha256": hashlib.sha256(engine.read_bytes()).hexdigest(),
         "cases": [],
     }
@@ -193,7 +230,10 @@ def main():
             for repeat in range(args.repeats):
                 # Alternate the order between repeats to expose drift.
                 for backend in backends if repeat % 2 == 0 else reversed(backends):
-                    packed, reconstructed, seconds = run(work, backend, case, engine, args.timeout)
+                    packed, reconstructed, seconds = run(
+                        work, backend, [case], engine, args.timeout, args.calls
+                    )
+                    # One list per child: first call, then the steady state.
                     entry["seconds"][backend].append(seconds)
                     if backend in outputs and not all(
                         np.array_equal(a, b)
@@ -206,6 +246,20 @@ def main():
                 entry["comparisons"][f"{backends[0]}:{backend}"] = result
                 parity &= all(v["different"] == 0 for v in result.values())
             (args.work / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        if "service" in backends:
+            # Every case twice through one engine: K, codebook and shape change in place.
+            run(args.work, "service", CASES[args.set], engine, args.timeout, 2)
+            for number, entry in enumerate(report["cases"]):
+                work = args.work / f"case-{number:02d}"
+                reference = np.load(work / f"{backends[0]}.npz")
+                data = np.load(work / "service-sequence.npz")
+                result = compare(
+                    entry["case"],
+                    (reference["packed"], reference["reconstructed"]),
+                    (data["packed"], data["reconstructed"]),
+                )
+                entry["comparisons"][f"{backends[0]}:service-sequence"] = result
+                parity &= all(v["different"] == 0 for v in result.values())
         report["parity"] = parity
         report["status"] = "complete" if parity else "diverged"
     except BaseException as exc:

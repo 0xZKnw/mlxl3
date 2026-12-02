@@ -31,12 +31,13 @@ class TileWorker:
             raise
         self.request_id = 0
 
-    def request(self, *, timeout, cancel_check):
+    def request(self, *, timeout, cancel_check, payload=""):
+        """Send the next sequential ID, then `payload` on the same line."""
         deadline = time.monotonic() + timeout
         self.request_id += 1
         if self.request_id >= 1 << 64:
             raise ValueError("native worker request ID exhausted")
-        pending = memoryview(f"{self.request_id}\n".encode())
+        pending = memoryview(f"{self.request_id}{payload}\n".encode())
         response, errors = bytearray(), bytearray()
         while True:
             if cancel_check is not None:

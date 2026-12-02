@@ -78,6 +78,7 @@ fn run(args: cli::Cli) -> Result<()> {
                 | cli::Command::QuantizeWorker { .. }
                 | cli::Command::ConvertMatmul { .. }
                 | cli::Command::LdlqMatrix { .. }
+                | cli::Command::LdlqWorker { .. }
         ),
     };
     let base = registry::default_path()?
