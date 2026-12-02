@@ -27,7 +27,11 @@ Details: `opti.md`, `FEAT-2026-12-02-USVG-REPEAT`.
 
 ## Artifacts
 
-Filled in after the build.
+- Source: [`065263634`](https://github.com/0xZKnw/mlxl3/commit/065263634) (tag `engine-v2.0.43`).
+- `MLXL3-Engine-v2.0.43-arm64.tar.gz`: 69,584,433 bytes, SHA-256 `0175c0acfbbfa0746ef9a7b5097f5b86595c19daf7a16caf129ad446d85d074e`.
+- `MLXL3-Engine-v2.0.43-arm64.tar.gz.sha256`: 100 bytes.
+- Extracted into a fresh folder: `mlxl3` passes `codesign --verify --strict`, 16,192,368 bytes, SHA-256 `c1e84ea68eb27aad963ef79fa6c25f12fca393a44b070e4ef626ad432e4f7aac`. `runtime-info`: 2.0.43, commit `0652636345b7`, bridge protocol 1, MLX and chat enabled; `mlxl3 svg --help` lists `--no-repetition-stop`. The five files are identical to the runtime bundled in Desktop 2.4.0.
+- CI of `main` for this source had not finished when this release was published (published without waiting, at the maintainer's request).
 
 ## Acknowledgements
 

@@ -35,7 +35,7 @@ The fonts add about 10 MB to the app. If they are missing, the app falls back to
   - all 67 icons are real glyphs of OpenMono Nerd, one cell wide, inside the Seti-UI or Codicons ranges;
   - 122 aliases name a known icon; 15 code-fence languages, 12 file names and 7 tool calls pick the expected icon.
   - The font has no glyph names, so a valid but wrong code point would pass this check. All 67 code points were checked once against the Nerd Fonts 3.5.1 glyph name list instead.
-- **Full Desktop suite** (`scripts/check-desktop.sh`) passed on the release source. Four pixel- or OCR-based interface checks needed changes for the wider font:
+- **Full Desktop suite** (`scripts/check-desktop.sh`) passed on the Desktop sources of this release (before the engine version bump and an unrelated credits change merged meanwhile, which it did not re-run). Four pixel- or OCR-based interface checks needed changes for the wider font:
   - the library's storage row was cut off ("Manage stor…"), so it was renamed **Storage**;
   - Vision reads "Reuse settings" as two words in OpenMono, so the image history check clicks "reuse";
   - Vision dropped the last line of a dense code block, so the long-reply check also reads the lower half of each capture. On a capture without the marker this second read still does not find it.
@@ -49,7 +49,11 @@ The fonts add about 10 MB to the app. If they are missing, the app falls back to
 
 ## Source and download
 
-Filled in after the build.
+- Source: [`065263634`](https://github.com/0xZKnw/mlxl3/commit/065263634) (tag `v2.4.0`).
+- `MLXL3-Desktop-v2.4.0-b97-Apple-Silicon.dmg`: 98,329,184 bytes, SHA-256 `2792b912b197bb0e2112ec1f3a208acb7560697c2627a2a25c8d452d0a944c9e`.
+- `MLXL3-Desktop-v2.4.0-b97-Apple-Silicon.dmg.sha256`: 109 bytes.
+- Checks on the DMG and app: `hdiutil verify` valid; `codesign --verify --deep --strict` passes; version 2.4.0, build 97; `build-info.json` names commit `065263634`, no tracked changes, engine 2.0.43; the 8 font files and their licenses are in `Contents/Resources/Fonts`.
+- Bundled engine: `runtime-info` 2.0.43, commit `065263634`, bridge protocol 1, MLX and chat enabled, macOS 26.2 minimum; the five runtime files are identical to the [engine 2.0.43 archive](https://github.com/0xZKnw/mlxl3/releases/tag/engine-v2.0.43).
 
 ## Acknowledgements
 
