@@ -80,6 +80,7 @@ fn run(args: cli::Cli) -> Result<()> {
                 | cli::Command::LdlqMatrix { .. }
                 | cli::Command::LdlqWorker { .. }
                 | cli::Command::PrepareLdl { .. }
+                | cli::Command::QuantizeModule { .. }
         ),
     };
     let base = registry::default_path()?

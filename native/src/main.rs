@@ -1510,6 +1510,56 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("LDLQ matrix conversion requires native Metal on macOS");
             }
         }
+        Command::QuantizeModule {
+            public,
+            activations,
+            output,
+            inputs,
+            outputs,
+            activation_rows,
+            k,
+            codebook,
+            seed,
+            sigma_reg,
+            hessian_shrinkage,
+            buf_rows,
+            feedback_rows,
+            max_scratch_bytes,
+            skip_global_scale,
+        } => {
+            let shape = [
+                inputs,
+                outputs,
+                activation_rows,
+                k,
+                codebook,
+                buf_rows,
+                feedback_rows,
+            ];
+            #[cfg(all(target_os = "macos", feature = "direct-metal"))]
+            mlxl3_native::convert_module::run(
+                &public,
+                &activations,
+                &output,
+                shape,
+                seed,
+                sigma_reg,
+                hessian_shrinkage,
+                max_scratch_bytes,
+                !skip_global_scale,
+            )?;
+            #[cfg(not(all(target_os = "macos", feature = "direct-metal")))]
+            {
+                let _ = (public, activations, output, shape, seed);
+                let _ = (
+                    sigma_reg,
+                    hessian_shrinkage,
+                    max_scratch_bytes,
+                    skip_global_scale,
+                );
+                bail!("module quantization requires native Metal on macOS");
+            }
+        }
         Command::PrepareLdl {
             activations,
             output,

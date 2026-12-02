@@ -96,6 +96,36 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 512 * 1024 * 1024)]
         max_scratch_bytes: u64,
     },
+    /// Quantize one linear module: public weight and calibration rows to EXL3 scales and trellis.
+    QuantizeModule {
+        public: PathBuf,
+        activations: PathBuf,
+        output: PathBuf,
+        #[arg(long)]
+        inputs: u32,
+        #[arg(long)]
+        outputs: u32,
+        #[arg(long)]
+        activation_rows: u32,
+        #[arg(long)]
+        k: u32,
+        #[arg(long, default_value_t = 0)]
+        codebook: u32,
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+        #[arg(long, default_value_t = 0.025)]
+        sigma_reg: f64,
+        #[arg(long, default_value_t = 0.0)]
+        hessian_shrinkage: f64,
+        #[arg(long, default_value_t = 128)]
+        buf_rows: u32,
+        #[arg(long, default_value_t = 16)]
+        feedback_rows: u32,
+        #[arg(long, default_value_t = 512 * 1024 * 1024)]
+        max_scratch_bytes: u64,
+        #[arg(long)]
+        skip_global_scale: bool,
+    },
     /// Calibration Hessian, damping and block LDL factor of one module's inner activations.
     PrepareLdl {
         activations: PathBuf,

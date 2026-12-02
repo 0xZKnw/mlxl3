@@ -237,7 +237,7 @@ fn ldlq_requests_reject_unaligned_inverted_or_oversized_shapes() {
 }
 
 #[cfg(all(target_os = "macos", feature = "direct-metal"))]
-fn cancellation_flag() -> anyhow::Result<(
+pub(crate) fn cancellation_flag() -> anyhow::Result<(
     std::sync::Arc<std::sync::atomic::AtomicBool>,
     Vec<signal_hook::SigId>,
 )> {

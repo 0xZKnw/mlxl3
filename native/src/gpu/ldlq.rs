@@ -183,6 +183,16 @@ impl LdlqEngine {
         })
     }
 
+    /// The retained trellis search for `(k, codebook)`, replacing any other one.
+    pub fn search(&mut self, k: u32, codebook: Codebook) -> Result<&TileQuantizer> {
+        if !matches!(&self.quantizer, Some((a, b, _)) if *a == k && *b == codebook) {
+            // Release the previous scratch before the next search allocates its own.
+            self.quantizer = None;
+            self.quantizer = Some((k, codebook, TileQuantizer::new(k, codebook)?));
+        }
+        Ok(&self.quantizer.as_ref().context("no trellis search")?.2)
+    }
+
     /// Quantize `inner` (`[rows, cols]`, row-major) against the unit-lower factor `l`.
     /// Outputs are the reconstructed inner matrix and the packed `[rows/16, cols/16, 16k]` trellis.
     #[allow(clippy::too_many_arguments)]
@@ -223,11 +233,7 @@ impl LdlqEngine {
             "LDLQ inputs must be finite"
         );
         ensure!(!cancelled.load(Ordering::Relaxed), "conversion cancelled");
-        if !matches!(&self.quantizer, Some((a, b, _)) if *a == k && *b == codebook) {
-            // Release the previous scratch before the next search allocates its own.
-            self.quantizer = None;
-            self.quantizer = Some((k, codebook, TileQuantizer::new(k, codebook)?));
-        }
+        self.search(k, codebook)?;
         let quantizer = &self.quantizer.as_ref().context("no trellis search")?.2;
         let device = &self.device;
         let mut factor = Vec::new();
