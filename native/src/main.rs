@@ -1561,6 +1561,69 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("module quantization requires native Metal on macOS");
             }
         }
+        Command::ConvertModel {
+            source,
+            output,
+            calibration,
+            bits,
+            head_bits,
+            codebook,
+            family,
+            shard_size_gb,
+            sigma_reg,
+            buf_rows,
+            feedback_rows,
+            max_scratch_bytes,
+            exclude,
+        } => {
+            #[cfg(all(target_os = "macos", feature = "direct-metal"))]
+            {
+                use mlxl3_native::{codec::Codebook, convert_model};
+                let codebook = match codebook.as_str() {
+                    "mcg" => Codebook::Mcg,
+                    "mul1" => Codebook::Mul1,
+                    "3inst" => Codebook::Default,
+                    other => bail!("unknown codebook {other:?}"),
+                };
+                let family = match family.as_str() {
+                    "generic" => convert_model::Family::Generic,
+                    "lfm2" => convert_model::Family::Lfm2,
+                    other => bail!("unknown model family {other:?}"),
+                };
+                convert_model::run(
+                    &source,
+                    &output,
+                    &calibration,
+                    &convert_model::Options {
+                        bits,
+                        head_bits,
+                        codebook,
+                        family,
+                        shard_size_gb,
+                        sigma_reg,
+                        buf_rows: buf_rows as usize,
+                        feedback_rows: feedback_rows as usize,
+                        scratch_bytes: max_scratch_bytes,
+                        exclude,
+                    },
+                )?;
+            }
+            #[cfg(not(all(target_os = "macos", feature = "direct-metal")))]
+            {
+                let _ = (
+                    source,
+                    output,
+                    calibration,
+                    bits,
+                    head_bits,
+                    codebook,
+                    family,
+                );
+                let _ = (shard_size_gb, sigma_reg, buf_rows, feedback_rows);
+                let _ = (max_scratch_bytes, exclude);
+                bail!("model conversion requires native Metal on macOS");
+            }
+        }
         Command::PrepareLdl {
             activations,
             output,

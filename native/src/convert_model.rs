@@ -1,0 +1,1257 @@
+//! `convert-model`: a dense safetensors checkpoint and its captured calibration rows in,
+//! a finished EXL3 bundle out, in one engine process.
+//!
+//! Discovery, candidate measurement, the budgeted bit allocation, emission and shard
+//! packing follow PonyExl3's end-to-end converter (`cli/convert.py` with its per-module
+//! `native` search path, plus the `quantize_lfm26.py` adapter for `lfm2`). PonyExl3 is
+//! not used here; it remains the parity oracle of `tests/physical_convert_model.py`.
+use crate::{
+    checkpoint::{self, TensorInfo},
+    codec::Codebook,
+    convert_module::{self, Request},
+    gpu::ldlq::LdlqEngine,
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Map, Value, json};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::{BufWriter, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{self, AtomicBool},
+};
+
+const HAD: usize = 128;
+const MCG_MULTIPLIER: u32 = 0xCBAC_1FED;
+const MUL1_MULTIPLIER: u32 = 0x83DC_D12D;
+/// The files `direct._copy_model_assets` copies next to the weights.
+const ASSETS: [&str; 10] = [
+    "config.json",
+    "configuration.json",
+    "generation_config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "vocab.json",
+    "merges.txt",
+    "chat_template.jinja",
+    "preprocessor_config.json",
+    "video_preprocessor_config.json",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Family {
+    /// `ponyexl3.cli.convert` as is.
+    Generic,
+    /// The dense LFM2 adapter: conv/feed-forward projections, `w1/w3` siblings,
+    /// codebook marker tensors and the source `LICENSE`.
+    Lfm2,
+}
+
+pub struct Options {
+    pub bits: f64,
+    pub head_bits: u32,
+    pub codebook: Codebook,
+    pub family: Family,
+    pub shard_size_gb: f64,
+    pub sigma_reg: f64,
+    pub buf_rows: usize,
+    pub feedback_rows: usize,
+    pub scratch_bytes: u64,
+    /// Module prefixes kept unquantized (`MLXL3_QUANT_EXCLUDE_PREFIXES`).
+    pub exclude: Vec<String>,
+}
+
+/// The source checkpoint: the index's tensor list and each listed shard's header.
+struct Source {
+    dir: PathBuf,
+    weight_map: BTreeMap<String, String>,
+    shards: BTreeMap<String, BTreeMap<String, TensorInfo>>,
+}
+
+impl Source {
+    fn open(dir: &Path) -> Result<Self> {
+        let index = dir.join("model.safetensors.index.json");
+        let weight_map: BTreeMap<String, String> = if index.is_file() {
+            let value: Value = serde_json::from_slice(&std::fs::read(&index)?)
+                .context("invalid model.safetensors.index.json")?;
+            serde_json::from_value(value.get("weight_map").cloned().unwrap_or(Value::Null))
+                .context("the shard index has no valid weight_map")?
+        } else {
+            let mut shards = Vec::new();
+            for entry in std::fs::read_dir(dir)? {
+                let name = entry?.file_name();
+                let name = name.to_str().context("non UTF-8 file name")?;
+                if name.ends_with(".safetensors") {
+                    shards.push(name.to_owned());
+                }
+            }
+            ensure!(
+                shards.len() == 1,
+                "Multiple Safetensors shards require a shard index"
+            );
+            let header = checkpoint::read_header(&dir.join(&shards[0]))?;
+            header
+                .into_keys()
+                .map(|key| (key, shards[0].clone()))
+                .collect()
+        };
+        ensure!(
+            !weight_map.is_empty(),
+            "the source checkpoint has no tensors"
+        );
+        let mut shards = BTreeMap::new();
+        for shard in weight_map.values() {
+            ensure!(
+                !shard.is_empty() && !shard.contains('/') && shard != "." && shard != "..",
+                "shard index names a path outside the checkpoint: {shard}"
+            );
+            if !shards.contains_key(shard) {
+                shards.insert(shard.clone(), checkpoint::read_header(&dir.join(shard))?);
+            }
+        }
+        for (name, shard) in &weight_map {
+            ensure!(
+                shards[shard].contains_key(name),
+                "{name} is missing from {shard}"
+            );
+            // JSON emitted below must match Python's ASCII-escaped output byte for byte.
+            ensure!(
+                name.bytes()
+                    .all(|b| (0x20..0x7f).contains(&b) && b != b'"' && b != b'\\'),
+                "unsupported tensor name {name:?}"
+            );
+        }
+        Ok(Self {
+            dir: dir.to_owned(),
+            weight_map,
+            shards,
+        })
+    }
+
+    fn tensor(&self, name: &str) -> &TensorInfo {
+        &self.shards[&self.weight_map[name]][name]
+    }
+}
+
+fn read_f32(info: &TensorInfo) -> Result<Vec<f32>> {
+    let bytes = info.read_bytes()?;
+    Ok(match info.dtype.as_str() {
+        "BF16" => bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| f32::from_bits(u32::from(u16::from_le_bytes(*b)) << 16))
+            .collect(),
+        "F16" => bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| half::f16::from_bits(u16::from_le_bytes(*b)).to_f32())
+            .collect(),
+        "F32" => bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect(),
+        other => bail!("unsupported floating-point dtype {other}"),
+    })
+}
+
+/// `read_tensor(key).astype(np.float16)`, little-endian FP16 bytes.
+fn plain_f16(info: &TensorInfo) -> Result<Vec<u8>> {
+    let bytes = info.read_bytes()?;
+    let half = |value: half::f16| value.to_le_bytes();
+    let values: Vec<[u8; 2]> = match info.dtype.as_str() {
+        "F16" => bytes.as_chunks::<2>().0.to_vec(),
+        "BF16" | "F32" => read_f32(info)?
+            .into_iter()
+            .map(|v| half(half::f16::from_f32(v)))
+            .collect(),
+        "I32" => bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| half(half::f16::from_f64(f64::from(i32::from_le_bytes(*b)))))
+            .collect(),
+        "U32" => bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| half(half::f16::from_f64(f64::from(u32::from_le_bytes(*b)))))
+            .collect(),
+        "I16" => bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| half(half::f16::from_f64(f64::from(i16::from_le_bytes(*b)))))
+            .collect(),
+        "U16" => bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| half(half::f16::from_f64(f64::from(u16::from_le_bytes(*b)))))
+            .collect(),
+        other => bail!("unsupported safetensors dtype {other}"),
+    };
+    Ok(values.concat())
+}
+
+pub fn is_output_head(key: &str) -> bool {
+    key == "lm_head" || key == "head" || key.ends_with(".lm_head")
+}
+
+/// `discovery._is_exl3_linear_key`.
+fn generic_linear(key: &str) -> bool {
+    if is_output_head(key) {
+        return true;
+    }
+    if key.contains(".embed_")
+        || key.ends_with(".mlp.gate")
+        || key.ends_with(".attention.kv_b_proj")
+    {
+        return false;
+    }
+    key.contains(".experts.")
+        || [".self_attn.", ".attention.", ".mlp.", ".linear_attn."]
+            .iter()
+            .any(|part| key.contains(part))
+}
+
+/// The rest of `text` after one or more ASCII digits.
+fn after_digits(text: &str) -> Option<&str> {
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    (rest.len() < text.len()).then_some(rest)
+}
+
+/// `model\.layers\.\d+\.(feed_forward\.w[123]|conv\.(in_proj|out_proj))`.
+fn lfm_projection(key: &str) -> bool {
+    key.strip_prefix("model.layers.")
+        .and_then(after_digits)
+        .is_some_and(|rest| {
+            [
+                ".feed_forward.w1",
+                ".feed_forward.w2",
+                ".feed_forward.w3",
+                ".conv.in_proj",
+                ".conv.out_proj",
+            ]
+            .contains(&rest)
+        })
+}
+
+/// `_is_excluded_key`: heads such as `mtp` that the base bundle omits entirely.
+fn excluded_tensor(name: &str) -> bool {
+    name.split('.').any(|part| part == "mtp")
+}
+
+/// The fusion sibling group a module's K is tied to, if any.
+fn sibling(key: &str, family: Family) -> Option<String> {
+    if family == Family::Lfm2 {
+        // `model\.layers\.\d+\.feed_forward(?:\.experts\.\d+)?\.w[13]`
+        let lfm = key
+            .strip_prefix("model.layers.")
+            .and_then(after_digits)
+            .and_then(|rest| rest.strip_prefix(".feed_forward"))
+            .map(|rest| {
+                rest.strip_prefix(".experts.")
+                    .and_then(after_digits)
+                    .unwrap_or(rest)
+            })
+            .is_some_and(|rest| rest == ".w1" || rest == ".w3");
+        if lfm {
+            let (prefix, _) = key.rsplit_once('.')?;
+            return Some(format!("{prefix}._w1w3"));
+        }
+    }
+    let (prefix, suffix) = key.rsplit_once('.')?;
+    if prefix.ends_with(".self_attn") && ["q_proj", "k_proj", "v_proj"].contains(&suffix) {
+        return Some(format!("{prefix}._qkv"));
+    }
+    if prefix.ends_with(".linear_attn") && ["in_proj_qkv", "in_proj_z"].contains(&suffix) {
+        return Some(format!("{prefix}._in_proj_qkvz"));
+    }
+    if ["gate_proj", "up_proj"].contains(&suffix)
+        && (prefix.ends_with(".mlp") || prefix.contains(".experts."))
+    {
+        return Some(format!("{prefix}._gate_up"));
+    }
+    None
+}
+
+/// `tuple(int(p) if p.isdigit() else p for p in re.split(r"(\d+)", key))`, then the
+/// key itself: Python sorts a sorted-JSON dict stably, so equal tuples keep that order.
+pub fn natural_cmp(a: &str, b: &str) -> Ordering {
+    fn parts(text: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        let bytes = text.as_bytes();
+        while start <= bytes.len() {
+            let digits = bytes[start..]
+                .iter()
+                .position(u8::is_ascii_digit)
+                .map_or(bytes.len(), |i| start + i);
+            out.push(&text[start..digits]);
+            if digits == bytes.len() {
+                break;
+            }
+            let end = bytes[digits..]
+                .iter()
+                .position(|b| !b.is_ascii_digit())
+                .map_or(bytes.len(), |i| digits + i);
+            out.push(&text[digits..end]);
+            start = end;
+        }
+        out
+    }
+    let (left, right) = (parts(a), parts(b));
+    for (index, (x, y)) in left.iter().zip(&right).enumerate() {
+        let order = if index % 2 == 1 {
+            let (x, y) = (x.trim_start_matches('0'), y.trim_start_matches('0'));
+            x.len().cmp(&y.len()).then_with(|| x.cmp(y))
+        } else {
+            x.cmp(y)
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+    left.len().cmp(&right.len()).then_with(|| a.cmp(b))
+}
+
+/// Python's `sum()` over floats (CPython >= 3.12: Neumaier compensation).
+pub fn python_sum(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut total = 0.0;
+    let mut compensation = 0.0;
+    for (index, x) in values.into_iter().enumerate() {
+        if index == 0 {
+            // `0 + x` in the integer start path.
+            total = 0.0 + x;
+            continue;
+        }
+        let t = total + x;
+        if f64::abs(total) >= f64::abs(x) {
+            compensation += (total - t) + x;
+        } else {
+            compensation += (x - t) + total;
+        }
+        total = t;
+    }
+    if compensation != 0.0 && compensation.is_finite() {
+        total += compensation;
+    }
+    total
+}
+
+/// `(ratio, improvement, -cost, -k, signature)` of one sibling-group upgrade.
+type UpgradeKey<'a> = (f64, f64, i64, i64, &'a str);
+
+/// `float_a > float_b` on Python tuples: the first non-equal pair decides.
+fn tuple_greater(a: &UpgradeKey, b: &UpgradeKey) -> bool {
+    if a.0 != b.0 {
+        return a.0 > b.0;
+    }
+    if a.1 != b.1 {
+        return a.1 > b.1;
+    }
+    if a.2 != b.2 {
+        return a.2 > b.2;
+    }
+    if a.3 != b.3 {
+        return a.3 > b.3;
+    }
+    a.4 > b.4
+}
+
+/// One measured `(module, K)` candidate.
+#[derive(Clone, Debug)]
+pub struct Candidate {
+    pub module: String,
+    pub k: u32,
+    pub score: f64,
+    pub weight: u64,
+}
+
+/// `measure._plan_from_candidates` for one shrinkage (0.0).
+pub fn allocate(
+    candidates: &[Candidate],
+    target_bpw: f64,
+    fixed: &BTreeMap<String, u32>,
+    family: Family,
+) -> Result<Value> {
+    ensure!(target_bpw > 0.0, "target bpw must be positive");
+    // Measurement records are sorted by module name, then K.
+    let mut by_module: BTreeMap<&str, BTreeMap<u32, &Candidate>> = BTreeMap::new();
+    for candidate in candidates {
+        let slot = by_module.entry(&candidate.module).or_default();
+        if slot
+            .get(&candidate.k)
+            .is_none_or(|current| candidate.score < current.score)
+        {
+            slot.insert(candidate.k, candidate);
+        }
+    }
+    let mut selected: BTreeMap<&str, &Candidate> = BTreeMap::new();
+    for (module, by_k) in &by_module {
+        let choice = match fixed.get(*module) {
+            Some(k) => *by_k.get(k).with_context(|| {
+                format!("measurement has no fixed K={k} candidate for {module}")
+            })?,
+            None => by_k.values().next().context("module without candidates")?,
+        };
+        selected.insert(*module, choice);
+    }
+    let baseline = selected.clone();
+    let total_weight: u64 = selected.values().map(|c| c.weight).sum();
+    ensure!(
+        total_weight < 1 << 50,
+        "model too large for exact bit accounting"
+    );
+    let target = (target_bpw * total_weight as f64).round_ties_even() as i64;
+    let mut spent: i64 = selected
+        .values()
+        .map(|c| i64::from(c.k) * c.weight as i64)
+        .sum();
+    let feasible = spent <= target;
+    let mut groups: Vec<(String, Vec<&str>)> = Vec::new();
+    for module in by_module.keys() {
+        if fixed.contains_key(*module) {
+            continue;
+        }
+        let signature = sibling(module, family).unwrap_or_else(|| (*module).to_owned());
+        match groups.iter_mut().find(|(sig, _)| *sig == signature) {
+            Some((_, members)) => members.push(*module),
+            None => groups.push((signature, vec![*module])),
+        }
+    }
+    let mut upgrades = Vec::new();
+    while spent < target {
+        let mut best: Option<(UpgradeKey, usize, u32)> = None;
+        for (group, (signature, members)) in groups.iter().enumerate() {
+            let current = selected[members[0]].k;
+            let mut common: BTreeSet<u32> = by_module[members[0]].keys().copied().collect();
+            for member in &members[1..] {
+                common.retain(|k| by_module[member].contains_key(k));
+            }
+            for &k in &common {
+                if k <= current {
+                    continue;
+                }
+                let cost: i64 = members
+                    .iter()
+                    .map(|m| {
+                        (i64::from(k) - i64::from(selected[m].k)) * by_module[m][&k].weight as i64
+                    })
+                    .sum();
+                if cost <= 0 || spent + cost > target {
+                    continue;
+                }
+                let improvement = python_sum(members.iter().map(|m| {
+                    let next = by_module[m][&k];
+                    (selected[m].score - next.score) * next.weight as f64
+                }));
+                if improvement <= 0.0 {
+                    continue;
+                }
+                let key = (
+                    improvement / cost as f64,
+                    improvement,
+                    -cost,
+                    -i64::from(k),
+                    signature.as_str(),
+                );
+                if best
+                    .as_ref()
+                    .is_none_or(|(old, ..)| tuple_greater(&key, old))
+                {
+                    best = Some((key, group, k));
+                }
+            }
+        }
+        let Some((_, group, k)) = best else {
+            break;
+        };
+        let (signature, members) = &groups[group];
+        for module in members {
+            let previous = selected[module];
+            let next = by_module[module][&k];
+            let cost = (i64::from(k) - i64::from(previous.k)) * next.weight as i64;
+            selected.insert(*module, next);
+            spent += cost;
+            upgrades.push(json!({
+                "module": module,
+                "from_k": previous.k,
+                "to_k": next.k,
+                "from_score": previous.score,
+                "to_score": next.score,
+                "weighted_bit_cost": cost,
+                "sibling_group": (members.len() > 1).then_some(signature),
+            }));
+        }
+    }
+    let objective = |chosen: &BTreeMap<&str, &Candidate>| {
+        python_sum(chosen.values().map(|c| c.score * c.weight as f64)) / total_weight as f64
+    };
+    let baseline_bits: i64 = baseline
+        .values()
+        .map(|c| i64::from(c.k) * c.weight as i64)
+        .sum();
+    Ok(json!({
+        "target_bpw": target_bpw,
+        "score_metric": "output_rel_rms",
+        "hessian_shrinkage": 0.0,
+        "module_count": by_module.len(),
+        "candidate_count": candidates.len(),
+        "total_weight": total_weight,
+        "target_weighted_bits": target,
+        "spent_weighted_bits": spent,
+        "baseline_weighted_bits": baseline_bits,
+        "average_bits": spent as f64 / total_weight as f64,
+        "average_bits_delta": spent as f64 / total_weight as f64 - target_bpw,
+        "feasible": feasible,
+        "objective": objective(&selected),
+        "baseline_objective": objective(&baseline),
+        "bit_plan": selected.iter().map(|(m, c)| ((*m).to_owned(), json!(c.k))).collect::<Map<_, _>>(),
+        "selected": selected.values().map(|c| json!({"module": c.module, "k": c.k, "hessian_shrinkage": 0.0, "score": c.score, "weight": c.weight})).collect::<Vec<_>>(),
+        "upgrades": upgrades,
+    }))
+}
+
+/// `_default_candidate_bits`: floor and ceil of the target.
+fn candidate_bits(bits: f64) -> Vec<u32> {
+    let base = bits.floor().clamp(1.0, 8.0) as u32;
+    let mut out = BTreeSet::from([base]);
+    if (bits - f64::from(base)).abs() > 1e-9 {
+        out.insert(bits.ceil().clamp(1.0, 8.0) as u32);
+    }
+    out.into_iter().collect()
+}
+
+struct Module {
+    key: String,
+    inputs: usize,
+    outputs: usize,
+    candidates: Vec<u32>,
+}
+
+/// Discovered modules in emission order and the plain tensors in natural order.
+fn discover(source: &Source, options: &Options) -> Result<(Vec<Module>, Vec<String>)> {
+    let excluded = |key: &str| {
+        options.exclude.iter().any(|p| {
+            key == p
+                || key
+                    .strip_prefix(p.as_str())
+                    .is_some_and(|r| r.starts_with('.'))
+        })
+    };
+    let mut modules = Vec::new();
+    for name in source.weight_map.keys() {
+        let Some(key) = name.strip_suffix(".weight") else {
+            continue;
+        };
+        if excluded_tensor(name) {
+            continue;
+        }
+        let info = source.tensor(name);
+        if info.shape.len() != 2 {
+            continue;
+        }
+        let linear = match options.family {
+            Family::Generic => generic_linear(key),
+            Family::Lfm2 => lfm_projection(key) || generic_linear(key),
+        };
+        if !linear || excluded(key) {
+            continue;
+        }
+        let (outputs, inputs) = (info.shape[0], info.shape[1]);
+        if !inputs.is_multiple_of(HAD) || !outputs.is_multiple_of(HAD) {
+            continue;
+        }
+        let candidates = if is_output_head(key) {
+            vec![options.head_bits]
+        } else {
+            candidate_bits(options.bits)
+        };
+        modules.push(Module {
+            key: key.to_owned(),
+            inputs,
+            outputs,
+            candidates,
+        });
+    }
+    ensure!(
+        !modules.is_empty(),
+        "no quantizable EXL3 modules found under {}",
+        source.dir.display()
+    );
+    modules.sort_by(|a, b| {
+        is_output_head(&a.key)
+            .cmp(&is_output_head(&b.key))
+            .then_with(|| natural_cmp(&a.key, &b.key))
+    });
+    let quantized: BTreeSet<String> = modules
+        .iter()
+        .map(|m| format!("{}.weight", m.key))
+        .collect();
+    let mut plain: Vec<String> = source
+        .weight_map
+        .keys()
+        .filter(|name| !quantized.contains(*name) && !excluded_tensor(name))
+        .cloned()
+        .collect();
+    plain.sort_by(|a, b| natural_cmp(a, b));
+    Ok((modules, plain))
+}
+
+/// The adapter's checks: a tied LFM2 checkpoint whose projections are all selected.
+fn check_lfm2(source: &Source, modules: &[Module], options: &Options) -> Result<()> {
+    let config: Value = serde_json::from_slice(&std::fs::read(source.dir.join("config.json"))?)
+        .context("invalid config.json")?;
+    let tied = config
+        .get("tie_word_embeddings")
+        .or_else(|| config.get("tie_embedding"));
+    ensure!(
+        config.get("model_type") == Some(&json!("lfm2"))
+            && tied.is_some_and(|v| v.as_bool().unwrap_or(v.as_f64().is_some_and(|x| x != 0.0))),
+        "This adapter expects a native LFM2 checkpoint with tied embeddings"
+    );
+    let kinds = config
+        .get("layer_types")
+        .and_then(Value::as_array)
+        .context("config.json has no layer_types")?;
+    let mut expected: i64 = kinds
+        .iter()
+        .map(|kind| if kind == "full_attention" { 7 } else { 5 })
+        .sum();
+    for name in source.weight_map.keys() {
+        if let Some(key) = name.strip_suffix(".weight")
+            && (lfm_projection(key) || name.contains(".self_attn."))
+            && options.exclude.iter().any(|p| {
+                key == p
+                    || key
+                        .strip_prefix(p.as_str())
+                        .is_some_and(|r| r.starts_with('.'))
+            })
+        {
+            expected -= 1;
+        }
+    }
+    ensure!(
+        modules.len() as i64 == expected,
+        "Incomplete LFM conversion plan: {} linears, expected {expected}",
+        modules.len()
+    );
+    Ok(())
+}
+
+/// One output tensor: name, safetensors dtype, shape and where its bytes come from.
+struct Entry {
+    name: String,
+    dtype: &'static str,
+    shape: Vec<usize>,
+    bytes: u64,
+    payload: Payload,
+}
+
+enum Payload {
+    /// A slice of a staged candidate file.
+    Staged(PathBuf, u64),
+    /// A source tensor converted to FP16.
+    Plain(String),
+    /// A little-endian 32-bit scalar.
+    Scalar(u32),
+}
+
+fn numpy_dtype(dtype: &str) -> &'static str {
+    match dtype {
+        "U16" => "uint16",
+        "F16" => "float16",
+        _ => "int32",
+    }
+}
+
+/// The safetensors dtype order (`Dtype` enum) that `serialize` sorts by, descending.
+fn dtype_rank(dtype: &str) -> u32 {
+    match dtype {
+        "U16" => 10,
+        "F16" => 11,
+        _ => 13,
+    }
+}
+
+/// `safetensors.numpy.save_file` byte layout (0.8.0): no metadata, tensors sorted by
+/// dtype (descending) then name, header padded with spaces to 8 bytes.
+fn write_shard(path: &Path, entries: &mut [&Entry], source: &Source) -> Result<u64> {
+    entries.sort_by(|a, b| {
+        dtype_rank(b.dtype)
+            .cmp(&dtype_rank(a.dtype))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let mut header = String::from("{");
+    let mut offset = 0u64;
+    for (index, entry) in entries.iter().enumerate() {
+        if index > 0 {
+            header.push(',');
+        }
+        let shape = entry
+            .shape
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        header += &format!(
+            "{}:{{\"dtype\":\"{}\",\"shape\":[{shape}],\"data_offsets\":[{offset},{}]}}",
+            serde_json::to_string(&entry.name)?,
+            entry.dtype,
+            offset + entry.bytes
+        );
+        offset += entry.bytes;
+    }
+    header.push('}');
+    while !header.len().is_multiple_of(8) {
+        header.push(' ');
+    }
+    let mut out = BufWriter::new(File::create_new(path)?);
+    out.write_all(&(header.len() as u64).to_le_bytes())?;
+    out.write_all(header.as_bytes())?;
+    for entry in entries.iter() {
+        let data = match &entry.payload {
+            Payload::Staged(file, start) => {
+                let mut file = File::open(file)?;
+                file.seek(SeekFrom::Start(*start))?;
+                let mut data = vec![0u8; usize::try_from(entry.bytes)?];
+                file.read_exact(&mut data)?;
+                data
+            }
+            Payload::Plain(name) => plain_f16(source.tensor(name))?,
+            Payload::Scalar(value) => value.to_le_bytes().to_vec(),
+        };
+        ensure!(
+            data.len() as u64 == entry.bytes,
+            "{} has an unexpected size",
+            entry.name
+        );
+        out.write_all(&data)?;
+    }
+    let file = out.into_inner().map_err(|e| e.into_error())?;
+    file.sync_all()?;
+    Ok(8 + header.len() as u64 + offset)
+}
+
+/// `json.dumps(value, indent=2, sort_keys=True)`.
+fn python_json(value: &Value) -> Result<Vec<u8>> {
+    Ok(serde_json::to_vec_pretty(value)?)
+}
+
+/// Calibration rows of every module, validated like `load_calibration_activations_map`.
+fn calibration(path: &Path) -> Result<BTreeMap<String, TensorInfo>> {
+    let map = checkpoint::read_header(path)?;
+    ensure!(
+        !map.is_empty(),
+        "{} does not contain any calibration activation arrays",
+        path.display()
+    );
+    for (key, info) in &map {
+        ensure!(
+            !key.is_empty(),
+            "calibration map contains an empty module key"
+        );
+        ensure!(
+            info.shape.len() == 2 && info.shape[0] > 0,
+            "calibration activations for {key} must be a non-empty matrix"
+        );
+        ensure!(
+            read_f32(info)?.iter().all(|v| v.is_finite()),
+            "calibration activations for {key} contain non-finite values"
+        );
+    }
+    Ok(map)
+}
+
+/// `convert-model`: publish the bundle at `destination` atomically.
+pub fn run(
+    source_dir: &Path,
+    destination: &Path,
+    calibration_path: &Path,
+    options: &Options,
+) -> Result<()> {
+    ensure!(
+        options.bits.is_finite() && (2.0..=8.0).contains(&options.bits),
+        "--bits must be in [2, 8] (K=1 is not supported)"
+    );
+    ensure!(
+        (2..=8).contains(&options.head_bits),
+        "--head-bits must be in [2, 8]"
+    );
+    ensure!(
+        options.shard_size_gb.is_finite() && options.shard_size_gb > 0.0,
+        "--shard-size-gb must be positive"
+    );
+    ensure!(
+        !destination.try_exists()?,
+        "output directory already exists"
+    );
+    let source = Source::open(source_dir)?;
+    ensure!(
+        !source.weight_map.keys().any(|k| k.contains(".experts.")),
+        "routed experts are not supported by convert-model yet"
+    );
+    let (modules, plain) = discover(&source, options)?;
+    if options.family == Family::Lfm2 {
+        check_lfm2(&source, &modules, options)?;
+    }
+    let activations = calibration(calibration_path)?;
+    for module in &modules {
+        let info = activations
+            .get(&module.key)
+            .with_context(|| format!("no calibration activations for {}", module.key))?;
+        ensure!(
+            info.shape[1] == module.inputs,
+            "calibration activations feature dim {} != expected {} for {}",
+            info.shape[1],
+            module.inputs,
+            module.key
+        );
+        crate::quantize::ldlq_plan(
+            u32::try_from(module.inputs)?,
+            u32::try_from(module.outputs)?,
+            u32::try_from(options.buf_rows)?,
+            u32::try_from(options.feedback_rows)?,
+        )
+        .with_context(|| format!("{} exceeds the LDLQ limits", module.key))?;
+    }
+    let heads = modules.iter().any(|m| is_output_head(&m.key));
+    let rounded = options.bits.round_ties_even();
+    // `_fixed_uniform_bits`: measurement cannot change a strictly uniform plan.
+    let fixed_uniform = (options.bits - rounded).abs() <= 1e-9
+        && candidate_bits(options.bits) == [rounded as u32]
+        && (!heads || options.head_bits == rounded as u32);
+
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let work = tempfile::Builder::new()
+        .prefix(".mlxl3-convert-work-")
+        .tempdir_in(parent)?;
+    let (cancelled, signals) = crate::quantize::cancellation_flag()?;
+    let measured = objc::rc::autoreleasepool(|| {
+        measure(
+            &source,
+            &modules,
+            &activations,
+            options,
+            fixed_uniform,
+            work.path(),
+            &cancelled,
+        )
+    });
+    for signal in signals {
+        signal_hook::low_level::unregister(signal);
+    }
+    let (candidates, records) = measured?;
+    let fixed: BTreeMap<String, u32> = modules
+        .iter()
+        .filter(|m| is_output_head(&m.key))
+        .map(|m| (m.key.clone(), options.head_bits))
+        .collect();
+    let plan = if fixed_uniform {
+        json!({
+            "mode": "fixed_uniform",
+            "bit_plan": modules.iter().map(|m| (m.key.clone(), json!(rounded as u32))).collect::<Map<_, _>>(),
+        })
+    } else {
+        allocate(&candidates, options.bits, &fixed, options.family)?
+    };
+    let bit_plan: BTreeMap<String, u32> = serde_json::from_value(plan["bit_plan"].clone())?;
+
+    // Output tensors: the winning trellises and scales, markers, then FP16 plain tensors.
+    let (mcg, mul1) = match options.codebook {
+        Codebook::Mcg => (true, false),
+        Codebook::Mul1 => (false, true),
+        Codebook::Default => (false, false),
+    };
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut storage = Map::new();
+    for (position, module) in modules.iter().enumerate() {
+        let k = bit_plan[&module.key] as usize;
+        let staged = work.path().join(format!("{position}.k{k}"));
+        let words = module.inputs / 16 * (module.outputs / 16) * 16 * k;
+        let mut tensors = vec![
+            Entry {
+                name: format!("{}.trellis", module.key),
+                dtype: "U16",
+                shape: vec![module.inputs / 16, module.outputs / 16, 16 * k],
+                bytes: words as u64 * 2,
+                payload: Payload::Staged(staged.clone(), 0),
+            },
+            Entry {
+                name: format!("{}.suh", module.key),
+                dtype: "F16",
+                shape: vec![module.inputs],
+                bytes: module.inputs as u64 * 2,
+                payload: Payload::Staged(staged.clone(), words as u64 * 2),
+            },
+            Entry {
+                name: format!("{}.svh", module.key),
+                dtype: "F16",
+                shape: vec![module.outputs],
+                bytes: module.outputs as u64 * 2,
+                payload: Payload::Staged(staged, (words + module.inputs) as u64 * 2),
+            },
+        ];
+        if options.family == Family::Lfm2 {
+            for (name, enabled, value) in [
+                ("mcg", mcg, MCG_MULTIPLIER),
+                ("mul1", mul1, MUL1_MULTIPLIER),
+            ] {
+                if enabled {
+                    tensors.push(Entry {
+                        name: format!("{}.{name}", module.key),
+                        dtype: "I32",
+                        shape: Vec::new(),
+                        bytes: 4,
+                        payload: Payload::Scalar(value),
+                    });
+                }
+            }
+        }
+        let stored: Map<String, Value> = tensors
+            .iter()
+            .map(|t| {
+                (
+                    t.name.clone(),
+                    json!({"dtype": numpy_dtype(t.dtype), "shape": t.shape, "n_bytes": t.bytes}),
+                )
+            })
+            .collect();
+        storage.insert(
+            module.key.clone(),
+            json!({
+                "quant_format": "exl3",
+                "bits_per_weight": k as f64,
+                "mcg_multiplier": mcg,
+                "mul1_multiplier": mul1,
+                "stored_tensors": stored,
+            }),
+        );
+        entries.extend(tensors);
+    }
+    for name in &plain {
+        let info = source.tensor(name);
+        let count: usize = info.shape.iter().product();
+        let entry = Entry {
+            name: name.clone(),
+            dtype: "F16",
+            shape: info.shape.clone(),
+            bytes: count as u64 * 2,
+            payload: Payload::Plain(name.clone()),
+        };
+        let key = name.strip_suffix(".weight").unwrap_or(name).to_owned();
+        ensure!(
+            !storage.contains_key(&key),
+            "plain tensor {name} collides with storage key {key}"
+        );
+        storage.insert(
+            key,
+            json!({"stored_tensors": {name.clone(): {"dtype": "float16", "shape": entry.shape, "n_bytes": entry.bytes}}}),
+        );
+        entries.push(entry);
+    }
+    let names: BTreeSet<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+    ensure!(
+        names.len() == entries.len(),
+        "duplicate output tensor names"
+    );
+
+    // `finalize_bundle`: natural order, greedy size-bounded shards.
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_by(|&a, &b| natural_cmp(&entries[a].name, &entries[b].name));
+    let max_bytes = (options.shard_size_gb * 1_073_741_824.0) as u64;
+    let mut shards: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut current = 0u64;
+    for index in order {
+        let size = entries[index].bytes;
+        if !shards.last().is_some_and(Vec::is_empty) && current + size > max_bytes {
+            shards.push(Vec::new());
+            current = 0;
+        }
+        shards.last_mut().context("no shard")?.push(index);
+        current += size;
+    }
+    let stage = tempfile::Builder::new()
+        .prefix(".mlxl3-convert-")
+        .tempdir_in(parent)?;
+    let mut weight_map = Map::new();
+    let mut total_size = 0u64;
+    let mut shard_names = Vec::new();
+    for (number, members) in shards.iter().enumerate() {
+        let name = format!("model-{:05}-of-{:05}.safetensors", number + 1, shards.len());
+        let mut refs: Vec<&Entry> = members.iter().map(|&i| &entries[i]).collect();
+        total_size += write_shard(&stage.path().join(&name), &mut refs, &source)?;
+        for entry in refs {
+            weight_map.insert(entry.name.clone(), json!(name));
+        }
+        shard_names.push(name);
+        ensure!(
+            !cancelled.load(atomic::Ordering::Relaxed),
+            "conversion cancelled"
+        );
+    }
+    std::fs::write(
+        stage.path().join("model.safetensors.index.json"),
+        python_json(&json!({"metadata": {"total_size": total_size}, "weight_map": weight_map}))?,
+    )?;
+    std::fs::write(
+        stage.path().join("quantization_config.json"),
+        python_json(&json!({"quant_method": "exl3", "tensor_storage": storage}))?,
+    )?;
+    let mut copied = Vec::new();
+    let license = (options.family == Family::Lfm2).then_some("LICENSE");
+    for name in ASSETS.iter().copied().chain(license) {
+        let path = source_dir.join(name);
+        if path.is_file() {
+            std::fs::copy(&path, stage.path().join(name))?;
+            copied.push(name);
+        }
+    }
+    let report = json!({
+        "schema": 1,
+        "status": "complete",
+        "family": format!("{:?}", options.family).to_lowercase(),
+        "bits": options.bits,
+        "head_bits": options.head_bits,
+        "codebook": options.codebook as u32,
+        "sigma_reg": options.sigma_reg,
+        "buf_rows": options.buf_rows,
+        "feedback_rows": options.feedback_rows,
+        "exclude": options.exclude,
+        "modules": modules.iter().map(|m| m.key.clone()).collect::<Vec<_>>(),
+        "plain_tensors": plain.len(),
+        "plan": plan,
+        "measurements": records,
+        "shards": shard_names,
+        "total_size": total_size,
+        "assets": copied,
+    });
+    std::fs::write(
+        stage.path().join("mlxl3_convert_report.json"),
+        python_json(&report)?,
+    )?;
+    crate::quantize::publish_directory(stage.path(), destination)?;
+    let _ = stage.keep();
+    println!(
+        "{}",
+        json!({"status": "complete", "modules": modules.len(), "shards": shards.len(), "total_size": total_size, "average_bits": plan.get("average_bits")})
+    );
+    Ok(())
+}
+
+/// Quantize every candidate, staging `packed ++ suh ++ svh` per `(module, K)`.
+fn measure(
+    source: &Source,
+    modules: &[Module],
+    activations: &BTreeMap<String, TensorInfo>,
+    options: &Options,
+    fixed_uniform: bool,
+    work: &Path,
+    cancelled: &AtomicBool,
+) -> Result<(Vec<Candidate>, Vec<Value>)> {
+    let mut engine = LdlqEngine::new()?;
+    let total: usize = if fixed_uniform {
+        modules.len()
+    } else {
+        modules.iter().map(|m| m.candidates.len()).sum()
+    };
+    let mut candidates = Vec::new();
+    let mut records = Vec::new();
+    let mut index = 0;
+    for (position, module) in modules.iter().enumerate() {
+        let weight = read_f32(source.tensor(&format!("{}.weight", module.key)))?;
+        let info = &activations[&module.key];
+        let rows = read_f32(info)?;
+        let ks = if fixed_uniform {
+            vec![options.bits.round_ties_even() as u32]
+        } else {
+            module.candidates.clone()
+        };
+        for k in ks {
+            index += 1;
+            ensure!(
+                !cancelled.load(atomic::Ordering::Relaxed),
+                "conversion cancelled"
+            );
+            let result = objc::rc::autoreleasepool(|| {
+                convert_module::quantize(
+                    &mut engine,
+                    &Request {
+                        source: &weight,
+                        inputs: module.inputs,
+                        outputs: module.outputs,
+                        activations: &rows,
+                        activation_rows: info.shape[0],
+                        k,
+                        codebook: options.codebook,
+                        seed: 0,
+                        sigma_reg: options.sigma_reg,
+                        shrinkage: 0.0,
+                        buf_rows: options.buf_rows,
+                        feedback_rows: options.feedback_rows,
+                        scratch_bytes: options.scratch_bytes,
+                        global_scale: true,
+                        metrics: !fixed_uniform,
+                    },
+                    cancelled,
+                )
+            })
+            .with_context(|| format!("quantizing {} at K={k}", module.key))?;
+            let mut out = BufWriter::new(File::create_new(work.join(format!("{position}.k{k}")))?);
+            for word in &result.packed {
+                out.write_all(&word.to_le_bytes())?;
+            }
+            for value in result.suh.iter().chain(&result.svh) {
+                out.write_all(&half::f16::from_f32(*value).to_le_bytes())?;
+            }
+            out.flush()?;
+            let score = result.report["stats"]["output_rel_rms"]
+                .as_f64()
+                .filter(|s| s.is_finite())
+                .unwrap_or(f64::INFINITY);
+            eprintln!(
+                "[convert] {index:03}/{total:03} {} K={k} output_rel_rms={score:.6}",
+                module.key
+            );
+            candidates.push(Candidate {
+                module: module.key.clone(),
+                k,
+                score,
+                weight: (module.inputs * module.outputs) as u64,
+            });
+            records.push(
+                json!({"module": module.key, "k": k, "score": score, "report": result.report}),
+            );
+        }
+    }
+    Ok((candidates, records))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn python_float_sum_is_compensated() {
+        // Values from CPython 3.12: `sum([1e16, 1.0, -1e16])`, `sum([0.1] * 10)`.
+        assert_eq!(python_sum([1e16, 1.0, -1e16]), 1.0);
+        assert_eq!(python_sum([0.1; 10]), 1.0);
+        assert_eq!(python_sum([-0.0]), 0.0);
+        assert!(python_sum([-0.0]).is_sign_positive());
+        assert_eq!(python_sum([f64::INFINITY, 1.0]), f64::INFINITY);
+        assert_eq!(python_sum(std::iter::empty()), 0.0);
+    }
+
+    #[test]
+    fn natural_order_matches_python_tuples() {
+        let mut names = vec![
+            "model.layers.10.mlp.up_proj.weight",
+            "model.layers.2.mlp.up_proj.weight",
+            "model.layers.2.mlp.down_proj.weight",
+            "lm_head.weight",
+            "model.layers.02.x",
+            "model.layers.2.x",
+            "a1",
+            "a",
+            "1a",
+        ];
+        names.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(
+            names,
+            [
+                "1a",
+                "a",
+                "a1",
+                "lm_head.weight",
+                "model.layers.2.mlp.down_proj.weight",
+                "model.layers.2.mlp.up_proj.weight",
+                // Equal tuples (`02` and `2`) keep the sorted-key order.
+                "model.layers.02.x",
+                "model.layers.2.x",
+                "model.layers.10.mlp.up_proj.weight",
+            ]
+        );
+    }
+
+    #[test]
+    fn module_rules_follow_the_converter() {
+        assert!(generic_linear("model.layers.0.self_attn.q_proj"));
+        assert!(generic_linear("lm_head"));
+        assert!(!generic_linear("model.embed_tokens"));
+        assert!(!generic_linear("model.layers.0.mlp.gate"));
+        assert!(!generic_linear("model.layers.0.conv.in_proj"));
+        assert!(lfm_projection("model.layers.12.conv.in_proj"));
+        assert!(lfm_projection("model.layers.0.feed_forward.w2"));
+        assert!(!lfm_projection("model.layers.x.feed_forward.w2"));
+        assert!(!lfm_projection("model.layers.0.feed_forward.w4"));
+        assert!(excluded_tensor("model.mtp.fc.weight"));
+        assert!(!excluded_tensor("model.mtpx.fc.weight"));
+        assert_eq!(
+            sibling("model.layers.3.self_attn.k_proj", Family::Generic).as_deref(),
+            Some("model.layers.3.self_attn._qkv")
+        );
+        assert_eq!(
+            sibling("model.layers.3.feed_forward.w3", Family::Lfm2).as_deref(),
+            Some("model.layers.3.feed_forward._w1w3")
+        );
+        assert_eq!(
+            sibling("model.layers.3.feed_forward.w3", Family::Generic),
+            None
+        );
+        assert_eq!(
+            sibling("model.layers.3.feed_forward.w2", Family::Lfm2),
+            None
+        );
+        assert_eq!(candidate_bits(4.5), [4, 5]);
+        assert_eq!(candidate_bits(4.0), [4]);
+        assert_eq!(candidate_bits(4.000_000_000_1), [4]);
+    }
+
+    fn candidate(module: &str, k: u32, score: f64, weight: u64) -> Candidate {
+        Candidate {
+            module: module.to_owned(),
+            k,
+            score,
+            weight,
+        }
+    }
+
+    #[test]
+    fn allocation_upgrades_siblings_together_within_budget() {
+        let mut list = Vec::new();
+        for (module, low, high) in [
+            ("m.layers.0.self_attn.q_proj", 0.30, 0.10),
+            ("m.layers.0.self_attn.k_proj", 0.20, 0.19),
+            ("m.layers.0.mlp.down_proj", 0.25, 0.20),
+        ] {
+            list.push(candidate(module, 4, low, 100));
+            list.push(candidate(module, 5, high, 100));
+        }
+        list.push(candidate("lm_head", 6, 0.05, 100));
+        let fixed = BTreeMap::from([("lm_head".to_owned(), 6)]);
+        // Budget: 4.75 * 400 = 1900 weighted bits; baseline 4*300 + 600 = 1800.
+        let plan = allocate(&list, 4.75, &fixed, Family::Generic).unwrap();
+        // q/k cost 200 together (ratio 0.105), down costs 100 (ratio 0.05): only q/k fits?
+        // q/k: 1800 + 200 = 2000 > 1900, so the down projection is upgraded instead.
+        assert_eq!(plan["bit_plan"]["m.layers.0.mlp.down_proj"], 5);
+        assert_eq!(plan["bit_plan"]["m.layers.0.self_attn.q_proj"], 4);
+        assert_eq!(plan["bit_plan"]["m.layers.0.self_attn.k_proj"], 4);
+        assert_eq!(plan["bit_plan"]["lm_head"], 6);
+        assert_eq!(plan["spent_weighted_bits"], 1900);
+        let wide = allocate(&list, 5.5, &fixed, Family::Generic).unwrap();
+        assert_eq!(wide["spent_weighted_bits"], 2100);
+        assert_eq!(wide["bit_plan"]["m.layers.0.self_attn.k_proj"], 5);
+        // A fixed head without its candidate is refused.
+        let missing = BTreeMap::from([("lm_head".to_owned(), 5)]);
+        assert!(allocate(&list, 4.75, &missing, Family::Generic).is_err());
+    }
+}

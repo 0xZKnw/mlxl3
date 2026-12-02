@@ -96,6 +96,39 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 512 * 1024 * 1024)]
         max_scratch_bytes: u64,
     },
+    /// Convert a dense safetensors checkpoint to an EXL3 bundle from captured calibration
+    /// rows: discovery, candidate measurement, bit allocation and HF-standard shards.
+    ConvertModel {
+        source: PathBuf,
+        output: PathBuf,
+        /// Per-module calibration rows (`calibration.safetensors`).
+        #[arg(long)]
+        calibration: PathBuf,
+        /// Target weighted bits per weight of the quantized linears.
+        #[arg(long)]
+        bits: f64,
+        #[arg(long, default_value_t = 6)]
+        head_bits: u32,
+        /// `mcg`, `mul1` or `3inst`.
+        #[arg(long, default_value = "mcg")]
+        codebook: String,
+        /// `generic` or `lfm2`.
+        #[arg(long, default_value = "generic")]
+        family: String,
+        #[arg(long, default_value_t = 5.0)]
+        shard_size_gb: f64,
+        #[arg(long, default_value_t = 0.025)]
+        sigma_reg: f64,
+        #[arg(long, default_value_t = 128)]
+        buf_rows: u32,
+        #[arg(long, default_value_t = 16)]
+        feedback_rows: u32,
+        #[arg(long, default_value_t = 512 * 1024 * 1024)]
+        max_scratch_bytes: u64,
+        /// Module prefix kept unquantized (repeatable).
+        #[arg(long)]
+        exclude: Vec<String>,
+    },
     /// Quantize one linear module: `[outputs, inputs]` weight and calibration rows to EXL3
     /// scales and trellis.
     QuantizeModule {

@@ -17,6 +17,8 @@ mod contracts;
 pub mod convert_basis;
 pub mod convert_matmul;
 #[cfg(all(target_os = "macos", feature = "direct-metal"))]
+pub mod convert_model;
+#[cfg(all(target_os = "macos", feature = "direct-metal"))]
 pub mod convert_module;
 #[cfg(target_os = "macos")]
 pub mod convert_prepare;
