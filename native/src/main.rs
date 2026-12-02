@@ -1430,6 +1430,62 @@ fn private_server_key_validates_size_and_never_echoes_the_secret() {
     }
 }
 
+/// `mlxl3-rs svg`: one JSON object per line — `loaded`, `progress` (tokens, text so far), then `done` or `error`.
+#[cfg(all(feature = "mlx", feature = "chat"))]
+#[allow(clippy::too_many_arguments)]
+fn run_svg(
+    model: &std::path::Path,
+    image: &std::path::Path,
+    max_tokens: usize,
+    temperature: f32,
+    top_p: f32,
+    seed: u64,
+    progress_every: usize,
+    output: Option<&std::path::Path>,
+) -> Result<()> {
+    use mlxl3_native::unlimited_svg::{SvgOptions, SvgPipeline};
+    fn emit(value: serde_json::Value) -> Result<()> {
+        let mut out = io::stdout().lock();
+        serde_json::to_writer(&mut out, &value)?;
+        writeln!(out)?;
+        out.flush()?;
+        Ok(())
+    }
+    let result = (|| -> Result<()> {
+        let started = std::time::Instant::now();
+        let mut pipeline = SvgPipeline::load(model)?;
+        emit(json!({"event": "loaded", "seconds": started.elapsed().as_secs_f64()}))?;
+        let options = SvgOptions {
+            max_tokens,
+            temperature,
+            top_p,
+            seed,
+            progress_every,
+        };
+        let svg = pipeline.generate(image, &options, |tokens, text| {
+            emit(json!({"event": "progress", "tokens": tokens, "text": text}))
+        })?;
+        if let (Some(path), Some(document)) = (output, svg.svg.as_deref()) {
+            std::fs::write(path, document).with_context(|| format!("write {}", path.display()))?;
+        }
+        emit(json!({
+            "event": "done",
+            "svg": svg.svg,
+            "text": svg.text,
+            "tokens": svg.tokens,
+            "finished": svg.finished,
+            "encode_seconds": svg.encode_seconds,
+            "prefill_seconds": svg.prefill_seconds,
+            "decode_seconds": svg.decode_seconds,
+            "output": output.filter(|_| svg.svg.is_some()).map(|path| path.display().to_string()),
+        }))
+    })();
+    if let Err(error) = &result {
+        let _ = emit(json!({"event": "error", "message": format!("{error:#}")}));
+    }
+    result
+}
+
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         #[cfg(all(
@@ -1619,6 +1675,26 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
+        #[cfg(all(feature = "mlx", feature = "chat"))]
+        Command::Svg {
+            model,
+            image,
+            max_tokens,
+            temperature,
+            top_p,
+            seed,
+            progress_every,
+            output,
+        } => run_svg(
+            &model,
+            &image,
+            max_tokens,
+            temperature,
+            top_p,
+            seed,
+            progress_every,
+            output.as_deref(),
+        )?,
         #[cfg(all(feature = "mlx", feature = "chat"))]
         Command::Forward {
             model,

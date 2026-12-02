@@ -190,6 +190,10 @@ pub mod tokenizer;
 pub mod tool_call;
 #[cfg(feature = "mlx")]
 pub mod topk_readback;
+#[cfg(feature = "mlx")]
+pub mod unlimited_svg;
+#[cfg(feature = "mlx")]
+pub mod unlimited_svg_vision;
 #[cfg(any(feature = "mlx", test, kani))]
 pub(crate) mod weighted_epilogue;
 

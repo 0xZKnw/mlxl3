@@ -40,7 +40,9 @@ struct ImageGenerationView: View {
     @State private var previewImage: NSImage?
     @State private var referencePreviewImage: NSImage?
     @State private var referenceDropTargeted = false
-    @State private var showsHistory = false
+    enum Page { case generate, svg, history }
+    @State private var page: Page = .generate
+    private var showsHistory: Bool { page == .history }
     @State private var baseLowMemory = false
     @State private var turboLowMemory = false
     private var lowMemory: Binding<Bool> { engine.variant == .turbo ? $turboLowMemory : $baseLowMemory }
@@ -53,16 +55,21 @@ struct ImageGenerationView: View {
         HStack(spacing: 0) {
             StudioPageSidebar(title: L("Images", "Images"), onBack: goBack) {
                 StudioNavList {
-                    navigation(L("Générer", "Generate"), icon: "wand.and.stars", history: false)
-                    navigation(L("Historique", "History"), icon: "clock", history: true)
+                    navigation(L("Générer", "Generate"), icon: "wand.and.stars", page: .generate)
+                    navigation(L("Image vers SVG", "Image to SVG"), icon: "scribble.variable", page: .svg)
+                    navigation(L("Historique", "History"), icon: "clock", page: .history)
                 }
                 .padding(.bottom, 16)
                 if !showsHistory {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
-                            modelPicker
-                            Rectangle().fill(StudioTheme.edge).frame(height: 0.5).accessibilityHidden(true)
-                            settings
+                            if page == .svg {
+                                SVGVectorizeSettings(vectorizer: studio.svgVectorizer)
+                            } else {
+                                modelPicker
+                                Rectangle().fill(StudioTheme.edge).frame(height: 0.5).accessibilityHidden(true)
+                                settings
+                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 18).padding(.bottom, 12)
@@ -73,8 +80,10 @@ struct ImageGenerationView: View {
 
             if showsHistory {
                 ImageHistoryView(engine: engine, selection: $selectedImage, selectDestination: selectDestination) {
-                    showsHistory = false
+                    page = .generate
                 }
+            } else if page == .svg {
+                SVGVectorizePane(vectorizer: studio.svgVectorizer, selectDestination: selectDestination)
             } else {
                 VStack(alignment: .leading, spacing: 16) {
                     StudioPageHeader(title: engine.editing ? L("Retoucher une image", "Edit an image")
@@ -116,13 +125,22 @@ struct ImageGenerationView: View {
         return true
     }
 
-    private func navigation(_ title: String, icon: String, history: Bool) -> some View {
-        StudioNavRow(icon: icon, title: title, selected: history == showsHistory,
-                     badge: !history && engine.running ? "…" : nil) {
-            selectedImage = nil
-            showsHistory = history
+    private func navigation(_ title: String, icon: String, page target: Page) -> some View {
+        let busy = switch target {
+        case .generate: engine.running
+        case .svg: studio.svgVectorizer.running
+        case .history: false
         }
-        .accessibilityIdentifier(history ? "images.history" : "images.create")
+        let identifier = switch target {
+        case .generate: "images.create"
+        case .svg: "images.svg"
+        case .history: "images.history"
+        }
+        return StudioNavRow(icon: icon, title: title, selected: page == target, badge: busy ? "…" : nil) {
+            selectedImage = nil
+            page = target
+        }
+        .accessibilityIdentifier(identifier)
     }
 
     /// Back leaves an opened image first, then the page.

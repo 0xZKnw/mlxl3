@@ -1737,6 +1737,19 @@ impl Array {
         );
         self.binary(weight, 15, groups, 0.)
     }
+    /// NHWC convolution, stride 1, "same" padding (kernel / 2), one group; `weight` is `[out, kh, kw, in]` with odd
+    /// kernel sides.
+    pub fn conv2d_same(&self, weight: &Self) -> Result<Self> {
+        ensure!(
+            self.shape().len() == 4
+                && weight.shape().len() == 4
+                && weight.shape()[3] == self.shape()[3]
+                && weight.shape()[1] % 2 == 1
+                && weight.shape()[2] % 2 == 1,
+            "invalid same-padding convolution shape"
+        );
+        self.binary(weight, 14, 1, 0.)
+    }
     pub fn conv2d_depthwise(&self, weight: &Self) -> Result<Self> {
         ensure!(
             self.shape().len() == 4

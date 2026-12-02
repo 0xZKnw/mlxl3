@@ -292,6 +292,7 @@ queue_after_preferences() {
     queue_app_check file-import tests/file-import-check.swift
     queue_app_check image-input tests/image-input-check.swift
     queue_app_check image-history-ui tests/image-history-ui-check.swift tests/image-model-fixtures.swift tests/image-saving-settings-check.swift
+    queue_app_check svg-vectorizer tests/svg-vectorizer-check.swift
     queue_app_check workspace-features tests/workspace-features-check.swift
     combine RecommendedModelsCombined.swift "${app_sources}/ModelManager.swift" tests/recommended-models-ui-check.swift
     queue_compile recommendations "${(@)sources:#*/ModelManager.swift}" "${math_objects[@]}" \
@@ -437,6 +438,10 @@ run_after_preferences() {
     await_compile image-history-ui
     fixture_timeout=180 run_fixture_check "${test_dir}/image-history-ui-check" "$PWD/docs/images/studio-image21-m5.png" | tee "${test_dir}/image-history-ui.log"
     grep -q '^Image history interface passed:' "${test_dir}/image-history-ui.log"
+    await_compile svg-vectorizer
+    # Pure checks only; the GPU end-to-end run needs MLXL3_USVG_MODEL, MLXL3_USVG_IMAGE and MLXL3_EXECUTABLE.
+    run_fixture_check "${test_dir}/svg-vectorizer-check" | tee "${test_dir}/svg-vectorizer.log"
+    grep -q '^svg-vectorizer: pure checks passed' "${test_dir}/svg-vectorizer.log"
     await_compile workspace-features
     "${test_dir}/workspace-features-check" "$PWD/tests/fake-desktop-engine.py"
     await_compile recommendations
