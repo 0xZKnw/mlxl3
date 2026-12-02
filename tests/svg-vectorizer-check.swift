@@ -55,9 +55,9 @@ struct SVGVectorizerCheck {
         // Engine arguments and final-line parsing.
         let model = URL(fileURLWithPath: "/m"), image = URL(fileURLWithPath: "/a b/logo.png")
         precondition(SVGVectorizer.arguments(model: model, image: image, style: .graphic)
-            == ["svg", "/m", "--image", "/a b/logo.png", "--max-tokens", "7132", "--temperature", "0.0", "--progress-every", "32"])
+            == ["svg", "/m", "--image", "/a b/logo.png", "--max-tokens", "31708", "--temperature", "0.0", "--progress-every", "32"])
         precondition(SVGVectorizer.arguments(model: model, image: image, style: .photo)[7] == "0.6")
-        precondition(SVGVectorizer.maxTokens + 1060 == 8192, "stay within the calibrated range")
+        precondition(SVGVectorizer.maxTokens + 1060 == 32768, "the whole declared context")
         let done = Data(#"{"event":"done","svg":"<svg></svg>","text":"<svg></svg>","tokens":7,"finished":true,"encode_seconds":1.5,"prefill_seconds":0.5,"decode_seconds":2.0}"#.utf8)
         let parsed = try SVGVectorizer.vectorization(from: done, source: image)
         precondition(parsed.svg == "<svg></svg>" && parsed.tokens == 7 && parsed.seconds == 4 && parsed.tokensPerSecond == 3.5)
@@ -65,8 +65,35 @@ struct SVGVectorizerCheck {
         func failure(_ line: String) -> String? {
             do { _ = try SVGVectorizer.vectorization(from: Data(line.utf8), source: image); return nil } catch { return error.localizedDescription }
         }
-        precondition(failure(#"{"event":"done","svg":null,"text":"<svg><path","tokens":7132,"finished":false}"#)?.contains("SVG") == true)
-        precondition(failure(#"{"event":"done","svg":"","tokens":3,"finished":true}"#) != nil)
+        // A document cut by the token limit is closed and kept, marked incomplete.
+        let cut = try SVGVectorizer.vectorization(from: Data(#"{"event":"done","svg":null,"text":"<svg a=\"1\"><g><path d=\"M0 0\"/><path d=\"M1","tokens":31708,"finished":false}"#.utf8), source: image)
+        precondition(cut.svg == #"<svg a="1"><g><path d="M0 0"/></g></svg>"# && !cut.complete && cut.tokens == 31708)
+        precondition(failure(#"{"event":"done","svg":"","tokens":3,"finished":true}"#) != nil, "no text, no SVG")
+        precondition(failure(#"{"event":"done","svg":null,"text":"I cannot","tokens":3,"finished":true}"#) != nil)
+
+        // Partial documents: cut after the last complete tag, open tags closed.
+        precondition(SVGPartial.renderable("") == nil && SVGPartial.renderable("<sv") == nil)
+        precondition(SVGPartial.renderable("<svg width=\"1") == nil, "the root tag is not complete yet")
+        precondition(SVGPartial.renderable("noise <svg>") == "<svg></svg>")
+        precondition(SVGPartial.renderable(#"<svg><g id="a>b"><rect/><text>Hel"#) == #"<svg><g id="a>b"><rect/><text></text></g></svg>"#)
+        precondition(SVGPartial.renderable("<svg><g></g><g><circle r='2'/></g></svg> trailing") == "<svg><g></g><g><circle r='2'/></g></svg>")
+        precondition(SVGPartial.renderable("<svg><!-- a > b --><g>") == "<svg><!-- a > b --><g></g></svg>")
+        precondition(SVGPartial.renderable("<svg><!-- unfinished > comment") == "<svg></svg>")
+        precondition(SVGPartial.renderable("<svg><style><![CDATA[ a>b {} ]]></style><g") == "<svg><style><![CDATA[ a>b {} ]]></style></svg>")
+        // Exhaustive over every prefix of a realistic document: each rendering is well-formed XML, and grows.
+        let document = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><!-- icon > test --><defs><linearGradient id="g">\
+        <stop offset="0" stop-color="#fff"/></linearGradient></defs><g id="a" fill='url(#g)' data-x="1>0"><path d="M0 0H64V64Z"/>\
+        <circle cx="32" cy="32" r="8"/></g><style><![CDATA[ g>path { opacity: .5 } ]]></style><text x="1">Hi &amp; bye</text></svg>
+        """
+        var previous = 0
+        for end in document.indices {
+            guard let partial = SVGPartial.renderable(String(document[..<end])) else { continue }
+            precondition(XMLParser(data: Data(partial.utf8)).parse(), "malformed at prefix \(document.distance(from: document.startIndex, to: end)): \(partial)")
+            precondition(partial.count >= previous || partial.hasSuffix("</svg>"))
+            previous = partial.count
+        }
+        precondition(SVGPartial.renderable(document) == document)
         precondition(failure(#"{"event":"error","message":"image: not found"}"#) == "image: not found")
         precondition(failure(#"{"event":"progress","tokens":32,"text":"<svg"}"#) != nil, "a progress line is not a result")
         precondition(failure("not json") != nil)
@@ -95,15 +122,18 @@ struct SVGVectorizerCheck {
         let started = Date()
         vectorizer.run()
         precondition(vectorizer.running)
-        var sawProgress = false
+        var sawProgress = false, sawLivePreview = false
         while vectorizer.running {
             sawProgress = sawProgress || vectorizer.generatedTokens > 0
+            sawLivePreview = sawLivePreview || vectorizer.livePreview != nil
             precondition(Date().timeIntervalSince(started) < 300, "end-to-end run timed out")
             try await Task.sleep(for: .milliseconds(50))
         }
         if let error = vectorizer.error { fatalError("engine failed: \(error)") }
         guard let result = vectorizer.result else { fatalError("no result") }
         precondition(sawProgress, "progress events reached the controller")
+        precondition(sawLivePreview, "the SVG was rendered while it was written")
+        precondition(result.complete)
         precondition(result.svg.hasPrefix("<svg") && result.svg.hasSuffix("</svg>") && result.tokens > 0)
         precondition(XMLParser(data: Data(result.svg.utf8)).parse(), "the SVG is well-formed XML")
         guard let rendered = vectorizer.resultPreview, rendered.size.width > 0 else { fatalError("NSImage did not render the SVG") }
@@ -121,7 +151,8 @@ struct SVGVectorizerCheck {
             precondition(Date().timeIntervalSince(cancelled) < 10, "cancel must stop the engine")
             try await Task.sleep(for: .milliseconds(20))
         }
-        precondition(vectorizer.result == nil && vectorizer.error == nil)
-        print("svg-vectorizer: cancellation passed")
+        precondition(vectorizer.error == nil)
+        precondition(vectorizer.result.map { !$0.complete } ?? true, "a cancelled run keeps only an incomplete drawing")
+        print("svg-vectorizer: cancellation passed (kept: \(vectorizer.result != nil))")
     }
 }

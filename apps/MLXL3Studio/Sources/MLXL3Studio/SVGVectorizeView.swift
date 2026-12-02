@@ -155,12 +155,23 @@ struct SVGVectorizePane: View {
                     }
                 }
                 .font(.system(size: 12.5))
-                ScrollView {
-                    Text(String(vectorizer.liveText.suffix(6000)))
-                        .font(.system(size: 11, design: .monospaced)).foregroundStyle(StudioTheme.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                if showsCode {
+                    ScrollView {
+                        Text(String(vectorizer.liveText.suffix(6000)))
+                            .font(.system(size: 11, design: .monospaced)).foregroundStyle(StudioTheme.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                    }
+                    .defaultScrollAnchor(.bottom)
+                } else if let image = vectorizer.livePreview {
+                    // Redrawn each time the model completes a tag.
+                    Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityLabel(L("SVG en cours d’écriture", "SVG being written"))
+                        .accessibilityIdentifier("svg.livePreview")
+                } else {
+                    Image(systemName: "scribble.variable").font(.largeTitle).foregroundStyle(StudioTheme.quiet)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .defaultScrollAnchor(.bottom)
             }
             .padding(14)
         } else if let result = vectorizer.result {
@@ -182,13 +193,15 @@ struct SVGVectorizePane: View {
     }
 
     @ViewBuilder private var resultActions: some View {
-        if let result = vectorizer.result, !vectorizer.running {
-            HStack(spacing: 6) {
+        HStack(spacing: 6) {
+            if vectorizer.running || vectorizer.result != nil {
                 Button { showsCode.toggle() } label: {
                     Label(showsCode ? L("Aperçu", "Preview") : L("Code", "Code"),
                           systemImage: showsCode ? "eye" : "chevron.left.forwardslash.chevron.right")
                 }
                 .buttonStyle(.studio(.secondary, height: 26)).accessibilityIdentifier("svg.toggleCode")
+            }
+            if let result = vectorizer.result, !vectorizer.running {
                 Button(action: vectorizer.copyCode) { Label(L("Copier", "Copy"), systemImage: "doc.on.doc") }
                     .buttonStyle(.studio(.secondary, height: 26)).accessibilityIdentifier("svg.copy")
                 Button { vectorizer.save(select: selectDestination) } label: {
@@ -238,6 +251,10 @@ struct SVGVectorizePane: View {
     }
 
     private func summary(_ result: SVGVectorization) -> String {
+        guard result.complete else {
+            return L("\(result.tokens) tokens · arrêté avant la fin, SVG fermé tel quel",
+                     "\(result.tokens) tokens · stopped before the end, SVG closed as is")
+        }
         let seconds = result.seconds.formatted(.number.precision(.fractionLength(1)))
         let speed = result.tokensPerSecond.map { " · " + $0.formatted(.number.precision(.fractionLength(0))) + " tok/s" } ?? ""
         return L("\(result.tokens) tokens en \(seconds) s", "\(result.tokens) tokens in \(seconds) s") + speed

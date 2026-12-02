@@ -72,8 +72,60 @@ struct SVGEngineEvent: Decodable, Equatable {
     var message: String?
 }
 
+/// A document the model is still writing, made renderable: cut after its last complete tag, open tags closed.
+enum SVGPartial {
+    static func renderable(_ text: String) -> String? {
+        guard let start = text.range(of: "<svg") else { return nil }
+        let body = text[start.lowerBound...]
+        var open: [Substring] = []
+        var cut: String.Index?
+        var index = body.startIndex
+        while let tagStart = body[index...].firstIndex(of: "<") {
+            // Comments and CDATA may hold `>`: they end at their own terminator.
+            if let (opener, terminator) = [("<!--", "-->"), ("<![CDATA[", "]]>")].first(where: { body[tagStart...].hasPrefix($0.0) }) {
+                guard let end = body[body.index(tagStart, offsetBy: opener.count)...].range(of: terminator) else { break }
+                cut = end.upperBound
+                index = end.upperBound
+                continue
+            }
+            // The tag ends at the first `>` outside a quoted attribute value; an unfinished tag stops the scan.
+            var cursor = body.index(after: tagStart)
+            var quote: Character?
+            var tagEnd: String.Index?
+            while cursor < body.endIndex {
+                let character = body[cursor]
+                if let active = quote {
+                    if character == active { quote = nil }
+                } else if character == "\"" || character == "'" {
+                    quote = character
+                } else if character == ">" {
+                    tagEnd = cursor
+                    break
+                }
+                cursor = body.index(after: cursor)
+            }
+            guard let tagEnd else { break }
+            let tag = body[body.index(after: tagStart)..<tagEnd]
+            func name(_ tag: Substring) -> Substring { tag.prefix { !$0.isWhitespace && $0 != "/" } }
+            if tag.hasPrefix("/") {
+                let closed = name(tag.dropFirst())
+                if let position = open.lastIndex(of: closed) { open.removeSubrange(position...) }
+            } else if !tag.hasPrefix("!") && !tag.hasPrefix("?") && !tag.hasSuffix("/") {
+                open.append(name(tag))
+            }
+            cut = body.index(after: tagEnd)
+            index = body.index(after: tagEnd)
+            if open.isEmpty { break }
+        }
+        guard let cut, cut > body.startIndex else { return nil }
+        return String(body[..<cut]) + open.reversed().map { "</\($0)>" }.joined()
+    }
+}
+
 struct SVGVectorization: Equatable {
     let svg: String
+    /// False when the model stopped before `</svg>` (token limit or cancel) and the document was closed here.
+    var complete = true
     let tokens: Int
     /// Vision encoding + image prefill + decoding (model loading excluded).
     let seconds: Double
@@ -119,12 +171,16 @@ final class SVGVectorizer: ObservableObject {
     @Published private(set) var status = ""
     @Published private(set) var generatedTokens = 0
     @Published private(set) var liveText = ""
+    /// Rendering of the document so far, refreshed while the model writes it.
+    @Published private(set) var livePreview: NSImage?
+    private var liveRenderable: String?
     @Published private(set) var result: SVGVectorization?
     @Published private(set) var resultPreview: NSImage?
     @Published private(set) var error: String?
 
-    /// Keeps prompt (1060 tokens) + SVG within the 8192 tokens the EXL3 quant was calibrated and checked on.
-    static let maxTokens = 7132
+    /// The model's whole context (32768) minus the 1060-token image prompt. Beyond 8192 tokens the EXL3 quant was
+    /// not specifically checked, but a cut document is worse.
+    static let maxTokens = 31_708
     static let progressEvery = 32
 
     private let modelsRoot: URL
@@ -189,8 +245,22 @@ final class SVGVectorizer: ObservableObject {
         result = nil
         resultPreview = nil
         error = nil
+        clearLive()
+    }
+
+    private func clearLive() {
         liveText = ""
+        livePreview = nil
+        liveRenderable = nil
         generatedTokens = 0
+    }
+
+    /// Re-renders only when a new tag was completed.
+    private func updateLive(_ text: String) {
+        liveText = text
+        guard let document = SVGPartial.renderable(text), document != liveRenderable else { return }
+        liveRenderable = document
+        if let image = NSImage(data: Data(document.utf8)) { livePreview = image }
     }
 
     static func arguments(model: URL, image: URL, style: SVGStyle) -> [String] {
@@ -198,19 +268,22 @@ final class SVGVectorizer: ObservableObject {
          "--temperature", String(style.temperature), "--progress-every", String(progressEvery)]
     }
 
-    /// Parses the final line; a cut or missing document is an error, never a result.
+    /// Parses the final line. A document cut before `</svg>` is closed and returned as incomplete; only output with
+    /// no renderable `<svg …>` at all is an error.
     static func vectorization(from line: Data, source: URL) throws -> SVGVectorization {
         let event = try JSONDecoder().decode(SVGEngineEvent.self, from: line)
         if event.event == "error" { throw SVGVectorizerError.engine(event.message ?? "") }
         guard event.event == "done" else { throw SVGVectorizerError.engine(L("Réponse du moteur incomplète.", "Incomplete engine response.")) }
-        guard let svg = event.svg, !svg.isEmpty else {
-            throw SVGVectorizerError.engine(event.finished == false
-                ? L("SVG coupé : limite de tokens atteinte.", "SVG cut off: token limit reached.")
-                : L("Le modèle n’a pas produit de SVG.", "The model produced no SVG."))
-        }
         let decode = event.decode_seconds ?? 0
         let seconds = (event.encode_seconds ?? 0) + (event.prefill_seconds ?? 0) + decode
-        return SVGVectorization(svg: svg, tokens: event.tokens ?? 0, seconds: seconds, decodeSeconds: decode, source: source)
+        if let svg = event.svg, !svg.isEmpty {
+            return SVGVectorization(svg: svg, tokens: event.tokens ?? 0, seconds: seconds, decodeSeconds: decode, source: source)
+        }
+        guard let partial = event.text.flatMap(SVGPartial.renderable) else {
+            throw SVGVectorizerError.engine(L("Le modèle n’a pas produit de SVG.", "The model produced no SVG."))
+        }
+        return SVGVectorization(svg: partial, complete: false, tokens: event.tokens ?? 0, seconds: seconds,
+                                decodeSeconds: decode, source: source)
     }
 
     func run() {
@@ -219,8 +292,7 @@ final class SVGVectorizer: ObservableObject {
         error = nil
         result = nil
         resultPreview = nil
-        liveText = ""
-        generatedTokens = 0
+        clearLive()
         status = L("Chargement du modèle…", "Loading the model…")
         let arguments = Self.arguments(model: model, image: image, style: style)
         let command = CLICommand(executable: executable)
@@ -232,7 +304,7 @@ final class SVGVectorizer: ObservableObject {
                     case "loaded": self.status = L("Lecture de l’image…", "Reading the image…")
                     case "progress":
                         self.generatedTokens = event.tokens ?? self.generatedTokens
-                        self.liveText = event.text ?? self.liveText
+                        if let text = event.text { self.updateLive(text) }
                         self.status = L("Écriture du SVG…", "Writing the SVG…")
                     default: break
                     }
@@ -243,6 +315,12 @@ final class SVGVectorizer: ObservableObject {
                 self.generatedTokens = output.tokens
                 self.resultPreview = NSImage(data: Data(output.svg.utf8))
             } catch is CancellationError {
+                // Keep what was drawn: the document so far becomes an incomplete result.
+                if let self, let partial = self.liveRenderable {
+                    self.result = SVGVectorization(svg: partial, complete: false, tokens: self.generatedTokens, seconds: 0,
+                                                   decodeSeconds: 0, source: image)
+                    self.resultPreview = self.livePreview
+                }
                 self?.error = nil
             } catch {
                 self?.error = error.localizedDescription
