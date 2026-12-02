@@ -94,6 +94,28 @@ struct SVGVectorizerCheck {
             previous = partial.count
         }
         precondition(SVGPartial.renderable(document) == document)
+        // Live preview: a document that paints nothing yet (only <defs>, metadata…) is not drawn, because its
+        // transparent image replaced the waiting state and left the panel blank.
+        precondition(SVGPartial.scan("<svg>")?.draws == false)
+        precondition(SVGPartial.scan(#"<svg><defs><linearGradient id="g"><stop offset="0"/></linearGradient></defs>"#)?.draws == false)
+        precondition(SVGPartial.scan("<svg><defs><g><path d='M0 0'/></g></defs><title>t</title><rect")?.draws == false,
+                     "shapes inside <defs> do not paint, an unfinished tag is not drawn")
+        precondition(SVGPartial.scan(#"<svg><clipPath id='c'><rect/></clipPath><use href='#c'/>"#)?.draws == true)
+        precondition(SVGPartial.scan("<svg><g><circle r='2'>")?.draws == true)
+        let firstShape = document.range(of: #"<path d="M0 0H64V64Z"/>"#)!.upperBound
+        for end in document.indices {
+            guard let scanned = SVGPartial.scan(String(document[..<end])) else { continue }
+            precondition(scanned.draws == (end >= firstShape), "draws flips exactly at the first painted shape")
+            precondition(scanned.document == SVGPartial.renderable(String(document[..<end])))
+        }
+        // The production controller keeps showing the code until something is drawn, then a painted image.
+        let live = SVGVectorizer(modelsRoot: temp, hubCache: nil)
+        let defsOnly = ##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><defs><linearGradient id="g"><stop offset="0" stop-color="#f00"/></linearGradient></defs>"##
+        live.updateLive(defsOnly)
+        precondition(live.livePreview == nil && live.liveText == defsOnly, "<defs> alone publish no image")
+        live.updateLive(defsOnly + ##"<rect width="8" height="8" fill="url(#g)"/><rect wid"##)
+        guard let drawn = live.livePreview else { fatalError("the first shape publishes an image") }
+        precondition(paintedPixels(drawn) > 0, "the published live image is not transparent")
         precondition(failure(#"{"event":"error","message":"image: not found"}"#) == "image: not found")
         precondition(failure(#"{"event":"progress","tokens":32,"text":"<svg"}"#) != nil, "a progress line is not a result")
         precondition(failure("not json") != nil)
@@ -125,7 +147,10 @@ struct SVGVectorizerCheck {
         var sawProgress = false, sawLivePreview = false
         while vectorizer.running {
             sawProgress = sawProgress || vectorizer.generatedTokens > 0
-            sawLivePreview = sawLivePreview || vectorizer.livePreview != nil
+            if !sawLivePreview, let image = vectorizer.livePreview {
+                precondition(paintedPixels(image) > 0, "the first live image paints something")
+                sawLivePreview = true
+            }
             precondition(Date().timeIntervalSince(started) < 300, "end-to-end run timed out")
             try await Task.sleep(for: .milliseconds(50))
         }
@@ -154,5 +179,19 @@ struct SVGVectorizerCheck {
         precondition(vectorizer.error == nil)
         precondition(vectorizer.result.map { !$0.complete } ?? true, "a cancelled run keeps only an incomplete drawing")
         print("svg-vectorizer: cancellation passed (kept: \(vectorizer.result != nil))")
+    }
+
+    /// Pixels with visible alpha when the image is drawn into a 64 x 64 bitmap.
+    static func paintedPixels(_ image: NSImage) -> Int {
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 64, bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0) else { return 0 }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        image.draw(in: NSRect(x: 0, y: 0, width: 64, height: 64))
+        NSGraphicsContext.restoreGraphicsState()
+        return (0..<64).reduce(0) { sum, y in
+            sum + (0..<64).filter { (rep.colorAt(x: $0, y: y)?.alphaComponent ?? 0) > 0.01 }.count
+        }
     }
 }

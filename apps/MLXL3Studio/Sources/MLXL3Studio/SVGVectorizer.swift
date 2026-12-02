@@ -74,10 +74,23 @@ struct SVGEngineEvent: Decodable, Equatable {
 
 /// A document the model is still writing, made renderable: cut after its last complete tag, open tags closed.
 enum SVGPartial {
-    static func renderable(_ text: String) -> String? {
+    static func renderable(_ text: String) -> String? { scan(text)?.document }
+
+    /// Elements that paint when they are not inside a non-rendered container.
+    private static let shapes: Set<Substring> = ["path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
+                                                 "text", "image", "use", "foreignObject"]
+    /// Containers whose content is only referenced or metadata, never painted where it stands.
+    private static let hidden: Set<Substring> = ["defs", "clipPath", "mask", "pattern", "marker", "symbol",
+                                                 "linearGradient", "radialGradient", "filter", "style", "title",
+                                                 "desc", "metadata"]
+
+    /// The renderable document, and whether it paints anything yet. Models write `<defs>` (gradients, filters…)
+    /// first, often for hundreds of tokens: rendering that gives a fully transparent image.
+    static func scan(_ text: String) -> (document: String, draws: Bool)? {
         guard let start = text.range(of: "<svg") else { return nil }
         let body = text[start.lowerBound...]
         var open: [Substring] = []
+        var draws = false
         var cut: String.Index?
         var index = body.startIndex
         while let tagStart = body[index...].firstIndex(of: "<") {
@@ -110,15 +123,17 @@ enum SVGPartial {
             if tag.hasPrefix("/") {
                 let closed = name(tag.dropFirst())
                 if let position = open.lastIndex(of: closed) { open.removeSubrange(position...) }
-            } else if !tag.hasPrefix("!") && !tag.hasPrefix("?") && !tag.hasSuffix("/") {
-                open.append(name(tag))
+            } else if !tag.hasPrefix("!") && !tag.hasPrefix("?") {
+                let element = name(tag)
+                if !draws && shapes.contains(element) && !open.contains(where: hidden.contains) { draws = true }
+                if !tag.hasSuffix("/") { open.append(element) }
             }
             cut = body.index(after: tagEnd)
             index = body.index(after: tagEnd)
             if open.isEmpty { break }
         }
         guard let cut, cut > body.startIndex else { return nil }
-        return String(body[..<cut]) + open.reversed().map { "</\($0)>" }.joined()
+        return (String(body[..<cut]) + open.reversed().map { "</\($0)>" }.joined(), draws)
     }
 }
 
@@ -255,12 +270,15 @@ final class SVGVectorizer: ObservableObject {
         generatedTokens = 0
     }
 
-    /// Re-renders only when a new tag was completed.
-    private func updateLive(_ text: String) {
+    /// Re-renders only when a new tag was completed, and only once the document paints something (until then the
+    /// page shows the code being written).
+    func updateLive(_ text: String) {
         liveText = text
-        guard let document = SVGPartial.renderable(text), document != liveRenderable else { return }
-        liveRenderable = document
-        if let image = NSImage(data: Data(document.utf8)) { livePreview = image }
+        guard let partial = SVGPartial.scan(text), partial.document != liveRenderable else { return }
+        liveRenderable = partial.document
+        // A transparent image would replace the waiting state and leave the panel blank.
+        guard partial.draws, let image = NSImage(data: Data(partial.document.utf8)) else { return }
+        livePreview = image
     }
 
     static func arguments(model: URL, image: URL, style: SVGStyle) -> [String] {

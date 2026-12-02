@@ -155,13 +155,15 @@ struct SVGVectorizePane: View {
                     }
                 }
                 .font(.system(size: 12.5))
-                if showsCode {
+                // Before the first shape (the model writes its <defs> first) the code being written is shown.
+                if showsCode || (vectorizer.livePreview == nil && !vectorizer.liveText.isEmpty) {
                     ScrollView {
                         Text(String(vectorizer.liveText.suffix(6000)))
                             .font(.system(size: 11, design: .monospaced)).foregroundStyle(StudioTheme.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                     }
                     .defaultScrollAnchor(.bottom)
+                    .accessibilityIdentifier("svg.liveCode")
                 } else if let image = vectorizer.livePreview {
                     // Redrawn each time the model completes a tag.
                     Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
