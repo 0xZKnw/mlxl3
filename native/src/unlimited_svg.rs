@@ -256,12 +256,97 @@ impl FeedForward {
     }
 }
 
+/// Positions added to a layer's key/value buffers at a time.
+const KV_STEP: i32 = 256;
+
+/// Keys and values of one attention layer: (1, heads, capacity, head_dim) buffers filled up to `length`.
+///
+/// Growing them by concatenation allocated a new full-length pair per layer and token: a copy that grows with the
+/// sequence, in buffers of a new size every token that the allocator cache kept but could never reuse (the engine
+/// reached 17 GB on a 24 GB Mac after ~500 SVG tokens). The buffers now grow by `KV_STEP` positions and each token
+/// is written in place; attention reads the same values through a view.
+#[derive(Default)]
+struct KvBuffer {
+    storage: Option<(Array, Array)>,
+    length: i32,
+}
+
+impl KvBuffer {
+    #[cfg(test)]
+    fn capacity(&self) -> i32 {
+        self.storage.as_ref().map_or(0, |(keys, _)| keys.shape()[2])
+    }
+
+    /// Appends (1, heads, time, head_dim) keys and values; returns views of every stored position. On error the
+    /// buffer is emptied (the model resets its whole cache then).
+    fn append(&mut self, keys: &Array, values: &Array) -> Result<(Array, Array)> {
+        let result = self.try_append(keys, values);
+        if result.is_err() {
+            self.reset();
+        }
+        result
+    }
+
+    fn try_append(&mut self, keys: &Array, values: &Array) -> Result<(Array, Array)> {
+        let shape = keys.shape();
+        ensure!(
+            shape.len() == 4
+                && shape[2] > 0
+                && values.shape() == shape
+                && values.dtype() == keys.dtype(),
+            "invalid Unlimited-SVG key/value block"
+        );
+        let end = self
+            .length
+            .checked_add(shape[2])
+            .context("Unlimited-SVG key/value length overflow")?;
+        let (stored_keys, stored_values) = match self.storage.take() {
+            Some(pair) if end <= pair.0.shape()[2] => pair,
+            previous => {
+                let capacity = end
+                    .checked_add(KV_STEP - 1)
+                    .context("Unlimited-SVG key/value capacity overflow")?
+                    / KV_STEP
+                    * KV_STEP;
+                let grown = [shape[0], shape[1], capacity, shape[3]];
+                let mut fresh_keys = Array::zeros_dtype(&grown, keys.dtype())?;
+                let mut fresh_values = Array::zeros_dtype(&grown, keys.dtype())?;
+                if let Some((old_keys, old_values)) = previous
+                    && self.length > 0
+                {
+                    let origin = [0, 0, 0, 0];
+                    fresh_keys =
+                        fresh_keys.slice_update(&old_keys.slice(2, 0, self.length)?, &origin)?;
+                    fresh_values = fresh_values
+                        .slice_update(&old_values.slice(2, 0, self.length)?, &origin)?;
+                }
+                (fresh_keys, fresh_values)
+            }
+        };
+        // The previous handles are dropped here, so MLX can write the new rows into the same buffers.
+        let at = [0, 0, self.length, 0];
+        let stored_keys = stored_keys.slice_update(keys, &at)?;
+        let stored_values = stored_values.slice_update(values, &at)?;
+        let views = (
+            stored_keys.slice(2, 0, end)?,
+            stored_values.slice(2, 0, end)?,
+        );
+        self.storage = Some((stored_keys, stored_values));
+        self.length = end;
+        Ok(views)
+    }
+
+    fn reset(&mut self) {
+        self.storage = None;
+        self.length = 0;
+    }
+}
+
 /// `LlamaAttention` of modeling_deepseekv2.py (use_mla = False): MHA, no bias, NeoX RoPE on the whole head.
 struct Attention {
     qkv: ProjectionBundle,
     output: Projection,
-    keys: Option<Array>,
-    values: Option<Array>,
+    cache: KvBuffer,
     heads: i32,
     head_dim: i32,
     theta: f32,
@@ -281,8 +366,7 @@ impl Attention {
                 ],
             )?,
             output: Projection::load(checkpoint, &format!("{prefix}.o_proj"), width, width, false)?,
-            keys: None,
-            values: None,
+            cache: KvBuffer::default(),
             heads: config.num_attention_heads,
             head_dim: width / config.num_attention_heads,
             theta: config.rope_theta,
@@ -300,14 +384,7 @@ impl Attention {
         let q = split(&projected[0])?.rope(self.head_dim, self.theta, offset)?;
         let k = split(&projected[1])?.rope(self.head_dim, self.theta, offset)?;
         let v = split(&projected[2])?;
-        let keys = match &self.keys {
-            Some(previous) => Array::concatenate(&[previous, &k], 2)?,
-            None => k,
-        };
-        let values = match &self.values {
-            Some(previous) => Array::concatenate(&[previous, &v], 2)?,
-            None => v,
-        };
+        let (keys, values) = self.cache.append(&k, &v)?;
         let scale = (self.head_dim as f32).powf(-0.5);
         let length = keys.shape()[2];
         let attended = if time == 1 {
@@ -330,8 +407,6 @@ impl Attention {
             let mask = Array::from_f32(&causal, &[1, 1, time, length])?.astype(q.dtype())?;
             Array::sdpa_mask(&q, &keys, &values, scale, &mask)?
         };
-        self.keys = Some(keys);
-        self.values = Some(values);
         self.output
             .forward(&attended.transpose(&[0, 2, 1, 3])?.reshape(&[
                 1,
@@ -341,8 +416,7 @@ impl Attention {
     }
 
     fn reset(&mut self) {
-        self.keys = None;
-        self.values = None;
+        self.cache.reset();
     }
 }
 
@@ -659,6 +733,105 @@ mod tests {
             assert!(parse(variant).is_err(), "{key} must be refused");
         }
     }
+
+    /// Deterministic FP16 block (1, heads, time, head_dim) in [-2, 2).
+    fn block(seed: &mut u64, heads: i32, time: i32, dim: i32) -> Result<Array> {
+        let values = (0..heads * time * dim)
+            .map(|_| {
+                *seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                ((*seed >> 40) as f32 / (1u64 << 24) as f32) * 4.0 - 2.0
+            })
+            .collect::<Vec<_>>();
+        Array::from_f32(&values, &[1, heads, time, dim])?.astype(Dtype::Float16)
+    }
+
+    #[test]
+    #[ignore = "physical Apple GPU"]
+    fn kv_buffer_matches_concatenation_bit_for_bit() -> Result<()> {
+        let (heads, dim) = (10, 128);
+        let scale = (dim as f32).powf(-0.5);
+        let mut seed = 20_261_202;
+        let mut buffer = KvBuffer::default();
+        let (mut keys, mut values): (Option<Array>, Option<Array>) = (None, None);
+        // Prefill across the first step, single tokens across a growth, then a multi-token block (masked path).
+        let mut blocks = vec![300];
+        blocks.extend(std::iter::repeat_n(1, 230));
+        blocks.push(3);
+        let mut grown = 0;
+        for time in blocks {
+            let (k, v) = (
+                block(&mut seed, heads, time, dim)?,
+                block(&mut seed, heads, time, dim)?,
+            );
+            let q = block(&mut seed, heads, time, dim)?;
+            let before = buffer.capacity();
+            let (view_keys, view_values) = buffer.append(&k, &v)?;
+            if buffer.capacity() != before {
+                grown += 1;
+            }
+            let oracle_keys = match &keys {
+                Some(previous) => Array::concatenate(&[previous, &k], 2)?,
+                None => k.try_clone()?,
+            };
+            let oracle_values = match &values {
+                Some(previous) => Array::concatenate(&[previous, &v], 2)?,
+                None => v.try_clone()?,
+            };
+            let length = oracle_keys.shape()[2];
+            assert_eq!(buffer.length, length);
+            assert_eq!(view_keys.shape(), oracle_keys.shape());
+            assert!(buffer.capacity() % KV_STEP == 0 && buffer.capacity() - length < KV_STEP);
+            assert_eq!(view_keys.to_f16_bits()?, oracle_keys.to_f16_bits()?);
+            assert_eq!(view_values.to_f16_bits()?, oracle_values.to_f16_bits()?);
+            let attend = |k: &Array, v: &Array| -> Result<Array> {
+                if time == 1 {
+                    Array::sdpa(&q, k, v, scale, false)
+                } else if length == time {
+                    Array::sdpa(&q, k, v, scale, true)
+                } else {
+                    let prefix = length - time;
+                    let mask = (0..time)
+                        .flat_map(|row| {
+                            (0..length).map(move |col| {
+                                if col <= prefix + row {
+                                    0.0
+                                } else {
+                                    f32::NEG_INFINITY
+                                }
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    let mask =
+                        Array::from_f32(&mask, &[1, 1, time, length])?.astype(Dtype::Float16)?;
+                    Array::sdpa_mask(&q, k, v, scale, &mask)
+                }
+            };
+            let got = attend(&view_keys, &view_values)?.to_f16_bits()?;
+            let want = attend(&oracle_keys, &oracle_values)?.to_f16_bits()?;
+            assert_eq!(got.len(), (heads * time * dim) as usize);
+            assert!(got == want, "attention differs at length {length}");
+            keys = Some(oracle_keys);
+            values = Some(oracle_values);
+        }
+        assert_eq!(buffer.length, 533);
+        assert_eq!(buffer.capacity(), 768);
+        assert_eq!(
+            grown, 2,
+            "empty -> 512 at the prefill, 512 -> 768 at position 513"
+        );
+        // A malformed block empties the buffer instead of leaving a half-written state.
+        let k = block(&mut seed, heads, 1, dim)?;
+        let wrong = block(&mut seed, heads, 2, dim)?;
+        assert!(buffer.append(&k, &wrong).is_err());
+        assert_eq!((buffer.length, buffer.capacity()), (0, 0));
+        let other = block(&mut seed, heads + 1, 1, dim)?;
+        buffer.append(&k, &k.try_clone()?)?;
+        assert!(buffer.append(&other, &other.try_clone()?).is_err());
+        assert_eq!((buffer.length, buffer.capacity()), (0, 0));
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------------------------- image -> SVG
@@ -676,6 +849,9 @@ mod pipeline {
     };
     use anyhow::{Context, Result, ensure};
     use std::{path::Path, time::Instant};
+
+    /// Allocator cache kept between buffers, as for the other models (`MLXL3_ALLOCATOR_CACHE_MIB` overrides it).
+    const SVG_CACHE_LIMIT: u64 = 512 << 20;
 
     #[derive(Clone, Debug)]
     pub struct SvgOptions {
@@ -730,6 +906,9 @@ mod pipeline {
 
     impl SvgPipeline {
         pub fn load(path: &Path) -> Result<Self> {
+            // Like the other models: freed buffers beyond this are returned to the system instead of piling up in
+            // the allocator cache (no limit let the engine keep ~9 GB of dead vision and key/value buffers).
+            array::set_default_cache_limit(SVG_CACHE_LIMIT)?;
             let checkpoint = checkpoint::inspect(path)?;
             let model = UnlimitedSvg::from_checkpoint(&checkpoint)?;
             let vision = VisionEncoder::from_checkpoint(&checkpoint, model.hidden_size())?;
