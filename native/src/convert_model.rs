@@ -47,6 +47,9 @@ pub enum Family {
     /// The dense LFM2 adapter: conv/feed-forward projections, `w1/w3` siblings,
     /// codebook marker tensors and the source `LICENSE`.
     Lfm2,
+    /// LFM3 (`model_type: lfm3`), which PonyExl3 has no adapter for: the LFM2 rules,
+    /// with `sliding_attention` layers counted as attention layers.
+    Lfm3,
     /// `quantize_lfm25_moe.py`: the LFM2 rules plus routed experts.
     Lfm2Moe,
     /// `quantize_ling.py` (`bailing_hybrid`): the LFM2 rules plus routed experts.
@@ -58,6 +61,7 @@ impl Family {
         Ok(match name {
             "generic" => Self::Generic,
             "lfm2" => Self::Lfm2,
+            "lfm3" => Self::Lfm3,
             "lfm2_moe" => Self::Lfm2Moe,
             "ling" => Self::Ling,
             other => bail!("unknown model family {other:?}"),
@@ -68,6 +72,7 @@ impl Family {
         match self {
             Self::Generic => "generic",
             Self::Lfm2 => "lfm2",
+            Self::Lfm3 => "lfm3",
             Self::Lfm2Moe => "lfm2_moe",
             Self::Ling => "ling",
         }
@@ -670,21 +675,38 @@ fn check_lfm2(source: &Source, modules: &[Module], options: &Options) -> Result<
     let tied = config
         .get("tie_word_embeddings")
         .or_else(|| config.get("tie_embedding"));
+    let lfm3 = options.family == Family::Lfm3;
     ensure!(
-        config.get("model_type") == Some(&json!("lfm2")) && truthy(tied),
-        "This adapter expects a native LFM2 checkpoint with tied embeddings"
+        config.get("model_type") == Some(&json!(if lfm3 { "lfm3" } else { "lfm2" }))
+            && truthy(tied),
+        "This adapter expects a native {} checkpoint with tied embeddings",
+        if lfm3 { "LFM3" } else { "LFM2" }
     );
     let kinds = config
         .get("layer_types")
         .and_then(Value::as_array)
         .context("config.json has no layer_types")?;
+    // Attention layers hold q/k/v/o and w1/w2/w3; conv layers in/out and w1/w2/w3.
+    // LFM3's per-head `gate_proj` has too few outputs to be quantized.
+    let attention =
+        |kind: &Value| kind == "full_attention" || (lfm3 && kind == "sliding_attention");
     let mut expected: i64 = kinds
         .iter()
-        .map(|kind| if kind == "full_attention" { 7 } else { 5 })
+        .map(|kind| if attention(kind) { 7 } else { 5 })
         .sum();
     for name in source.weight_map.keys() {
+        // LFM3 counts only the quantized attention projections (not norms or `gate_proj`).
+        let attention_linear = |key: &str| {
+            if lfm3 {
+                [".q_proj", ".k_proj", ".v_proj", ".o_proj"]
+                    .iter()
+                    .any(|p| key.contains(".self_attn.") && key.ends_with(p))
+            } else {
+                name.contains(".self_attn.")
+            }
+        };
         if let Some(key) = name.strip_suffix(".weight")
-            && (lfm_projection(key) || name.contains(".self_attn."))
+            && (lfm_projection(key) || attention_linear(key))
             && options.exclude.iter().any(|p| {
                 key == p
                     || key
@@ -1001,7 +1023,7 @@ pub fn run(
     let (modules, plain) = discover(&source, options)?;
     match options.family {
         Family::Generic => {}
-        Family::Lfm2 => check_lfm2(&source, &modules, options)?,
+        Family::Lfm2 | Family::Lfm3 => check_lfm2(&source, &modules, options)?,
         Family::Lfm2Moe => check_lfm2_moe(&source, &modules, options)?,
         Family::Ling => {
             let config: Value =
@@ -1251,7 +1273,11 @@ pub fn run(
         },
     )?;
     let mut copied = Vec::new();
-    let license = matches!(options.family, Family::Lfm2 | Family::Lfm2Moe).then_some("LICENSE");
+    let license = matches!(
+        options.family,
+        Family::Lfm2 | Family::Lfm3 | Family::Lfm2Moe
+    )
+    .then_some("LICENSE");
     for name in ASSETS.iter().copied().chain(license) {
         let path = source_dir.join(name);
         if path.is_file() {
@@ -1513,5 +1539,96 @@ mod tests {
         // A fixed head without its candidate is refused.
         let missing = BTreeMap::from([("lm_head".to_owned(), 5)]);
         assert!(allocate(&list, 4.75, &missing, Family::Generic).is_err());
+    }
+
+    /// A zero-filled BF16 checkpoint with the given tensor shapes.
+    fn synthetic(dir: &Path, config: Value, tensors: &[(&str, Vec<usize>)]) {
+        let mut header = serde_json::Map::new();
+        let mut offset = 0usize;
+        for (name, shape) in tensors {
+            let bytes = shape.iter().product::<usize>() * 2;
+            header.insert(
+                (*name).to_owned(),
+                json!({"dtype": "BF16", "shape": shape, "data_offsets": [offset, offset + bytes]}),
+            );
+            offset += bytes;
+        }
+        let mut text = serde_json::to_vec(&header).unwrap();
+        while !text.len().is_multiple_of(8) {
+            text.push(b' ');
+        }
+        let mut file = (text.len() as u64).to_le_bytes().to_vec();
+        file.extend_from_slice(&text);
+        file.resize(file.len() + offset, 0);
+        std::fs::write(dir.join("model.safetensors"), file).unwrap();
+        std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+    }
+
+    #[test]
+    fn lfm3_counts_sliding_attention_and_skips_the_head_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tensors = vec![
+            ("model.embed_tokens.weight", vec![256, 128]),
+            ("model.embedding_norm.weight", vec![128]),
+            ("model.layers.0.conv.in_proj.weight", vec![384, 128]),
+            ("model.layers.0.conv.out_proj.weight", vec![128, 128]),
+            ("model.layers.0.conv.conv.weight", vec![128, 1, 7]),
+            ("model.layers.1.self_attn.q_proj.weight", vec![128, 128]),
+            ("model.layers.1.self_attn.k_proj.weight", vec![128, 128]),
+            ("model.layers.1.self_attn.v_proj.weight", vec![128, 128]),
+            ("model.layers.1.self_attn.o_proj.weight", vec![128, 128]),
+            ("model.layers.1.self_attn.gate_proj.weight", vec![2, 128]),
+            ("model.layers.1.self_attn.q_norm.weight", vec![64]),
+            ("model.layers.1.self_attn.k_norm.weight", vec![64]),
+        ];
+        for layer in ["0", "1"] {
+            for (name, shape) in [("w1", [256, 128]), ("w3", [256, 128]), ("w2", [128, 256])] {
+                let key: &'static str =
+                    format!("model.layers.{layer}.feed_forward.{name}.weight").leak();
+                tensors.push((key, shape.to_vec()));
+            }
+        }
+        let config = |model_type: &str| {
+            json!({
+                "model_type": model_type,
+                "tie_word_embeddings": true,
+                "layer_types": ["conv", "sliding_attention"],
+            })
+        };
+        synthetic(dir.path(), config("lfm3"), &tensors);
+        let source = Source::open(dir.path()).unwrap();
+        let options = |family, exclude: &[&str]| Options {
+            bits: 4.5,
+            head_bits: 6,
+            codebook: Codebook::Mcg,
+            family,
+            shard_size_gb: 5.0,
+            sigma_reg: 0.025,
+            buf_rows: 128,
+            feedback_rows: 16,
+            scratch_bytes: 1 << 20,
+            exclude: exclude.iter().map(|p| (*p).to_owned()).collect(),
+        };
+        // Conv layer: in/out + w1/w2/w3; sliding attention layer: q/k/v/o + w1/w2/w3.
+        let lfm3 = options(Family::Lfm3, &[]);
+        let (modules, _) = discover(&source, &lfm3).unwrap();
+        assert_eq!(modules.len(), 12);
+        assert!(!modules.iter().any(|m| m.key.ends_with("gate_proj")));
+        check_lfm2(&source, &modules, &lfm3).unwrap();
+        // Excluding the whole attention block removes four modules, not the gate or norms.
+        let excluded = options(Family::Lfm3, &["model.layers.1.self_attn"]);
+        let (modules, _) = discover(&source, &excluded).unwrap();
+        assert_eq!(modules.len(), 8);
+        check_lfm2(&source, &modules, &excluded).unwrap();
+        // The LFM2 family still refuses LFM3, and LFM3 refuses LFM2.
+        let lfm2 = options(Family::Lfm2, &[]);
+        let (modules, _) = discover(&source, &lfm2).unwrap();
+        assert!(check_lfm2(&source, &modules, &lfm2).is_err());
+        let other = tempfile::tempdir().unwrap();
+        synthetic(other.path(), config("lfm2"), &tensors);
+        let source = Source::open(other.path()).unwrap();
+        let (modules, _) = discover(&source, &lfm3).unwrap();
+        assert!(check_lfm2(&source, &modules, &lfm3).is_err());
+        assert_eq!(Family::parse("lfm3").unwrap().name(), "lfm3");
     }
 }

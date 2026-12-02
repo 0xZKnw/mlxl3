@@ -1590,6 +1590,25 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("calibration capture requires the MLX engine with chat support");
             }
         }
+        Command::TeacherLogits {
+            source,
+            output,
+            text,
+            max_tokens,
+        } => {
+            #[cfg(all(feature = "mlx", feature = "chat"))]
+            {
+                let summary = mlxl3_native::calibration_capture::teacher_logits(
+                    &source, &text, max_tokens, &output,
+                )?;
+                println!("{}", serde_json::to_string(&summary)?);
+            }
+            #[cfg(not(all(feature = "mlx", feature = "chat")))]
+            {
+                let _ = (source, output, text, max_tokens);
+                bail!("teacher logits require the MLX engine with chat support");
+            }
+        }
         Command::ConvertModel {
             source,
             output,

@@ -111,6 +111,17 @@ pub(crate) enum Command {
         #[arg(long)]
         max_seqs: Option<usize>,
     },
+    /// Next-token logits of a BF16 source checkpoint over a validation text, as FP32
+    /// `.npy` `[tokens - 1, vocab]` (the teacher of the studio's quality validation).
+    TeacherLogits {
+        source: PathBuf,
+        output: PathBuf,
+        /// UTF-8 validation text.
+        #[arg(long)]
+        text: PathBuf,
+        #[arg(long, default_value_t = 257)]
+        max_tokens: usize,
+    },
     /// Convert a dense safetensors checkpoint to an EXL3 bundle from captured calibration
     /// rows: discovery, candidate measurement, bit allocation and HF-standard shards.
     ConvertModel {
@@ -127,7 +138,7 @@ pub(crate) enum Command {
         /// `mcg`, `mul1` or `3inst`.
         #[arg(long, default_value = "mcg")]
         codebook: String,
-        /// `generic`, `lfm2`, `lfm2_moe` or `ling`.
+        /// `generic`, `lfm2`, `lfm3`, `lfm2_moe` or `ling`.
         #[arg(long, default_value = "generic")]
         family: String,
         #[arg(long, default_value_t = 5.0)]

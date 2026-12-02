@@ -184,15 +184,20 @@ def reference_forward(source: Path, tokens: list[int], rows: int) -> dict:
     hidden = norm("model.embedding_norm", x)
     if "lm_head.weight" in weights:
         captured["lm_head"] = np.ascontiguousarray(hidden[:rows])
-        logits = hidden @ weights.get("lm_head.weight").T
+        raw = hidden @ weights.get("lm_head.weight").T
     else:
-        logits = hidden @ embed.T
-    logits = logits.astype(np.float64)
+        raw = hidden @ embed.T
+    logits = raw.astype(np.float64)
     logits -= logits.max(axis=-1, keepdims=True)
     log_probs = logits - np.log(np.exp(logits).sum(axis=-1, keepdims=True))
     targets = np.asarray(tokens[1:])
     loss = float(-log_probs[np.arange(steps - 1), targets].mean())
-    return {"captured": captured, "loss": loss, "perplexity": math.exp(loss)}
+    return {
+        "captured": captured,
+        "loss": loss,
+        "perplexity": math.exp(loss),
+        "logits": raw.astype(np.float32),
+    }
 
 
 def oracle_tokens(source: Path, text: Path, min_tokens: int) -> tuple[list[int], int]:

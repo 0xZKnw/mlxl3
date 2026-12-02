@@ -1,17 +1,15 @@
-"""Desktop's bounded JSON interface to the existing EXL3 adapters; no remote code."""
+"""Desktop's bounded JSON interface to the native EXL3 converter; no remote code."""
 
 from __future__ import annotations
 
-import contextlib
-import gc
 import hashlib
-import io
 import json
 import math
 import os
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -20,21 +18,37 @@ import traceback
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-INFERENCE = {"lfm2", "lfm2_moe", "bailing_hybrid", "qwen3_5", "qwen3_5_moe", "qwen4_exp", "gemma4"}
-CONVERSION = {
-    "lfm2": "quantize_lfm26",
-    "lfm2_moe": "quantize_lfm25_moe",
-    "bailing_hybrid": "quantize_ling",
+INFERENCE = {
+    "lfm2",
+    "lfm3",
+    "lfm2_moe",
+    "bailing_hybrid",
+    "qwen3_5",
+    "qwen3_5_moe",
+    "qwen4_exp",
+    "gemma4",
 }
+# model_type -> `mlxl3-convert convert-model --family`; the converter captures
+# calibration with the engine's own forward pass (dense LFM2/LFM3 text models).
+CONVERSION = {"lfm2": "lfm2", "lfm3": "lfm3"}
+LAYER_TYPES = {
+    "lfm2": ({"conv", "full_attention"}, {"conv", "full_attention"}),
+    "lfm3": ({"conv"}, {"conv", "full_attention", "sliding_attention"}),
+}
+VALIDATION_TOKENS = 257
 MAX_JSON = 8 * 1024 * 1024
 MAX_FILES = 20_000
 _JOB_RECORD: Path | None = None
 _JOB_LOCK = threading.Lock()
+_CHILD: subprocess.Popen | None = None
 
 
 def watch_parent(parent: int) -> None:
     while os.getppid() == parent:
         time.sleep(0.2)
+    child = _CHILD
+    if child is not None and child.poll() is None:
+        child.kill()
     with _JOB_LOCK:
         if _JOB_RECORD is not None:
             try:
@@ -158,25 +172,27 @@ def compatibility(config: dict, size: int, *, already_quantized: bool = False) -
     kind = config.get("model_type", "unknown")
     convertible = kind in CONVERSION and not already_quantized
     reason = (
-        "EXL3 conversion adapter available"
+        "Native EXL3 converter available"
         if convertible
-        else "This architecture has no validated EXL3 conversion adapter in Desktop"
+        else "This architecture has no validated EXL3 converter in Desktop"
     )
     if already_quantized:
         reason = "Source is already quantized; choose original BF16/FP16 Safetensors weights"
-    if kind in {"lfm2", "lfm2_moe"} and not config.get(
+    if kind in CONVERSION and not config.get(
         "tie_word_embeddings", config.get("tie_embedding", False)
     ):
-        convertible, reason = False, "This LFM adapter requires tied embeddings"
-    if (
-        kind == "lfm2"
-        and isinstance(config.get("layer_types"), list)
-        and not {"conv", "full_attention"}.issubset(config["layer_types"])
-    ):
-        convertible, reason = (
-            False,
-            "LFM calibration requires the native hybrid conv/attention layout",
-        )
+        convertible, reason = False, "This LFM converter requires tied embeddings"
+    if kind in LAYER_TYPES and isinstance(config.get("layer_types"), list):
+        required, allowed = LAYER_TYPES[kind]
+        if not required.issubset(config["layer_types"]) or not set(config["layer_types"]).issubset(
+            allowed
+        ):
+            convertible, reason = (
+                False,
+                "LFM calibration requires the native hybrid conv/attention layout",
+            )
+    if kind in CONVERSION and (config.get("num_experts") or config.get("moe_intermediate_size")):
+        convertible, reason = False, "Routed-expert LFM conversion is not available in Desktop"
     return {
         "model_type": kind,
         "inference_supported": kind in INFERENCE,
@@ -357,64 +373,150 @@ def download(source: dict, cache: Path) -> Path:
     return cache
 
 
-class LogLines(io.TextIOBase):
-    def __init__(self):
-        self.pending = ""
+def converter() -> Path:
+    """The bundled `mlxl3-convert` (mlx,direct-metal,chat), or `MLXL3_CONVERTER`."""
+    override = os.environ.get("MLXL3_CONVERTER", "")
+    if override:
+        path = Path(override)
+    elif getattr(sys, "frozen", False):
+        path = Path(sys.executable).resolve().parent / "mlxl3-convert"
+    else:
+        raise ValueError("Set MLXL3_CONVERTER to an mlxl3-rs built with mlx,direct-metal,chat")
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise ValueError("The native EXL3 converter is missing from this package")
+    return path
 
-    def write(self, text):
-        self.pending += text.replace("\r", "\n")
-        while "\n" in self.pending:
-            line, self.pending = self.pending.split("\n", 1)
-            if line.strip():
+
+def default_calibration() -> Path:
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        return Path(bundle) / "calibration" / "wikitext2.txt"
+    return (
+        Path(__file__).resolve().parents[1]
+        / "apps/MLXL3Studio/Vendor/PonyExl3/ponyexl3/convert/calibration_data/wikitext2.txt"
+    )
+
+
+PROGRESS = (
+    (re.compile(r"capture: sequence (\d+)/(\d+)"), "calib"),
+    (re.compile(r"\[convert\] (\d+)/(\d+)"), "convert"),
+)
+
+
+def run_child(command: list[str], work: Path, name: str, timeout: float | None = None) -> dict:
+    """Runs one converter command; relays stderr as logs/progress, parses its JSON stdout.
+
+    The child is killed on any exception (SIGTERM -> InterruptedError included), when
+    the Desktop parent disappears (`watch_parent`) or, silent or not, after `timeout`.
+    """
+    global _CHILD
+    stdout_path = work / f"{name}.out"
+    log_path = work / f"{name}.log"
+    expired = threading.Event()
+    with stdout_path.open("wb") as stdout, log_path.open("w", encoding="utf-8") as log:
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=subprocess.PIPE,
+            env={**os.environ, "HF_HUB_OFFLINE": "1"},
+        )
+        _CHILD = process
+
+        def expire() -> None:
+            expired.set()
+            process.kill()
+
+        timer = None if timeout is None else threading.Timer(timeout, expire)
+        try:
+            if timer is not None:
+                timer.daemon = True
+                timer.start()
+            for raw in iter(process.stderr.readline, b""):
+                line = raw.decode("utf-8", "replace").rstrip()
+                log.write(line + "\n")
+                if not line.strip():
+                    continue
                 emit("log", text=line[:4000])
-                match = re.match(r"\[e2e:(calib|measure|convert)\].*?(\d+)/(\d+)", line)
-                if match:
-                    emit(
-                        "progress",
-                        phase=match[1],
-                        completed=int(match[2]),
-                        total=int(match[3]),
-                        text=line[:500],
-                    )
-        self.pending = self.pending[-4000:]
-        return len(text)
+                for pattern, phase in PROGRESS:
+                    match = pattern.search(line)
+                    if match:
+                        emit(
+                            "progress",
+                            phase=phase,
+                            completed=int(match[1]),
+                            total=int(match[2]),
+                            text=line[:500],
+                        )
+                        break
+            code = process.wait()
+        except BaseException:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            raise
+        finally:
+            if timer is not None:
+                timer.cancel()
+            process.stderr.close()
+            _CHILD = None
+    if expired.is_set():
+        raise TimeoutError(f"{name} exceeded {timeout:.0f} s")
+    if code != 0:
+        tail = log_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-3:]
+        raise ValueError(f"{name} failed with status {code}: " + " | ".join(tail)[:2000])
+    text = stdout_path.read_bytes()
+    if len(text) > MAX_JSON:
+        raise ValueError(f"{name} output exceeds 8 MiB")
+    try:
+        value = json.loads(text)
+    except ValueError as error:
+        raise ValueError(f"{name} returned no JSON summary") from error
+    if not isinstance(value, dict):
+        raise TypeError(f"{name} returned no JSON summary")
+    return value
 
-    def flush(self):
-        if self.pending.strip():
-            emit("log", text=self.pending[:4000])
-        self.pending = ""
 
-
-def validate_quality(source: Path, output: Path, text: Path, work: Path, native: Path) -> dict:
-    import mlx.core as mx
+def validate_quality(
+    source: Path, output: Path, text: Path, work: Path, native: Path, convert: Path
+) -> dict:
     import numpy as np
     from eval_lfm25_quality import native_window
-    from mlx_lm.utils import load
-    from transformers import PreTrainedTokenizerFast
 
-    tokenizer = PreTrainedTokenizerFast(tokenizer_file=str(source / "tokenizer.json"))
-    tokens = tokenizer.encode(text.read_text(encoding="utf-8"))[:257]
-    if len(tokens) < 33:
-        raise ValueError("Held-out validation requires at least 33 tokens")
-    vocabulary = read_json(source / "config.json").get("vocab_size", 0)
-    if not 1 < vocabulary <= 262_144 or any(
-        type(t) is not int or not 0 <= t < vocabulary for t in tokens
-    ):
-        raise ValueError("Invalid validation vocabulary/tokens")
     emit("progress", phase="validation", completed=0, total=2, text="source teacher")
-    model = load(str(source), tokenizer_config={"trust_remote_code": False})[0]
-    logits = model(mx.array([tokens[:-1]]))
-    mx.eval(logits)
-    values = np.asarray(logits[0], dtype=np.float32)
-    if values.shape != (len(tokens) - 1, vocabulary) or not np.isfinite(values).all():
-        raise ValueError("Incomplete or nonfinite teacher logits")
     teacher_path = work / "teacher.npy"
-    np.save(teacher_path, values, allow_pickle=False)
-    del values, logits, model
-    gc.collect()
-    mx.clear_cache()
-    emit("progress", phase="validation", completed=1, total=2, text="native EXL3 engine")
+    summary = run_child(
+        [
+            str(convert),
+            "teacher-logits",
+            str(source),
+            str(teacher_path),
+            "--text",
+            str(text),
+            "--max-tokens",
+            str(VALIDATION_TOKENS),
+        ],
+        work,
+        "teacher",
+        timeout=1800,
+    )
+    tokens = summary.get("tokens")
+    vocabulary = read_json(source / "config.json").get("vocab_size", 0)
+    if (
+        not isinstance(tokens, list)
+        or not 33 <= len(tokens) <= VALIDATION_TOKENS
+        or not 1 < vocabulary <= 262_144
+        or any(type(t) is not int or not 0 <= t < vocabulary for t in tokens)
+    ):
+        raise ValueError("Held-out validation requires at least 33 valid tokens")
     teacher = np.load(teacher_path, mmap_mode="r", allow_pickle=False)
+    if (
+        teacher.dtype != np.float32
+        or teacher.shape != (len(tokens) - 1, vocabulary)
+        or not np.isfinite(teacher).all()
+    ):
+        raise ValueError("Incomplete or nonfinite teacher logits")
+    emit("progress", phase="validation", completed=1, total=2, text="native EXL3 engine")
     result = native_window(
         native, output, tokens[:-1], tokens[1:], teacher, work / "native-validation.log", 120
     )
@@ -425,6 +527,7 @@ def validate_quality(source: Path, output: Path, text: Path, work: Path, native:
         "kl": result["kl"],
         "text_sha256": hashlib.sha256(text.read_bytes()).hexdigest(),
         "native_sha256": hashlib.sha256(native.read_bytes()).hexdigest(),
+        "converter_sha256": hashlib.sha256(convert.read_bytes()).hexdigest(),
         "scope": "one held-out window, at most 256 predicted tokens; one GPU model at a time",
     }
     if (
@@ -437,34 +540,24 @@ def validate_quality(source: Path, output: Path, text: Path, work: Path, native:
 
 def convert(request: dict) -> dict:
     global _JOB_RECORD
-    import importlib
 
     options = settings(request.get("settings", {}))
     native = Path(request.get("engine", ""))
     if options["validation"] and (not native.is_file() or not os.access(native, os.X_OK)):
         raise ValueError("Native MLXL3 engine is required for KL/perplexity validation")
-    if options["validation"] and request["source"]["model_type"] == "bailing_hybrid":
-        raise ValueError(
-            "Full teacher KL/perplexity validation is not available for this conversion profile"
-        )
     expected = request["source"]
+    if expected.get("model_type") not in CONVERSION:
+        raise ValueError("This architecture has no EXL3 converter in Desktop")
+    tool = converter()
     destination = Path(request["output"]).expanduser().absolute()
     if destination.exists() or not destination.parent.is_dir() or destination.is_symlink():
         raise ValueError("Choose a new output folder; existing files are never overwritten")
     physical_memory = (
         os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
         if sys.platform != "darwin"
-        else int(
-            __import__("subprocess").check_output(
-                ["/usr/sbin/sysctl", "-n", "hw.memsize"], timeout=3
-            )
-        )
+        else int(subprocess.check_output(["/usr/sbin/sysctl", "-n", "hw.memsize"], timeout=3))
     )
-    if options["validation"] and expected["source_bytes"] > physical_memory * 0.65:
-        raise ValueError(
-            "Full teacher validation will not fit in this Mac's RAM; leave KL/PPL disabled"
-        )
-    if expected["model_type"] == "lfm2" and expected["source_bytes"] > physical_memory * 0.65:
+    if expected["source_bytes"] > physical_memory * 0.65:
         raise ValueError(
             "Dense calibration needs the source model in RAM; this model is too large for this Mac"
         )
@@ -478,6 +571,7 @@ def convert(request: dict) -> dict:
         "source": expected,
         "settings": options,
         "output": str(destination),
+        "converter_sha256": hashlib.sha256(tool.read_bytes()).hexdigest(),
     }
 
     def save():
@@ -500,51 +594,17 @@ def convert(request: dict) -> dict:
             source.resolve()
         ) or source.resolve().is_relative_to(destination.resolve()):
             raise ValueError("Output and source folders must be separate")
-        exclusions = options["excluded"] + (["lm_head", "head"] if options["keep_head"] else [])
         for prefix in options["excluded"]:
             if not any(key == prefix or key.startswith(prefix + ".") for key in actual["modules"]):
                 raise ValueError(f"Exclusion matches no source module: {prefix}")
-        os.environ["MLXL3_QUANT_EXCLUDE_PREFIXES"] = json.dumps(exclusions)
-        os.environ["HF_HUB_OFFLINE"] = os.environ["TRANSFORMERS_OFFLINE"] = "1"
-        import mlx_lm.utils
-
-        original_load = mlx_lm.utils.load
-
-        def safe_load(*args, **kwargs):
-            kwargs["tokenizer_config"] = {
-                **kwargs.get("tokenizer_config", {}),
-                "trust_remote_code": False,
-            }
-            return original_load(*args, **kwargs)
-
-        mlx_lm.utils.load = safe_load
-        adapter = importlib.import_module(CONVERSION[actual["model_type"]])
-        arguments = [
-            "mlxl3-quantize",
-            "--in-dir",
-            str(source),
-            "--out-dir",
-            str(destination),
-            "--work-dir",
-            str(job / "work"),
-            "--bits",
-            str(options["bits"]),
-            "--head-bits",
-            str(options["head_bits"]),
-            "--calibration-rows",
-            str(options["rows"]),
-            "--calibration-seq-len",
-            str(options["sequence"]),
-            "--max-workers",
-            "1",
-            "--search-backend",
-            "metal",
-            "--codebook",
-            "mcg",
-        ]
-        if options["calibration"]:
-            arguments += ["--calibration-text", options["calibration"]]
-        sys.argv = arguments
+        exclusions = list(options["excluded"])
+        if options["keep_head"] and "lm_head" in actual["modules"]:
+            exclusions.append("lm_head")
+        calibration_text = Path(options["calibration"] or default_calibration())
+        if not calibration_text.is_file():
+            raise ValueError("The calibration text is missing from this package")
+        work = job / "work"
+        work.mkdir()
         emit(
             "progress",
             phase="calibration",
@@ -552,27 +612,55 @@ def convert(request: dict) -> dict:
             total=0,
             text="Capturing calibration; source weights stay unchanged",
         )
-        logs = LogLines()
-        with contextlib.redirect_stdout(logs), contextlib.redirect_stderr(logs):
-            result = adapter.main()
-            logs.flush()
-        if result != 0:
-            raise ValueError(f"Converter failed with status {result}")
-        from ponyexl3.convert import reuse
-
-        reuse.disable()
-        gc.collect()
-        import mlx.core as mx
-
-        mx.clear_cache()
-        from mlxl3_quantizer import validate_checkpoint_files
-
-        validate_checkpoint_files(destination)
+        calibration = work / "calibration.safetensors"
+        report["calibration"] = run_child(
+            [
+                str(tool),
+                "capture-calibration",
+                str(source),
+                str(calibration),
+                "--text",
+                str(calibration_text),
+                "--rows",
+                str(options["rows"]),
+                "--seq-len",
+                str(options["sequence"]),
+            ],
+            work,
+            "capture",
+        )
+        report["calibration"].pop("modules", None)
+        save()
+        command = [
+            str(tool),
+            "convert-model",
+            str(source),
+            str(destination),
+            "--calibration",
+            str(calibration),
+            "--bits",
+            str(options["bits"]),
+            "--head-bits",
+            str(options["head_bits"]),
+            "--family",
+            CONVERSION[actual["model_type"]],
+            "--codebook",
+            "mcg",
+        ]
+        for prefix in exclusions:
+            command += ["--exclude", prefix]
+        report["conversion"] = run_child(command, work, "convert")
+        if report["conversion"].get("status") != "complete":
+            raise ValueError("The converter did not report a complete checkpoint")
+        calibration.unlink()
+        checkpoint = run_child([str(tool), "inspect", str(destination)], work, "inspect")
+        if checkpoint.get("model_type") != actual["model_type"] or not checkpoint.get("modules"):
+            raise ValueError("Converted checkpoint does not match the source architecture")
         if inspect_local(source)["fingerprint"] != actual["fingerprint"]:
             raise ValueError("Source changed during conversion; output remains unregistered")
         if options["validation"]:
             report["quality"] = validate_quality(
-                source, destination, Path(options["validation"]), job, native
+                source, destination, Path(options["validation"]), work, native, tool
             )
         report.update(
             status="complete",
@@ -614,7 +702,7 @@ def main():
             emit("result", result=convert(request))
         else:
             raise ValueError("Unknown quantization operation")
-    except BaseException as error:  # noqa: BLE001 - adapter SystemExit must remain a structured failure
+    except BaseException as error:  # noqa: BLE001 - every failure must remain a structured event
         emit("error", text=str(error)[:4000])
         return 1
     return 0

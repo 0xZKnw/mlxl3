@@ -1645,18 +1645,19 @@
   },
   "native/src/calibration_capture.rs": {
     ".add": 2,
-    ".astype": 1,
-    ".eval": 1,
+    ".astype": 2,
+    ".eval": 2,
     ".finish": 1,
-    ".reshape": 1,
-    ".shape": 1,
+    ".reshape": 2,
+    ".shape": 3,
     ".slice": 1,
     ".take": 2,
     ".to_bytes": 1,
+    ".to_f32": 1,
     "array::Array": 1,
-    "array::Dtype": 1,
+    "array::Dtype": 2,
     "array::clear_cache": 1,
-    "array::set_default_cache_limit": 1,
+    "array::set_default_cache_limit": 2,
     "mlx_lm": 1
   },
   "native/src/checkpoint.rs": {
@@ -3470,7 +3471,7 @@
     "config MLXL3_PROMPT_CACHE_TRACE": 4,
     "config MLXL3_Q36_MOE_GROUP": 1,
     "config MLXL3_RETAIN_LOAD_CACHE": 1,
-    "mlx": 383,
+    "mlx": 385,
     "mlx_enabled": 1
   },
   "native/src/mcp.rs": {
@@ -4471,11 +4472,15 @@
     "mlx_enabled": 2
   },
   "scripts/build-macos-app.sh": {
-    "mlx": 1
+    "libmlx.dylib": 1,
+    "mlx.metallib": 2
   },
   "scripts/build-quantizer.sh": {
-    "mlx": 1,
-    "mlx_lm": 1,
+    "MLXL3_MLX_ROOT": 3,
+    "libmlx.dylib": 2,
+    "mlx": 7,
+    "mlx.metallib": 5,
+    "mlx_lm": 3,
     "ponyexl3": 4
   },
   "scripts/build_manifest.py": {
@@ -4521,11 +4526,6 @@
     "libjaccl.dylib": 1,
     "libmlx.dylib": 1,
     "mlx.metallib": 1
-  },
-  "scripts/dedupe-quantizer-mlx.sh": {
-    "libjaccl.dylib": 2,
-    "mlx": 8,
-    "mlx.metallib": 2
   },
   "scripts/experimental-draft-head.py": {
     "call mlx.core.array": 1,
@@ -4575,13 +4575,7 @@
     "ponyexl3": 2
   },
   "scripts/quantization_studio.py": {
-    "call mlx.core.array": 1,
-    "call mlx.core.clear_cache": 2,
-    "call mlx.core.eval": 1,
-    "call mlx_lm.utils.load": 1,
-    "call ponyexl3.convert.reuse.disable": 1,
     "mlx": 2,
-    "mlx_lm": 4,
     "ponyexl3": 1
   },
   "scripts/quantize_lfm25_moe.py": {

@@ -4,6 +4,8 @@
 //! checkpoint runs one sequence at a time, as PonyExl3's
 //! `capture_calibration_activations` does through `mlx_lm`. The engine computes
 //! in F16, not BF16, so the rows are close to, never bit-identical with, PonyExl3's.
+// Without `chat` only the `observe` hook (always a no-op there) is reachable.
+#![cfg_attr(not(feature = "chat"), allow(dead_code))]
 use crate::array::Array;
 use anyhow::{Context, Result, ensure};
 use std::cell::RefCell;
@@ -381,6 +383,113 @@ pub fn run(
     }))
 }
 
+/// A little-endian FP32 `.npy` (format 1.0) of shape `[rows, cols]`.
+pub fn npy_f32(rows: usize, cols: usize, values: &[f32]) -> Result<Vec<u8>> {
+    ensure!(
+        rows.checked_mul(cols) == Some(values.len()),
+        "npy shape does not match its values"
+    );
+    let mut header =
+        format!("{{'descr': '<f4', 'fortran_order': False, 'shape': ({rows}, {cols}), }}");
+    // Magic (6) + version (2) + length (2) + header + newline, aligned to 64 bytes.
+    while (10 + header.len() + 1) % 64 != 0 {
+        header.push(' ');
+    }
+    header.push('\n');
+    let mut out = Vec::with_capacity(10 + header.len() + values.len() * 4);
+    out.extend_from_slice(b"\x93NUMPY\x01\x00");
+    out.extend_from_slice(&u16::try_from(header.len())?.to_le_bytes());
+    out.extend_from_slice(header.as_bytes());
+    for value in values {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    Ok(out)
+}
+
+/// `teacher-logits`: the source checkpoint's next-token logits for the first
+/// `max_tokens` tokens of `text` (inputs are all tokens but the last), as FP32
+/// `[tokens - 1, vocab]` `.npy`. Returns the tokens and shape.
+#[cfg(feature = "chat")]
+pub fn teacher_logits(
+    source: &std::path::Path,
+    text_path: &std::path::Path,
+    max_tokens: usize,
+    output: &std::path::Path,
+) -> Result<serde_json::Value> {
+    use std::io::Write;
+    ensure!(
+        !output.exists(),
+        "{} already exists; choose a new output",
+        output.display()
+    );
+    let checkpoint = source_checkpoint(source)?;
+    ensure!(
+        matches!(checkpoint.model_type.as_str(), "lfm2" | "lfm3"),
+        "teacher logits support dense LFM2/LFM3 text checkpoints, not {:?}",
+        checkpoint.model_type
+    );
+    let tokenizer = tokenizers::Tokenizer::from_file(checkpoint.path.join("tokenizer.json"))
+        .map_err(|error| anyhow::anyhow!("loading tokenizer.json: {error}"))?;
+    let text = std::fs::read_to_string(text_path)
+        .with_context(|| format!("reading {}", text_path.display()))?;
+    let mut tokens = tokenizer
+        .encode(text.as_str(), true)
+        .map_err(|error| anyhow::anyhow!("tokenizing the validation text: {error}"))?
+        .get_ids()
+        .to_vec();
+    tokens.truncate(max_tokens);
+    ensure!(
+        tokens.len() >= 25,
+        "validation needs at least 25 tokens, the text gives {}",
+        tokens.len()
+    );
+    let config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(checkpoint.path.join("config.json"))?)?;
+    crate::array::set_default_cache_limit(512 << 20)?;
+    let mut model =
+        crate::lfm2::Lfm2::from_config(&checkpoint, serde_json::from_value(config)?, "model")?;
+    ensure!(
+        model.supports_batched_prefill(),
+        "teacher logits need dense feed-forward layers"
+    );
+    let inputs = &tokens[..tokens.len() - 1];
+    let hidden = model.calibration_hidden(inputs)?;
+    let width = *hidden
+        .shape()
+        .last()
+        .context("hidden states have no rank")?;
+    let rows = i32::try_from(inputs.len())?;
+    let logits = model
+        .project_rows(&hidden.reshape(&[rows, width])?)?
+        .astype(crate::array::Dtype::Float32)?;
+    logits.eval()?;
+    let shape = logits.shape().to_vec();
+    ensure!(
+        shape.len() == 2 && shape[0] == rows,
+        "unexpected teacher logits shape {shape:?}"
+    );
+    let values = logits.to_f32()?;
+    ensure!(
+        values.iter().all(|v| v.is_finite()),
+        "teacher logits are not finite"
+    );
+    let cols = usize::try_from(shape[1])?;
+    let bytes = npy_f32(inputs.len(), cols, &values)?;
+    let directory = output.parent().context("output has no parent")?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(&bytes)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(output)
+        .map_err(|error| error.error)
+        .with_context(|| format!("cannot publish {}", output.display()))?;
+    Ok(serde_json::json!({
+        "output": output.display().to_string(),
+        "tokens": tokens,
+        "positions": inputs.len(),
+        "vocab": cols,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,5 +514,21 @@ mod tests {
             vec![1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3]
         );
         assert!(repeat_tokens(Vec::new(), 1).is_err());
+    }
+
+    #[test]
+    fn npy_header_is_aligned_and_numpy_shaped() {
+        let bytes = npy_f32(2, 3, &[0.0, 1.0, 2.0, 3.0, 4.0, -1.5]).unwrap();
+        assert_eq!(&bytes[..8], b"\x93NUMPY\x01\x00");
+        let length = u16::from_le_bytes([bytes[8], bytes[9]]) as usize;
+        assert_eq!((10 + length) % 64, 0);
+        let header = std::str::from_utf8(&bytes[10..10 + length]).unwrap();
+        assert!(header.starts_with("{'descr': '<f4', 'fortran_order': False, 'shape': (2, 3), }"));
+        assert!(header.ends_with('\n'));
+        let parsed = crate::convert_io::parse_npy_header(&bytes).unwrap();
+        assert_eq!(parsed.shape, vec![2, 3]);
+        assert_eq!(bytes.len(), 10 + length + 24);
+        assert_eq!(&bytes[bytes.len() - 4..], &(-1.5f32).to_le_bytes());
+        assert!(npy_f32(2, 2, &[0.0]).is_err());
     }
 }
