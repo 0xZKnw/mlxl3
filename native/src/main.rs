@@ -1585,11 +1585,7 @@ fn run(cli: Cli) -> Result<()> {
                     "3inst" => Codebook::Default,
                     other => bail!("unknown codebook {other:?}"),
                 };
-                let family = match family.as_str() {
-                    "generic" => convert_model::Family::Generic,
-                    "lfm2" => convert_model::Family::Lfm2,
-                    other => bail!("unknown model family {other:?}"),
-                };
+                let family = convert_model::Family::parse(&family)?;
                 convert_model::run(
                     &source,
                     &output,

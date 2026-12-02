@@ -1666,12 +1666,18 @@
     ".to_f32": 1,
     "array::from_fn": 1
   },
+  "native/src/convert_io.rs": {
+    ".take": 1,
+    ".to_f32": 1
+  },
   "native/src/convert_matmul.rs": {
     ".take": 1
   },
   "native/src/convert_model.rs": {
     ".astype": 1,
+    ".shape": 2,
     ".sum": 6,
+    ".take": 2,
     ".to_f32": 1,
     "ponyexl3": 1
   },

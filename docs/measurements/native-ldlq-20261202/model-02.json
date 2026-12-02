@@ -1,0 +1,209 @@
+{
+  "schema": 1,
+  "status": "complete",
+  "parity": true,
+  "set": "full",
+  "python": "3.12.14",
+  "numpy": "2.5.2",
+  "engine_sha256": "2d445b43d40307d395ccaa3fe8cd1b4dbcfc0633779dc02377cdb8eb32335fc4",
+  "cases": [
+    {
+      "case": "generic",
+      "family": "generic",
+      "bits": 4.5,
+      "head_bits": 6,
+      "codebook": "mcg",
+      "shard_size_gb": 0.0002,
+      "plan_mode": "global_hessian_shrinkage",
+      "modules": 15,
+      "plain_tensors": 10,
+      "plan_ks": [
+        4,
+        5,
+        6
+      ],
+      "upgrades": 8,
+      "files": {
+        "oracle": [
+          "config.json",
+          "generation_config.json",
+          "model-00001-of-00007.safetensors",
+          "model-00002-of-00007.safetensors",
+          "model-00003-of-00007.safetensors",
+          "model-00004-of-00007.safetensors",
+          "model-00005-of-00007.safetensors",
+          "model-00006-of-00007.safetensors",
+          "model-00007-of-00007.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer.json"
+        ],
+        "engine": [
+          "config.json",
+          "generation_config.json",
+          "model-00001-of-00007.safetensors",
+          "model-00002-of-00007.safetensors",
+          "model-00003-of-00007.safetensors",
+          "model-00004-of-00007.safetensors",
+          "model-00005-of-00007.safetensors",
+          "model-00006-of-00007.safetensors",
+          "model-00007-of-00007.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer.json"
+        ]
+      },
+      "file_bytes": {
+        "config.json": 43,
+        "generation_config.json": 20,
+        "model-00001-of-00007.safetensors": 75240,
+        "model-00002-of-00007.safetensors": 199048,
+        "model-00003-of-00007.safetensors": 201936,
+        "model-00004-of-00007.safetensors": 196992,
+        "model-00005-of-00007.safetensors": 133616,
+        "model-00006-of-00007.safetensors": 206128,
+        "model-00007-of-00007.safetensors": 21268,
+        "model.safetensors.index.json": 4327,
+        "quantization_config.json": 13347,
+        "tokenizer.json": 45
+      },
+      "shards": 7,
+      "different_files": [],
+      "plan_fields_different": [],
+      "scores": {
+        "count": 29,
+        "equal": true
+      },
+      "oracle_imported_mlx": true,
+      "equal": true,
+      "seconds": {
+        "oracle_process": 30.782088375010062,
+        "engine_process": 4.1420009169960395
+      },
+      "bundle_sha256": "07c7477bafd30271df6f4d4254cde5784d601304346a0c209ae3d0da9b2e782e"
+    },
+    {
+      "case": "lfm2",
+      "family": "lfm2",
+      "bits": 4.5,
+      "head_bits": 6,
+      "codebook": "mcg",
+      "shard_size_gb": 0.0003,
+      "plan_mode": "global_hessian_shrinkage",
+      "modules": 12,
+      "plain_tensors": 9,
+      "plan_ks": [
+        4,
+        5
+      ],
+      "upgrades": 5,
+      "files": {
+        "oracle": [
+          "LICENSE",
+          "chat_template.jinja",
+          "config.json",
+          "model-00001-of-00004.safetensors",
+          "model-00002-of-00004.safetensors",
+          "model-00003-of-00004.safetensors",
+          "model-00004-of-00004.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer_config.json"
+        ],
+        "engine": [
+          "LICENSE",
+          "chat_template.jinja",
+          "config.json",
+          "model-00001-of-00004.safetensors",
+          "model-00002-of-00004.safetensors",
+          "model-00003-of-00004.safetensors",
+          "model-00004-of-00004.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer_config.json"
+        ]
+      },
+      "file_bytes": {
+        "LICENSE": 23,
+        "chat_template.jinja": 15,
+        "config.json": 114,
+        "model-00001-of-00004.safetensors": 300984,
+        "model-00002-of-00004.safetensors": 279232,
+        "model-00003-of-00004.safetensors": 321960,
+        "model-00004-of-00004.safetensors": 16496,
+        "model.safetensors.index.json": 4561,
+        "quantization_config.json": 12624,
+        "tokenizer_config.json": 27
+      },
+      "shards": 4,
+      "different_files": [],
+      "plan_fields_different": [],
+      "scores": {
+        "count": 24,
+        "equal": true
+      },
+      "oracle_imported_mlx": true,
+      "equal": true,
+      "seconds": {
+        "oracle_process": 27.740881999983685,
+        "engine_process": 4.391263916011667
+      },
+      "bundle_sha256": "bd0eb4b5c65cc34d9311b20b0191f7faa4982a4ae71e3ccdf72a1eb8f6b4be3a"
+    },
+    {
+      "case": "uniform",
+      "family": "generic",
+      "bits": 4.0,
+      "head_bits": 4,
+      "codebook": "mul1",
+      "shard_size_gb": 5.0,
+      "plan_mode": "fixed_uniform",
+      "modules": 15,
+      "plain_tensors": 10,
+      "plan_ks": [
+        4
+      ],
+      "upgrades": 0,
+      "files": {
+        "oracle": [
+          "config.json",
+          "generation_config.json",
+          "model-00001-of-00001.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer.json"
+        ],
+        "engine": [
+          "config.json",
+          "generation_config.json",
+          "model-00001-of-00001.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer.json"
+        ]
+      },
+      "file_bytes": {
+        "config.json": 43,
+        "generation_config.json": 20,
+        "model-00001-of-00001.safetensors": 960580,
+        "model.safetensors.index.json": 4326,
+        "quantization_config.json": 13347,
+        "tokenizer.json": 45
+      },
+      "shards": 1,
+      "different_files": [],
+      "plan_fields_different": [],
+      "scores": {
+        "count": 0,
+        "equal": true
+      },
+      "oracle_imported_mlx": true,
+      "equal": true,
+      "seconds": {
+        "oracle_process": 18.540934499993455,
+        "engine_process": 5.0100950410123914
+      },
+      "bundle_sha256": "1b02e50d5a0ef6ab72bba89079b63ba76f6c973f814aab6d08ac0c0f3d3bd57f"
+    }
+  ]
+}

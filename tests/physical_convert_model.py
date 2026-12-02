@@ -188,29 +188,224 @@ def lfm2_checkpoint(root, rng):
     return acts
 
 
+def word_tokenizer(root):
+    """A word-level `tokenizer.json`: the LFM2 MoE capture tokenizes the corpus first."""
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "the": 1, ",": 2}, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer.save(str(root / "tokenizer.json"))
+
+
+def f32(values):
+    values = np.asarray(values, dtype="<f4")
+    return ("F32", values.shape, values.tobytes())
+
+
+def experts_block(rng, tensors, acts, prefix, names, count, width=128):
+    """Routed experts (`<prefix>.experts.<e>.<name>`), gate/up rows shared per expert."""
+    gate, up, down = names
+    for expert in range(count):
+        base = f"{prefix}.experts.{expert}"
+        tensors[f"{base}.{gate}.weight"] = linear(rng, width, HIDDEN)
+        tensors[f"{base}.{up}.weight"] = linear(rng, width, HIDDEN)
+        tensors[f"{base}.{down}.weight"] = linear(rng, HIDDEN, width)
+        rows = calibration_rows(rng, 150 + 20 * expert, HIDDEN)
+        acts[f"{base}.{gate}"] = rows
+        acts[f"{base}.{up}"] = rows
+        acts[f"{base}.{down}"] = calibration_rows(rng, 140 + 25 * expert, width)
+
+
+def lfm2_moe_checkpoint(root, rng, experts=8):
+    """LFM2 MoE: dense conv layer + attention layer with routed experts (9 + 3 per expert modules)."""
+    tensors = {
+        "model.embed_tokens.weight": linear(rng, VOCAB, HIDDEN),
+        "model.embedding_norm.weight": vector(rng, HIDDEN),
+    }
+    acts = {}
+    prefix = "model.layers.0"
+    tensors[f"{prefix}.conv.in_proj.weight"] = linear(rng, 3 * HIDDEN, HIDDEN)
+    tensors[f"{prefix}.conv.out_proj.weight"] = linear(rng, HIDDEN, HIDDEN)
+    weight = rng.standard_normal((HIDDEN, 1, 3), dtype=np.float32)
+    tensors[f"{prefix}.conv.conv.weight"] = ("BF16", (HIDDEN, 1, 3), bf16(weight).tobytes())
+    acts[f"{prefix}.conv.in_proj"] = calibration_rows(rng, 240, HIDDEN)
+    acts[f"{prefix}.conv.out_proj"] = calibration_rows(rng, 240, HIDDEN)
+    for name, outputs in (("w1", INTERMEDIATE), ("w3", INTERMEDIATE), ("w2", HIDDEN)):
+        inputs = INTERMEDIATE if name == "w2" else HIDDEN
+        tensors[f"{prefix}.feed_forward.{name}.weight"] = linear(rng, outputs, inputs)
+    ffn = calibration_rows(rng, 260, HIDDEN)
+    acts[f"{prefix}.feed_forward.w1"] = ffn
+    acts[f"{prefix}.feed_forward.w3"] = ffn
+    acts[f"{prefix}.feed_forward.w2"] = calibration_rows(rng, 220, INTERMEDIATE)
+    prefix = "model.layers.1"
+    attention = calibration_rows(rng, 200, HIDDEN)
+    for name, outputs in (
+        ("q_proj", HIDDEN),
+        ("k_proj", 128),
+        ("v_proj", 128),
+        ("out_proj", HIDDEN),
+    ):
+        tensors[f"{prefix}.self_attn.{name}.weight"] = linear(rng, outputs, HIDDEN)
+        acts[f"{prefix}.self_attn.{name}"] = attention
+    tensors[f"{prefix}.self_attn.q_layernorm.weight"] = vector(rng, 64)
+    tensors[f"{prefix}.self_attn.k_layernorm.weight"] = vector(rng, 64)
+    # FP32 router and bias stay FP32 in the MoE adapters' bundles.
+    tensors[f"{prefix}.feed_forward.gate.weight"] = f32(rng.standard_normal((experts, HIDDEN)))
+    tensors[f"{prefix}.feed_forward.expert_bias"] = f32(rng.standard_normal(experts))
+    experts_block(rng, tensors, acts, f"{prefix}.feed_forward", ("w1", "w3", "w2"), experts)
+    for layer in range(2):
+        tensors[f"model.layers.{layer}.operator_norm.weight"] = vector(rng, HIDDEN)
+        tensors[f"model.layers.{layer}.ffn_norm.weight"] = vector(rng, HIDDEN)
+    write_safetensors(root / "model.safetensors", tensors)
+    config = {
+        "model_type": "lfm2_moe",
+        "tie_word_embeddings": True,
+        "num_hidden_layers": 2,
+        "num_dense_layers": 1,
+        "num_experts": experts,
+        "layer_types": ["conv", "full_attention"],
+        "hidden_size": HIDDEN,
+    }
+    (root / "config.json").write_text(json.dumps(config))
+    (root / "LICENSE").write_text("synthetic test license\n")
+    word_tokenizer(root)
+    return acts
+
+
+def ling_checkpoint(root, rng, experts=4):
+    """Bailing hybrid: fused QKV, a dense then an MoE layer with shared experts."""
+    tensors = {
+        "model.word_embeddings.weight": linear(rng, VOCAB, HIDDEN),
+        "model.norm.weight": vector(rng, HIDDEN),
+        "lm_head.weight": linear(rng, VOCAB, HIDDEN),
+    }
+    acts = {"lm_head": calibration_rows(rng, 230, HIDDEN)}
+    for layer in range(2):
+        prefix = f"model.layers.{layer}"
+        tensors[f"{prefix}.input_layernorm.weight"] = vector(rng, HIDDEN)
+        tensors[f"{prefix}.post_attention_layernorm.weight"] = vector(rng, HIDDEN)
+        tensors[f"{prefix}.attention.query_key_value.weight"] = linear(rng, 3 * 128, HIDDEN)
+        tensors[f"{prefix}.attention.dense.weight"] = linear(rng, HIDDEN, HIDDEN)
+        acts[f"{prefix}.attention.query_key_value"] = calibration_rows(rng, 210, HIDDEN)
+        acts[f"{prefix}.attention.dense"] = calibration_rows(rng, 210, HIDDEN)
+        mlp = f"{prefix}.mlp"
+        if layer == 0:
+            rows = calibration_rows(rng, 250, HIDDEN)
+            for name in ("gate_proj", "up_proj"):
+                tensors[f"{mlp}.{name}.weight"] = linear(rng, INTERMEDIATE, HIDDEN)
+                acts[f"{mlp}.{name}"] = rows
+            tensors[f"{mlp}.down_proj.weight"] = linear(rng, HIDDEN, INTERMEDIATE)
+            acts[f"{mlp}.down_proj"] = calibration_rows(rng, 250, INTERMEDIATE)
+            continue
+        # Router and MLA `kv_b_proj` are never quantized; the FP32 router stays FP32.
+        tensors[f"{prefix}.attention.kv_b_proj.weight"] = linear(rng, HIDDEN, 128)
+        tensors[f"{mlp}.gate.weight"] = f32(rng.standard_normal((experts, HIDDEN)))
+        tensors[f"{mlp}.gate.expert_bias"] = f32(rng.standard_normal(experts))
+        experts_block(rng, tensors, acts, mlp, ("gate_proj", "up_proj", "down_proj"), experts)
+        shared = calibration_rows(rng, 260, HIDDEN)
+        for name in ("gate_proj", "up_proj"):
+            tensors[f"{mlp}.shared_experts.{name}.weight"] = linear(rng, 128, HIDDEN)
+            acts[f"{mlp}.shared_experts.{name}"] = shared
+        tensors[f"{mlp}.shared_experts.down_proj.weight"] = linear(rng, HIDDEN, 128)
+        acts[f"{mlp}.shared_experts.down_proj"] = calibration_rows(rng, 180, 128)
+    names = sorted(tensors)
+    weight_map, total = {}, 0
+    for number, part in enumerate((names[: len(names) // 2], names[len(names) // 2 :]), start=1):
+        shard = f"model-{number:05d}-of-00002.safetensors"
+        total += write_safetensors(root / shard, {name: tensors[name] for name in part})
+        weight_map.update(dict.fromkeys(part, shard))
+    (root / "model.safetensors.index.json").write_text(
+        json.dumps({"metadata": {"total_size": total}, "weight_map": weight_map})
+    )
+    # Unsorted keys, `auto_map`, Python float spellings, non-ASCII text and nesting.
+    (root / "config.json").write_text(
+        '{"model_type": "bailing_hybrid", "auto_map": {"AutoConfig": "configuration_bailing.'
+        'BailingConfig"}, "num_hidden_layers": 2, "rms_norm_eps": 1e-06, "rope_theta": '
+        '10000.0, "initializer_range": 0.006, "hidden_size": 256, "description": '
+        '"Ling \\u2014 synth\u00e9tique \\ud83d\\ude00", "layer_group": [1, 2.5e-5, null, true, '
+        '{}], "big": 12345678901234, "neg": -0, "ratio": 1E+2}'
+    )
+    (root / "generation_config.json").write_text('{"eos_token_id": 2}\n')
+    word_tokenizer(root)
+    return acts
+
+
 # name -> (family, builder, bits, head bits, codebook, shard size in GiB)
 CASES = {
     "generic": ("generic", generic_checkpoint, 4.5, 6, "mcg", 0.0002),
     "lfm2": ("lfm2", lfm2_checkpoint, 4.5, 6, "mcg", 0.0003),
     "uniform": ("generic", generic_checkpoint, 4.0, 4, "mul1", 5.0),
+    "lfm2_moe": ("lfm2_moe", lfm2_moe_checkpoint, 4.5, 6, "mcg", 0.0003),
+    "ling": ("ling", ling_checkpoint, 3.5, 6, "mcg", 0.0003),
+    # 45 modules: the second group of 32 holds experts 9-11, so a global sort would differ.
+    "lfm2_moe_wide": (
+        "lfm2_moe",
+        lambda root, rng: lfm2_moe_checkpoint(root, rng, experts=12),
+        4.5,
+        6,
+        "mcg",
+        0.0003,
+    ),
 }
-SETS = {"smoke": ["lfm2"], "full": ["generic", "lfm2", "uniform"]}
+# Fixed per case so adding cases never changes another case's data.
+SEEDS = {"generic": 0, "lfm2": 1, "uniform": 2, "lfm2_moe": 3, "ling": 4, "lfm2_moe_wide": 5}
+MOE = {"lfm2_moe", "ling"}
+SETS = {
+    "smoke": ["lfm2"],
+    "full": ["generic", "lfm2", "uniform"],
+    "moe": ["lfm2_moe", "ling", "lfm2_moe_wide"],
+}
 
 
 def oracle_child(argv):
     """Child process: the maintained converter, unchanged except its backend choice."""
     family = argv.pop(0)
     sys.path[:0] = [str(ROOT / "src"), str(VENDOR), str(ROOT / "scripts")]
+    options = dict(zip(argv[::2], argv[1::2], strict=True))
+    source, work = Path(options["--in-dir"]), Path(options["--work-dir"])
+
+    def adapter(name):
+        spec = importlib.util.spec_from_file_location(name, ROOT / f"scripts/{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    if family in MOE:
+        from ponyexl3.convert.capture import default_calibration_text
+
+        text = default_calibration_text()
+        # The adapters' capture returns early on a matching `complete.json` signature
+        # (`--calibration-rows 250 --calibration-seq-len 2048` defaults).
+        signature = {"rows": 250, "seq_len": 2048, "max_seqs": None}
+        if family == "ling":
+            from ponyexl3.convert import capture
+            from ponyexl3.convert.discovery import discover_exl3_module_keys
+
+            module = adapter("quantize_ling")
+            # As in the adapter: installed before `ponyexl3.cli.convert` is imported.
+            capture.capture_calibration_activations = module.capture_ling
+            modules = discover_exl3_module_keys(source, include_routed_experts=True)
+            signature |= {
+                "source": str(source.resolve()),
+                "text_sha256": hashlib.sha256(Path(text).read_bytes()).hexdigest(),
+            }
+        else:
+            from ponyexl3.convert.fixtures import SafetensorIndex
+
+            module = adapter("quantize_lfm25_moe")
+            config = json.loads((source / "config.json").read_text())
+            modules = module.expected_projections(config)
+            index = SafetensorIndex(source)
+            signature |= module.calibration_source_identity(source, index, text)
+        signature["modules"] = sorted(modules)
+        (work / "calibration.safetensors" / "complete.json").write_text(json.dumps(signature))
     import ponyexl3.cli.convert as cli
 
     # The CLI offers auto/cpu/metal only; `native` is the per-module engine path.
     cli._resolve_search_backend = lambda _value: "native"
     if family == "lfm2":
-        spec = importlib.util.spec_from_file_location(
-            "quantize_lfm26", ROOT / "scripts/quantize_lfm26.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        entry = adapter("quantize_lfm26").main
+    elif family in MOE:
         entry = module.main
     else:
         entry = cli.main
@@ -243,17 +438,25 @@ def files(directory):
 
 def convert_case(name, binary, root, timeout):
     family, builder, bits, head_bits, codebook, shard_gb = CASES[name]
-    rng = np.random.default_rng(20261202 + sorted(CASES).index(name))
+    rng = np.random.default_rng(20261202 + SEEDS[name])
     source = root / "source"
     source.mkdir()
     acts = builder(source, rng)
-    from safetensors.numpy import save_file
-
-    calibration = root / "calibration.safetensors"
-    save_file(acts, str(calibration))
     work = root / "oracle-work"
     work.mkdir()
-    shutil.copy2(calibration, work / "calibration.safetensors")
+    if family in MOE:
+        # The MoE captures write one `<module>.npy` per module into a folder.
+        calibration = root / "calibration"
+        calibration.mkdir()
+        for key, rows in acts.items():
+            np.save(calibration / f"{key}.npy", rows)
+        shutil.copytree(calibration, work / "calibration.safetensors")
+    else:
+        from safetensors.numpy import save_file
+
+        calibration = root / "calibration.safetensors"
+        save_file(acts, str(calibration))
+        shutil.copy2(calibration, work / "calibration.safetensors")
     common = ["--bits", str(bits), "--head-bits", str(head_bits), "--codebook", codebook]
     common += ["--shard-size-gb", str(shard_gb)]
     env = {**os.environ, "MLXL3_NATIVE_ENGINE": str(binary)}

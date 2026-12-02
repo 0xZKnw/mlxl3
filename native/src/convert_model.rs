@@ -8,6 +8,7 @@
 use crate::{
     checkpoint::{self, TensorInfo},
     codec::Codebook,
+    convert_io::{self, Json},
     convert_module::{self, Request},
     gpu::ldlq::LdlqEngine,
 };
@@ -46,6 +47,54 @@ pub enum Family {
     /// The dense LFM2 adapter: conv/feed-forward projections, `w1/w3` siblings,
     /// codebook marker tensors and the source `LICENSE`.
     Lfm2,
+    /// `quantize_lfm25_moe.py`: the LFM2 rules plus routed experts.
+    Lfm2Moe,
+    /// `quantize_ling.py` (`bailing_hybrid`): the LFM2 rules plus routed experts.
+    Ling,
+}
+
+impl Family {
+    pub fn parse(name: &str) -> Result<Self> {
+        Ok(match name {
+            "generic" => Self::Generic,
+            "lfm2" => Self::Lfm2,
+            "lfm2_moe" => Self::Lfm2Moe,
+            "ling" => Self::Ling,
+            other => bail!("unknown model family {other:?}"),
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Generic => "generic",
+            Self::Lfm2 => "lfm2",
+            Self::Lfm2Moe => "lfm2_moe",
+            Self::Ling => "ling",
+        }
+    }
+
+    /// `quantize_lfm26.patch_converter` applies: LFM projections, `w1/w3`, markers.
+    fn adapter(self) -> bool {
+        self != Self::Generic
+    }
+
+    /// Routed experts, directory calibration, FP32 plain tensors kept and
+    /// measurement in groups of 32 modules (`measure_in_groups`).
+    fn moe(self) -> bool {
+        matches!(self, Self::Lfm2Moe | Self::Ling)
+    }
+}
+
+/// Python truthiness of a JSON value.
+fn truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|x| x != 0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(o)) => !o.is_empty(),
+    }
 }
 
 pub struct Options {
@@ -248,7 +297,7 @@ fn excluded_tensor(name: &str) -> bool {
 
 /// The fusion sibling group a module's K is tied to, if any.
 fn sibling(key: &str, family: Family) -> Option<String> {
-    if family == Family::Lfm2 {
+    if family.adapter() {
         // `model\.layers\.\d+\.feed_forward(?:\.experts\.\d+)?\.w[13]`
         let lfm = key
             .strip_prefix("model.layers.")
@@ -373,7 +422,8 @@ pub struct Candidate {
     pub weight: u64,
 }
 
-/// `measure._plan_from_candidates` for one shrinkage (0.0).
+/// `measure._plan_from_candidates` for one shrinkage (0.0). `candidates` come in the
+/// measurement's record order, which fixes the module order of the plan and its sums.
 pub fn allocate(
     candidates: &[Candidate],
     target_bpw: f64,
@@ -381,9 +431,12 @@ pub fn allocate(
     family: Family,
 ) -> Result<Value> {
     ensure!(target_bpw > 0.0, "target bpw must be positive");
-    // Measurement records are sorted by module name, then K.
     let mut by_module: BTreeMap<&str, BTreeMap<u32, &Candidate>> = BTreeMap::new();
+    let mut order: Vec<&str> = Vec::new();
     for candidate in candidates {
+        if !by_module.contains_key(candidate.module.as_str()) {
+            order.push(&candidate.module);
+        }
         let slot = by_module.entry(&candidate.module).or_default();
         if slot
             .get(&candidate.k)
@@ -393,7 +446,8 @@ pub fn allocate(
         }
     }
     let mut selected: BTreeMap<&str, &Candidate> = BTreeMap::new();
-    for (module, by_k) in &by_module {
+    for module in &order {
+        let by_k = &by_module[module];
         let choice = match fixed.get(*module) {
             Some(k) => *by_k.get(k).with_context(|| {
                 format!("measurement has no fixed K={k} candidate for {module}")
@@ -415,7 +469,7 @@ pub fn allocate(
         .sum();
     let feasible = spent <= target;
     let mut groups: Vec<(String, Vec<&str>)> = Vec::new();
-    for module in by_module.keys() {
+    for module in &order {
         if fixed.contains_key(*module) {
             continue;
         }
@@ -491,7 +545,11 @@ pub fn allocate(
         }
     }
     let objective = |chosen: &BTreeMap<&str, &Candidate>| {
-        python_sum(chosen.values().map(|c| c.score * c.weight as f64)) / total_weight as f64
+        python_sum(
+            order
+                .iter()
+                .map(|m| chosen[m].score * chosen[m].weight as f64),
+        ) / total_weight as f64
     };
     let baseline_bits: i64 = baseline
         .values()
@@ -513,7 +571,7 @@ pub fn allocate(
         "objective": objective(&selected),
         "baseline_objective": objective(&baseline),
         "bit_plan": selected.iter().map(|(m, c)| ((*m).to_owned(), json!(c.k))).collect::<Map<_, _>>(),
-        "selected": selected.values().map(|c| json!({"module": c.module, "k": c.k, "hessian_shrinkage": 0.0, "score": c.score, "weight": c.weight})).collect::<Vec<_>>(),
+        "selected": order.iter().map(|m| selected[m]).map(|c| json!({"module": c.module, "k": c.k, "hessian_shrinkage": 0.0, "score": c.score, "weight": c.weight})).collect::<Vec<_>>(),
         "upgrades": upgrades,
     }))
 }
@@ -557,9 +615,10 @@ fn discover(source: &Source, options: &Options) -> Result<(Vec<Module>, Vec<Stri
         if info.shape.len() != 2 {
             continue;
         }
-        let linear = match options.family {
-            Family::Generic => generic_linear(key),
-            Family::Lfm2 => lfm_projection(key) || generic_linear(key),
+        let linear = if options.family.adapter() {
+            lfm_projection(key) || generic_linear(key)
+        } else {
+            generic_linear(key)
         };
         if !linear || excluded(key) {
             continue;
@@ -612,8 +671,7 @@ fn check_lfm2(source: &Source, modules: &[Module], options: &Options) -> Result<
         .get("tie_word_embeddings")
         .or_else(|| config.get("tie_embedding"));
     ensure!(
-        config.get("model_type") == Some(&json!("lfm2"))
-            && tied.is_some_and(|v| v.as_bool().unwrap_or(v.as_f64().is_some_and(|x| x != 0.0))),
+        config.get("model_type") == Some(&json!("lfm2")) && truthy(tied),
         "This adapter expects a native LFM2 checkpoint with tied embeddings"
     );
     let kinds = config
@@ -645,6 +703,144 @@ fn check_lfm2(source: &Source, modules: &[Module], options: &Options) -> Result<
     Ok(())
 }
 
+/// `quantize_lfm25_moe.expected_projections`, minus exclusions, must be the module set.
+fn check_lfm2_moe(source: &Source, modules: &[Module], options: &Options) -> Result<()> {
+    let config: Value = serde_json::from_slice(&std::fs::read(source.dir.join("config.json"))?)
+        .context("invalid config.json")?;
+    ensure!(
+        config.get("model_type") == Some(&json!("lfm2_moe"))
+            && truthy(config.get("tie_word_embeddings")),
+        "Expected native lfm2_moe with tied embeddings"
+    );
+    let number = |key: &str| {
+        config
+            .get(key)
+            .and_then(Value::as_u64)
+            .with_context(|| format!("config.json has no valid {key}"))
+    };
+    let kinds = config
+        .get("layer_types")
+        .and_then(Value::as_array)
+        .context("config.json has no layer_types")?;
+    let (layers, dense, experts) = (
+        number("num_hidden_layers")?,
+        number("num_dense_layers")?,
+        number("num_experts")?,
+    );
+    ensure!(
+        kinds.len() as u64 == layers && layers >= 1 && dense <= layers && experts >= 1,
+        "Invalid LFM layer/expert configuration"
+    );
+    let mut expected = BTreeSet::new();
+    for (layer, kind) in kinds.iter().enumerate() {
+        let prefix = format!("model.layers.{layer}.");
+        let names: &[&str] = match kind.as_str() {
+            Some("full_attention") => &[
+                "self_attn.q_proj",
+                "self_attn.k_proj",
+                "self_attn.v_proj",
+                "self_attn.out_proj",
+            ],
+            Some("conv") => &["conv.in_proj", "conv.out_proj"],
+            _ => bail!("Unsupported LFM layer type: {kind}"),
+        };
+        expected.extend(names.iter().map(|name| format!("{prefix}{name}")));
+        let mlps: Vec<String> = if (layer as u64) < dense {
+            vec![format!("{prefix}feed_forward")]
+        } else {
+            (0..experts)
+                .map(|e| format!("{prefix}feed_forward.experts.{e}"))
+                .collect()
+        };
+        for mlp in mlps {
+            expected.extend(["w1", "w2", "w3"].map(|w| format!("{mlp}.{w}")));
+        }
+    }
+    expected.retain(|key| !excluded_by(key, &options.exclude));
+    let found: BTreeSet<String> = modules.iter().map(|m| m.key.clone()).collect();
+    ensure!(
+        found == expected,
+        "Incomplete LFM plan: missing={:?}, extra={:?}",
+        expected.difference(&found).take(8).collect::<Vec<_>>(),
+        found.difference(&expected).take(8).collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+/// `key == prefix or key.startswith(prefix + ".")` for one of `prefixes`.
+fn excluded_by(key: &str, prefixes: &[String]) -> bool {
+    prefixes.iter().any(|p| {
+        key == p
+            || key
+                .strip_prefix(p.as_str())
+                .is_some_and(|r| r.starts_with('.'))
+    })
+}
+
+/// Calibration rows: a safetensors map, or a folder of `<module>.npy` files.
+enum Calibration {
+    File(BTreeMap<String, TensorInfo>),
+    Folder(BTreeMap<String, PathBuf>),
+}
+
+impl Calibration {
+    fn open(path: &Path) -> Result<Self> {
+        if !path.is_dir() {
+            return calibration(path).map(Self::File);
+        }
+        let mut files = BTreeMap::new();
+        for entry in std::fs::read_dir(path)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "npy") {
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .context("non UTF-8 calibration file name")?
+                    .to_owned();
+                files.insert(stem, path);
+            }
+        }
+        ensure!(
+            !files.is_empty(),
+            "{} does not contain any calibration activation arrays",
+            path.display()
+        );
+        Ok(Self::Folder(files))
+    }
+
+    /// `(rows, features)` of one module's matrix, if present.
+    fn shape(&self, key: &str) -> Result<Option<(usize, usize)>> {
+        let shape = match self {
+            Self::File(map) => map.get(key).map(|info| info.shape.clone()),
+            Self::Folder(files) => match files.get(key) {
+                Some(path) => Some(crate::convert_io::read_npy_header(path)?.shape),
+                None => None,
+            },
+        };
+        let Some(shape) = shape else {
+            return Ok(None);
+        };
+        ensure!(
+            shape.len() == 2 && shape[0] > 0,
+            "expected 2D calibration activations for {key}, got {shape:?}"
+        );
+        Ok(Some((shape[0], shape[1])))
+    }
+
+    /// The module's rows as FP32, finite.
+    fn rows(&self, key: &str) -> Result<Vec<f32>> {
+        let values = match self {
+            Self::File(map) => read_f32(&map[key])?,
+            Self::Folder(files) => crate::convert_io::read_npy_f32(&files[key])?.1,
+        };
+        ensure!(
+            values.iter().all(|v| v.is_finite()),
+            "calibration activations contain non-finite values"
+        );
+        Ok(values)
+    }
+}
+
 /// One output tensor: name, safetensors dtype, shape and where its bytes come from.
 struct Entry {
     name: String,
@@ -659,6 +855,8 @@ enum Payload {
     Staged(PathBuf, u64),
     /// A source tensor converted to FP16.
     Plain(String),
+    /// A source FP32 tensor copied as is.
+    Raw(String),
     /// A little-endian 32-bit scalar.
     Scalar(u32),
 }
@@ -667,6 +865,7 @@ fn numpy_dtype(dtype: &str) -> &'static str {
     match dtype {
         "U16" => "uint16",
         "F16" => "float16",
+        "F32" => "float32",
         _ => "int32",
     }
 }
@@ -676,6 +875,7 @@ fn dtype_rank(dtype: &str) -> u32 {
     match dtype {
         "U16" => 10,
         "F16" => 11,
+        "F32" => 15,
         _ => 13,
     }
 }
@@ -725,6 +925,7 @@ fn write_shard(path: &Path, entries: &mut [&Entry], source: &Source) -> Result<u
                 data
             }
             Payload::Plain(name) => plain_f16(source.tensor(name))?,
+            Payload::Raw(name) => source.tensor(name).read_bytes()?,
             Payload::Scalar(value) => value.to_le_bytes().to_vec(),
         };
         ensure!(
@@ -794,22 +995,31 @@ pub fn run(
     );
     let source = Source::open(source_dir)?;
     ensure!(
-        !source.weight_map.keys().any(|k| k.contains(".experts.")),
-        "routed experts are not supported by convert-model yet"
+        options.family.moe() || !source.weight_map.keys().any(|k| k.contains(".experts.")),
+        "routed experts need the lfm2_moe or ling family"
     );
     let (modules, plain) = discover(&source, options)?;
-    if options.family == Family::Lfm2 {
-        check_lfm2(&source, &modules, options)?;
+    match options.family {
+        Family::Generic => {}
+        Family::Lfm2 => check_lfm2(&source, &modules, options)?,
+        Family::Lfm2Moe => check_lfm2_moe(&source, &modules, options)?,
+        Family::Ling => {
+            let config: Value =
+                serde_json::from_slice(&std::fs::read(source_dir.join("config.json"))?)?;
+            ensure!(
+                config.get("model_type") == Some(&json!("bailing_hybrid")),
+                "Expected Ling/Bailing hybrid source"
+            );
+        }
     }
-    let activations = calibration(calibration_path)?;
+    let activations = Calibration::open(calibration_path)?;
     for module in &modules {
-        let info = activations
-            .get(&module.key)
+        let (_, features) = activations
+            .shape(&module.key)?
             .with_context(|| format!("no calibration activations for {}", module.key))?;
         ensure!(
-            info.shape[1] == module.inputs,
-            "calibration activations feature dim {} != expected {} for {}",
-            info.shape[1],
+            features == module.inputs,
+            "calibration activations feature dim {features} != expected {} for {}",
             module.inputs,
             module.key
         );
@@ -850,7 +1060,24 @@ pub fn run(
     for signal in signals {
         signal_hook::low_level::unregister(signal);
     }
-    let (candidates, records) = measured?;
+    let (measured, records) = measured?;
+    // Record order: sorted by module then K, per group of 32 modules for the MoE adapters.
+    let group = if options.family.moe() {
+        32
+    } else {
+        modules.len()
+    };
+    let mut candidates = Vec::new();
+    for chunk in modules.chunks(group) {
+        let names: BTreeSet<&str> = chunk.iter().map(|m| m.key.as_str()).collect();
+        let mut part: Vec<Candidate> = measured
+            .iter()
+            .filter(|c| names.contains(c.module.as_str()))
+            .cloned()
+            .collect();
+        part.sort_by(|a, b| a.module.cmp(&b.module).then(a.k.cmp(&b.k)));
+        candidates.extend(part);
+    }
     let fixed: BTreeMap<String, u32> = modules
         .iter()
         .filter(|m| is_output_head(&m.key))
@@ -901,7 +1128,7 @@ pub fn run(
                 payload: Payload::Staged(staged, (words + module.inputs) as u64 * 2),
             },
         ];
-        if options.family == Family::Lfm2 {
+        if options.family.adapter() {
             for (name, enabled, value) in [
                 ("mcg", mcg, MCG_MULTIPLIER),
                 ("mul1", mul1, MUL1_MULTIPLIER),
@@ -941,12 +1168,18 @@ pub fn run(
     for name in &plain {
         let info = source.tensor(name);
         let count: usize = info.shape.iter().product();
+        // The MoE adapters keep FP32 source tensors (router, biases) in FP32.
+        let raw = options.family.moe() && info.dtype == "F32";
         let entry = Entry {
             name: name.clone(),
-            dtype: "F16",
+            dtype: if raw { "F32" } else { "F16" },
             shape: info.shape.clone(),
-            bytes: count as u64 * 2,
-            payload: Payload::Plain(name.clone()),
+            bytes: count as u64 * if raw { 4 } else { 2 },
+            payload: if raw {
+                Payload::Raw(name.clone())
+            } else {
+                Payload::Plain(name.clone())
+            },
         };
         let key = name.strip_suffix(".weight").unwrap_or(name).to_owned();
         ensure!(
@@ -955,7 +1188,7 @@ pub fn run(
         );
         storage.insert(
             key,
-            json!({"stored_tensors": {name.clone(): {"dtype": "float16", "shape": entry.shape, "n_bytes": entry.bytes}}}),
+            json!({"stored_tensors": {name.clone(): {"dtype": numpy_dtype(entry.dtype), "shape": entry.shape, "n_bytes": entry.bytes}}}),
         );
         entries.push(entry);
     }
@@ -1003,12 +1236,22 @@ pub fn run(
         stage.path().join("model.safetensors.index.json"),
         python_json(&json!({"metadata": {"total_size": total_size}, "weight_map": weight_map}))?,
     )?;
+    let quantization = json!({"quant_method": "exl3", "tensor_storage": storage});
     std::fs::write(
         stage.path().join("quantization_config.json"),
-        python_json(&json!({"quant_method": "exl3", "tensor_storage": storage}))?,
+        if options.family == Family::Ling {
+            // Ling re-reads the sorted file and appends `bits`, unsorted, with a newline.
+            let mut ordered = convert_io::from_value(&quantization);
+            if let Json::Object(members) = &mut ordered {
+                members.push(("bits".to_owned(), Json::Float(options.bits)));
+            }
+            (convert_io::python_dumps(&ordered)? + "\n").into_bytes()
+        } else {
+            python_json(&quantization)?
+        },
     )?;
     let mut copied = Vec::new();
-    let license = (options.family == Family::Lfm2).then_some("LICENSE");
+    let license = matches!(options.family, Family::Lfm2 | Family::Lfm2Moe).then_some("LICENSE");
     for name in ASSETS.iter().copied().chain(license) {
         let path = source_dir.join(name);
         if path.is_file() {
@@ -1016,10 +1259,23 @@ pub fn run(
             copied.push(name);
         }
     }
+    if options.family == Family::Ling {
+        // Native MLX architecture: `config.json` without `auto_map`, in source key order.
+        let mut config =
+            convert_io::parse_json(&std::fs::read_to_string(source_dir.join("config.json"))?)?;
+        let Json::Object(members) = &mut config else {
+            bail!("config.json must be an object");
+        };
+        members.retain(|(key, _)| key != "auto_map");
+        std::fs::write(
+            stage.path().join("config.json"),
+            convert_io::python_dumps(&config)? + "\n",
+        )?;
+    }
     let report = json!({
         "schema": 1,
         "status": "complete",
-        "family": format!("{:?}", options.family).to_lowercase(),
+        "family": options.family.name(),
         "bits": options.bits,
         "head_bits": options.head_bits,
         "codebook": options.codebook as u32,
@@ -1052,7 +1308,7 @@ pub fn run(
 fn measure(
     source: &Source,
     modules: &[Module],
-    activations: &BTreeMap<String, TensorInfo>,
+    activations: &Calibration,
     options: &Options,
     fixed_uniform: bool,
     work: &Path,
@@ -1069,8 +1325,12 @@ fn measure(
     let mut index = 0;
     for (position, module) in modules.iter().enumerate() {
         let weight = read_f32(source.tensor(&format!("{}.weight", module.key)))?;
-        let info = &activations[&module.key];
-        let rows = read_f32(info)?;
+        let (activation_rows, _) = activations
+            .shape(&module.key)?
+            .context("calibration disappeared")?;
+        let rows = activations
+            .rows(&module.key)
+            .with_context(|| format!("calibration activations for {}", module.key))?;
         let ks = if fixed_uniform {
             vec![options.bits.round_ties_even() as u32]
         } else {
@@ -1090,7 +1350,7 @@ fn measure(
                         inputs: module.inputs,
                         outputs: module.outputs,
                         activations: &rows,
-                        activation_rows: info.shape[0],
+                        activation_rows,
                         k,
                         codebook: options.codebook,
                         seed: 0,

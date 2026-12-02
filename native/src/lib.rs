@@ -15,6 +15,8 @@ pub(crate) mod cold_ready;
 mod contracts;
 #[cfg(target_os = "macos")]
 pub mod convert_basis;
+#[cfg(target_os = "macos")]
+pub mod convert_io;
 pub mod convert_matmul;
 #[cfg(all(target_os = "macos", feature = "direct-metal"))]
 pub mod convert_model;

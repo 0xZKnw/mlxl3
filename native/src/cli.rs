@@ -112,7 +112,7 @@ pub(crate) enum Command {
         /// `mcg`, `mul1` or `3inst`.
         #[arg(long, default_value = "mcg")]
         codebook: String,
-        /// `generic` or `lfm2`.
+        /// `generic`, `lfm2`, `lfm2_moe` or `ling`.
         #[arg(long, default_value = "generic")]
         family: String,
         #[arg(long, default_value_t = 5.0)]
