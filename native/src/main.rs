@@ -1510,6 +1510,30 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("LDLQ matrix conversion requires native Metal on macOS");
             }
         }
+        Command::PrepareLdl {
+            activations,
+            output,
+            rows,
+            features,
+            sigma_reg,
+            hessian_shrinkage,
+        } => {
+            #[cfg(all(target_os = "macos", feature = "direct-metal"))]
+            mlxl3_native::convert_prepare::run(
+                &activations,
+                &output,
+                rows,
+                features,
+                sigma_reg,
+                hessian_shrinkage,
+            )?;
+            #[cfg(not(all(target_os = "macos", feature = "direct-metal")))]
+            {
+                let _ = (activations, output, rows, features);
+                let _ = (sigma_reg, hessian_shrinkage);
+                bail!("converter preparation requires the native Metal build on macOS");
+            }
+        }
         Command::LdlqWorker {
             root,
             max_scratch_bytes,

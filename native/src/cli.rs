@@ -96,6 +96,19 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 512 * 1024 * 1024)]
         max_scratch_bytes: u64,
     },
+    /// Calibration Hessian, damping and block LDL factor of one module's inner activations.
+    PrepareLdl {
+        activations: PathBuf,
+        output: PathBuf,
+        #[arg(long)]
+        rows: u32,
+        #[arg(long)]
+        features: u32,
+        #[arg(long, default_value_t = 0.025)]
+        sigma_reg: f64,
+        #[arg(long, default_value_t = 0.0)]
+        hessian_shrinkage: f64,
+    },
     /// Resident whole-matrix LDLQ service: one process for every matrix of a conversion.
     LdlqWorker {
         root: PathBuf,

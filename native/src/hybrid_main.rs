@@ -79,6 +79,7 @@ fn run(args: cli::Cli) -> Result<()> {
                 | cli::Command::ConvertMatmul { .. }
                 | cli::Command::LdlqMatrix { .. }
                 | cli::Command::LdlqWorker { .. }
+                | cli::Command::PrepareLdl { .. }
         ),
     };
     let base = registry::default_path()?

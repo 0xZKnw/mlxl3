@@ -14,6 +14,8 @@ pub mod codec;
 pub(crate) mod cold_ready;
 mod contracts;
 pub mod convert_matmul;
+#[cfg(target_os = "macos")]
+pub mod convert_prepare;
 pub mod image_budget;
 #[cfg(any(feature = "mlx", test, kani))]
 mod mtp_projection;
