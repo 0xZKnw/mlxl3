@@ -37,7 +37,7 @@ Schibsted Grotesk adds about 360 KB to the app. If it is missing, the app falls 
   - every page in light mode, by eye;
   - Windows, which keeps its own fonts.
 - Live network checks were not run (`MLXL3_NETWORK_TESTS` unset), as in previous releases.
-- **CI of this commit:** `Native Rust checks`, `EXL3 conversion contracts` and the Windows installer build passed. `Regression checks` failed in `desktop-and-protocol`: on the hosted runner, Vision did not read the large "214" token total on the Lab usage page. This job has failed on `main` since 2026-11-27 (before 2.4.0) at a different OCR check each time, as the first failure stops the suite; the same check passed in the local full suite.
+- **CI of this commit:** `Native Rust checks`, `EXL3 conversion contracts` and the Windows installer build passed. `Regression checks` failed in `desktop-and-protocol`: on the hosted runner, Vision did not read the large "214" token total on the Lab usage page. This job has not passed on `main` since 2026-11-26 (before 2.4.0) at a different OCR check each time, as the first failure stops the suite; the same check passed in the local full suite.
 
 ## Source and download
 
