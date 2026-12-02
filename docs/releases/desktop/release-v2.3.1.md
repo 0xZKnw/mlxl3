@@ -38,7 +38,15 @@ The **Images** page is shown on Macs that meet the Images requirements (Apple M5
 
 ## Source and download
 
-To be completed with the built files.
+- Source: [`5127b23a9`](https://github.com/0xZKnw/mlxl3/commit/5127b23a9) (tag `v2.3.1`).
+- `MLXL3-Desktop-v2.3.1-b95-Apple-Silicon.dmg`: 152,236,947 bytes, SHA-256 `8e81f4f3b9fa645f2ba4cf67eb3004a60f465e8834154ec7780fb207117beb4a`.
+- `MLXL3-Desktop-v2.3.1-b95-Apple-Silicon.dmg.sha256`: 109 bytes.
+- This DMG:
+  - `hdiutil verify` valid.
+  - The app of the mounted DMG passes `codesign --deep --strict`: version 2.3.1 / build 95, minimum macOS 26.2, arm64. `vtool` shows `minos 26.0` / `sdk 27.2`.
+  - `build-info`: commit `5127b23a9` with no tracked changes, `swift_sdk_version` 27.2.
+  - Its runtime `mlxl3` reports engine 2.0.41, commit `5127b23a9661`, bridge protocol 1, MLX and chat enabled (SHA-256 `d9cfb730d2b18d4d06ae4bb8199167068652c4f84dbbce49755e836730285ef3`). It is rebuilt from this source, so it is not byte-identical to the engine 2.0.41 archive; no engine code changed between the two sources.
+  - The app carries `LICENSE` (GPL-3.0), `LICENSES/` and `THIRD_PARTY_NOTICES.md`.
 
 ## Acknowledgements
 
