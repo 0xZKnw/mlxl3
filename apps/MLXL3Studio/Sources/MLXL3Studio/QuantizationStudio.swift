@@ -123,7 +123,10 @@ final class QuantizationModel: ObservableObject {
     }
   }
 
-  func convert(to destination: URL, prepare: @escaping @MainActor () async -> Void) {
+  func convert(
+    to destination: URL, flashBits: Double = 4, flashRows: Int = 128,
+    prepare: @escaping @MainActor () async -> Void
+  ) {
     guard !inspecting, !converting, let source, source.conversionSupported, let worker else {
       return
     }
@@ -160,10 +163,17 @@ final class QuantizationModel: ObservableObject {
         var sourceValue =
           try JSONSerialization.jsonObject(with: encoder.encode(source)) as! [String: Any]
         sourceValue["modules"] = []
+        var jobSettings = settings
+        if source.modelType == "qwen4_exp" {
+          jobSettings.bits = flashBits
+          jobSettings.rows = flashRows
+          jobSettings.excluded = []
+          jobSettings.keepHead = true
+        }
         let request: [String: Any] = [
           "operation": "convert", "engine": engine,
           "source": sourceValue,
-          "settings": try JSONSerialization.jsonObject(with: encoder.encode(settings)),
+          "settings": try JSONSerialization.jsonObject(with: encoder.encode(jobSettings)),
           "output": destination.path, "jobs": root.path,
         ]
         let runner = CLICommand(executable: worker)
@@ -257,6 +267,8 @@ struct QuantizationStudioView: View {
   @ObservedObject var quantizer: QuantizationModel
   @State private var expert = false
   @State private var preset = 4.0
+  @State private var flashBits = 4.0
+  @State private var flashRows = 128
   @State private var exclusions = ""
   @State private var validate = false
 
@@ -314,7 +326,7 @@ struct QuantizationStudioView: View {
             Text(
               source.headerChecked
                 ? L("En-têtes vérifiés", "Headers verified")
-                : L(
+                : !source.conversionSupported ? L("Métadonnées uniquement", "Metadata only") : L(
                   "En-têtes vérifiés après téléchargement, avant conversion",
                   "Headers checked after download, before conversion")
             ).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
@@ -335,7 +347,9 @@ struct QuantizationStudioView: View {
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
               }
               Group {
-                if !expert {
+                if !expert && source.modelType == "qwen4_exp" {
+                  flashProfile
+                } else if !expert {
                   SettingRow(
                     title: L("Objectif", "Target"),
                     detail: L(
@@ -413,8 +427,8 @@ struct QuantizationStudioView: View {
         }
         Text(
           L(
-            "Les modèles d’inférence sont éjectés avant conversion. Les poids source restent inchangés et la sortie doit être un nouveau dossier. LFM2 et LFM3 (denses) sont convertis par le moteur natif ; les autres architectures, dont LFM2-MoE et Ling, peuvent être lisibles par le moteur sans être convertibles ici.",
-            "Interactive models are unloaded before conversion. Source weights remain unchanged and output must be a new folder. Dense LFM2 and LFM3 are converted by the native engine; other architectures, including LFM2-MoE and Ling, may run in the engine without being convertible here."
+            "Les modèles d’inférence sont éjectés avant conversion. Les poids source restent inchangés et la sortie doit être un nouveau dossier. Le moteur convertit LFM2 et LFM3 denses et les experts de Qwen3.8 Flash Next.",
+            "Interactive models are unloaded before conversion. Source weights remain unchanged and output must be a new folder. The native engine converts dense LFM2 and LFM3 models and Qwen3.8 Flash Next experts."
           )
         ).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet).fixedSize(horizontal: false, vertical: true)
       }.padding(.horizontal, 32).padding(.top, 40).padding(.bottom, 36)
@@ -437,18 +451,35 @@ struct QuantizationStudioView: View {
     }
   }
 
+  private var flashProfile: some View {
+    SettingRow(
+      title: L("Précision des experts", "Expert precision"),
+      detail: L("Les autres poids conservent leur précision source.", "Other weights keep their source precision.")
+    ) {
+      Picker("EXL3 MUL1", selection: $flashBits) {
+        Text("2 bits").tag(2.0)
+        Text("4 bits").tag(4.0)
+        Text("6 bits").tag(6.0)
+      }.pickerStyle(.segmented).labelsHidden().fixedSize()
+    }
+  }
+
   private func expertSettings(_ source: QuantizationSource) -> some View {
     VStack(alignment: .leading, spacing: 12) {
-      HStack {
-        hint(
-          "BPW",
-          L(
-            "Bits moyens par poids des projections quantifiées, entre 2 et 8. Moins de bits réduit la taille et peut diminuer la qualité. Les tenseurs FP16 sont en plus.",
-            "Average bits per quantized projection weight, from 2 to 8. Fewer bits reduces size and can reduce quality. Plain FP16 tensors are additional."
-          ))
-        Slider(value: $quantizer.settings.bits, in: 2...8, step: 0.1).tint(studio.accentColor)
-          .accessibilityLabel("BPW")
-        Text(String(format: "%.1f", quantizer.settings.bits)).font(StudioFonts.mono(12.5, weight: .medium)).monospacedDigit().frame(width: 32)
+      if source.modelType == "qwen4_exp" {
+        flashProfile
+      } else {
+        HStack {
+          hint(
+            "BPW",
+            L(
+              "Bits moyens par poids des projections quantifiées, entre 2 et 8. Moins de bits réduit la taille et peut diminuer la qualité. Les tenseurs FP16 sont en plus.",
+              "Average bits per quantized projection weight, from 2 to 8. Fewer bits reduces size and can reduce quality. Plain FP16 tensors are additional."
+            ))
+          Slider(value: $quantizer.settings.bits, in: 2...8, step: 0.1).tint(studio.accentColor)
+            .accessibilityLabel("BPW")
+          Text(String(format: "%.1f", quantizer.settings.bits)).font(StudioFonts.mono(12.5, weight: .medium)).monospacedDigit().frame(width: 32)
+        }
       }
       HStack {
         hint(
@@ -457,8 +488,8 @@ struct QuantizationStudioView: View {
             "Nombre d’activations capturées par projection pour guider LDLQ. Plus de lignes utilise davantage de temps, de mémoire et de disque.",
             "Activation rows captured per projection for LDLQ. More rows use more time, memory and disk."
           ))
-        Stepper(
-          "\(quantizer.settings.rows)", value: $quantizer.settings.rows, in: 32...8192, step: 32)
+        let rows = source.modelType == "qwen4_exp" ? $flashRows : $quantizer.settings.rows
+        Stepper("\(rows.wrappedValue)", value: rows, in: 32...8192, step: 32)
         Spacer(minLength: 12)
         hint(
           L("Contexte", "Sequence"),
@@ -489,40 +520,42 @@ struct QuantizationStudioView: View {
             .buttonStyle(.studio(.quiet, height: 26))
         }
       }
-      hint(
-        L("Couches exclues", "Excluded modules"),
-        L(
-          "Préfixes exacts, un par ligne, par exemple model.layers.0. Ces poids restent en FP16 ; les noms sans correspondance sont refusés.",
-          "Exact prefixes, one per line, e.g. model.layers.0. These weights remain FP16; unmatched names are refused."
-        ))
-      TextField("model.layers.0", text: $exclusions, axis: .vertical).studioField(monospaced: true)
-        .accessibilityLabel(L("Couches exclues", "Excluded modules"))
-      if !source.modules.isEmpty {
-        DisclosureGroup(L("Noms des modules", "Module names")) {
-          ScrollView {
-            Text(source.modules.prefix(1000).joined(separator: "\n")).font(
-              StudioFonts.mono(11)
-            ).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-          }.frame(height: 110).padding(.top, 6)
-        }
-        .font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
-      }
-      HStack {
+      if source.modelType != "qwen4_exp" {
         hint(
-          "lm_head",
+          L("Couches exclues", "Excluded modules"),
           L(
-            "Projection du vocabulaire. Une précision supérieure peut aider la qualité, au prix de poids plus lourds. Une tête liée suit l’embedding conservé en FP16.",
-            "Vocabulary projection. Higher precision can help quality at a size cost. A tied head follows the plain FP16 embedding."
+            "Préfixes exacts, un par ligne, par exemple model.layers.0. Ces poids restent en FP16 ; les noms sans correspondance sont refusés.",
+            "Exact prefixes, one per line, e.g. model.layers.0. These weights remain FP16; unmatched names are refused."
           ))
-        if source.tiedHead {
-          Text(L("Liée à l’embedding · FP16", "Tied to embedding · FP16")).font(StudioFonts.mono(12))
-            .foregroundStyle(StudioTheme.secondary)
-        } else {
-          Toggle(L("Conserver en FP16", "Keep FP16"), isOn: $quantizer.settings.keepHead)
-            .toggleStyle(.checkbox)
-          Stepper(
-            "\(quantizer.settings.headBits) bits", value: $quantizer.settings.headBits, in: 2...8
-          ).disabled(quantizer.settings.keepHead)
+        TextField("model.layers.0", text: $exclusions, axis: .vertical).studioField(monospaced: true)
+          .accessibilityLabel(L("Couches exclues", "Excluded modules"))
+        if !source.modules.isEmpty {
+          DisclosureGroup(L("Noms des modules", "Module names")) {
+            ScrollView {
+              Text(source.modules.prefix(1000).joined(separator: "\n")).font(
+                StudioFonts.mono(11)
+              ).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(height: 110).padding(.top, 6)
+          }
+          .font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
+        }
+        HStack {
+          hint(
+            "lm_head",
+            L(
+              "Projection du vocabulaire. Une précision supérieure peut aider la qualité, au prix de poids plus lourds. Une tête liée suit l’embedding conservé en FP16.",
+              "Vocabulary projection. Higher precision can help quality at a size cost. A tied head follows the plain FP16 embedding."
+            ))
+          if source.tiedHead {
+            Text(L("Liée à l’embedding · FP16", "Tied to embedding · FP16")).font(StudioFonts.mono(12))
+              .foregroundStyle(StudioTheme.secondary)
+          } else {
+            Toggle(L("Conserver en FP16", "Keep FP16"), isOn: $quantizer.settings.keepHead)
+              .toggleStyle(.checkbox)
+            Stepper(
+              "\(quantizer.settings.headBits) bits", value: $quantizer.settings.headBits, in: 2...8
+            ).disabled(quantizer.settings.keepHead)
+          }
         }
       }
       HStack {
@@ -533,8 +566,8 @@ struct QuantizationStudioView: View {
         hint(
           "",
           L(
-            "Compare BF16 et EXL3 sur un texte séparé, 256 tokens maximum, un seul modèle GPU à la fois. Exige que le teacher complet tienne en RAM ; le résultat ne certifie pas toute la qualité.",
-            "Compare BF16 and EXL3 on separate text, up to 256 tokens, one GPU model at a time. Requires the full teacher to fit in RAM; this is limited quality evidence."
+            "Compare BF16 et EXL3 sur un texte séparé, 256 tokens maximum, un seul modèle GPU à la fois. Flash Next lit les projections à la demande.",
+            "Compare BF16 and EXL3 on separate text, up to 256 tokens, one GPU model at a time. Flash Next reads projections on demand."
           ))
         if validate {
           Button(
@@ -582,12 +615,13 @@ struct QuantizationStudioView: View {
     }
     guard !validate || !expert || !quantizer.settings.validation.isEmpty else { return }
     let panel = NSSavePanel()
-    panel.nameFieldStringValue = "Model-EXL3-\(String(format: "%.1f", quantizer.settings.bits))bpw"
+    let bits = quantizer.source?.modelType == "qwen4_exp" ? flashBits : quantizer.settings.bits
+    panel.nameFieldStringValue = "Model-EXL3-\(String(format: "%.1f", bits))bpw"
     panel.canCreateDirectories = true
     panel.message = L(
       "Nouveau dossier de sortie. Les fichiers existants ne seront pas écrasés.",
       "New output folder. Existing files will not be overwritten.")
     guard panel.runModal() == .OK, let output = panel.url else { return }
-    quantizer.convert(to: output) { await studio.prepareForQuantization() }
+    quantizer.convert(to: output, flashBits: flashBits, flashRows: expert ? flashRows : 128) { await studio.prepareForQuantization() }
   }
 }

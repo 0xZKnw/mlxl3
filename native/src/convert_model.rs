@@ -23,6 +23,9 @@ use std::{
     sync::atomic::{self, AtomicBool},
 };
 
+#[path = "flash_export.rs"]
+mod flash_export;
+
 const HAD: usize = 128;
 const MCG_MULTIPLIER: u32 = 0xCBAC_1FED;
 const MUL1_MULTIPLIER: u32 = 0x83DC_D12D;
@@ -42,6 +45,8 @@ const ASSETS: [&str; 10] = [
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Family {
+    /// Original Qwen3.8-Flash-Next BF16 experts, in SSD-readable 2-bit MUL1 records.
+    QwenFlash,
     /// `ponyexl3.cli.convert` as is.
     Generic,
     /// The dense LFM2 adapter: conv/feed-forward projections, `w1/w3` siblings,
@@ -59,6 +64,7 @@ pub enum Family {
 impl Family {
     pub fn parse(name: &str) -> Result<Self> {
         Ok(match name {
+            "qwen4_exp" => Self::QwenFlash,
             "generic" => Self::Generic,
             "lfm2" => Self::Lfm2,
             "lfm3" => Self::Lfm3,
@@ -70,6 +76,7 @@ impl Family {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::QwenFlash => "qwen4_exp",
             Self::Generic => "generic",
             Self::Lfm2 => "lfm2",
             Self::Lfm3 => "lfm3",
@@ -1015,6 +1022,9 @@ pub fn run(
         !destination.try_exists()?,
         "output directory already exists"
     );
+    if options.family == Family::QwenFlash {
+        return flash_export::run(source_dir, destination, calibration_path, options);
+    }
     let source = Source::open(source_dir)?;
     ensure!(
         options.family.moe() || !source.weight_map.keys().any(|k| k.contains(".experts.")),
@@ -1022,7 +1032,7 @@ pub fn run(
     );
     let (modules, plain) = discover(&source, options)?;
     match options.family {
-        Family::Generic => {}
+        Family::Generic | Family::QwenFlash => {}
         Family::Lfm2 | Family::Lfm3 => check_lfm2(&source, &modules, options)?,
         Family::Lfm2Moe => check_lfm2_moe(&source, &modules, options)?,
         Family::Ling => {

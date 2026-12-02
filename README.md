@@ -131,7 +131,7 @@ See token usage per model and per day, time to first text and decode speed, comp
 
 ### 📦 Models
 
-Browse Hugging Face from the app, read model cards, and download pinned revisions with resume, size and hash checks. **Quantization Studio** converts supported Safetensors models (dense LFM2 and LFM3) to EXL3 on your Mac with the engine's native converter, with a simple mode and an expert mode for calibration and quality checks.
+Browse Hugging Face from the app, read model cards, and download pinned revisions with resume, size and hash checks. **Quantization Studio** converts dense LFM2 and LFM3 models and the routed experts of Qwen3.8 Flash Next with the native Rust/Metal converter. For Flash Next, select the original BF16 Safetensors checkpoint. The Studio defaults to 4-bit MUL1 and 128 calibration rows per expert, preserves the other weights at source precision, and reads weights on demand for autoregressive text generation. Expert mode accepts separate calibration and quality-check texts. On two locally generated Flash Next miniatures, 4 and 6 bits met the fidelity thresholds. The 2-bit exports loaded and generated text, but exceeded the loss threshold on both. At official dimensions the 2-, 4- and 6-bit exports are estimated at 145, 176 and 206 GB respectively, before metadata. Calibration at 128 rows per expert needs approximately 37 GB of temporary storage. Full-model quality, vision and speculative generation remain unverified.
 
 ## Models
 

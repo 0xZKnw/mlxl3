@@ -22,6 +22,11 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+#[cfg(feature = "chat")]
+mod streaming;
+#[cfg(feature = "chat")]
+pub use streaming::StreamingFlash;
+
 const H: i32 = 2560;
 const HC: i32 = 4;
 const WIDTH: i32 = H * HC;

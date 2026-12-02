@@ -85,6 +85,66 @@ def test_native_window_checks_real_transport_and_loss(tmp_path):
     assert result["kl"] == 0
 
 
+@pytest.mark.parametrize("global_budget,passes", [(8, True), (5, False)])
+def test_native_response_timeout_renews_on_rows_and_obeys_global_limit(
+    tmp_path, monkeypatch, global_budget, passes
+):
+    # Fast deterministic clock: all rows arrive within 2 s, total evaluation takes 6 s.
+    elapsed = [0]
+    monkeypatch.setattr(quality, "time", types.SimpleNamespace(monotonic=lambda: elapsed[0]))
+
+    class Process:
+        def __init__(self, *_a, **_kw):
+            self.buffer = b""
+            self.process = types.SimpleNamespace(
+                wait=lambda timeout: 0, stdout=types.SimpleNamespace(read=lambda: b"")
+            )
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def receive(self, deadline):
+            assert deadline == min(elapsed[0] + 2, global_budget)
+            elapsed[0] += 1.5
+            if elapsed[0] >= deadline:
+                raise TimeoutError("native process timed out")
+            return {"token": 0, "logits": [0, 0]}
+
+    monkeypatch.setattr(quality, "JsonProcess", Process)
+
+    def evaluate():
+        return quality.native_window(
+            "exe",
+            tmp_path,
+            [0] * 4,
+            [1] * 4,
+            np.zeros((4, 2)),
+            tmp_path / "stderr",
+            global_budget,
+            response_timeout=2,
+        )
+
+    if passes:
+        assert evaluate()["tokens"] == 4
+    else:
+        with pytest.raises(TimeoutError):
+            evaluate()
+
+
+def test_native_stall_with_per_response_timeout_joins_child(tmp_path):
+    binary = fake_native(tmp_path, "silent")
+    stderr = tmp_path / "stderr"
+    with pytest.raises(TimeoutError, match="timed out"):
+        quality.native_window(
+            binary, tmp_path, [0, 1], [1, 0], np.zeros((2, 2)), stderr, 10, response_timeout=0.3
+        )
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(stderr.read_text().splitlines()[0]), 0)
+
+
 def test_subset_scores_only_requested_positions_but_reads_the_entire_window(tmp_path):
     binary = fake_native(tmp_path, "ok")
     teacher = np.array([[math.log(3), 0], [0, 0]])

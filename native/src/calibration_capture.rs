@@ -243,6 +243,54 @@ pub struct Options {
     pub max_seqs: Option<usize>,
 }
 
+#[cfg(feature = "chat")]
+fn capture_flash(
+    checkpoint: crate::checkpoint::Checkpoint,
+    output: &std::path::Path,
+    text_path: &std::path::Path,
+    options: &Options,
+) -> Result<serde_json::Value> {
+    use sha2::{Digest, Sha256};
+    let tokenizer = tokenizers::Tokenizer::from_file(checkpoint.path.join("tokenizer.json"))
+        .map_err(|e| anyhow::anyhow!("loading tokenizer: {e}"))?;
+    let text = std::fs::read_to_string(text_path)?;
+    let tokens = tokenizer
+        .encode(text.as_str(), true)
+        .map_err(|e| anyhow::anyhow!("tokenizing calibration: {e}"))?
+        .get_ids()
+        .to_vec();
+    ensure!(
+        !tokens.is_empty() && options.rows > 0,
+        "empty Flash calibration"
+    );
+    let mut model = crate::qwen4::StreamingFlash::from_checkpoint(checkpoint)?;
+    let mut file =
+        crate::flash_calibration::CaptureFile::create(output, model.layout(), options.rows)?;
+    let limit = options
+        .max_seqs
+        .unwrap_or(tokens.len().div_ceil(options.seq_len));
+    let mut seqs = 0;
+    let mut processed = 0;
+    let mut digest = Sha256::new();
+    for sequence in tokens.chunks(options.seq_len).take(limit) {
+        model.capture(sequence, &mut file)?;
+        for token in sequence {
+            digest.update(token.to_le_bytes());
+        }
+        seqs += 1;
+        processed += sequence.len();
+        eprintln!("capture: sequence {seqs}/{limit}, {processed} Flash source tokens");
+        crate::array::clear_cache()?;
+        if file.complete() {
+            break;
+        }
+    }
+    let (keys, minimum) = file.finish(output)?;
+    Ok(
+        serde_json::json!({"output":output,"model_type":"qwen4_exp","captured_count":keys.len(),"modules":keys,"rows":options.rows,"seq_len":options.seq_len,"seqs_run":seqs,"tokens":processed,"encoded_tokens":tokens.len(),"token_sha256":format!("{:x}",digest.finalize()),"min_seen":minimum,"dtype":"float16","missing":[],"expert_fallback":[]}),
+    )
+}
+
 /// `capture-calibration`: runs the source checkpoint over the text and writes the
 /// per-module input rows (F16) to `output`. Returns a JSON summary.
 #[cfg(feature = "chat")]
@@ -269,6 +317,9 @@ pub fn run(
     let (min_tokens, max_seqs) = schedule(options.rows, options.seq_len, options.max_seqs)?;
     let started = std::time::Instant::now();
     let checkpoint = source_checkpoint(source)?;
+    if checkpoint.model_type == "qwen4_exp" {
+        return capture_flash(checkpoint, output, text_path, options);
+    }
     ensure!(
         matches!(checkpoint.model_type.as_str(), "lfm2" | "lfm3"),
         "calibration capture supports dense LFM2/LFM3 text checkpoints, not {:?}",
@@ -424,7 +475,10 @@ pub fn teacher_logits(
     );
     let checkpoint = source_checkpoint(source)?;
     ensure!(
-        matches!(checkpoint.model_type.as_str(), "lfm2" | "lfm3"),
+        matches!(
+            checkpoint.model_type.as_str(),
+            "qwen4_exp" | "lfm2" | "lfm3"
+        ),
         "teacher logits support dense LFM2/LFM3 text checkpoints, not {:?}",
         checkpoint.model_type
     );
@@ -443,25 +497,29 @@ pub fn teacher_logits(
         "validation needs at least 25 tokens, the text gives {}",
         tokens.len()
     );
-    let config: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(checkpoint.path.join("config.json"))?)?;
-    crate::array::set_default_cache_limit(512 << 20)?;
-    let mut model =
-        crate::lfm2::Lfm2::from_config(&checkpoint, serde_json::from_value(config)?, "model")?;
-    ensure!(
-        model.supports_batched_prefill(),
-        "teacher logits need dense feed-forward layers"
-    );
     let inputs = &tokens[..tokens.len() - 1];
-    let hidden = model.calibration_hidden(inputs)?;
-    let width = *hidden
-        .shape()
-        .last()
-        .context("hidden states have no rank")?;
     let rows = i32::try_from(inputs.len())?;
-    let logits = model
-        .project_rows(&hidden.reshape(&[rows, width])?)?
-        .astype(crate::array::Dtype::Float32)?;
+    let logits = if checkpoint.model_type == "qwen4_exp" {
+        crate::qwen4::StreamingFlash::from_checkpoint(checkpoint)?.logits(inputs)?
+    } else {
+        let config: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(checkpoint.path.join("config.json"))?)?;
+        crate::array::set_default_cache_limit(512 << 20)?;
+        let mut model =
+            crate::lfm2::Lfm2::from_config(&checkpoint, serde_json::from_value(config)?, "model")?;
+        ensure!(
+            model.supports_batched_prefill(),
+            "teacher logits need dense feed-forward layers"
+        );
+        let hidden = model.calibration_hidden(inputs)?;
+        let width = *hidden
+            .shape()
+            .last()
+            .context("hidden states have no rank")?;
+        model
+            .project_rows(&hidden.reshape(&[rows, width])?)?
+            .astype(crate::array::Dtype::Float32)?
+    };
     logits.eval()?;
     let shape = logits.shape().to_vec();
     ensure!(

@@ -1809,10 +1809,21 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
-        Command::Inspect { path } => println!(
-            "{}",
-            serde_json::to_string_pretty(&checkpoint::inspect(&registry::expand_home(&path)?)?)?
-        ),
+        Command::Inspect { path, summary } => {
+            let checkpoint = checkpoint::inspect(&registry::expand_home(&path)?)?;
+            if summary {
+                println!(
+                    "{}",
+                    json!({
+                        "model_type": checkpoint.model_type,
+                        "module_count": checkpoint.modules.len(),
+                        "size_bytes": checkpoint.size_bytes,
+                    })
+                );
+            } else {
+                println!("{}", serde_json::to_string_pretty(&checkpoint)?);
+            }
+        }
         Command::Register { name, path, force } => {
             let registry_path = cli
                 .registry
@@ -2411,6 +2422,7 @@ enum NativeChatModel {
     Ling(mlxl3_native::ling::Ling),
     Qwen(mlxl3_native::qwen35::Qwen35Moe),
     Flash(Box<mlxl3_native::qwen4::FlashNext>),
+    FlashStreaming(Box<mlxl3_native::qwen4::StreamingFlash>),
 }
 
 /// DSPARK-INK2M-P3: draw DSpark proposals from the draft law. Only for plain softmax sampling (the GPU
@@ -2574,10 +2586,18 @@ fn inkling_dspark_enabled() -> bool {
 impl NativeChatModel {
     fn load(path: &std::path::Path) -> Result<Self> {
         let checkpoint = checkpoint::inspect(path)?;
-        Self::from_checkpoint(&checkpoint)
+        Self::from_checkpoint(checkpoint)
     }
 
-    fn from_checkpoint(checkpoint: &checkpoint::Checkpoint) -> Result<Self> {
+    fn from_checkpoint(checkpoint: checkpoint::Checkpoint) -> Result<Self> {
+        if checkpoint.model_type == "qwen4_exp"
+            && mlxl3_native::qwen4::StreamingFlash::is_native_export(&checkpoint)?
+        {
+            return Ok(Self::FlashStreaming(Box::new(
+                mlxl3_native::qwen4::StreamingFlash::from_checkpoint(checkpoint)?,
+            )));
+        }
+        let checkpoint = &checkpoint;
         match checkpoint.model_type.as_str() {
             "qwen4_exp" => Ok(Self::Flash(Box::new(
                 mlxl3_native::qwen4::FlashNext::from_checkpoint(checkpoint)?,
@@ -2628,6 +2648,7 @@ impl NativeChatModel {
             Self::Ling(model) => model.forward(token),
             Self::Qwen(model) => model.forward(token),
             Self::Flash(model) => model.forward(token),
+            Self::FlashStreaming(model) => model.forward_tokens(&[token]),
         }
     }
 
@@ -2663,6 +2684,7 @@ impl NativeChatModel {
                 Self::Ling(_) => self.forward_many_serial(tokens),
                 Self::Qwen(model) => model.forward_tokens(tokens),
                 Self::Flash(model) => model.forward_tokens(tokens),
+                Self::FlashStreaming(model) => model.forward_tokens(tokens),
                 Self::Gemma4(_) | Self::Lfm2(_) => self.forward_many_serial(tokens),
             };
         }
@@ -2673,6 +2695,7 @@ impl NativeChatModel {
         match self {
             Self::Qwen(model) => return model.prefill_serial(tokens),
             Self::Flash(model) => return model.forward_tokens(tokens),
+            Self::FlashStreaming(model) => return model.forward_tokens(tokens),
             Self::Ling(model) => return model.prefill_serial(tokens),
             Self::Inkling(model, ..) => return model.forward_tokens(tokens),
             _ => {}
@@ -2764,6 +2787,7 @@ impl NativeChatModel {
             Self::Lfm2(model) if model.uses_moe_exact_prefill() => 8,
             Self::Qwen(_) => 256,
             Self::Flash(_) => mlxl3_native::flash_support::PREFILL_CHUNK,
+            Self::FlashStreaming(_) => 128,
             Self::Ling(_) => 128,
             Self::Lfm2(_) => 1,
         }
@@ -2778,6 +2802,7 @@ impl NativeChatModel {
             Self::Ling(model) => model.context_limit(),
             Self::Qwen(model) => model.context_limit(),
             Self::Flash(model) => model.context_limit(),
+            Self::FlashStreaming(model) => model.context_limit(),
         }
     }
 
@@ -2795,6 +2820,7 @@ impl NativeChatModel {
             Self::Ling(model) => model.reset(),
             Self::Qwen(model) => model.reset(),
             Self::Flash(model) => model.reset(),
+            Self::FlashStreaming(model) => model.reset(),
         }
     }
 
@@ -2857,7 +2883,11 @@ impl NativeChatModel {
                 }
             }
             Self::Inkling(model, ..) => model.eval_state()?,
-            Self::Gemma4(_) | Self::Ling(_) | Self::Qwen(_) | Self::Flash(_) => {}
+            Self::Gemma4(_)
+            | Self::Ling(_)
+            | Self::Qwen(_)
+            | Self::Flash(_)
+            | Self::FlashStreaming(_) => {}
         }
         Ok(())
     }
@@ -2902,7 +2932,7 @@ impl NativeChatModel {
             Self::Lfm3(model) => model.name(),
             Self::Ling(_) => "Ling 3",
             Self::Qwen(_) => "Qwen3.5",
-            Self::Flash(_) => "Qwen3.8 Flash Next",
+            Self::Flash(_) | Self::FlashStreaming(_) => "Qwen3.8 Flash Next",
         }
     }
 }
@@ -7302,12 +7332,14 @@ fn native_bridge(
     emit_event(json!({"type":"loading", "model":name}))?;
     let started = Instant::now();
     let tokenizer = ChatTokenizer::load(&path)?;
-    let mut model = NativeChatModel::from_checkpoint(&checkpoint)?;
     let converted_embedding = checkpoint.tensors.iter().any(|(name, tensor)| {
         name.ends_with("embed_tokens.weight")
             && tensor.dtype != "F16"
             && tensor.data_offsets[1] - tensor.data_offsets[0] >= 64 * 1024 * 1024
     });
+    let resident_gb = checkpoint.size_bytes as f64 / 1e9;
+    let module_count = checkpoint.modules.len();
+    let mut model = NativeChatModel::from_checkpoint(checkpoint)?;
     if converted_embedding && std::env::var("MLXL3_RETAIN_LOAD_CACHE").as_deref() != Ok("1") {
         mlxl3_native::array::clear_cache()?;
     }
@@ -7321,7 +7353,6 @@ fn native_bridge(
     } else {
         requested
     } as usize;
-    let resident_gb = checkpoint.size_bytes as f64 / 1e9;
     let dflash_family = match &model {
         NativeChatModel::Qwen(target) => target.dflash_family(),
         _ => None,
@@ -7351,7 +7382,7 @@ fn native_bridge(
     let memory = mlxl3_native::array::memory_stats(false)?;
     let mut ready = json!({
         "flash":match &model { NativeChatModel::Flash(target) => Some(target.runtime_manifest()?), _ => None },
-        "type":"ready", "model":name, "modules":checkpoint.modules.len(),
+        "type":"ready", "model":name, "modules":module_count,
         "images_supported":model.supports_images(),
         "reasoning_effort_supported":true,
         "reasoning_effort_levels":mlxl3_native::tokenizer::REASONING_EFFORTS,

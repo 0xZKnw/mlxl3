@@ -26,6 +26,10 @@ pub mod convert_model;
 pub mod convert_module;
 #[cfg(target_os = "macos")]
 pub mod convert_prepare;
+pub mod convert_qwen_flash;
+#[cfg(all(unix, any(all(feature = "mlx", feature = "chat"), test, kani)))]
+#[path = "qwen4/capture.rs"]
+pub(crate) mod flash_calibration;
 pub mod image_budget;
 #[cfg(any(feature = "mlx", test, kani))]
 mod mtp_projection;

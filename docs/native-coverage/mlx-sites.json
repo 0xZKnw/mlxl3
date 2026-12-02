@@ -1654,17 +1654,18 @@
   "native/src/calibration_capture.rs": {
     ".add": 2,
     ".astype": 2,
+    ".capture": 1,
     ".eval": 2,
-    ".finish": 1,
+    ".finish": 2,
     ".reshape": 2,
     ".shape": 3,
     ".slice": 1,
-    ".take": 2,
+    ".take": 3,
     ".to_bytes": 1,
     ".to_f32": 1,
     "array::Array": 1,
     "array::Dtype": 2,
-    "array::clear_cache": 1,
+    "array::clear_cache": 2,
     "array::set_default_cache_limit": 2,
     "mlx_lm": 1
   },
@@ -1714,6 +1715,10 @@
   "native/src/convert_prepare.rs": {
     ".add": 1,
     "array::from_fn": 1
+  },
+  "native/src/convert_qwen_flash.rs": {
+    ".to_f32": 1,
+    ".transpose": 1
   },
   "native/src/d1.rs": {
     ".astype": 3,
@@ -2018,6 +2023,10 @@
     "array::synchronize": 1,
     "config MLXL3_FLASH_DRAFT": 1
   },
+  "native/src/flash_export.rs": {
+    ".shape": 6,
+    "shader mlxl3_text_runtime": 1
+  },
   "native/src/flash_memory.rs": {
     "config MLXL3_FLASH_REQUEST_MIB": 1,
     "mlx": 1
@@ -2026,6 +2035,9 @@
     ".to_f32": 3,
     "array::from_fn": 1,
     "config MLXL3_PLE_MODEL": 1
+  },
+  "native/src/flash_plain_ngrams.rs": {
+    ".to_f32": 1
   },
   "native/src/flash_profile.rs": {
     ".dtype": 1,
@@ -3109,7 +3121,7 @@
     "Array::sdpa": 1
   },
   "native/src/lib.rs": {
-    "mlx": 40
+    "mlx": 41
   },
   "native/src/linear.rs": {
     ".add": 11,
@@ -3902,6 +3914,10 @@
     "shader mlxl3_flash_mrope_r{dimensions}_h{heads}_w{width}": 1,
     "shader mlxl3_flash_qsa_scores_{count}": 1
   },
+  "native/src/qwen4/capture.rs": {
+    ".finish": 4,
+    ".to_f32": 1
+  },
   "native/src/qwen4/direct_gdn_oracle.rs": {
     ".add": 2,
     ".astype": 4,
@@ -4009,6 +4025,51 @@
     "config MLXL3_PROFILE_KIND": 1,
     "config MLXL3_PROFILE_OUTPUT": 1,
     "config MLXL3_PROFILE_PROMPT_FILE": 1
+  },
+  "native/src/qwen4/streaming.rs": {
+    ".add": 9,
+    ".argsort": 1,
+    ".astype": 20,
+    ".broadcast_to": 2,
+    ".conv1d": 1,
+    ".dtype": 1,
+    ".eval": 5,
+    ".exp": 2,
+    ".item_size": 1,
+    ".logaddexp": 1,
+    ".matmul": 3,
+    ".maximum": 1,
+    ".mul": 19,
+    ".negative": 1,
+    ".qwen4_ple_gate": 1,
+    ".reshape": 42,
+    ".rope": 1,
+    ".rsqrt": 1,
+    ".scalar_mul": 7,
+    ".shape": 14,
+    ".sigmoid": 6,
+    ".silu": 5,
+    ".slice": 27,
+    ".softmax_precise": 1,
+    ".sqrt": 3,
+    ".sub": 1,
+    ".sum": 8,
+    ".take": 7,
+    ".to_bytes": 2,
+    ".to_f32": 2,
+    ".to_u32": 2,
+    ".transpose": 8,
+    ".try_clone": 2,
+    "Array::concatenate": 8,
+    "Array::eval_many": 1,
+    "Array::from_bytes": 1,
+    "Array::from_f32": 5,
+    "Array::from_file": 1,
+    "Array::from_u32": 3,
+    "Array::sdpa": 1,
+    "Array::zeros": 4,
+    "array::set_default_cache_limit": 1,
+    "shader mlxl3_text_runtime": 1
   },
   "native/src/qwen_profile.rs": {
     "array::from_fn": 2,
