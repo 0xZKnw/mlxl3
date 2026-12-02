@@ -4386,7 +4386,7 @@
     ".slice_update": 4,
     ".softmax_precise": 1,
     ".swiglu": 1,
-    ".take": 2,
+    ".take": 5,
     ".to_f16_bits": 6,
     ".to_u32": 1,
     ".transpose": 3,
@@ -4398,7 +4398,8 @@
     "Array::sdpa_mask": 2,
     "Array::zeros_dtype": 2,
     "array::clear_cache": 1,
-    "array::set_default_cache_limit": 1
+    "array::set_default_cache_limit": 1,
+    "config MLXL3_USVG_TEACHER": 2
   },
   "native/src/unlimited_svg_vision.rs": {
     ".add": 10,

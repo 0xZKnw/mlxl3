@@ -253,6 +253,10 @@ struct SVGVectorizePane: View {
     }
 
     private func summary(_ result: SVGVectorization) -> String {
+        if result.repeated {
+            return L("\(result.tokens) tokens · arrêté : le modèle se répétait, dessin gardé avant la boucle",
+                     "\(result.tokens) tokens · stopped: the model was repeating itself, drawing kept up to the loop")
+        }
         guard result.complete else {
             return L("\(result.tokens) tokens · arrêté avant la fin, SVG fermé tel quel",
                      "\(result.tokens) tokens · stopped before the end, SVG closed as is")

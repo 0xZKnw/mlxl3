@@ -68,6 +68,17 @@ struct SVGVectorizerCheck {
         // A document cut by the token limit is closed and kept, marked incomplete.
         let cut = try SVGVectorizer.vectorization(from: Data(#"{"event":"done","svg":null,"text":"<svg a=\"1\"><g><path d=\"M0 0\"/><path d=\"M1","tokens":31708,"finished":false}"#.utf8), source: image)
         precondition(cut.svg == #"<svg a="1"><g><path d="M0 0"/></g></svg>"# && !cut.complete && cut.tokens == 31708)
+        precondition(!cut.repeated && !parsed.repeated, "engines before 2.0.43 send no stop reason")
+        // A loop stopped by the engine: the text before the repeated copies is closed and kept, marked repeated.
+        let looped = try SVGVectorizer.vectorization(from: Data(#"{"event":"done","svg":null,"text":"<svg><path d=\"M0 0\"/><path d=\"M1 1 2","tokens":2305,"finished":false,"stop_reason":"repetition"}"#.utf8), source: image)
+        precondition(looped.svg == #"<svg><path d="M0 0"/></svg>"# && !looped.complete && looped.repeated && looped.tokens == 2305)
+        for reason in ["eos", "max_tokens"] {
+            let line = #"{"event":"done","svg":"<svg></svg>","text":"<svg></svg>","tokens":7,"finished":true,"stop_reason":"\#(reason)"}"#
+            let normal = try SVGVectorizer.vectorization(from: Data(line.utf8), source: image)
+            precondition(!normal.repeated, reason)
+        }
+        let closedLoop = try SVGVectorizer.vectorization(from: Data(#"{"event":"done","svg":"<svg></svg>","text":"<svg></svg>","tokens":9,"finished":false,"stop_reason":"repetition"}"#.utf8), source: image)
+        precondition(closedLoop.complete && closedLoop.repeated, "a loop after </svg> keeps the complete document")
         precondition(failure(#"{"event":"done","svg":"","tokens":3,"finished":true}"#) != nil, "no text, no SVG")
         precondition(failure(#"{"event":"done","svg":null,"text":"I cannot","tokens":3,"finished":true}"#) != nil)
 

@@ -65,6 +65,8 @@ struct SVGEngineEvent: Decodable, Equatable {
     var text: String?
     var svg: String?
     var finished: Bool?
+    /// `eos`, `max_tokens` or `repetition` (engine 2.0.43 and later).
+    var stop_reason: String?
     var seconds: Double?
     var encode_seconds: Double?
     var prefill_seconds: Double?
@@ -139,8 +141,10 @@ enum SVGPartial {
 
 struct SVGVectorization: Equatable {
     let svg: String
-    /// False when the model stopped before `</svg>` (token limit or cancel) and the document was closed here.
+    /// False when the model stopped before `</svg>` (token limit, loop or cancel) and the document was closed here.
     var complete = true
+    /// The engine stopped the model because it was repeating itself; the drawing stops before the repeated copies.
+    var repeated = false
     let tokens: Int
     /// Vision encoding + image prefill + decoding (model loading excluded).
     let seconds: Double
@@ -294,14 +298,16 @@ final class SVGVectorizer: ObservableObject {
         guard event.event == "done" else { throw SVGVectorizerError.engine(L("Réponse du moteur incomplète.", "Incomplete engine response.")) }
         let decode = event.decode_seconds ?? 0
         let seconds = (event.encode_seconds ?? 0) + (event.prefill_seconds ?? 0) + decode
+        let repeated = event.stop_reason == "repetition"
         if let svg = event.svg, !svg.isEmpty {
-            return SVGVectorization(svg: svg, tokens: event.tokens ?? 0, seconds: seconds, decodeSeconds: decode, source: source)
+            return SVGVectorization(svg: svg, repeated: repeated, tokens: event.tokens ?? 0, seconds: seconds,
+                                    decodeSeconds: decode, source: source)
         }
         guard let partial = event.text.flatMap(SVGPartial.renderable) else {
             throw SVGVectorizerError.engine(L("Le modèle n’a pas produit de SVG.", "The model produced no SVG."))
         }
-        return SVGVectorization(svg: partial, complete: false, tokens: event.tokens ?? 0, seconds: seconds,
-                                decodeSeconds: decode, source: source)
+        return SVGVectorization(svg: partial, complete: false, repeated: repeated, tokens: event.tokens ?? 0,
+                                seconds: seconds, decodeSeconds: decode, source: source)
     }
 
     func run() {

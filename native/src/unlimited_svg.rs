@@ -834,14 +834,236 @@ mod tests {
     }
 }
 
+// ------------------------------------------------------------------------------------------- repetition stop
+
+/// Tokens per n-gram compared by [`RepetitionGuard`].
+pub const REPEAT_NGRAM: usize = 32;
+/// Recent tokens over which [`RepetitionGuard`] measures repetition.
+pub const REPEAT_WINDOW: usize = 1024;
+/// Repeated n-grams among the last [`REPEAT_WINDOW`] that stop the generation (90 %, rounded up).
+pub const REPEAT_MIN: usize = 922;
+
+/// Detects a generation stuck in a loop: the model repeats the same stretch of tokens forever.
+///
+/// After each token, the `REPEAT_NGRAM`-token n-gram ending there is flagged when it already occurred earlier in
+/// the generation. The guard fires once `REPEAT_MIN` of the last `REPEAT_WINDOW` flags are set. Over Baidu's
+/// reference outputs (vLLM BF16, 184 images), finished SVGs reached at most 35 % of such repeats, and a stuck
+/// generation reached 100 % (see `opti.md`, `FEAT-2026-12-02-USVG-REPEAT`). Shapes that merely share coordinates
+/// stay far below the threshold.
+#[derive(Default)]
+pub struct RepetitionGuard {
+    seen: std::collections::HashSet<[u32; REPEAT_NGRAM]>,
+    /// `flags[i]`: the n-gram ending at token `i` already occurred (false while `i + 1 < REPEAT_NGRAM`).
+    flags: Vec<bool>,
+    /// Set flags among the last `REPEAT_WINDOW`.
+    recent: usize,
+}
+
+impl RepetitionGuard {
+    /// Records the token just appended to `tokens` (called once per token, with the whole generation so far).
+    /// Returns how many tokens to keep when the generation loops: the text before the repeated copies, ending
+    /// with one copy of the repeated stretch.
+    pub fn observe(&mut self, tokens: &[u32]) -> Option<usize> {
+        debug_assert_eq!(tokens.len(), self.flags.len() + 1, "one observe per token");
+        let flag = tokens.len() >= REPEAT_NGRAM && {
+            let mut gram = [0; REPEAT_NGRAM];
+            gram.copy_from_slice(&tokens[tokens.len() - REPEAT_NGRAM..]);
+            !self.seen.insert(gram)
+        };
+        self.flags.push(flag);
+        self.recent += usize::from(flag);
+        if self.flags.len() > REPEAT_WINDOW {
+            self.recent -= usize::from(self.flags[self.flags.len() - 1 - REPEAT_WINDOW]);
+        }
+        (self.recent >= REPEAT_MIN).then(|| self.keep())
+    }
+
+    /// Start of the repeated copies: walking back from the end, the last set flag before a run of
+    /// `2 * REPEAT_NGRAM` unset flags (one changed token unsets at most `REPEAT_NGRAM` flags). Its n-gram is the
+    /// first repeat, so the tokens before that n-gram are kept.
+    fn keep(&self) -> usize {
+        let mut start = self.flags.len();
+        let mut unset = 0;
+        for (index, &flag) in self.flags.iter().enumerate().rev() {
+            if flag {
+                start = index;
+                unset = 0;
+            } else {
+                unset += 1;
+                if unset == 2 * REPEAT_NGRAM {
+                    break;
+                }
+            }
+        }
+        // A set flag ends a full n-gram, so `start + 1 >= REPEAT_NGRAM`.
+        start + 1 - REPEAT_NGRAM
+    }
+}
+
+#[cfg(test)]
+mod repetition_tests {
+    use super::{REPEAT_MIN, REPEAT_NGRAM, REPEAT_WINDOW, RepetitionGuard};
+
+    /// Feeds `tokens` one by one; the first stop as (tokens generated, tokens kept).
+    fn run(tokens: impl IntoIterator<Item = u32>) -> Option<(usize, usize)> {
+        let mut guard = RepetitionGuard::default();
+        let mut ids = Vec::new();
+        for token in tokens {
+            ids.push(token);
+            if let Some(keep) = guard.observe(&ids) {
+                return Some((ids.len(), keep));
+            }
+        }
+        None
+    }
+
+    fn distinct(base: u32, count: usize) -> Vec<u32> {
+        (0..count as u32).map(|index| base + index).collect()
+    }
+
+    #[test]
+    fn exact_loop_stops_at_the_threshold_and_keeps_one_copy() {
+        let (prefix, period) = (500, 300);
+        let body = distinct(50_000, period);
+        let tokens = distinct(1_000, prefix)
+            .into_iter()
+            .chain(body.iter().copied().cycle().take(20_000));
+        // Fixed numbers: the first repeat ends at token 831 (500 + 300 + 31), and 90 % of 1024 rounds up to 922.
+        assert_eq!(run(tokens), Some((831 + 922, 800)));
+        assert_eq!((REPEAT_NGRAM, REPEAT_WINDOW, REPEAT_MIN), (32, 1024, 922));
+    }
+
+    #[test]
+    fn short_and_single_token_loops_keep_one_copy() {
+        for period in [
+            1,
+            2,
+            7,
+            REPEAT_NGRAM - 1,
+            REPEAT_NGRAM,
+            REPEAT_NGRAM + 1,
+            900,
+        ] {
+            let tokens = distinct(1_000, 40)
+                .into_iter()
+                .chain(distinct(9_000, period).into_iter().cycle().take(30_000));
+            let (stopped, kept) =
+                run(tokens).unwrap_or_else(|| panic!("period {period} not stopped"));
+            assert_eq!(kept, 40 + period, "period {period}");
+            assert!(
+                stopped < 40 + period + REPEAT_NGRAM + REPEAT_WINDOW,
+                "period {period}: {stopped}"
+            );
+        }
+    }
+
+    #[test]
+    fn loop_from_the_first_token_keeps_one_copy() {
+        assert_eq!(
+            run(distinct(7, 300).into_iter().cycle().take(5_000)).map(|(_, kept)| kept),
+            Some(300)
+        );
+    }
+
+    /// One token of every copy differs (a counter): it unsets the REPEAT_NGRAM n-grams that contain it.
+    fn varied_loop(period: usize, copies: usize) -> Vec<u32> {
+        let mut tokens = distinct(1_000, 200);
+        for copy in 0..copies as u32 {
+            let mut body = distinct(50_000, period);
+            body[period / 2] = 90_000 + copy;
+            tokens.extend(body);
+        }
+        tokens
+    }
+
+    #[test]
+    fn varied_loop_below_the_threshold_continues() {
+        // 32 of every 256 n-grams are new: every window holds exactly 896 repeats (87.5 %).
+        assert_eq!(run(varied_loop(256, 120)), None);
+    }
+
+    #[test]
+    fn varied_loop_above_the_threshold_stops_after_the_first_copy() {
+        // 32 of every 512 n-grams are new: windows hold 960 repeats (93.75 %). The cut walks over those 32-token
+        // gaps back to the first copy.
+        let (_, kept) = run(varied_loop(512, 60)).expect("stopped");
+        assert_eq!(kept, 200 + 512);
+    }
+
+    #[test]
+    fn varied_sequences_never_stop() {
+        // Pseudo-random tokens over a small alphabet (short n-grams repeat often, 32-grams almost never).
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let tokens = (0..40_000).map(move |_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % 16) as u32
+        });
+        assert_eq!(run(tokens), None);
+        assert_eq!(run(std::iter::empty()), None);
+        assert_eq!(run(distinct(0, REPEAT_NGRAM - 1)), None);
+    }
+
+    /// Replays Baidu's reference outputs (vLLM BF16, token ids) through the guard:
+    /// `MLXL3_USVG_TEACHER=build/svg-loop/teacher.json cargo test --lib teacher_outputs -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs the Unlimited-SVG reference outputs (MLXL3_USVG_TEACHER)"]
+    fn teacher_outputs() {
+        let path = std::env::var("MLXL3_USVG_TEACHER").expect("MLXL3_USVG_TEACHER");
+        let outputs: std::collections::BTreeMap<String, serde_json::Value> =
+            serde_json::from_reader(std::fs::File::open(path).unwrap()).unwrap();
+        let (mut closed, mut closed_stops, mut capped_stops) = (0, Vec::new(), Vec::new());
+        for (name, output) in &outputs {
+            let ids: Vec<u32> = output["ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| id.as_u64().unwrap() as u32)
+                .take_while(|&id| id != super::EOS)
+                .collect();
+            assert!(!ids.is_empty(), "{name}");
+            let stop = run(ids.iter().copied());
+            let stopped = output["finish_reason"] == "stop";
+            closed += usize::from(stopped);
+            println!(
+                "{name}\t{}\t{}\t{stop:?}",
+                output["finish_reason"],
+                ids.len()
+            );
+            if let Some(stop) = stop {
+                if stopped {
+                    &mut closed_stops
+                } else {
+                    &mut capped_stops
+                }
+                .push((name.clone(), stop));
+            }
+        }
+        println!(
+            "closed {closed}, stopped {closed_stops:?}; capped {}, stopped {capped_stops:?}",
+            outputs.len() - closed
+        );
+        assert_eq!(outputs.len(), 184);
+        assert_eq!(closed, 147);
+        assert!(closed_stops.is_empty(), "{closed_stops:?}");
+        assert!(
+            capped_stops
+                .iter()
+                .any(|(name, _)| name == "illustration-cal-028"),
+            "{capped_stops:?}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------------------------- image -> SVG
 
 #[cfg(feature = "chat")]
-pub use pipeline::{SvgOptions, SvgOutput, SvgPipeline, extract_svg};
+pub use pipeline::{StopReason, SvgOptions, SvgOutput, SvgPipeline, extract_svg};
 
 #[cfg(feature = "chat")]
 mod pipeline {
-    use super::{EOS, UnlimitedSvg};
+    use super::{EOS, RepetitionGuard, UnlimitedSvg};
     use crate::{
         array, checkpoint,
         sampling::{Draw, History, Sampler},
@@ -863,6 +1085,8 @@ mod pipeline {
         pub seed: u64,
         /// Progress callback period in tokens.
         pub progress_every: usize,
+        /// Stop when the model loops (see [`RepetitionGuard`]).
+        pub repetition_stop: bool,
     }
 
     impl Default for SvgOptions {
@@ -873,6 +1097,28 @@ mod pipeline {
                 top_p: 1.0,
                 seed: 0,
                 progress_every: 64,
+                repetition_stop: true,
+            }
+        }
+    }
+
+    /// Why the generation ended.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum StopReason {
+        /// The model ended the SVG.
+        Eos,
+        /// `max_tokens` reached.
+        MaxTokens,
+        /// The model looped; the text stops before the repeated copies.
+        Repetition,
+    }
+
+    impl StopReason {
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Eos => "eos",
+                Self::MaxTokens => "max_tokens",
+                Self::Repetition => "repetition",
             }
         }
     }
@@ -883,9 +1129,11 @@ mod pipeline {
         pub text: String,
         /// `<svg ...>...</svg>` cut from `text`, when complete.
         pub svg: Option<String>,
+        /// Generated tokens (a repetition stop keeps fewer of them in `text`).
         pub tokens: usize,
-        /// The model ended with EOS (not cut by `max_tokens`).
+        /// The model ended with EOS (not cut by `max_tokens` or a repetition stop).
         pub finished: bool,
+        pub stop_reason: StopReason,
         pub encode_seconds: f64,
         pub prefill_seconds: f64,
         pub decode_seconds: f64,
@@ -961,7 +1209,9 @@ mod pipeline {
             let mut random = options.seed ^ 0x9e37_79b9_7f4a_7c15;
             let mut history = History::from_tokens(&[]);
             let mut ids = Vec::new();
-            let mut finished = false;
+            let mut stop_reason = StopReason::MaxTokens;
+            let mut kept = None;
+            let mut guard = RepetitionGuard::default();
             let started = Instant::now();
             let result = (|| -> Result<()> {
                 loop {
@@ -978,11 +1228,18 @@ mod pipeline {
                         .sample_last_row(&rows)?
                     };
                     if token == EOS {
-                        finished = true;
+                        stop_reason = StopReason::Eos;
                         return Ok(());
                     }
                     ids.push(token);
                     history.push(token);
+                    if options.repetition_stop
+                        && let Some(keep) = guard.observe(&ids)
+                    {
+                        stop_reason = StopReason::Repetition;
+                        kept = Some(keep);
+                        return Ok(());
+                    }
                     if options.progress_every > 0
                         && ids.len().is_multiple_of(options.progress_every)
                     {
@@ -999,12 +1256,13 @@ mod pipeline {
             result?;
             cleared?;
             let decode_seconds = started.elapsed().as_secs_f64();
-            let text = self.decode(&ids)?;
+            let text = self.decode(&ids[..kept.unwrap_or(ids.len())])?;
             Ok(SvgOutput {
                 svg: extract_svg(&text),
                 text,
                 tokens: ids.len(),
-                finished,
+                finished: stop_reason == StopReason::Eos,
+                stop_reason,
                 encode_seconds,
                 prefill_seconds,
                 decode_seconds,

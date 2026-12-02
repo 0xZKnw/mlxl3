@@ -1441,6 +1441,7 @@ fn run_svg(
     top_p: f32,
     seed: u64,
     progress_every: usize,
+    repetition_stop: bool,
     output: Option<&std::path::Path>,
 ) -> Result<()> {
     use mlxl3_native::unlimited_svg::{SvgOptions, SvgPipeline};
@@ -1461,6 +1462,7 @@ fn run_svg(
             top_p,
             seed,
             progress_every,
+            repetition_stop,
         };
         let svg = pipeline.generate(image, &options, |tokens, text| {
             emit(json!({"event": "progress", "tokens": tokens, "text": text}))
@@ -1474,6 +1476,7 @@ fn run_svg(
             "text": svg.text,
             "tokens": svg.tokens,
             "finished": svg.finished,
+            "stop_reason": svg.stop_reason.as_str(),
             "encode_seconds": svg.encode_seconds,
             "prefill_seconds": svg.prefill_seconds,
             "decode_seconds": svg.decode_seconds,
@@ -1905,6 +1908,7 @@ fn run(cli: Cli) -> Result<()> {
             top_p,
             seed,
             progress_every,
+            no_repetition_stop,
             output,
         } => run_svg(
             &model,
@@ -1914,6 +1918,7 @@ fn run(cli: Cli) -> Result<()> {
             top_p,
             seed,
             progress_every,
+            !no_repetition_stop,
             output.as_deref(),
         )?,
         #[cfg(all(feature = "mlx", feature = "chat"))]

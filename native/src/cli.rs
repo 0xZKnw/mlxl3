@@ -342,6 +342,10 @@ pub(crate) enum Command {
         /// Progress event period in tokens (0 disables progress events).
         #[arg(long, default_value_t = 64)]
         progress_every: usize,
+        /// Keep generating when the model loops (by default the generation stops once 90 % of the last 1024
+        /// tokens repeat earlier 32-token stretches, and the text before the repeated copies is kept).
+        #[arg(long)]
+        no_repetition_stop: bool,
         /// Also write the SVG document to this file.
         #[arg(long)]
         output: Option<PathBuf>,
