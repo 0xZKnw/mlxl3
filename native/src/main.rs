@@ -1539,6 +1539,227 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("converter matrix multiplication requires native Metal on macOS");
             }
         }
+        Command::LdlqMatrix {
+            inner,
+            factor,
+            output,
+            rows,
+            cols,
+            k,
+            codebook,
+            buf_rows,
+            feedback_rows,
+            max_scratch_bytes,
+        } => {
+            #[cfg(all(target_os = "macos", feature = "direct-metal"))]
+            mlxl3_native::quantize::run_ldlq(
+                &inner,
+                &factor,
+                &output,
+                [rows, cols, k, codebook, buf_rows, feedback_rows],
+                max_scratch_bytes,
+            )?;
+            #[cfg(not(all(target_os = "macos", feature = "direct-metal")))]
+            {
+                let _ = (inner, factor, output, rows, cols, k, codebook);
+                let _ = (buf_rows, feedback_rows, max_scratch_bytes);
+                bail!("LDLQ matrix conversion requires native Metal on macOS");
+            }
+        }
+        Command::QuantizeModule {
+            source,
+            activations,
+            output,
+            inputs,
+            outputs,
+            activation_rows,
+            k,
+            codebook,
+            seed,
+            sigma_reg,
+            hessian_shrinkage,
+            buf_rows,
+            feedback_rows,
+            max_scratch_bytes,
+            skip_global_scale,
+            metrics,
+        } => {
+            let shape = [
+                inputs,
+                outputs,
+                activation_rows,
+                k,
+                codebook,
+                buf_rows,
+                feedback_rows,
+            ];
+            #[cfg(all(target_os = "macos", feature = "direct-metal"))]
+            mlxl3_native::convert_module::run(
+                &source,
+                &activations,
+                &output,
+                shape,
+                seed,
+                sigma_reg,
+                hessian_shrinkage,
+                max_scratch_bytes,
+                [!skip_global_scale, metrics],
+            )?;
+            #[cfg(not(all(target_os = "macos", feature = "direct-metal")))]
+            {
+                let _ = (source, activations, output, shape, seed, metrics);
+                let _ = (
+                    sigma_reg,
+                    hessian_shrinkage,
+                    max_scratch_bytes,
+                    skip_global_scale,
+                );
+                bail!("module quantization requires native Metal on macOS");
+            }
+        }
+        Command::CaptureCalibration {
+            source,
+            output,
+            text,
+            rows,
+            seq_len,
+            max_seqs,
+        } => {
+            #[cfg(all(feature = "mlx", feature = "chat"))]
+            {
+                use mlxl3_native::calibration_capture;
+                let summary = calibration_capture::run(
+                    &source,
+                    &output,
+                    &text,
+                    &calibration_capture::Options {
+                        rows,
+                        seq_len,
+                        max_seqs,
+                    },
+                )?;
+                println!("{}", serde_json::to_string(&summary)?);
+            }
+            #[cfg(not(all(feature = "mlx", feature = "chat")))]
+            {
+                let _ = (source, output, text, rows, seq_len, max_seqs);
+                bail!("calibration capture requires the MLX engine with chat support");
+            }
+        }
+        Command::TeacherLogits {
+            source,
+            output,
+            text,
+            max_tokens,
+        } => {
+            #[cfg(all(feature = "mlx", feature = "chat"))]
+            {
+                let summary = mlxl3_native::calibration_capture::teacher_logits(
+                    &source, &text, max_tokens, &output,
+                )?;
+                println!("{}", serde_json::to_string(&summary)?);
+            }
+            #[cfg(not(all(feature = "mlx", feature = "chat")))]
+            {
+                let _ = (source, output, text, max_tokens);
+                bail!("teacher logits require the MLX engine with chat support");
+            }
+        }
+        Command::ConvertModel {
+            source,
+            output,
+            calibration,
+            bits,
+            head_bits,
+            codebook,
+            family,
+            shard_size_gb,
+            sigma_reg,
+            buf_rows,
+            feedback_rows,
+            max_scratch_bytes,
+            exclude,
+        } => {
+            #[cfg(all(target_os = "macos", feature = "direct-metal"))]
+            {
+                use mlxl3_native::{codec::Codebook, convert_model};
+                let codebook = match codebook.as_str() {
+                    "mcg" => Codebook::Mcg,
+                    "mul1" => Codebook::Mul1,
+                    "3inst" => Codebook::Default,
+                    other => bail!("unknown codebook {other:?}"),
+                };
+                let family = convert_model::Family::parse(&family)?;
+                convert_model::run(
+                    &source,
+                    &output,
+                    &calibration,
+                    &convert_model::Options {
+                        bits,
+                        head_bits,
+                        codebook,
+                        family,
+                        shard_size_gb,
+                        sigma_reg,
+                        buf_rows: buf_rows as usize,
+                        feedback_rows: feedback_rows as usize,
+                        scratch_bytes: max_scratch_bytes,
+                        exclude,
+                    },
+                )?;
+            }
+            #[cfg(not(all(target_os = "macos", feature = "direct-metal")))]
+            {
+                let _ = (
+                    source,
+                    output,
+                    calibration,
+                    bits,
+                    head_bits,
+                    codebook,
+                    family,
+                );
+                let _ = (shard_size_gb, sigma_reg, buf_rows, feedback_rows);
+                let _ = (max_scratch_bytes, exclude);
+                bail!("model conversion requires native Metal on macOS");
+            }
+        }
+        Command::PrepareLdl {
+            activations,
+            output,
+            rows,
+            features,
+            sigma_reg,
+            hessian_shrinkage,
+        } => {
+            #[cfg(all(target_os = "macos", feature = "direct-metal"))]
+            mlxl3_native::convert_prepare::run(
+                &activations,
+                &output,
+                rows,
+                features,
+                sigma_reg,
+                hessian_shrinkage,
+            )?;
+            #[cfg(not(all(target_os = "macos", feature = "direct-metal")))]
+            {
+                let _ = (activations, output, rows, features);
+                let _ = (sigma_reg, hessian_shrinkage);
+                bail!("converter preparation requires the native Metal build on macOS");
+            }
+        }
+        Command::LdlqWorker {
+            root,
+            max_scratch_bytes,
+        } => {
+            #[cfg(all(target_os = "macos", feature = "direct-metal"))]
+            mlxl3_native::quantize::run_ldlq_worker(&root, max_scratch_bytes)?;
+            #[cfg(not(all(target_os = "macos", feature = "direct-metal")))]
+            {
+                let _ = (root, max_scratch_bytes);
+                bail!("LDLQ worker requires native Metal on macOS");
+            }
+        }
         Command::RuntimeInfo => {
             println!(
                 "{}",

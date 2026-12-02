@@ -8,18 +8,32 @@ mod ar33_codeword_table_tests;
 #[cfg(feature = "mlx")]
 pub mod array;
 pub mod backend;
+#[cfg(feature = "mlx")]
+pub mod calibration_capture;
 pub mod checkpoint;
 pub mod codec;
 #[cfg(any(feature = "mlx", test, kani))]
 pub(crate) mod cold_ready;
 mod contracts;
+#[cfg(target_os = "macos")]
+pub mod convert_basis;
+#[cfg(target_os = "macos")]
+pub mod convert_io;
 pub mod convert_matmul;
+#[cfg(all(target_os = "macos", feature = "direct-metal"))]
+pub mod convert_model;
+#[cfg(all(target_os = "macos", feature = "direct-metal"))]
+pub mod convert_module;
+#[cfg(target_os = "macos")]
+pub mod convert_prepare;
 pub mod image_budget;
 #[cfg(any(feature = "mlx", test, kani))]
 mod mtp_projection;
 pub mod quantize;
 pub mod tensor_layout;
 pub mod transaction;
+#[cfg(target_os = "macos")]
+mod ziggurat_f32;
 pub use contracts::{
     GenerationStopReason, INKLING_MOE_GROUP_MAX, INKLING_PREFILL_SLICE, Q36_MOE_GROUP_MAX,
     Q36_MOE_TAIL_MIN, QWEN_PREFILL_SLICE, QwenPipeline, evict_band, evict_width,

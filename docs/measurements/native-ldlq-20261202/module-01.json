@@ -1,0 +1,409 @@
+{
+  "schema": 1,
+  "status": "complete",
+  "parity": true,
+  "set": "full",
+  "numpy": "2.5.2",
+  "engine_sha256": "74a9200d0c006c841627b1c341ab4fcb58f50c3b4175c98c172e663655f61a02",
+  "cases": [
+    {
+      "case": [
+        128,
+        256,
+        300,
+        4,
+        1
+      ],
+      "values": {
+        "suh": 128,
+        "svh": 256,
+        "packed": 8192,
+        "reconstructed": 32768
+      },
+      "different": {
+        "suh": 0,
+        "svh": 0,
+        "packed": 0,
+        "reconstructed": 0
+      },
+      "scalars": {
+        "scale": [
+          0.8923718811182807,
+          0.8923718811182807
+        ],
+        "mse": [
+          0.006861890904821153,
+          0.006861890904821153
+        ],
+        "evaluations": [
+          13,
+          13
+        ],
+        "zero_out_scales": [
+          1,
+          1
+        ],
+        "zero_in_scales": [
+          0,
+          0
+        ],
+        "hessian_diag_mean": [
+          0.010006789118051529,
+          0.010006789118051529
+        ],
+        "ldl_retries": [
+          0,
+          0
+        ]
+      },
+      "equal": true,
+      "seconds": {
+        "oracle": 1.254173332999926,
+        "engine_process": 0.1458050840010401
+      },
+      "packed_sha256": "146a81f048b80a21e449672b0623ccc16ea0704ea8d50858621db3991818aa9b"
+    },
+    {
+      "case": [
+        256,
+        128,
+        150,
+        3,
+        0
+      ],
+      "values": {
+        "suh": 256,
+        "svh": 128,
+        "packed": 6144,
+        "reconstructed": 32768
+      },
+      "different": {
+        "suh": 0,
+        "svh": 0,
+        "packed": 0,
+        "reconstructed": 0
+      },
+      "scalars": {
+        "scale": [
+          0.9509123361599208,
+          0.9509123361599208
+        ],
+        "mse": [
+          0.027025378127995735,
+          0.027025378127995735
+        ],
+        "evaluations": [
+          13,
+          13
+        ],
+        "zero_out_scales": [
+          1,
+          1
+        ],
+        "zero_in_scales": [
+          0,
+          0
+        ],
+        "hessian_diag_mean": [
+          0.006065435241907835,
+          0.006065435241907835
+        ],
+        "ldl_retries": [
+          0,
+          0
+        ]
+      },
+      "equal": true,
+      "seconds": {
+        "oracle": 0.994392416003393,
+        "engine_process": 0.17762791601126082
+      },
+      "packed_sha256": "fbe007a217a927c5516346e89fa0986c20bd524018bf1426def2c6947d3f1c91"
+    },
+    {
+      "case": [
+        384,
+        512,
+        400,
+        2,
+        1
+      ],
+      "values": {
+        "suh": 384,
+        "svh": 512,
+        "packed": 24576,
+        "reconstructed": 196608
+      },
+      "different": {
+        "suh": 0,
+        "svh": 0,
+        "packed": 0,
+        "reconstructed": 0
+      },
+      "scalars": {
+        "scale": [
+          1.0254075523465143,
+          1.0254075523465143
+        ],
+        "mse": [
+          0.10332583139681048,
+          0.10332583139681048
+        ],
+        "evaluations": [
+          13,
+          13
+        ],
+        "zero_out_scales": [
+          1,
+          1
+        ],
+        "zero_in_scales": [
+          0,
+          0
+        ],
+        "hessian_diag_mean": [
+          0.003918621223419905,
+          0.003918621223419905
+        ],
+        "ldl_retries": [
+          0,
+          0
+        ]
+      },
+      "equal": true,
+      "seconds": {
+        "oracle": 4.070326207991457,
+        "engine_process": 0.4189964580000378
+      },
+      "packed_sha256": "3ad300578c39bc9a9df6e8dc86cbe58c6e70dca0daffa3b4d6866589ed4b77a1"
+    },
+    {
+      "case": [
+        256,
+        256,
+        250,
+        8,
+        1
+      ],
+      "values": {
+        "suh": 256,
+        "svh": 256,
+        "packed": 32768,
+        "reconstructed": 65536
+      },
+      "different": {
+        "suh": 0,
+        "svh": 0,
+        "packed": 0,
+        "reconstructed": 0
+      },
+      "scalars": {
+        "scale": [
+          0.7391109801023816,
+          0.7391109801023816
+        ],
+        "mse": [
+          3.413734330267436e-05,
+          3.413734330267436e-05
+        ],
+        "evaluations": [
+          13,
+          13
+        ],
+        "zero_out_scales": [
+          1,
+          1
+        ],
+        "zero_in_scales": [
+          0,
+          0
+        ],
+        "hessian_diag_mean": [
+          0.008690118789672852,
+          0.008690118789672852
+        ],
+        "ldl_retries": [
+          0,
+          0
+        ]
+      },
+      "equal": true,
+      "seconds": {
+        "oracle": 1.0113014579983428,
+        "engine_process": 0.12930225001764484
+      },
+      "packed_sha256": "38ea3bdaf8f82c49e0e1099d90b0c17544c98d2e6e36c3b83eba08d4096711cf"
+    },
+    {
+      "case": [
+        128,
+        384,
+        200,
+        6,
+        2
+      ],
+      "values": {
+        "suh": 128,
+        "svh": 384,
+        "packed": 18432,
+        "reconstructed": 49152
+      },
+      "different": {
+        "suh": 0,
+        "svh": 0,
+        "packed": 0,
+        "reconstructed": 0
+      },
+      "scalars": {
+        "scale": [
+          0.7007957548484071,
+          0.7007957548484071
+        ],
+        "mse": [
+          0.0004477594304661233,
+          0.0004477594304661233
+        ],
+        "evaluations": [
+          13,
+          13
+        ],
+        "zero_out_scales": [
+          1,
+          1
+        ],
+        "zero_in_scales": [
+          0,
+          0
+        ],
+        "hessian_diag_mean": [
+          0.016849108040332794,
+          0.016849108040332794
+        ],
+        "ldl_retries": [
+          0,
+          0
+        ]
+      },
+      "equal": true,
+      "seconds": {
+        "oracle": 0.984206625027582,
+        "engine_process": 0.1855734169948846
+      },
+      "packed_sha256": "65a62876c98a54332c7338d3f67d3f5cca3d73178f431669f995994f5d875197"
+    },
+    {
+      "case": [
+        1024,
+        512,
+        2100,
+        5,
+        1
+      ],
+      "values": {
+        "suh": 1024,
+        "svh": 512,
+        "packed": 163840,
+        "reconstructed": 524288
+      },
+      "different": {
+        "suh": 0,
+        "svh": 0,
+        "packed": 0,
+        "reconstructed": 0
+      },
+      "scalars": {
+        "scale": [
+          0.8631016535974607,
+          0.8631016535974607
+        ],
+        "mse": [
+          0.0018446991401720229,
+          0.0018446991401720229
+        ],
+        "evaluations": [
+          13,
+          13
+        ],
+        "zero_out_scales": [
+          1,
+          1
+        ],
+        "zero_in_scales": [
+          0,
+          0
+        ],
+        "hessian_diag_mean": [
+          0.0036905352026224136,
+          0.0036905352026224136
+        ],
+        "ldl_retries": [
+          0,
+          0
+        ]
+      },
+      "equal": true,
+      "seconds": {
+        "oracle": 1.4048185000137892,
+        "engine_process": 0.6033098330080975
+      },
+      "packed_sha256": "702f4b7658a79fb0acbeb5c56691bbfe63f85ae45763a687a5ff3fbb86b36d7a"
+    },
+    {
+      "case": [
+        2048,
+        1536,
+        2100,
+        4,
+        1
+      ],
+      "values": {
+        "suh": 2048,
+        "svh": 1536,
+        "packed": 786432,
+        "reconstructed": 3145728
+      },
+      "different": {
+        "suh": 0,
+        "svh": 0,
+        "packed": 0,
+        "reconstructed": 0
+      },
+      "scalars": {
+        "scale": [
+          0.9070069948786907,
+          0.9070069948786907
+        ],
+        "mse": [
+          0.006969948493614729,
+          0.006969948493614729
+        ],
+        "evaluations": [
+          13,
+          13
+        ],
+        "zero_out_scales": [
+          1,
+          1
+        ],
+        "zero_in_scales": [
+          0,
+          0
+        ],
+        "hessian_diag_mean": [
+          0.0028535244055092335,
+          0.0028535244055092335
+        ],
+        "ldl_retries": [
+          0,
+          0
+        ]
+      },
+      "equal": true,
+      "seconds": {
+        "oracle": 5.519363583007362,
+        "engine_process": 1.8161199580063112
+      },
+      "packed_sha256": "86be14a92dc0585a58ca0d08c8774f4da256682ed5a4a8ed61efa803d8aea4d1"
+    }
+  ]
+}

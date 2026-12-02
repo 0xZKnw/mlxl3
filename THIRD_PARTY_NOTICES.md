@@ -334,6 +334,18 @@ Copyright 2026 Theinruj Toranavikrai, under Apache-2.0. The port preserves
 the two tail-biting passes, FP16 costs and predecessor tie order. The engine
 manifest includes PonyExl3's NOTICE and the Apache-2.0 license text.
 
+## Desktop EXL3 converter and calibration corpus
+
+Desktop's `mlxl3-convert` (the engine built with `mlx,direct-metal,chat`) ports
+PonyExl3's conversion pipeline at 8e7fa6b1556f59fc669e25087903b279b9b0346f
+(Hessian regularization, LDL/LDLQ, candidate measurement, bit allocation, bundle
+layout) and MLXL3's LFM adapters; PonyExl3 is Apache-2.0 and the conversion
+package ships its LICENSE and NOTICE. The default calibration text,
+`calibration/wikitext2.txt`, is the WikiText-2 (raw) excerpt distributed with
+PonyExl3 (Salesforce/wikitext `wikitext-2-raw-v1`; Merity, Xiong, Bradbury and
+Socher, "Pointer Sentinel Mixture Models", 2016), redistributed unmodified under
+Creative Commons Attribution-ShareAlike 3.0; its NOTICE ships beside it.
+
 ## LFM3 / LFM3-VL architecture references
 
 The native LFM3 text and vision implementation follows the reference model code

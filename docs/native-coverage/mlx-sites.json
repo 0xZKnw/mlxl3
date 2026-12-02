@@ -1278,6 +1278,34 @@
     "mlxl3_quantize_codeword": 4,
     "mlxl3_quantize_tiles": 1
   },
+  "native/shaders/quantize_tiles_k2.metal": {
+    "mlxl3_quantize_codeword": 2,
+    "mlxl3_quantize_tiles": 1
+  },
+  "native/shaders/quantize_tiles_k3.metal": {
+    "mlxl3_quantize_codeword": 2,
+    "mlxl3_quantize_tiles": 1
+  },
+  "native/shaders/quantize_tiles_k4.metal": {
+    "mlxl3_quantize_codeword": 2,
+    "mlxl3_quantize_tiles": 1
+  },
+  "native/shaders/quantize_tiles_k5.metal": {
+    "mlxl3_quantize_codeword": 2,
+    "mlxl3_quantize_tiles": 1
+  },
+  "native/shaders/quantize_tiles_k6.metal": {
+    "mlxl3_quantize_codeword": 2,
+    "mlxl3_quantize_tiles": 1
+  },
+  "native/shaders/quantize_tiles_k7.metal": {
+    "mlxl3_quantize_codeword": 2,
+    "mlxl3_quantize_tiles": 1
+  },
+  "native/shaders/quantize_tiles_k8.metal": {
+    "mlxl3_quantize_codeword": 2,
+    "mlxl3_quantize_tiles": 1
+  },
   "native/shaders/qwen_gdn.metal": {
     "mlxl3_gdn_conv_silu": 1,
     "mlxl3_gdn_input": 1
@@ -1615,6 +1643,23 @@
   "native/src/backend.rs": {
     ".take": 1
   },
+  "native/src/calibration_capture.rs": {
+    ".add": 2,
+    ".astype": 2,
+    ".eval": 2,
+    ".finish": 1,
+    ".reshape": 2,
+    ".shape": 3,
+    ".slice": 1,
+    ".take": 2,
+    ".to_bytes": 1,
+    ".to_f32": 1,
+    "array::Array": 1,
+    "array::Dtype": 2,
+    "array::clear_cache": 1,
+    "array::set_default_cache_limit": 2,
+    "mlx_lm": 1
+  },
   "native/src/checkpoint.rs": {
     ".finish": 1,
     "mlx": 1
@@ -1631,8 +1676,36 @@
     ".pow": 2,
     "mlx": 49
   },
+  "native/src/convert_basis.rs": {
+    ".sqrt": 5,
+    ".sum": 1,
+    ".take": 1,
+    ".to_f32": 1,
+    "array::from_fn": 1
+  },
+  "native/src/convert_io.rs": {
+    ".take": 1,
+    ".to_f32": 1
+  },
   "native/src/convert_matmul.rs": {
     ".take": 1
+  },
+  "native/src/convert_model.rs": {
+    ".astype": 1,
+    ".shape": 2,
+    ".sum": 6,
+    ".take": 2,
+    ".to_f32": 1,
+    "ponyexl3": 1
+  },
+  "native/src/convert_module.rs": {
+    ".run": 1,
+    ".sqrt": 2,
+    ".sum": 1
+  },
+  "native/src/convert_prepare.rs": {
+    ".add": 1,
+    "array::from_fn": 1
   },
   "native/src/d1.rs": {
     ".astype": 3,
@@ -2311,6 +2384,10 @@
     ".shape": 1,
     ".take": 3
   },
+  "native/src/gpu/ldlq.rs": {
+    ".run": 3,
+    "config MLXL3_LDLQ_PROFILE": 1
+  },
   "native/src/gpu/memory.rs": {
     ".memory_stats": 2,
     ".pow": 1,
@@ -2409,7 +2486,16 @@
     "shader ../../shaders/flash_qsa_nax.metal": 1
   },
   "native/src/gpu/quantize.rs": {
-    "shader ../../shaders/quantize_tiles.metal": 1,
+    ".to_f32": 2,
+    "config MLXL3_QUANT_KERNEL": 1,
+    "shader ../../shaders/quantize_tiles.metal": 2,
+    "shader ../../shaders/quantize_tiles_k2.metal": 1,
+    "shader ../../shaders/quantize_tiles_k3.metal": 1,
+    "shader ../../shaders/quantize_tiles_k4.metal": 1,
+    "shader ../../shaders/quantize_tiles_k5.metal": 1,
+    "shader ../../shaders/quantize_tiles_k6.metal": 1,
+    "shader ../../shaders/quantize_tiles_k7.metal": 1,
+    "shader ../../shaders/quantize_tiles_k8.metal": 1,
     "shader mlxl3_quantize_tiles": 1
   },
   "native/src/gpu/qwen.rs": {
@@ -2822,7 +2908,7 @@
     ".to_f16_bits": 1,
     ".to_f32": 3,
     ".transpose": 18,
-    ".try_clone": 4,
+    ".try_clone": 5,
     "Array::concatenate": 14,
     "Array::from_bytes": 1,
     "Array::from_f16_bits": 2,
@@ -3015,7 +3101,7 @@
     "Array::sdpa": 1
   },
   "native/src/lib.rs": {
-    "mlx": 37
+    "mlx": 38
   },
   "native/src/linear.rs": {
     ".add": 11,
@@ -3385,7 +3471,7 @@
     "config MLXL3_PROMPT_CACHE_TRACE": 4,
     "config MLXL3_Q36_MOE_GROUP": 1,
     "config MLXL3_RETAIN_LOAD_CACHE": 1,
-    "mlx": 381,
+    "mlx": 385,
     "mlx_enabled": 1
   },
   "native/src/mcp.rs": {
@@ -3581,7 +3667,8 @@
     "config MLXL3_API_SIGNAL_FIXTURE": 1
   },
   "native/src/quantize.rs": {
-    ".take": 2
+    ".run": 1,
+    ".take": 3
   },
   "native/src/qwen35.rs": {
     ".add": 21,
@@ -4384,9 +4471,16 @@
     "mlx.metallib": 5,
     "mlx_enabled": 2
   },
+  "scripts/build-macos-app.sh": {
+    "libmlx.dylib": 1,
+    "mlx.metallib": 2
+  },
   "scripts/build-quantizer.sh": {
-    "mlx": 1,
-    "mlx_lm": 1,
+    "MLXL3_MLX_ROOT": 3,
+    "libmlx.dylib": 2,
+    "mlx": 7,
+    "mlx.metallib": 5,
+    "mlx_lm": 3,
     "ponyexl3": 4
   },
   "scripts/build_manifest.py": {
@@ -4444,6 +4538,13 @@
     "call mlx.core.save_safetensors": 2,
     "mlx": 3
   },
+  "scripts/generate_trellis_shaders.py": {
+    "call mlx.core.array": 1,
+    "mlx": 1,
+    "mlxl3_quantize_codeword": 1,
+    "mlxl3_quantize_tiles": 1,
+    "ponyexl3": 2
+  },
   "scripts/package_engine.py": {
     "libjaccl.dylib": 1,
     "libmlx.dylib": 1,
@@ -4474,13 +4575,7 @@
     "ponyexl3": 2
   },
   "scripts/quantization_studio.py": {
-    "call mlx.core.array": 1,
-    "call mlx.core.clear_cache": 2,
-    "call mlx.core.eval": 1,
-    "call mlx_lm.utils.load": 1,
-    "call ponyexl3.convert.reuse.disable": 1,
     "mlx": 2,
-    "mlx_lm": 4,
     "ponyexl3": 1
   },
   "scripts/quantize_lfm25_moe.py": {
@@ -4540,6 +4635,9 @@
   },
   "src/mlxl3_quantizer/feedback.py": {
     "call ponyexl3.convert.cancel.raise_if_requested": 2,
+    "ponyexl3": 1
+  },
+  "src/mlxl3_quantizer/ldlq.py": {
     "ponyexl3": 1
   },
   "src/mlxl3_quantizer/metal.py": {

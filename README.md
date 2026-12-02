@@ -131,7 +131,7 @@ See token usage per model and per day, time to first text and decode speed, comp
 
 ### 📦 Models
 
-Browse Hugging Face from the app, read model cards, and download pinned revisions with resume, size and hash checks. **Quantization Studio** converts supported Safetensors models to EXL3 on your Mac, with a simple mode and an expert mode for calibration and quality checks.
+Browse Hugging Face from the app, read model cards, and download pinned revisions with resume, size and hash checks. **Quantization Studio** converts supported Safetensors models (dense LFM2 and LFM3) to EXL3 on your Mac with the engine's native converter, with a simple mode and an expert mode for calibration and quality checks.
 
 ## Models
 
@@ -263,7 +263,7 @@ CPU tests and Kani proofs do not cover MLX, Metal or physical GPU behavior; GPU 
 | [`apps/MLXL3Windows`](apps/MLXL3Windows) | Windows Tauri app and its Rust core |
 | [`native`](native/README.md) | Rust engine, CLI, HTTP server and Metal kernels |
 | [`engines/exl3`](engines/exl3) | ExLlamaV3 worker used by the Windows app |
-| [`src/mlxl3_quantizer`](src/mlxl3_quantizer) | Safetensors → EXL3 conversion |
+| [`src/mlxl3_quantizer`](src/mlxl3_quantizer) | Python EXL3 conversion helpers (reference; Desktop uses the native converter in `native`) |
 | [`scripts`](scripts), [`tests`](tests), [`benchmarks`](benchmarks) | Packaging, regression checks, measurement campaigns |
 | [`website`](website) | Landing page and installer |
 | [`docs`](docs/README.md), [`opti.md`](opti.md) | Documentation, measurements and the optimization journal |
