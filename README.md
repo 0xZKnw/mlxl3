@@ -131,7 +131,7 @@ See token usage per model and per day, time to first text and decode speed, comp
 
 ### 📦 Models
 
-Browse Hugging Face from the app, read model cards, and download pinned revisions with resume, size and hash checks. **Quantization Studio** converts supported Safetensors models (dense LFM2 and LFM3) to EXL3 on your Mac with the engine's native converter, with a simple mode and an expert mode for calibration and quality checks.
+Browse Hugging Face from the app, read model cards, and download pinned revisions with resume, size and hash checks. **Quantization Studio** uses the engine's native converter for dense LFM2 and LFM3 models and the routed experts of Inkling 2 Mini. For Inkling, select the original ModelOpt checkpoint with NVFP4/MXFP8 experts. The converter keeps the other weights at source precision. Inkling conversion is tested on miniature text models. Expert mode supports a separate text for quality checks.
 
 ## Models
 

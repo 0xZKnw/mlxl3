@@ -1809,10 +1809,21 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
-        Command::Inspect { path } => println!(
-            "{}",
-            serde_json::to_string_pretty(&checkpoint::inspect(&registry::expand_home(&path)?)?)?
-        ),
+        Command::Inspect { path, summary } => {
+            let checkpoint = checkpoint::inspect(&registry::expand_home(&path)?)?;
+            if summary {
+                println!(
+                    "{}",
+                    json!({
+                        "model_type": checkpoint.model_type,
+                        "module_count": checkpoint.modules.len(),
+                        "size_bytes": checkpoint.size_bytes,
+                    })
+                );
+            } else {
+                println!("{}", serde_json::to_string_pretty(&checkpoint)?);
+            }
+        }
         Command::Register { name, path, force } => {
             let registry_path = cli
                 .registry

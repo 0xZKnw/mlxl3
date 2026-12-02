@@ -4,6 +4,8 @@ import math
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -150,6 +152,218 @@ def test_inference_and_conversion_are_separate(source):
     assert not result["inference_supported"] and not result["conversion_supported"]
 
 
+@pytest.fixture
+def inkling_source(source):
+    config = {
+        "model_type": "inkling2_loop",
+        "text_config": {
+            "num_hidden_layers": 1,
+            "n_routed_experts": 2,
+            "hidden_size": 128,
+            "intermediate_size": 128,
+        },
+        "quantization_config": {"quant_method": "modelopt", "quant_algo": "NVFP4"},
+    }
+    (source / "config.json").write_text(json.dumps(config))
+    prefix = "model.llm.layers.0.mlp.experts."
+    weights = {
+        prefix + key + suffix: np.ones((2, r, c), np.uint8)
+        for key, r in [("w13_weight", 256), ("w2_weight", 128)]
+        for suffix, c in [("", 64), ("_scale", 8)]
+    }
+    weights["model.llm.norm.weight"] = np.ones(128, np.float32)
+    save_file(weights, source / "model.safetensors")
+    (source / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "weight_map": dict.fromkeys(weights, "model.safetensors"),
+            }
+        )
+    )
+    save_file({"draft": np.ones((1,), np.float32)}, source / "mtp.safetensors")
+    return source
+
+
+def test_inkling_packed_source_and_studio_commands(inkling_source, fake_converter, tmp_path, capfd):
+    result = studio.inspect_local(inkling_source)
+    assert result["conversion_supported"] and result["inference_supported"]
+    assert result["inkling_protected_bytes"] == 512 + sum(
+        (inkling_source / name).stat().st_size
+        for name in ("config.json", "mtp.safetensors", "tokenizer.json")
+    )
+    request = convert_request(inkling_source, tmp_path / "out", tmp_path / "jobs", bits=3.33)
+    assert studio.convert(request)["status"] == "complete"
+    capture, convert, inspect = (call["argv"] for call in fake_converter())
+    assert capture[0] == "capture-calibration"
+    assert convert[convert.index("--family") + 1] == "inkling2_loop"
+    assert convert[convert.index("--bits") + 1] == "3.33"
+    assert inspect[-1] == "--summary"
+    events = [json.loads(line) for line in capfd.readouterr().out.splitlines()]
+    assert [
+        (e["completed"], e["total"])
+        for e in events
+        if e["type"] == "progress" and e["phase"] == "calib"
+    ] == [(1, 2), (2, 2)]
+    (inkling_source / "quantization_config.json").write_text('{"quant_method":"exl3"}')
+    assert not studio.inspect_local(inkling_source)["conversion_supported"]
+
+
+def test_inkling_rejects_mismatched_bank_and_unsupported_source(inkling_source):
+    config_path = inkling_source / "config.json"
+    config = json.loads(config_path.read_text())
+    config["text_config"]["num_hidden_layers"] = 2
+    config_path.write_text(json.dumps(config))
+    assert "Incomplete Inkling" in studio.inspect_local(inkling_source)["reason"]
+    config["quantization_config"]["quant_algo"] = "OTHER"
+    config_path.write_text(json.dumps(config))
+    assert not studio.inspect_local(inkling_source)["conversion_supported"]
+
+
+def test_inkling_exclusions_and_capture_space(
+    inkling_source, fake_converter, tmp_path, monkeypatch
+):
+    request = convert_request(
+        inkling_source, tmp_path / "out", tmp_path / "jobs", excluded=["model"]
+    )
+    with pytest.raises(ValueError, match="exclusions"):
+        studio.convert(request)
+    assert studio.inkling_row_bytes(2, 3, 5, 7) == 204
+    with pytest.raises(ValueError):
+        studio.inkling_row_bytes(1, True, 128, 128)
+    original = studio.shutil.disk_usage
+    monkeypatch.setattr(
+        studio.shutil,
+        "disk_usage",
+        lambda p: original(p)._replace(free=64 * 1024**2 if p == tmp_path else 1),
+    )
+    request["settings"] = {}
+    with pytest.raises(ValueError, match="space for Inkling"):
+        studio.convert(request)
+    assert fake_converter() == []
+    assert (
+        json.loads(next((tmp_path / "jobs").glob("*/job.json")).read_text())["status"] == "failed"
+    )
+
+
+INKLING_MINI_GEOMETRY = {
+    "num_hidden_layers": 24,
+    "n_routed_experts": 128,
+    "hidden_size": 2304,
+    "intermediate_size": 1152,
+}
+
+
+def test_inkling_peak_files_and_shared_or_separate_volumes(monkeypatch):
+    gib = 1024**3
+    protected = 4_490_000_000  # representative copied dense tensors and MTP
+    capture, out4 = studio.inkling_disk_bytes(INKLING_MINI_GEOMETRY, 1024, 4, protected)
+    _, mixed = studio.inkling_disk_bytes(INKLING_MINI_GEOMETRY, 1024, 10 / 3, protected)
+    _, seven = studio.inkling_disk_bytes(INKLING_MINI_GEOMETRY, 1024, 7, protected)
+    assert 33.75 * gib < capture < 33.76 * gib
+    assert 27.08 * gib < out4 < 27.3 * gib  # K4 staging and K4 final coexist
+    assert 33.78 * gib < mixed < 34.1 * gib  # K3 and K4 staging, final bounded by 10/3
+    assert 64 * gib < seven < 65 * gib  # K6 and K8 staging, final bounded by K7
+
+    job, out = Mock(), Mock()
+    job.stat.return_value.st_dev = out.stat.return_value.st_dev = 4
+    free = {job: 58 * gib, out: 58 * gib}
+    monkeypatch.setattr(studio.shutil, "disk_usage", lambda path: SimpleNamespace(free=free[path]))
+    with pytest.raises(ValueError, match="space for Inkling"):
+        studio.require_inkling_space(job, out, capture, out4)
+    free[job] = free[out] = 62 * gib
+    studio.require_inkling_space(job, out, capture, out4)
+    with pytest.raises(ValueError, match="space for Inkling"):
+        studio.require_inkling_space(job, out, capture, mixed)
+    out.stat.return_value.st_dev = 5
+    free[job], free[out] = capture, out4
+    studio.require_inkling_space(job, out, capture, out4)
+    for path in (job, out):
+        free[path] -= 1
+        with pytest.raises(ValueError, match="space for Inkling"):
+            studio.require_inkling_space(job, out, capture, out4)
+        free[path] += 1
+
+
+def test_studio_rejects_58_gib_before_capture(
+    inkling_source, fake_converter, tmp_path, monkeypatch
+):
+    # Header-only stand-ins exercise the production Studio preflight without large weights.
+    config_path = inkling_source / "config.json"
+    config = json.loads(config_path.read_text())
+    config["text_config"] = INKLING_MINI_GEOMETRY
+    config_path.write_text(json.dumps(config))
+    packed = {
+        f"model.llm.layers.{layer}.mlp.experts.{projection}{suffix}": np.zeros(1, np.uint8)
+        for layer in range(24)
+        for projection in ("w13_weight", "w2_weight")
+        for suffix in ("", "_scale")
+    }
+    save_file(packed, inkling_source / "model.safetensors")
+    (inkling_source / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": dict.fromkeys(packed, "model.safetensors")})
+    )
+    sidecar = inkling_source / "mtp.safetensors"
+    original_stat = Path.stat
+
+    def source_stat(path, *args, **kwargs):
+        stat = original_stat(path, *args, **kwargs)
+        if path == sidecar:
+            return SimpleNamespace(
+                st_mode=stat.st_mode, st_mtime_ns=stat.st_mtime_ns, st_size=4_490_000_000
+            )
+        return stat
+
+    monkeypatch.setattr(Path, "stat", source_stat)
+    monkeypatch.setattr(studio.shutil, "disk_usage", lambda _: SimpleNamespace(free=58 * 1024**3))
+    with pytest.raises(ValueError, match="space for Inkling"):
+        studio.convert(convert_request(inkling_source, tmp_path / "out", tmp_path / "jobs"))
+    assert fake_converter() == []
+
+
+def test_remote_inkling_peak_checked_before_downloading_weights(
+    inkling_source, tmp_path, monkeypatch
+):
+    import huggingface_hub
+
+    revision = "a" * 40
+    model = {"model_type": "inkling2_loop", "revision": revision, "source": "fixture/Inkling"}
+    (inkling_source / "config.json").write_text(json.dumps({"text_config": INKLING_MINI_GEOMETRY}))
+    api = Mock()
+    api.model_info.return_value.siblings = [
+        SimpleNamespace(rfilename=name, size=size)
+        for name, size in [
+            ("model-00001-of-00001.safetensors", 19_500_000_000),
+            ("mtp.safetensors", 635_000_000),
+            ("config.json", 1000),
+        ]
+    ]
+    api.parse_safetensors_file_metadata.return_value.tensors = {
+        "model.llm.norm.weight": SimpleNamespace(data_offsets=(0, 3_855_000_000)),
+        "model.llm.layers.0.mlp.experts.w13_weight": SimpleNamespace(
+            data_offsets=(3_855_000_000, 10_000_000_000)
+        ),
+    }
+    monkeypatch.setattr(huggingface_hub, "HfApi", lambda: api)
+    fetch = Mock(return_value=str(inkling_source / "config.json"))
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", fetch)
+    free = 18 * 1024**3
+    monkeypatch.setattr(studio.shutil, "disk_usage", lambda _: SimpleNamespace(free=free))
+    args = (model, tmp_path / "cache", tmp_path, {"rows": 1024, "bits": 4})
+    with pytest.raises(ValueError, match="space for source download"):
+        studio.download(*args)
+    fetch.assert_not_called()
+    free = 77 * 1024**3
+    with pytest.raises(ValueError, match="space for Inkling"):
+        studio.download(*args)
+    fetch.assert_called_once_with(model["source"], "config.json", revision=revision)
+    api.parse_safetensors_file_metadata.assert_called_once_with(
+        model["source"], "model-00001-of-00001.safetensors", revision=revision
+    )
+    free = 81 * 1024**3
+    assert studio.download(*args) == tmp_path / "cache"
+    assert sum("local_dir" in call.kwargs for call in fetch.call_args_list) == 3
+
+
 def test_rejects_partial_mixed_linked_and_quantized_weights(source):
     index = source / "model.safetensors.index.json"
     index.write_text('{"weight_map":{"x":"../secret.safetensors"}}')
@@ -207,6 +421,8 @@ with open(os.environ["FAKE_LOG"], "a") as log:
     log.write(json.dumps({"argv": sys.argv[1:], "offline": os.environ.get("HF_HUB_OFFLINE")}) + "\\n")
 mode = os.environ.get("FAKE_MODE", "")
 if mode == "hang-" + command:
+    if command == "capture-calibration":
+        Path(sys.argv[3]).with_name(".tmp-native-capture").write_bytes(b"partial")
     Path(os.environ["FAKE_PID"]).write_text(str(os.getpid()))
     print("silent start", file=sys.stderr, flush=True)
     time.sleep(60)
@@ -215,8 +431,10 @@ if mode == "fail-" + command:
     print("boom: converter refused", file=sys.stderr)
     sys.exit(3)
 if command == "capture-calibration":
+    inkling = json.loads((Path(sys.argv[2]) / "config.json").read_text())["model_type"] == "inkling2_loop"
+    label = "Inkling sequence" if inkling else "sequence"
     for index in (1, 2):
-        print(f"capture: sequence {index}/2, 1 modules", file=sys.stderr, flush=True)
+        print(f"capture: {label} {index}/2, 1 modules", file=sys.stderr, flush=True)
     Path(sys.argv[3]).write_bytes(b"calibration")
     print(json.dumps({"modules": ["m"], "tokens": 2048, "seqs_run": 2}))
 elif command == "convert-model":
@@ -233,7 +451,7 @@ elif command == "convert-model":
     print(json.dumps({"status": "complete", "modules": 1, "average_bits": 4.0}))
 elif command == "inspect":
     config = json.loads((Path(sys.argv[2]) / "config.json").read_text())
-    print(json.dumps({"model_type": config["model_type"], "modules": ["m"]}, indent=2))
+    print(json.dumps({"model_type": config["model_type"], "module_count": 1}, indent=2))
 else:
     sys.exit(5)
 """
@@ -317,7 +535,7 @@ def test_convert_runs_the_native_converter_in_order(source, tmp_path, fake_conve
     assert convert[convert.index("--family") + 1] == "lfm2"
     # Tied LFM checkpoints have no lm_head module, so keep_head adds no exclusion.
     assert [convert[i + 1] for i, a in enumerate(convert) if a == "--exclude"] == ["model.layers.0"]
-    assert inspect == ["inspect", str(output)]
+    assert inspect == ["inspect", str(output), "--summary"]
     assert not Path(capture[2]).exists(), "calibration rows are deleted after conversion"
     events = [json.loads(line) for line in capfd.readouterr().out.splitlines()]
     progress = [(e["phase"], e["completed"], e["total"]) for e in events if e["type"] == "progress"]
@@ -360,6 +578,20 @@ def test_converter_failures_are_reported_and_never_complete(
     assert job["status"] == "failed" and message.split(":")[0] in job["error"]
 
 
+def test_inkling_failed_conversion_removes_only_capture(
+    inkling_source, tmp_path, fake_converter, monkeypatch
+):
+    monkeypatch.setenv("FAKE_MODE", "fail-convert-model")
+    with pytest.raises(ValueError, match="convert failed"):
+        studio.convert(convert_request(inkling_source, tmp_path / "out", tmp_path / "jobs"))
+    capture = Path(fake_converter()[0]["argv"][2])
+    assert not capture.exists()
+    job_record = next((tmp_path / "jobs").glob("*/job.json"))
+    assert json.loads(job_record.read_text())["status"] == "failed"
+    assert "boom: converter refused" in (job_record.parent / "work" / "convert.log").read_text()
+    assert (inkling_source / "model.safetensors").exists()
+
+
 def test_exclusion_must_match_a_source_module(source, tmp_path, fake_converter):
     with pytest.raises(ValueError, match="matches no source module"):
         studio.convert(
@@ -384,37 +616,60 @@ def test_silent_child_times_out_and_is_killed(tmp_path, fake_converter, monkeypa
     assert studio._CHILD is None
 
 
+@pytest.mark.parametrize(
+    "model,stage",
+    [
+        ("source", "convert-model"),
+        ("inkling_source", "capture-calibration"),
+        ("inkling_source", "convert-model"),
+    ],
+)
 def test_sigterm_interrupts_the_worker_and_kills_the_converter(
-    source, tmp_path, fake_converter, monkeypatch
+    model, stage, tmp_path, fake_converter, monkeypatch, request
 ):
     import os
     import signal
     import time
 
-    monkeypatch.setenv("FAKE_MODE", "hang-convert-model")
-    request = convert_request(source, tmp_path / "out", tmp_path / "jobs")
+    monkeypatch.setenv("FAKE_MODE", "hang-" + stage)
+    options = convert_request(request.getfixturevalue(model), tmp_path / "out", tmp_path / "jobs")
     worker = subprocess.Popen(
         [sys.executable, str(ROOT / "scripts/quantization_studio.py")],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
+        start_new_session=True,
     )
-    worker.stdin.write(json.dumps({"operation": "convert", **request}))
-    worker.stdin.close()
-    deadline = time.monotonic() + 20
-    while not (tmp_path / "child.pid").exists():
-        assert time.monotonic() < deadline and worker.poll() is None
-        time.sleep(0.05)
-    child = int((tmp_path / "child.pid").read_text())
-    worker.send_signal(signal.SIGTERM)
-    assert worker.wait(timeout=20) == 1
-    events = [json.loads(line) for line in worker.stdout.read().splitlines()]
-    assert events[-1] == {"type": "error", "text": "Conversion stopped"}
-    with pytest.raises(ProcessLookupError):
-        os.kill(child, 0)
+    try:
+        worker.stdin.write(json.dumps({"operation": "convert", **options}))
+        worker.stdin.close()
+        deadline = time.monotonic() + 20
+        while not (tmp_path / "child.pid").exists():
+            assert time.monotonic() < deadline and worker.poll() is None
+            time.sleep(0.05)
+        child = int((tmp_path / "child.pid").read_text())
+        worker.send_signal(signal.SIGTERM)
+        assert worker.wait(timeout=20) == 1
+        events = [json.loads(line) for line in worker.stdout.read().splitlines()]
+        assert events[-1] == {"type": "error", "text": "Conversion stopped"}
+        with pytest.raises(ProcessLookupError):
+            os.kill(child, 0)
+    finally:
+        # The worker and fake native command share a private process group.
+        try:
+            os.killpg(worker.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        worker.wait(timeout=5)
+        worker.stdin.close()
+        worker.stdout.close()
     job = json.loads(next((tmp_path / "jobs").glob("*/job.json")).read_text())
     assert job["status"] == "interrupted" and not (tmp_path / "out").exists()
+    capture = Path(fake_converter()[0]["argv"][2])
+    assert capture.exists() == (model == "source")
+    assert not capture.with_name(".tmp-native-capture").exists()
+    assert next((tmp_path / "jobs").glob("*/work/capture.log")).is_file()
 
 
 @pytest.mark.parametrize(
@@ -433,7 +688,7 @@ def test_sigterm_interrupts_the_worker_and_kills_the_converter(
         ({"model_type": "bailing_hybrid"}, False),
     ],
 )
-def test_desktop_converts_only_dense_lfm2_and_lfm3(config, convertible):
+def test_desktop_lfm_and_ling_compatibility(config, convertible):
     result = studio.compatibility({"tie_word_embeddings": True, **config}, 1)
     assert result["conversion_supported"] is convertible
     assert result["inference_supported"]

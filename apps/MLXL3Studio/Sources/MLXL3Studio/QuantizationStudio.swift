@@ -413,8 +413,8 @@ struct QuantizationStudioView: View {
         }
         Text(
           L(
-            "Les modèles d’inférence sont éjectés avant conversion. Les poids source restent inchangés et la sortie doit être un nouveau dossier. LFM2 et LFM3 (denses) sont convertis par le moteur natif ; les autres architectures, dont LFM2-MoE et Ling, peuvent être lisibles par le moteur sans être convertibles ici.",
-            "Interactive models are unloaded before conversion. Source weights remain unchanged and output must be a new folder. Dense LFM2 and LFM3 are converted by the native engine; other architectures, including LFM2-MoE and Ling, may run in the engine without being convertible here."
+            "Le moteur natif convertit les LFM2 et LFM3 denses et les experts d’Inkling 2 Mini. Pour Inkling, choisis le checkpoint ModelOpt d’origine. La conversion utilise un nouveau dossier et décharge le modèle en cours.",
+            "The native engine converts dense LFM2 and LFM3 models and the experts of Inkling 2 Mini. For Inkling, choose the original ModelOpt checkpoint. Conversion uses a new output folder and unloads the active model."
           )
         ).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet).fixedSize(horizontal: false, vertical: true)
       }.padding(.horizontal, 32).padding(.top, 40).padding(.bottom, 36)
@@ -489,41 +489,13 @@ struct QuantizationStudioView: View {
             .buttonStyle(.studio(.quiet, height: 26))
         }
       }
-      hint(
-        L("Couches exclues", "Excluded modules"),
-        L(
-          "Préfixes exacts, un par ligne, par exemple model.layers.0. Ces poids restent en FP16 ; les noms sans correspondance sont refusés.",
-          "Exact prefixes, one per line, e.g. model.layers.0. These weights remain FP16; unmatched names are refused."
-        ))
-      TextField("model.layers.0", text: $exclusions, axis: .vertical).studioField(monospaced: true)
-        .accessibilityLabel(L("Couches exclues", "Excluded modules"))
-      if !source.modules.isEmpty {
-        DisclosureGroup(L("Noms des modules", "Module names")) {
-          ScrollView {
-            Text(source.modules.prefix(1000).joined(separator: "\n")).font(
-              StudioFonts.mono(11)
-            ).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-          }.frame(height: 110).padding(.top, 6)
-        }
-        .font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
-      }
-      HStack {
-        hint(
-          "lm_head",
-          L(
-            "Projection du vocabulaire. Une précision supérieure peut aider la qualité, au prix de poids plus lourds. Une tête liée suit l’embedding conservé en FP16.",
-            "Vocabulary projection. Higher precision can help quality at a size cost. A tied head follows the plain FP16 embedding."
-          ))
-        if source.tiedHead {
-          Text(L("Liée à l’embedding · FP16", "Tied to embedding · FP16")).font(StudioFonts.mono(12))
-            .foregroundStyle(StudioTheme.secondary)
-        } else {
-          Toggle(L("Conserver en FP16", "Keep FP16"), isOn: $quantizer.settings.keepHead)
-            .toggleStyle(.checkbox)
-          Stepper(
-            "\(quantizer.settings.headBits) bits", value: $quantizer.settings.headBits, in: 2...8
-          ).disabled(quantizer.settings.keepHead)
-        }
+      if source.modelType == "inkling2_loop" {
+        Text(L(
+          "Seuls les experts routés sont quantifiés. La tête de vocabulaire, les routeurs et les autres poids conservent leur précision source.",
+          "Only routed experts are quantized. The vocabulary head, routers and other weights retain their source precision."
+        )).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
+      } else {
+        projectionSettings(source)
       }
       HStack {
         Toggle(L("Validation KL / perplexité", "KL / perplexity validation"), isOn: $validate)
@@ -533,8 +505,8 @@ struct QuantizationStudioView: View {
         hint(
           "",
           L(
-            "Compare BF16 et EXL3 sur un texte séparé, 256 tokens maximum, un seul modèle GPU à la fois. Exige que le teacher complet tienne en RAM ; le résultat ne certifie pas toute la qualité.",
-            "Compare BF16 and EXL3 on separate text, up to 256 tokens, one GPU model at a time. Requires the full teacher to fit in RAM; this is limited quality evidence."
+            "Compare les prédictions de la source et du modèle EXL3 sur un texte distinct de la calibration, jusqu’à 256 tokens.",
+            "Compare predictions from the source and EXL3 models on text held out from calibration, up to 256 tokens."
           ))
         if validate {
           Button(
@@ -559,6 +531,46 @@ struct QuantizationStudioView: View {
     quantizer.inspect()
   }
 
+  @ViewBuilder
+  private func projectionSettings(_ source: QuantizationSource) -> some View {
+    hint(
+      L("Couches exclues", "Excluded modules"),
+      L(
+        "Préfixes exacts, un par ligne, par exemple model.layers.0. Ces poids restent en FP16 ; les noms sans correspondance sont refusés.",
+        "Exact prefixes, one per line, e.g. model.layers.0. These weights remain FP16; unmatched names are refused."
+      ))
+    TextField("model.layers.0", text: $exclusions, axis: .vertical).studioField(monospaced: true)
+      .accessibilityLabel(L("Couches exclues", "Excluded modules"))
+    if !source.modules.isEmpty {
+      DisclosureGroup(L("Noms des modules", "Module names")) {
+        ScrollView {
+          Text(source.modules.prefix(1000).joined(separator: "\n")).font(
+            StudioFonts.mono(11)
+          ).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(height: 110).padding(.top, 6)
+      }
+      .font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
+    }
+    HStack {
+      hint(
+        "lm_head",
+        L(
+          "Projection du vocabulaire. Une précision supérieure peut aider la qualité, au prix de poids plus lourds. Une tête liée suit l’embedding conservé en FP16.",
+          "Vocabulary projection. Higher precision can help quality at a size cost. A tied head follows the plain FP16 embedding."
+        ))
+      if source.tiedHead {
+        Text(L("Liée à l’embedding · FP16", "Tied to embedding · FP16")).font(StudioFonts.mono(12))
+          .foregroundStyle(StudioTheme.secondary)
+      } else {
+        Toggle(L("Conserver en FP16", "Keep FP16"), isOn: $quantizer.settings.keepHead)
+          .toggleStyle(.checkbox)
+        Stepper(
+          "\(quantizer.settings.headBits) bits", value: $quantizer.settings.headBits, in: 2...8
+        ).disabled(quantizer.settings.keepHead)
+      }
+    }
+  }
+
   private func chooseText(validation: Bool) {
     let panel = NSOpenPanel()
     panel.allowedContentTypes = [.plainText]
@@ -577,7 +589,7 @@ struct QuantizationStudioView: View {
       quantizer.settings = QuantizationSettings()
       quantizer.settings.bits = preset
     } else {
-      quantizer.settings.excluded = exclusions.split(whereSeparator: { $0.isNewline || $0 == "," })
+      quantizer.settings.excluded = quantizer.source?.modelType == "inkling2_loop" ? [] : exclusions.split(whereSeparator: { $0.isNewline || $0 == "," })
         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
     guard !validate || !expert || !quantizer.settings.validation.isEmpty else { return }

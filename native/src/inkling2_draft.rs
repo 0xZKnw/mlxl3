@@ -808,8 +808,12 @@ enum DraftDraw<'a> {
 /// compilation (about 8.5 s measured on Inkling 2 Mini). No state survives: logits after it are
 /// identical to logits of a model that never ran it.
 pub fn warm_up(target: &mut Inkling2, draft: Option<&mut Inkling2Draft>) -> Result<()> {
-    // ordinary text token ids, inside every vocabulary of the family
-    let tokens: Vec<u32> = (0..72u32).map(|i| 1000 + 37 * i).collect();
+    let vocab = u32::try_from(target.unpadded_vocab())?
+        .try_into()
+        .context("Inkling warm-up needs a nonempty vocabulary")?;
+    let tokens: Vec<u32> = (0..72)
+        .map(|i| crate::contracts::inkling_warmup_token(i, vocab))
+        .collect();
     target.reset();
     target.forward_tokens(&tokens)?.eval()?;
     target.reset();

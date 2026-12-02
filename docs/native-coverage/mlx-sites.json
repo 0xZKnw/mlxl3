@@ -1653,18 +1653,19 @@
   },
   "native/src/calibration_capture.rs": {
     ".add": 2,
-    ".astype": 2,
+    ".astype": 3,
     ".eval": 2,
-    ".finish": 1,
-    ".reshape": 2,
-    ".shape": 3,
+    ".finish": 2,
+    ".reshape": 3,
+    ".shape": 4,
     ".slice": 1,
-    ".take": 2,
-    ".to_bytes": 1,
-    ".to_f32": 1,
+    ".take": 5,
+    ".to_bytes": 2,
+    ".to_f32": 2,
+    "Array::concatenate": 1,
     "array::Array": 1,
-    "array::Dtype": 2,
-    "array::clear_cache": 1,
+    "array::Dtype": 3,
+    "array::clear_cache": 2,
     "array::set_default_cache_limit": 2,
     "mlx_lm": 1
   },
@@ -1682,13 +1683,16 @@
   },
   "native/src/contracts.rs": {
     ".pow": 2,
-    "mlx": 49
+    "mlx": 50
   },
   "native/src/convert_basis.rs": {
     ".sqrt": 5,
     ".sum": 1,
     ".take": 1,
     ".to_f32": 1,
+    "array::from_fn": 1
+  },
+  "native/src/convert_inkling.rs": {
     "array::from_fn": 1
   },
   "native/src/convert_io.rs": {
@@ -2854,6 +2858,25 @@
     "config MLXL3_INKLING_MODEL": 1,
     "config MLXL3_INKLING_ROWS": 1
   },
+  "native/src/inkling2_source.rs": {
+    ".astype": 2,
+    ".dtype": 1,
+    ".eval": 1,
+    ".matmul": 1,
+    ".mul": 3,
+    ".reshape": 2,
+    ".scalar_mul": 2,
+    ".shape": 4,
+    ".sigmoid": 1,
+    ".sum": 1,
+    ".take": 2,
+    ".tanh": 1,
+    ".to_u32": 1,
+    ".transpose": 1,
+    "Array::concatenate": 1,
+    "Array::from_f32": 1,
+    "Array::from_u32": 2
+  },
   "native/src/inkling2_vision.rs": {
     ".add": 7,
     ".astype": 18,
@@ -2886,6 +2909,10 @@
   },
   "native/src/inkling2_vision_slot.rs": {
     ".take": 1
+  },
+  "native/src/inkling_calibration.rs": {
+    ".finish": 3,
+    ".to_f32": 1
   },
   "native/src/inkling_stray.rs": {
     ".finish": 2
@@ -3109,7 +3136,7 @@
     "Array::sdpa": 1
   },
   "native/src/lib.rs": {
-    "mlx": 40
+    "mlx": 41
   },
   "native/src/linear.rs": {
     ".add": 11,

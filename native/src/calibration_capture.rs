@@ -93,6 +93,119 @@ pub(crate) fn observe(key: &str, x: &Array) -> Result<()> {
     })
 }
 
+#[cfg(feature = "chat")]
+thread_local! {
+    static INKLING: RefCell<Option<crate::inkling_calibration::CaptureFile>> = const { RefCell::new(None) };
+}
+
+/// Only the source expert path calls this hook. The teacher follows the same
+/// forward but does not transfer activations to the host.
+#[cfg(feature = "chat")]
+pub(crate) fn observe_expert(
+    layer: usize,
+    expert: usize,
+    inputs: &Array,
+    down_inputs: &Array,
+) -> Result<()> {
+    INKLING.with(|state| {
+        let mut state = state.borrow_mut();
+        let Some(capture) = state.as_mut() else {
+            return Ok(());
+        };
+        let f16 = |rows: &Array| rows.astype(crate::array::Dtype::Float16)?.to_bytes();
+        capture.record(layer, expert, &f16(inputs)?, &f16(down_inputs)?)
+    })
+}
+
+#[cfg(not(feature = "chat"))]
+pub(crate) fn observe_expert(_: usize, _: usize, _: &Array, _: &Array) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(feature = "chat")]
+fn run_inkling(
+    checkpoint: &crate::checkpoint::Checkpoint,
+    output: &std::path::Path,
+    text_path: &std::path::Path,
+    options: &Options,
+) -> Result<serde_json::Value> {
+    use crate::inkling_calibration::{CaptureFile, Layout};
+    use sha2::{Digest, Sha256};
+    let started = std::time::Instant::now();
+    ensure!(
+        options.rows > 0 && options.seq_len > 0 && options.max_seqs != Some(0),
+        "rows, sequence length and sequence count must be positive"
+    );
+    let config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(checkpoint.path.join("config.json"))?)?;
+    let layout: Layout = serde_json::from_value(config["text_config"].clone())?;
+    let tokenizer = tokenizers::Tokenizer::from_file(checkpoint.path.join("tokenizer.json"))
+        .map_err(|error| anyhow::anyhow!("loading tokenizer.json: {error}"))?;
+    let text = std::fs::read_to_string(text_path)?;
+    let encoded = tokenizer
+        .encode(text.as_str(), true)
+        .map_err(|error| anyhow::anyhow!("tokenizing calibration: {error}"))?;
+    let ids = encoded.get_ids();
+    ensure!(!ids.is_empty(), "the calibration text produced no tokens");
+    let mut model = crate::inkling2::Inkling2::from_source(checkpoint)?;
+    let file = CaptureFile::create(output, layout, options.rows)?;
+    // Remove the unpublished file and the thread-local observer even on a forward error.
+    struct Scope;
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            INKLING.with(|s| s.borrow_mut().take());
+        }
+    }
+    INKLING.with(|cell| {
+        let mut state = cell.borrow_mut();
+        ensure!(
+            state.is_none(),
+            "an Inkling calibration capture is already active"
+        );
+        *state = Some(file);
+        Ok(())
+    })?;
+    let _scope = Scope;
+    let mut seqs = 0;
+    let mut processed = 0;
+    let mut digest = Sha256::new();
+    let max_seqs = options
+        .max_seqs
+        .unwrap_or(ids.len().div_ceil(options.seq_len));
+    for sequence in ids.chunks(options.seq_len).take(max_seqs) {
+        model.reset();
+        for chunk in sequence.chunks(128) {
+            let logits = model.forward_tokens(chunk)?;
+            ensure!(
+                logits.shape() == [1, 1, model.unpadded_vocab()]
+                    && logits.to_f32()?.iter().all(|v| v.is_finite()),
+                "invalid Inkling calibration logits"
+            );
+            for token in chunk {
+                digest.update(token.to_le_bytes());
+            }
+            processed += chunk.len();
+        }
+        seqs += 1;
+        crate::array::clear_cache()?;
+        eprintln!("capture: Inkling sequence {seqs}/{max_seqs}, {processed} tokens");
+        if INKLING.with(|s| s.borrow().as_ref().is_some_and(CaptureFile::complete)) {
+            break;
+        }
+    }
+    let file = INKLING
+        .with(|cell| cell.borrow_mut().take())
+        .context("Inkling capture ended")?;
+    let (keys, minimum) = file.finish(output)?;
+    Ok(serde_json::json!({
+        "output":output, "source_dir":checkpoint.path, "model_type":checkpoint.model_type,
+        "captured_count":keys.len(), "modules":keys, "rows":options.rows, "seq_len":options.seq_len,
+        "seqs_run":seqs, "dtype":"float16", "encoded_tokens":ids.len(), "tokens":processed,
+        "token_sha256":format!("{:x}", digest.finalize()), "missing":[], "expert_fallback":[],
+        "minimum_routed_rows":minimum, "seconds":started.elapsed().as_secs_f64()
+    }))
+}
+
 /// Installs a collector for the current thread and removes it on drop.
 struct Session;
 
@@ -262,16 +375,19 @@ pub fn run(
         output.extension().and_then(|e| e.to_str()) == Some("safetensors"),
         "the output must be a .safetensors file"
     );
+    let started = std::time::Instant::now();
+    let checkpoint = source_checkpoint(source)?;
+    if checkpoint.model_type == "inkling2_loop" {
+        return run_inkling(&checkpoint, output, text_path, options);
+    }
     ensure!(
         options.seq_len >= 24,
         "seq_len must be at least 24 (batched prefill)"
     );
     let (min_tokens, max_seqs) = schedule(options.rows, options.seq_len, options.max_seqs)?;
-    let started = std::time::Instant::now();
-    let checkpoint = source_checkpoint(source)?;
     ensure!(
         matches!(checkpoint.model_type.as_str(), "lfm2" | "lfm3"),
-        "calibration capture supports dense LFM2/LFM3 text checkpoints, not {:?}",
+        "calibration capture supports dense LFM2/LFM3 and Inkling 2 Mini text checkpoints, not {:?}",
         checkpoint.model_type
     );
     let config: serde_json::Value =
@@ -424,8 +540,11 @@ pub fn teacher_logits(
     );
     let checkpoint = source_checkpoint(source)?;
     ensure!(
-        matches!(checkpoint.model_type.as_str(), "lfm2" | "lfm3"),
-        "teacher logits support dense LFM2/LFM3 text checkpoints, not {:?}",
+        matches!(
+            checkpoint.model_type.as_str(),
+            "lfm2" | "lfm3" | "inkling2_loop"
+        ),
+        "teacher logits support dense LFM2/LFM3 and Inkling 2 Mini text checkpoints, not {:?}",
         checkpoint.model_type
     );
     let tokenizer = tokenizers::Tokenizer::from_file(checkpoint.path.join("tokenizer.json"))
@@ -443,25 +562,35 @@ pub fn teacher_logits(
         "validation needs at least 25 tokens, the text gives {}",
         tokens.len()
     );
-    let config: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(checkpoint.path.join("config.json"))?)?;
-    crate::array::set_default_cache_limit(512 << 20)?;
-    let mut model =
-        crate::lfm2::Lfm2::from_config(&checkpoint, serde_json::from_value(config)?, "model")?;
-    ensure!(
-        model.supports_batched_prefill(),
-        "teacher logits need dense feed-forward layers"
-    );
     let inputs = &tokens[..tokens.len() - 1];
-    let hidden = model.calibration_hidden(inputs)?;
-    let width = *hidden
-        .shape()
-        .last()
-        .context("hidden states have no rank")?;
     let rows = i32::try_from(inputs.len())?;
-    let logits = model
-        .project_rows(&hidden.reshape(&[rows, width])?)?
-        .astype(crate::array::Dtype::Float32)?;
+    crate::array::set_default_cache_limit(512 << 20)?;
+    let logits = if checkpoint.model_type == "inkling2_loop" {
+        let mut model = crate::inkling2::Inkling2::from_source(&checkpoint)?;
+        let mut parts = Vec::new();
+        for chunk in inputs.chunks(128) {
+            let part = model.forward_all(chunk)?;
+            parts.push(part.reshape(&[i32::try_from(chunk.len())?, model.unpadded_vocab()])?);
+        }
+        Array::concatenate(&parts.iter().collect::<Vec<_>>(), 0)?
+    } else {
+        let config: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(checkpoint.path.join("config.json"))?)?;
+        let mut model =
+            crate::lfm2::Lfm2::from_config(&checkpoint, serde_json::from_value(config)?, "model")?;
+        ensure!(
+            model.supports_batched_prefill(),
+            "teacher logits need dense feed-forward layers"
+        );
+        let hidden = model.calibration_hidden(inputs)?;
+        let width = *hidden
+            .shape()
+            .last()
+            .context("hidden states have no rank")?;
+        model
+            .project_rows(&hidden.reshape(&[rows, width])?)?
+            .astype(crate::array::Dtype::Float32)?
+    };
     logits.eval()?;
     let shape = logits.shape().to_vec();
     ensure!(
