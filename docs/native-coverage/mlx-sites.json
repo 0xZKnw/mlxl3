@@ -1643,6 +1643,22 @@
   "native/src/backend.rs": {
     ".take": 1
   },
+  "native/src/calibration_capture.rs": {
+    ".add": 2,
+    ".astype": 1,
+    ".eval": 1,
+    ".finish": 1,
+    ".reshape": 1,
+    ".shape": 1,
+    ".slice": 1,
+    ".take": 2,
+    ".to_bytes": 1,
+    "array::Array": 1,
+    "array::Dtype": 1,
+    "array::clear_cache": 1,
+    "array::set_default_cache_limit": 1,
+    "mlx_lm": 1
+  },
   "native/src/checkpoint.rs": {
     ".finish": 1,
     "mlx": 1
@@ -2891,7 +2907,7 @@
     ".to_f16_bits": 1,
     ".to_f32": 3,
     ".transpose": 18,
-    ".try_clone": 4,
+    ".try_clone": 5,
     "Array::concatenate": 14,
     "Array::from_bytes": 1,
     "Array::from_f16_bits": 2,
@@ -3084,7 +3100,7 @@
     "Array::sdpa": 1
   },
   "native/src/lib.rs": {
-    "mlx": 37
+    "mlx": 38
   },
   "native/src/linear.rs": {
     ".add": 11,
@@ -3454,7 +3470,7 @@
     "config MLXL3_PROMPT_CACHE_TRACE": 4,
     "config MLXL3_Q36_MOE_GROUP": 1,
     "config MLXL3_RETAIN_LOAD_CACHE": 1,
-    "mlx": 381,
+    "mlx": 383,
     "mlx_enabled": 1
   },
   "native/src/mcp.rs": {

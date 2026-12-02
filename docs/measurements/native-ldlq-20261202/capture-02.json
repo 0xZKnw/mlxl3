@@ -1,0 +1,858 @@
+{
+  "capture_metadata": {
+    "dtype": "float16",
+    "engine": "mlxl3 capture-calibration",
+    "rows": "1024",
+    "seq_len": "1024",
+    "seqs_run": "1",
+    "source_dir": "/Users/justin/.cache/huggingface/hub/models--LiquidAI--LFM3-1.7B/snapshots/1da06bec6a819da10b54c67e5c90972b46d81871",
+    "text_path": "/Users/justin/Documents/mix-stq1_0/.claude/worktrees/native-converter/apps/MLXL3Studio/Vendor/PonyExl3/ponyexl3/convert/calibration_data/wikitext2.txt"
+  },
+  "coverage": {
+    "captured": 153,
+    "convert_model_modules": 142,
+    "missing": []
+  },
+  "engine": "target/release/mlxl3-rs",
+  "engine_returncode": 0,
+  "engine_seconds": 3.0918582500016782,
+  "engine_sha256": "20b8bd34a8fac6ae691407c63bcb8f192d28481baa0b72edcf528404eabc658a",
+  "engine_stderr_tail": "capture: sequence 1/1, 153 modules\n",
+  "engine_summary": {
+    "captured_count": 153,
+    "dtype": "float16",
+    "encoded_tokens": 203982,
+    "expert_fallback": [],
+    "missing": [],
+    "model_type": "lfm3",
+    "output": "/var/folders/dm/q2g7k5r94739pglk_0cp0lsw0000gn/T/c4a-rwk1k48r/calibration.safetensors",
+    "rows": 1024,
+    "seconds": 2.7456989590000003,
+    "seq_len": 1024,
+    "seqs_run": 1,
+    "source_dir": "/Users/justin/.cache/huggingface/hub/models--LiquidAI--LFM3-1.7B/snapshots/1da06bec6a819da10b54c67e5c90972b46d81871",
+    "token_sha256": "68d96ade788b1944fc6b25d0221faa71111d61c8498fff3b22daa9626c606ba2",
+    "tokens": 203982
+  },
+  "failures": [],
+  "modules": {
+    "model.layers.0.conv.in_proj": {
+      "hessian_rel": 0.0002128978539892451,
+      "min_row_cosine": 0.9999999329335204,
+      "row_rel": 0.0002950409714706579
+    },
+    "model.layers.0.conv.out_proj": {
+      "hessian_rel": 0.0002543313232802948,
+      "min_row_cosine": 0.9999996095492999,
+      "row_rel": 0.000521031348399021
+    },
+    "model.layers.0.feed_forward.w1": {
+      "hessian_rel": 0.0002507993570337438,
+      "min_row_cosine": 0.9999995389746204,
+      "row_rel": 0.000507467971198477
+    },
+    "model.layers.0.feed_forward.w2": {
+      "hessian_rel": 0.0003287299018860566,
+      "min_row_cosine": 0.9999991718609181,
+      "row_rel": 0.0007292901474960686
+    },
+    "model.layers.0.feed_forward.w3": {
+      "hessian_rel": 0.0002507993570337438,
+      "min_row_cosine": 0.9999995389746204,
+      "row_rel": 0.000507467971198477
+    },
+    "model.layers.1.conv.in_proj": {
+      "hessian_rel": 0.0002576444826139847,
+      "min_row_cosine": 0.9999993255578556,
+      "row_rel": 0.0007729780831092808
+    },
+    "model.layers.1.conv.out_proj": {
+      "hessian_rel": 0.0003244292868382457,
+      "min_row_cosine": 0.9999988546783978,
+      "row_rel": 0.0009303022403101154
+    },
+    "model.layers.1.feed_forward.w1": {
+      "hessian_rel": 0.00032671826016471983,
+      "min_row_cosine": 0.9999992750235746,
+      "row_rel": 0.0008681011755285237
+    },
+    "model.layers.1.feed_forward.w2": {
+      "hessian_rel": 0.0006415931353931482,
+      "min_row_cosine": 0.9999986823392748,
+      "row_rel": 0.0010683138364340032
+    },
+    "model.layers.1.feed_forward.w3": {
+      "hessian_rel": 0.00032671826016471983,
+      "min_row_cosine": 0.9999992750235746,
+      "row_rel": 0.0008681011755285237
+    },
+    "model.layers.10.feed_forward.w1": {
+      "hessian_rel": 0.0008500312088066501,
+      "min_row_cosine": 0.9998170670602978,
+      "row_rel": 0.002093147953595926
+    },
+    "model.layers.10.feed_forward.w2": {
+      "hessian_rel": 0.0007884420599012633,
+      "min_row_cosine": 0.9997224207663946,
+      "row_rel": 0.0024198608129602566
+    },
+    "model.layers.10.feed_forward.w3": {
+      "hessian_rel": 0.0008500312088066501,
+      "min_row_cosine": 0.9998170670602978,
+      "row_rel": 0.002093147953595926
+    },
+    "model.layers.10.self_attn.gate_proj": {
+      "hessian_rel": 0.0008226668099957329,
+      "min_row_cosine": 0.9998757383452122,
+      "row_rel": 0.001962584986561197
+    },
+    "model.layers.10.self_attn.k_proj": {
+      "hessian_rel": 0.0008226668099957329,
+      "min_row_cosine": 0.9998757383452122,
+      "row_rel": 0.001962584986561197
+    },
+    "model.layers.10.self_attn.o_proj": {
+      "hessian_rel": 0.0011497065811362126,
+      "min_row_cosine": 0.999825857622845,
+      "row_rel": 0.0016278336705844347
+    },
+    "model.layers.10.self_attn.q_proj": {
+      "hessian_rel": 0.0008226668099957329,
+      "min_row_cosine": 0.9998757383452122,
+      "row_rel": 0.001962584986561197
+    },
+    "model.layers.10.self_attn.v_proj": {
+      "hessian_rel": 0.0008226668099957329,
+      "min_row_cosine": 0.9998757383452122,
+      "row_rel": 0.001962584986561197
+    },
+    "model.layers.11.conv.in_proj": {
+      "hessian_rel": 0.0007028548186589446,
+      "min_row_cosine": 0.9998424654887622,
+      "row_rel": 0.0019109257876466338
+    },
+    "model.layers.11.conv.out_proj": {
+      "hessian_rel": 0.00045172747195088004,
+      "min_row_cosine": 0.9998987553506115,
+      "row_rel": 0.0019614985125111797
+    },
+    "model.layers.11.feed_forward.w1": {
+      "hessian_rel": 0.0008625700231821178,
+      "min_row_cosine": 0.9997879728568203,
+      "row_rel": 0.002121559086998451
+    },
+    "model.layers.11.feed_forward.w2": {
+      "hessian_rel": 0.000892055578620042,
+      "min_row_cosine": 0.9997053646262838,
+      "row_rel": 0.0025052996347873576
+    },
+    "model.layers.11.feed_forward.w3": {
+      "hessian_rel": 0.0008625700231821178,
+      "min_row_cosine": 0.9997879728568203,
+      "row_rel": 0.002121559086998451
+    },
+    "model.layers.12.feed_forward.w1": {
+      "hessian_rel": 0.0007689386320611961,
+      "min_row_cosine": 0.9998204995204036,
+      "row_rel": 0.001978633938096242
+    },
+    "model.layers.12.feed_forward.w2": {
+      "hessian_rel": 0.0005217191430725133,
+      "min_row_cosine": 0.9998459753362637,
+      "row_rel": 0.0021481681473534842
+    },
+    "model.layers.12.feed_forward.w3": {
+      "hessian_rel": 0.0007689386320611961,
+      "min_row_cosine": 0.9998204995204036,
+      "row_rel": 0.001978633938096242
+    },
+    "model.layers.12.self_attn.gate_proj": {
+      "hessian_rel": 0.0008324373487721022,
+      "min_row_cosine": 0.9997901554152745,
+      "row_rel": 0.0020664052915092402
+    },
+    "model.layers.12.self_attn.k_proj": {
+      "hessian_rel": 0.0008324373487721022,
+      "min_row_cosine": 0.9997901554152745,
+      "row_rel": 0.0020664052915092402
+    },
+    "model.layers.12.self_attn.o_proj": {
+      "hessian_rel": 0.0011392790580446624,
+      "min_row_cosine": 0.9998502990111425,
+      "row_rel": 0.0018401811410939724
+    },
+    "model.layers.12.self_attn.q_proj": {
+      "hessian_rel": 0.0008324373487721022,
+      "min_row_cosine": 0.9997901554152745,
+      "row_rel": 0.0020664052915092402
+    },
+    "model.layers.12.self_attn.v_proj": {
+      "hessian_rel": 0.0008324373487721022,
+      "min_row_cosine": 0.9997901554152745,
+      "row_rel": 0.0020664052915092402
+    },
+    "model.layers.13.conv.in_proj": {
+      "hessian_rel": 0.0005809667504899311,
+      "min_row_cosine": 0.9999082896883327,
+      "row_rel": 0.0017204048096580138
+    },
+    "model.layers.13.conv.out_proj": {
+      "hessian_rel": 0.00045287965446719783,
+      "min_row_cosine": 0.9999711653179,
+      "row_rel": 0.0015890044994101105
+    },
+    "model.layers.13.feed_forward.w1": {
+      "hessian_rel": 0.000709968542419934,
+      "min_row_cosine": 0.9998796051122356,
+      "row_rel": 0.00183460144296732
+    },
+    "model.layers.13.feed_forward.w2": {
+      "hessian_rel": 0.0004949557189851397,
+      "min_row_cosine": 0.9999031777630482,
+      "row_rel": 0.002041443326791392
+    },
+    "model.layers.13.feed_forward.w3": {
+      "hessian_rel": 0.000709968542419934,
+      "min_row_cosine": 0.9998796051122356,
+      "row_rel": 0.00183460144296732
+    },
+    "model.layers.14.feed_forward.w1": {
+      "hessian_rel": 0.0007253472903927571,
+      "min_row_cosine": 0.9999376475994737,
+      "row_rel": 0.0017445797169962115
+    },
+    "model.layers.14.feed_forward.w2": {
+      "hessian_rel": 0.0007882272872713829,
+      "min_row_cosine": 0.9999279556251189,
+      "row_rel": 0.0019230257546496775
+    },
+    "model.layers.14.feed_forward.w3": {
+      "hessian_rel": 0.0007253472903927571,
+      "min_row_cosine": 0.9999376475994737,
+      "row_rel": 0.0017445797169962115
+    },
+    "model.layers.14.self_attn.gate_proj": {
+      "hessian_rel": 0.0006580694801337881,
+      "min_row_cosine": 0.9999133236148129,
+      "row_rel": 0.0016330699789605383
+    },
+    "model.layers.14.self_attn.k_proj": {
+      "hessian_rel": 0.0006580694801337881,
+      "min_row_cosine": 0.9999133236148129,
+      "row_rel": 0.0016330699789605383
+    },
+    "model.layers.14.self_attn.o_proj": {
+      "hessian_rel": 0.0007506305160267101,
+      "min_row_cosine": 0.9999791001151909,
+      "row_rel": 0.0015291772193182281
+    },
+    "model.layers.14.self_attn.q_proj": {
+      "hessian_rel": 0.0006580694801337881,
+      "min_row_cosine": 0.9999133236148129,
+      "row_rel": 0.0016330699789605383
+    },
+    "model.layers.14.self_attn.v_proj": {
+      "hessian_rel": 0.0006580694801337881,
+      "min_row_cosine": 0.9999133236148129,
+      "row_rel": 0.0016330699789605383
+    },
+    "model.layers.15.conv.in_proj": {
+      "hessian_rel": 0.0006683599437818064,
+      "min_row_cosine": 0.9999437012356103,
+      "row_rel": 0.001674968051817042
+    },
+    "model.layers.15.conv.out_proj": {
+      "hessian_rel": 0.00038501749370434404,
+      "min_row_cosine": 0.9999472558038783,
+      "row_rel": 0.0018663553676649945
+    },
+    "model.layers.15.feed_forward.w1": {
+      "hessian_rel": 0.0007432593272826806,
+      "min_row_cosine": 0.9999409139917635,
+      "row_rel": 0.001765388244224072
+    },
+    "model.layers.15.feed_forward.w2": {
+      "hessian_rel": 0.0006489909645040016,
+      "min_row_cosine": 0.9999400031551968,
+      "row_rel": 0.0018623535628457927
+    },
+    "model.layers.15.feed_forward.w3": {
+      "hessian_rel": 0.0007432593272826806,
+      "min_row_cosine": 0.9999409139917635,
+      "row_rel": 0.001765388244224072
+    },
+    "model.layers.16.feed_forward.w1": {
+      "hessian_rel": 0.0007218316335163377,
+      "min_row_cosine": 0.999957014862037,
+      "row_rel": 0.0016719087968710522
+    },
+    "model.layers.16.feed_forward.w2": {
+      "hessian_rel": 0.0005709536176907464,
+      "min_row_cosine": 0.9999598337805098,
+      "row_rel": 0.0018259083441281544
+    },
+    "model.layers.16.feed_forward.w3": {
+      "hessian_rel": 0.0007218316335163377,
+      "min_row_cosine": 0.999957014862037,
+      "row_rel": 0.0016719087968710522
+    },
+    "model.layers.16.self_attn.gate_proj": {
+      "hessian_rel": 0.0005732404553674888,
+      "min_row_cosine": 0.9999688773559886,
+      "row_rel": 0.0014762866874730018
+    },
+    "model.layers.16.self_attn.k_proj": {
+      "hessian_rel": 0.0005732404553674888,
+      "min_row_cosine": 0.9999688773559886,
+      "row_rel": 0.0014762866874730018
+    },
+    "model.layers.16.self_attn.o_proj": {
+      "hessian_rel": 0.000744061143072329,
+      "min_row_cosine": 0.999984206041674,
+      "row_rel": 0.0013497412259824198
+    },
+    "model.layers.16.self_attn.q_proj": {
+      "hessian_rel": 0.0005732404553674888,
+      "min_row_cosine": 0.9999688773559886,
+      "row_rel": 0.0014762866874730018
+    },
+    "model.layers.16.self_attn.v_proj": {
+      "hessian_rel": 0.0005732404553674888,
+      "min_row_cosine": 0.9999688773559886,
+      "row_rel": 0.0014762866874730018
+    },
+    "model.layers.17.conv.in_proj": {
+      "hessian_rel": 0.0005831563334504727,
+      "min_row_cosine": 0.9999634207466194,
+      "row_rel": 0.0015641239819243456
+    },
+    "model.layers.17.conv.out_proj": {
+      "hessian_rel": 0.0003335207362024851,
+      "min_row_cosine": 0.9999786732594841,
+      "row_rel": 0.0015513844568554411
+    },
+    "model.layers.17.feed_forward.w1": {
+      "hessian_rel": 0.000675282056690533,
+      "min_row_cosine": 0.9999589984446964,
+      "row_rel": 0.0016421916720633823
+    },
+    "model.layers.17.feed_forward.w2": {
+      "hessian_rel": 0.0005341533425843051,
+      "min_row_cosine": 0.9999744253870395,
+      "row_rel": 0.001785976355274949
+    },
+    "model.layers.17.feed_forward.w3": {
+      "hessian_rel": 0.000675282056690533,
+      "min_row_cosine": 0.9999589984446964,
+      "row_rel": 0.0016421916720633823
+    },
+    "model.layers.18.feed_forward.w1": {
+      "hessian_rel": 0.0006916316237120111,
+      "min_row_cosine": 0.9999627279700171,
+      "row_rel": 0.0017842787510636985
+    },
+    "model.layers.18.feed_forward.w2": {
+      "hessian_rel": 0.0005806874457384771,
+      "min_row_cosine": 0.9999691845910027,
+      "row_rel": 0.0020263215456021327
+    },
+    "model.layers.18.feed_forward.w3": {
+      "hessian_rel": 0.0006916316237120111,
+      "min_row_cosine": 0.9999627279700171,
+      "row_rel": 0.0017842787510636985
+    },
+    "model.layers.18.self_attn.gate_proj": {
+      "hessian_rel": 0.0004507805383222503,
+      "min_row_cosine": 0.9999738479028608,
+      "row_rel": 0.0014789277384060413
+    },
+    "model.layers.18.self_attn.k_proj": {
+      "hessian_rel": 0.0004507805383222503,
+      "min_row_cosine": 0.9999738479028608,
+      "row_rel": 0.0014789277384060413
+    },
+    "model.layers.18.self_attn.o_proj": {
+      "hessian_rel": 0.002320005949822804,
+      "min_row_cosine": 0.999994928441936,
+      "row_rel": 0.0016839939210660955
+    },
+    "model.layers.18.self_attn.q_proj": {
+      "hessian_rel": 0.0004507805383222503,
+      "min_row_cosine": 0.9999738479028608,
+      "row_rel": 0.0014789277384060413
+    },
+    "model.layers.18.self_attn.v_proj": {
+      "hessian_rel": 0.0004507805383222503,
+      "min_row_cosine": 0.9999738479028608,
+      "row_rel": 0.0014789277384060413
+    },
+    "model.layers.19.conv.in_proj": {
+      "hessian_rel": 0.0005333398532822755,
+      "min_row_cosine": 0.9999730019810332,
+      "row_rel": 0.001647802195106946
+    },
+    "model.layers.19.conv.out_proj": {
+      "hessian_rel": 0.00044189742456681304,
+      "min_row_cosine": 0.9999836325393751,
+      "row_rel": 0.0017888145880376619
+    },
+    "model.layers.19.feed_forward.w1": {
+      "hessian_rel": 0.0006293528787814769,
+      "min_row_cosine": 0.9999671500292988,
+      "row_rel": 0.0017109247619865957
+    },
+    "model.layers.19.feed_forward.w2": {
+      "hessian_rel": 0.0005508260349521816,
+      "min_row_cosine": 0.9999696674745269,
+      "row_rel": 0.0019275733810499612
+    },
+    "model.layers.19.feed_forward.w3": {
+      "hessian_rel": 0.0006293528787814769,
+      "min_row_cosine": 0.9999671500292988,
+      "row_rel": 0.0017109247619865957
+    },
+    "model.layers.2.feed_forward.w1": {
+      "hessian_rel": 0.00047810289596661687,
+      "min_row_cosine": 0.9999988642740082,
+      "row_rel": 0.0010723904906408714
+    },
+    "model.layers.2.feed_forward.w2": {
+      "hessian_rel": 0.0005939688470476031,
+      "min_row_cosine": 0.9999980902126505,
+      "row_rel": 0.0013214793516558839
+    },
+    "model.layers.2.feed_forward.w3": {
+      "hessian_rel": 0.00047810289596661687,
+      "min_row_cosine": 0.9999988642740082,
+      "row_rel": 0.0010723904906408714
+    },
+    "model.layers.2.self_attn.gate_proj": {
+      "hessian_rel": 0.0002457774511778182,
+      "min_row_cosine": 0.9999990040067848,
+      "row_rel": 0.0008877757612340966
+    },
+    "model.layers.2.self_attn.k_proj": {
+      "hessian_rel": 0.0002457774511778182,
+      "min_row_cosine": 0.9999990040067848,
+      "row_rel": 0.0008877757612340966
+    },
+    "model.layers.2.self_attn.o_proj": {
+      "hessian_rel": 0.0007117790108017817,
+      "min_row_cosine": 0.999998271167761,
+      "row_rel": 0.0010207634508036926
+    },
+    "model.layers.2.self_attn.q_proj": {
+      "hessian_rel": 0.0002457774511778182,
+      "min_row_cosine": 0.9999990040067848,
+      "row_rel": 0.0008877757612340966
+    },
+    "model.layers.2.self_attn.v_proj": {
+      "hessian_rel": 0.0002457774511778182,
+      "min_row_cosine": 0.9999990040067848,
+      "row_rel": 0.0008877757612340966
+    },
+    "model.layers.20.feed_forward.w1": {
+      "hessian_rel": 0.0005960672077011451,
+      "min_row_cosine": 0.9999778839101111,
+      "row_rel": 0.0016741401929581488
+    },
+    "model.layers.20.feed_forward.w2": {
+      "hessian_rel": 0.000515028346308884,
+      "min_row_cosine": 0.9999807296600307,
+      "row_rel": 0.0018650149936476294
+    },
+    "model.layers.20.feed_forward.w3": {
+      "hessian_rel": 0.0005960672077011451,
+      "min_row_cosine": 0.9999778839101111,
+      "row_rel": 0.0016741401929581488
+    },
+    "model.layers.20.self_attn.gate_proj": {
+      "hessian_rel": 0.0005098659743403768,
+      "min_row_cosine": 0.9999824970759046,
+      "row_rel": 0.0014656637980657605
+    },
+    "model.layers.20.self_attn.k_proj": {
+      "hessian_rel": 0.0005098659743403768,
+      "min_row_cosine": 0.9999824970759046,
+      "row_rel": 0.0014656637980657605
+    },
+    "model.layers.20.self_attn.o_proj": {
+      "hessian_rel": 0.0006680762215997121,
+      "min_row_cosine": 0.999962727380164,
+      "row_rel": 0.0015231769389496515
+    },
+    "model.layers.20.self_attn.q_proj": {
+      "hessian_rel": 0.0005098659743403768,
+      "min_row_cosine": 0.9999824970759046,
+      "row_rel": 0.0014656637980657605
+    },
+    "model.layers.20.self_attn.v_proj": {
+      "hessian_rel": 0.0005098659743403768,
+      "min_row_cosine": 0.9999824970759046,
+      "row_rel": 0.0014656637980657605
+    },
+    "model.layers.21.conv.in_proj": {
+      "hessian_rel": 0.00048473044508893153,
+      "min_row_cosine": 0.9999822474510299,
+      "row_rel": 0.0016090687966328213
+    },
+    "model.layers.21.conv.out_proj": {
+      "hessian_rel": 0.0003382031007961219,
+      "min_row_cosine": 0.9999882962332036,
+      "row_rel": 0.0016131456239583386
+    },
+    "model.layers.21.feed_forward.w1": {
+      "hessian_rel": 0.0005899151953245902,
+      "min_row_cosine": 0.9999787848576894,
+      "row_rel": 0.0017101758692533455
+    },
+    "model.layers.21.feed_forward.w2": {
+      "hessian_rel": 0.00035579947923641836,
+      "min_row_cosine": 0.9999841575359633,
+      "row_rel": 0.0016065189164919313
+    },
+    "model.layers.21.feed_forward.w3": {
+      "hessian_rel": 0.0005899151953245902,
+      "min_row_cosine": 0.9999787848576894,
+      "row_rel": 0.0017101758692533455
+    },
+    "model.layers.22.feed_forward.w1": {
+      "hessian_rel": 0.0009217711861677377,
+      "min_row_cosine": 0.9999851273423951,
+      "row_rel": 0.0017924295496579885
+    },
+    "model.layers.22.feed_forward.w2": {
+      "hessian_rel": 0.0002965449698638498,
+      "min_row_cosine": 0.9999911584222562,
+      "row_rel": 0.00145471593594598
+    },
+    "model.layers.22.feed_forward.w3": {
+      "hessian_rel": 0.0009217711861677377,
+      "min_row_cosine": 0.9999851273423951,
+      "row_rel": 0.0017924295496579885
+    },
+    "model.layers.22.self_attn.gate_proj": {
+      "hessian_rel": 0.0005140853263946783,
+      "min_row_cosine": 0.9999730831302183,
+      "row_rel": 0.0015603868240837428
+    },
+    "model.layers.22.self_attn.k_proj": {
+      "hessian_rel": 0.0005140853263946783,
+      "min_row_cosine": 0.9999730831302183,
+      "row_rel": 0.0015603868240837428
+    },
+    "model.layers.22.self_attn.o_proj": {
+      "hessian_rel": 0.0014058318620765143,
+      "min_row_cosine": 0.9999926301915475,
+      "row_rel": 0.0018492484941930673
+    },
+    "model.layers.22.self_attn.q_proj": {
+      "hessian_rel": 0.0005140853263946783,
+      "min_row_cosine": 0.9999730831302183,
+      "row_rel": 0.0015603868240837428
+    },
+    "model.layers.22.self_attn.v_proj": {
+      "hessian_rel": 0.0005140853263946783,
+      "min_row_cosine": 0.9999730831302183,
+      "row_rel": 0.0015603868240837428
+    },
+    "model.layers.23.conv.in_proj": {
+      "hessian_rel": 0.0008041809708529609,
+      "min_row_cosine": 0.9999861659984004,
+      "row_rel": 0.0017647939363309528
+    },
+    "model.layers.23.conv.out_proj": {
+      "hessian_rel": 0.00046915384887086427,
+      "min_row_cosine": 0.999988525394946,
+      "row_rel": 0.0016747977430398141
+    },
+    "model.layers.23.feed_forward.w1": {
+      "hessian_rel": 0.0008961214873850948,
+      "min_row_cosine": 0.9999852461884107,
+      "row_rel": 0.0018742799235054403
+    },
+    "model.layers.23.feed_forward.w2": {
+      "hessian_rel": 0.0005942555341661669,
+      "min_row_cosine": 0.999982392482174,
+      "row_rel": 0.0017760816051633804
+    },
+    "model.layers.23.feed_forward.w3": {
+      "hessian_rel": 0.0008961214873850948,
+      "min_row_cosine": 0.9999852461884107,
+      "row_rel": 0.0018742799235054403
+    },
+    "model.layers.3.conv.in_proj": {
+      "hessian_rel": 0.0004412381634010558,
+      "min_row_cosine": 0.9999984172669203,
+      "row_rel": 0.0011484138393290215
+    },
+    "model.layers.3.conv.out_proj": {
+      "hessian_rel": 0.0003926015809041859,
+      "min_row_cosine": 0.999996611402448,
+      "row_rel": 0.0013705152791624595
+    },
+    "model.layers.3.feed_forward.w1": {
+      "hessian_rel": 0.0005743508422309852,
+      "min_row_cosine": 0.9999980967531269,
+      "row_rel": 0.001304035200434249
+    },
+    "model.layers.3.feed_forward.w2": {
+      "hessian_rel": 0.0008579177674026202,
+      "min_row_cosine": 0.9999955866352532,
+      "row_rel": 0.0016067947242624238
+    },
+    "model.layers.3.feed_forward.w3": {
+      "hessian_rel": 0.0005743508422309852,
+      "min_row_cosine": 0.9999980967531269,
+      "row_rel": 0.001304035200434249
+    },
+    "model.layers.4.feed_forward.w1": {
+      "hessian_rel": 0.0007261301091960261,
+      "min_row_cosine": 0.9999961925885206,
+      "row_rel": 0.0014077598235207082
+    },
+    "model.layers.4.feed_forward.w2": {
+      "hessian_rel": 0.0006027038219580028,
+      "min_row_cosine": 0.9999914962969717,
+      "row_rel": 0.001632575129515734
+    },
+    "model.layers.4.feed_forward.w3": {
+      "hessian_rel": 0.0007261301091960261,
+      "min_row_cosine": 0.9999961925885206,
+      "row_rel": 0.0014077598235207082
+    },
+    "model.layers.4.self_attn.gate_proj": {
+      "hessian_rel": 0.0005405331208745947,
+      "min_row_cosine": 0.9999968824794759,
+      "row_rel": 0.001308939859711901
+    },
+    "model.layers.4.self_attn.k_proj": {
+      "hessian_rel": 0.0005405331208745947,
+      "min_row_cosine": 0.9999968824794759,
+      "row_rel": 0.001308939859711901
+    },
+    "model.layers.4.self_attn.o_proj": {
+      "hessian_rel": 0.0011384718033099405,
+      "min_row_cosine": 0.9999966524845111,
+      "row_rel": 0.0013012206659419527
+    },
+    "model.layers.4.self_attn.q_proj": {
+      "hessian_rel": 0.0005405331208745947,
+      "min_row_cosine": 0.9999968824794759,
+      "row_rel": 0.001308939859711901
+    },
+    "model.layers.4.self_attn.v_proj": {
+      "hessian_rel": 0.0005405331208745947,
+      "min_row_cosine": 0.9999968824794759,
+      "row_rel": 0.001308939859711901
+    },
+    "model.layers.5.conv.in_proj": {
+      "hessian_rel": 0.0006510371627302473,
+      "min_row_cosine": 0.9999956212467672,
+      "row_rel": 0.0013595969054309084
+    },
+    "model.layers.5.conv.out_proj": {
+      "hessian_rel": 0.0007709406912047342,
+      "min_row_cosine": 0.999966322953181,
+      "row_rel": 0.0017546990667299679
+    },
+    "model.layers.5.feed_forward.w1": {
+      "hessian_rel": 0.001131480385322179,
+      "min_row_cosine": 0.9999898632032351,
+      "row_rel": 0.00158430179058181
+    },
+    "model.layers.5.feed_forward.w2": {
+      "hessian_rel": 0.0010944206090452067,
+      "min_row_cosine": 0.9999718916324426,
+      "row_rel": 0.0019820701777012602
+    },
+    "model.layers.5.feed_forward.w3": {
+      "hessian_rel": 0.001131480385322179,
+      "min_row_cosine": 0.9999898632032351,
+      "row_rel": 0.00158430179058181
+    },
+    "model.layers.6.feed_forward.w1": {
+      "hessian_rel": 0.0012838848879173615,
+      "min_row_cosine": 0.9999760455960439,
+      "row_rel": 0.001862988647513031
+    },
+    "model.layers.6.feed_forward.w2": {
+      "hessian_rel": 0.0013309736700476181,
+      "min_row_cosine": 0.9999561569090077,
+      "row_rel": 0.0023016731197700846
+    },
+    "model.layers.6.feed_forward.w3": {
+      "hessian_rel": 0.0012838848879173615,
+      "min_row_cosine": 0.9999760455960439,
+      "row_rel": 0.001862988647513031
+    },
+    "model.layers.6.self_attn.gate_proj": {
+      "hessian_rel": 0.000997153141263601,
+      "min_row_cosine": 0.999987189128094,
+      "row_rel": 0.001513097182289038
+    },
+    "model.layers.6.self_attn.k_proj": {
+      "hessian_rel": 0.000997153141263601,
+      "min_row_cosine": 0.999987189128094,
+      "row_rel": 0.001513097182289038
+    },
+    "model.layers.6.self_attn.o_proj": {
+      "hessian_rel": 0.0014752467443088534,
+      "min_row_cosine": 0.999977975896065,
+      "row_rel": 0.0016593871876922407
+    },
+    "model.layers.6.self_attn.q_proj": {
+      "hessian_rel": 0.000997153141263601,
+      "min_row_cosine": 0.999987189128094,
+      "row_rel": 0.001513097182289038
+    },
+    "model.layers.6.self_attn.v_proj": {
+      "hessian_rel": 0.000997153141263601,
+      "min_row_cosine": 0.999987189128094,
+      "row_rel": 0.001513097182289038
+    },
+    "model.layers.7.conv.in_proj": {
+      "hessian_rel": 0.0010337297596631492,
+      "min_row_cosine": 0.9999726528721167,
+      "row_rel": 0.0018242142753934743
+    },
+    "model.layers.7.conv.out_proj": {
+      "hessian_rel": 0.0016367901374364686,
+      "min_row_cosine": 0.9999410872986418,
+      "row_rel": 0.0024794007422459306
+    },
+    "model.layers.7.feed_forward.w1": {
+      "hessian_rel": 0.0012380962146624301,
+      "min_row_cosine": 0.9999626961327014,
+      "row_rel": 0.002041387689558701
+    },
+    "model.layers.7.feed_forward.w2": {
+      "hessian_rel": 0.0011533053320906463,
+      "min_row_cosine": 0.9999360311853962,
+      "row_rel": 0.0025243723820558357
+    },
+    "model.layers.7.feed_forward.w3": {
+      "hessian_rel": 0.0012380962146624301,
+      "min_row_cosine": 0.9999626961327014,
+      "row_rel": 0.002041387689558701
+    },
+    "model.layers.8.feed_forward.w1": {
+      "hessian_rel": 0.0011199789948457823,
+      "min_row_cosine": 0.9999270363860022,
+      "row_rel": 0.0020677905125586512
+    },
+    "model.layers.8.feed_forward.w2": {
+      "hessian_rel": 0.0008542084211011019,
+      "min_row_cosine": 0.9998761758996144,
+      "row_rel": 0.0024238650027755084
+    },
+    "model.layers.8.feed_forward.w3": {
+      "hessian_rel": 0.0011199789948457823,
+      "min_row_cosine": 0.9999270363860022,
+      "row_rel": 0.0020677905125586512
+    },
+    "model.layers.8.self_attn.gate_proj": {
+      "hessian_rel": 0.0010817462227278802,
+      "min_row_cosine": 0.9999483464003204,
+      "row_rel": 0.0020470702245236772
+    },
+    "model.layers.8.self_attn.k_proj": {
+      "hessian_rel": 0.0010817462227278802,
+      "min_row_cosine": 0.9999483464003204,
+      "row_rel": 0.0020470702245236772
+    },
+    "model.layers.8.self_attn.o_proj": {
+      "hessian_rel": 0.0016712453053347885,
+      "min_row_cosine": 0.9999092931206455,
+      "row_rel": 0.001863197290315146
+    },
+    "model.layers.8.self_attn.q_proj": {
+      "hessian_rel": 0.0010817462227278802,
+      "min_row_cosine": 0.9999483464003204,
+      "row_rel": 0.0020470702245236772
+    },
+    "model.layers.8.self_attn.v_proj": {
+      "hessian_rel": 0.0010817462227278802,
+      "min_row_cosine": 0.9999483464003204,
+      "row_rel": 0.0020470702245236772
+    },
+    "model.layers.9.conv.in_proj": {
+      "hessian_rel": 0.0008091273565177203,
+      "min_row_cosine": 0.9999131925220898,
+      "row_rel": 0.0019230280291096498
+    },
+    "model.layers.9.conv.out_proj": {
+      "hessian_rel": 0.0006349874127237979,
+      "min_row_cosine": 0.9998772990923087,
+      "row_rel": 0.002195264366958168
+    },
+    "model.layers.9.feed_forward.w1": {
+      "hessian_rel": 0.0010090508773662366,
+      "min_row_cosine": 0.9998970016097148,
+      "row_rel": 0.002091176549653511
+    },
+    "model.layers.9.feed_forward.w2": {
+      "hessian_rel": 0.0005755718704419237,
+      "min_row_cosine": 0.9998202000715846,
+      "row_rel": 0.002296492266112931
+    },
+    "model.layers.9.feed_forward.w3": {
+      "hessian_rel": 0.0010090508773662366,
+      "min_row_cosine": 0.9998970016097148,
+      "row_rel": 0.002091176549653511
+    }
+  },
+  "reference_loss": 3.0170289530274976,
+  "reference_perplexity": 20.43050144411821,
+  "reference_sane": true,
+  "reference_seconds": 3.8846767919894774,
+  "rows": 1024,
+  "seq_len": 1024,
+  "source": "/Users/justin/.cache/huggingface/hub/models--LiquidAI--LFM3-1.7B/snapshots/1da06bec6a819da10b54c67e5c90972b46d81871",
+  "status": "complete",
+  "text": "/Users/justin/Documents/mix-stq1_0/.claude/worktrees/native-converter/apps/MLXL3Studio/Vendor/PonyExl3/ponyexl3/convert/calibration_data/wikitext2.txt",
+  "text_sha256": "242e15775956d6a424c770547f0759140f72f30a2f28508d15ee96947fec3b00",
+  "tokens": {
+    "equal": true,
+    "first": [
+      550,
+      518,
+      1722,
+      97
+    ],
+    "oracle_count": 203982,
+    "oracle_encoded": 203982,
+    "oracle_sha256": "68d96ade788b1944fc6b25d0221faa71111d61c8498fff3b22daa9626c606ba2"
+  },
+  "tolerances": {
+    "hessian_rel": 0.02,
+    "row_rel": 0.02
+  },
+  "within_tolerance": true,
+  "worst": {
+    "hessian_rel": [
+      "model.layers.18.self_attn.o_proj",
+      {
+        "hessian_rel": 0.002320005949822804,
+        "min_row_cosine": 0.999994928441936,
+        "row_rel": 0.0016839939210660955
+      }
+    ],
+    "min_row_cosine": [
+      "model.layers.11.feed_forward.w2",
+      {
+        "hessian_rel": 0.000892055578620042,
+        "min_row_cosine": 0.9997053646262838,
+        "row_rel": 0.0025052996347873576
+      }
+    ],
+    "row_rel": [
+      "model.layers.7.feed_forward.w2",
+      {
+        "hessian_rel": 0.0011533053320906463,
+        "min_row_cosine": 0.9999360311853962,
+        "row_rel": 0.0025243723820558357
+      }
+    ]
+  }
+}

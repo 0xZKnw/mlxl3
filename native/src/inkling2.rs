@@ -337,6 +337,8 @@ impl Precision {
 }
 
 /// A dense projection: the checkpoint FP16 tensor, or an MLX affine copy of it.
+// One per projection, built once at load; the projection's module name tipped it over the lint.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Linear {
     Dense(Projection),
     Affine {

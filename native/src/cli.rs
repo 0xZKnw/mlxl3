@@ -96,6 +96,21 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 512 * 1024 * 1024)]
         max_scratch_bytes: u64,
     },
+    /// Capture per-module calibration rows by running a source (BF16) LFM2/LFM3 checkpoint
+    /// over a text through the engine's forward pass; writes F16 `.safetensors`.
+    CaptureCalibration {
+        source: PathBuf,
+        output: PathBuf,
+        /// UTF-8 calibration text.
+        #[arg(long)]
+        text: PathBuf,
+        #[arg(long, default_value_t = 250)]
+        rows: usize,
+        #[arg(long, default_value_t = 2048)]
+        seq_len: usize,
+        #[arg(long)]
+        max_seqs: Option<usize>,
+    },
     /// Convert a dense safetensors checkpoint to an EXL3 bundle from captured calibration
     /// rows: discovery, candidate measurement, bit allocation and HF-standard shards.
     ConvertModel {

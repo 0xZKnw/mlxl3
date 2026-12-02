@@ -1561,6 +1561,35 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("module quantization requires native Metal on macOS");
             }
         }
+        Command::CaptureCalibration {
+            source,
+            output,
+            text,
+            rows,
+            seq_len,
+            max_seqs,
+        } => {
+            #[cfg(all(feature = "mlx", feature = "chat"))]
+            {
+                use mlxl3_native::calibration_capture;
+                let summary = calibration_capture::run(
+                    &source,
+                    &output,
+                    &text,
+                    &calibration_capture::Options {
+                        rows,
+                        seq_len,
+                        max_seqs,
+                    },
+                )?;
+                println!("{}", serde_json::to_string(&summary)?);
+            }
+            #[cfg(not(all(feature = "mlx", feature = "chat")))]
+            {
+                let _ = (source, output, text, rows, seq_len, max_seqs);
+                bail!("calibration capture requires the MLX engine with chat support");
+            }
+        }
         Command::ConvertModel {
             source,
             output,

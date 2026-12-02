@@ -8,6 +8,8 @@ mod ar33_codeword_table_tests;
 #[cfg(feature = "mlx")]
 pub mod array;
 pub mod backend;
+#[cfg(feature = "mlx")]
+pub mod calibration_capture;
 pub mod checkpoint;
 pub mod codec;
 #[cfg(any(feature = "mlx", test, kani))]
