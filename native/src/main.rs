@@ -2691,6 +2691,10 @@ struct BridgeRequest {
     /// model act (`agent_loop::reasoning_budget`); omitted = no budget.
     #[serde(default)]
     reasoning_budget: Option<usize>,
+    /// Function tools the client runs itself (the OpenAI HTTP API, `tool_call::client_tools`):
+    /// they replace MCP, and the turn ends on the first step that calls them.
+    #[serde(default)]
+    client_tools: Option<Vec<Value>>,
 }
 
 #[cfg(all(
@@ -6536,6 +6540,7 @@ fn bridge_generate(
     response_schema: Option<&str>,
     tool_rounds: usize,
     reasoning_budget: Option<usize>,
+    client_tools: Option<Vec<Value>>,
 ) -> Result<()> {
     let schema = response_schema
         .map(mlxl3_native::structured::Schema::parse)
@@ -6549,10 +6554,24 @@ fn bridge_generate(
         dialogue.extend(expanded);
     }
     anyhow::ensure!(!dialogue.is_empty(), "messages cannot be empty");
+    let client = client_tools
+        .as_deref()
+        .map(mlxl3_native::tool_call::client_tools)
+        .transpose()?;
+    if client.is_some() {
+        anyhow::ensure!(
+            mcp.chat_tools().is_empty(),
+            "client tools and MCP must be used separately"
+        );
+    }
     if let Some(schema) = &schema {
         anyhow::ensure!(
             mcp.chat_tools().is_empty(),
             "JSON output and MCP must be used separately"
+        );
+        anyhow::ensure!(
+            client.is_none(),
+            "JSON output and tools must be used separately"
         );
         let instruction = schema.instruction();
         if dialogue
@@ -6568,15 +6587,17 @@ fn bridge_generate(
     let original_length = dialogue.len();
     // Every model is offered its tools; Inkling 2's `<|content_invoke_tool_json|>` calls are
     // parsed by `tool_call` like the other formats.
-    let tools: Vec<_> = mcp
-        .chat_tools()
-        .into_iter()
-        .filter(|tool| {
-            tool["function"]["name"]
-                .as_str()
-                .is_some_and(|name| mlxl3_native::structured::tool_allowed(name, allowed_tools))
-        })
-        .collect();
+    let client_turn = client.is_some();
+    let tools: Vec<_> = client.unwrap_or_else(|| {
+        mcp.chat_tools()
+            .into_iter()
+            .filter(|tool| {
+                tool["function"]["name"]
+                    .as_str()
+                    .is_some_and(|name| mlxl3_native::structured::tool_allowed(name, allowed_tools))
+            })
+            .collect()
+    });
     let image_format = chat_image_format(model);
     // AGENT-2026-11-26-LIVE-CACHE: outputs kept as the model wrote them
     let persist_raw = live_cache_active(model);
@@ -6647,6 +6668,7 @@ fn bridge_generate(
             origins: &origins,
             keep_raw,
             persist_raw,
+            client_tools: client_turn,
         },
     )?;
     let mut stats = host.summary.context("missing generation statistics")?;
@@ -6664,7 +6686,10 @@ fn bridge_generate(
         "turn_context":end.turn_context,
         "elapsed_seconds":started.elapsed().as_secs_f64(),
         "first_text_seconds":host.first_text,
-        "tool_rounds":end.rounds
+        "tool_rounds":end.rounds,
+        "tool_calls":end.tool_calls.iter().map(|call| json!({
+            "name":call.name, "arguments":call.arguments
+        })).collect::<Vec<_>>()
     }))
 }
 
@@ -7513,6 +7538,7 @@ fn native_bridge(
                         request.response_schema.as_deref(),
                         mlxl3_native::tool_call::tool_rounds(request.tool_rounds)?,
                         mlxl3_native::agent_loop::reasoning_budget(request.reasoning_budget)?,
+                        request.client_tools,
                     )
                 })();
                 // Runs after the whole turn (including tools), not between decode

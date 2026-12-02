@@ -8,6 +8,7 @@ use hyper::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     convert::Infallible,
     net::{IpAddr, SocketAddr, TcpListener},
     path::Path,
@@ -397,7 +398,7 @@ fn api_capabilities(state: &State) -> Value {
         "api":{"chat_completions":true,"stream":true,"stream_usage":true,"text_only":!images,
             "sampling":{"temperature":true,"top_k":true,"repetition_penalty":true,
                 "top_p":true,"frequency_penalty":false,"presence_penalty":true},
-            "stop_sequences":false,"tool_calls":false,"json_schema":true,"validated_json":true,"constrained_decoding":false,
+            "stop_sequences":false,"tool_calls":true,"tool_choice":["auto","none"],"json_schema":true,"validated_json":true,"constrained_decoding":false,
             "response_formats":["text","json_object","json_schema"],"images":images,
             "seed":false,"logit_bias":false,"multiple_choices":false,"mtp":false,"dflash":false,
             "chat_template_kwargs":["preserve_thinking"],
@@ -666,7 +667,7 @@ async fn handle_inner(request: Request<Body>, state: Arc<State>) -> Response<Bod
                 let final_value = match result {
                     Ok(output) => {
                         let value = json!({"id":id,"object":"chat.completion.chunk","created":created,"model":state.model,
-                            "choices":[{"index":0,"delta":{},"finish_reason":output.reason.openai_finish_reason()}]});
+                            "choices":[{"index":0,"delta":{},"finish_reason":output.finish_reason()}]});
                         if send_sse(&mut sender, value, state.limits.send)
                             .await
                             .is_err()
@@ -733,8 +734,8 @@ async fn handle_inner(request: Request<Body>, state: Arc<State>) -> Response<Bod
     match receiver.await {
         Ok(Ok((output, permit))) => completion_response(
             json!({"id":id,"object":"chat.completion","created":created,"model":state.model,
-            "choices":[{"index":0,"message":{"role":"assistant","content":output.answer,"reasoning_content":output.thinking},
-                "finish_reason":output.reason.openai_finish_reason()}],"usage":usage(&output.stats)}),
+            "choices":[{"index":0,"message":output.message(),
+                "finish_reason":output.finish_reason()}],"usage":usage(&output.stats)}),
             permit,
             state.limits.send,
         ),
@@ -769,6 +770,7 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
                 | "logit_bias"
                 | "tools"
                 | "tool_choice"
+                | "parallel_tool_calls"
                 | "chat_template_kwargs"
                 | "reasoning_effort"
         ) {
@@ -793,16 +795,7 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
     {
         return Err("Invalid streaming options".into());
     }
-    if input.get("tools").is_some_and(|value| !value.is_array())
-        || input["tools"]
-            .as_array()
-            .is_some_and(|tools| !tools.is_empty())
-        || input
-            .get("tool_choice")
-            .is_some_and(|choice| !choice.is_null() && choice != "none")
-    {
-        return Err("OpenAI tool calls are not supported by MLXL3".into());
-    }
+    let client_tools = client_tools(input)?;
     if input
         .get("stop")
         .is_some_and(|stop| !stop.is_null() && stop != &json!([]))
@@ -852,20 +845,30 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
         return Err("messages must not be empty".into());
     }
     let mut messages = Vec::with_capacity(raw_messages.len());
+    // The function each earlier call id named: a tool result is rendered with it.
+    let mut called = HashMap::new();
     for message in raw_messages {
         let role = message["role"].as_str().ok_or("message role is missing")?;
         // ISSUE-195: OpenAI clients echo `"tool_calls": null` or `[]` (and `"function_call": null`)
-        // on plain text turns; only an actual call is unsupported.
+        // on plain text turns. The legacy `function_call` is not supported.
         if !matches!(role, "system" | "user" | "assistant" | "tool")
-            || message
-                .get("tool_calls")
-                .is_some_and(|calls| !calls.is_null() && calls != &json!([]))
             || message
                 .get("function_call")
                 .is_some_and(|call| !call.is_null())
         {
-            return Err("MLXL3 requires text messages without tool calls".into());
+            return Err("MLXL3 requires chat messages without legacy function calls".into());
         }
+        let calls = message_tool_calls(message, role, &mut called)?;
+        // An assistant message that only calls tools has `"content": null` (or none).
+        let filled;
+        let message = if calls.is_some() && message["content"].is_null() {
+            let mut copy = message.clone();
+            copy["content"] = json!("");
+            filled = copy;
+            &filled
+        } else {
+            message
+        };
         // ISSUE-195: earlier thinking goes to the chat template verbatim (it trims, as the
         // reference does) instead of being dropped; elsewhere no template reads it, so reject it.
         let reasoning = match message.get("reasoning_content") {
@@ -889,10 +892,23 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
             }
             content => content.clone(),
         };
-        messages.push(match reasoning {
-            Some(thinking) => json!({"role":role,"content":content,"reasoning_content":thinking}),
-            None => json!({"role":role,"content":content}),
-        });
+        let mut converted = json!({"role":role,"content":content});
+        if let Some(thinking) = reasoning {
+            converted["reasoning_content"] = json!(thinking);
+        }
+        if let Some(calls) = calls {
+            converted["tool_calls"] = Value::Array(calls);
+        }
+        if role == "tool" {
+            let (id, name) = tool_result_name(message, &called)?;
+            if let Some(id) = id {
+                converted["tool_call_id"] = json!(id);
+            }
+            if let Some(name) = name {
+                converted["name"] = json!(name);
+            }
+        }
+        messages.push(converted);
     }
     let raw_max_tokens = input
         .get("max_completion_tokens")
@@ -948,6 +964,9 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
     {
         return Err("Invalid MLXL3 sampling parameters".into());
     }
+    if response_schema.is_some() && client_tools.is_some() {
+        return Err("response_format and tools must be used separately".into());
+    }
     let preserve_thinking = chat_template_preserve_thinking(input)?;
     let reasoning_effort = reasoning_effort(input)?;
     let mut request = json!({"type":"generate","request_id":NEXT_REQUEST.fetch_add(1, Ordering::Relaxed).to_string(),
@@ -962,7 +981,119 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
         // Absent stays absent: the bridge then renders with the template's own default.
         request["reasoning_effort"] = json!(level);
     }
+    if let Some(tools) = client_tools {
+        request["client_tools"] = Value::Array(tools);
+        // Read by `generate`, never sent to the bridge.
+        request["parallel_tool_calls"] = json!(input["parallel_tool_calls"] != false);
+    }
     Ok(request)
+}
+
+/// The function tools the model is offered: `tools` with `tool_choice` absent, `null` or
+/// `"auto"`. `"none"` (or no tools) offers none. A forced call (`"required"` or a named
+/// function) is rejected: nothing in the engine can make the model call a tool.
+fn client_tools(input: &Value) -> Result<Option<Vec<Value>>, String> {
+    let tools = match input.get("tools") {
+        None | Some(Value::Null) => &[][..],
+        Some(Value::Array(tools)) => tools.as_slice(),
+        Some(_) => return Err("tools must be an array".into()),
+    };
+    let tools = mlxl3_native::tool_call::client_tools(tools).map_err(|error| error.to_string())?;
+    if input
+        .get("parallel_tool_calls")
+        .is_some_and(|value| !value.is_null() && !value.is_boolean())
+    {
+        return Err("parallel_tool_calls must be a boolean".into());
+    }
+    let offered = match input.get("tool_choice") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(choice)) if choice == "auto" => true,
+        Some(Value::String(choice)) if choice == "none" => false,
+        Some(Value::String(choice)) if choice == "required" => {
+            return Err("tool_choice \"required\" is not supported by MLXL3; use \"auto\"".into());
+        }
+        Some(Value::Object(_)) => {
+            return Err(
+                "tool_choice naming a function is not supported by MLXL3; use \"auto\"".into(),
+            );
+        }
+        Some(_) => return Err("Invalid tool_choice".into()),
+    };
+    Ok((offered && !tools.is_empty()).then_some(tools))
+}
+
+/// An assistant message's OpenAI `tool_calls`, as the chat templates read them (`arguments`
+/// as a JSON object); each id is recorded with its function name. `null` or `[]`: none.
+fn message_tool_calls(
+    message: &Value,
+    role: &str,
+    called: &mut HashMap<String, String>,
+) -> Result<Option<Vec<Value>>, String> {
+    let calls = match message.get("tool_calls") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Array(calls)) if calls.is_empty() => return Ok(None),
+        Some(Value::Array(calls)) => calls,
+        Some(_) => return Err("tool_calls must be an array".into()),
+    };
+    if role != "assistant" {
+        return Err("only assistant messages can contain tool_calls".into());
+    }
+    calls
+        .iter()
+        .map(|call| {
+            let id = call["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or("each tool call requires an id")?;
+            if call.get("type").is_some_and(|kind| kind != "function") {
+                return Err("tool calls must have type \"function\"".into());
+            }
+            let name = call["function"]["name"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .ok_or("each tool call requires a function name")?;
+            // OpenAI sends the arguments as JSON text; some clients send the object itself.
+            // (Parsed into a serde_json map, the keys are rendered sorted, as returned.)
+            let arguments = match &call["function"]["arguments"] {
+                Value::String(text) if text.trim().is_empty() => json!({}),
+                Value::String(text) => serde_json::from_str(text)
+                    .map_err(|_| format!("the arguments of tool call {id:?} are not valid JSON"))?,
+                Value::Null => json!({}),
+                arguments => arguments.clone(),
+            };
+            if !arguments.is_object() {
+                return Err(format!(
+                    "the arguments of tool call {id:?} must be a JSON object"
+                ));
+            }
+            if called.insert(id.to_owned(), name.to_owned()).is_some() {
+                return Err(format!("duplicate tool call id {id:?}"));
+            }
+            Ok(json!({"id":id, "type":"function", "function":{"name":name, "arguments":arguments}}))
+        })
+        .collect::<Result<Vec<_>, String>>()
+        .map(Some)
+}
+
+/// A tool message's call id and the function it answers, which the templates name: the
+/// call with that id earlier in the request, else the message's own `name` (a client may have
+/// trimmed the call from its history). Neither: an unnamed result, as before tool support.
+fn tool_result_name<'a>(
+    message: &'a Value,
+    called: &'a HashMap<String, String>,
+) -> Result<(Option<&'a str>, Option<&'a str>), String> {
+    let id = match message.get("tool_call_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) => Some(id.as_str()),
+        Some(_) => return Err("tool_call_id must be a string".into()),
+    };
+    let own = match message.get("name") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) if !name.is_empty() => Some(name.as_str()),
+        Some(_) => return Err("the name of a tool message must be a non-empty string".into()),
+    };
+    let name = id.and_then(|id| called.get(id)).map(String::as_str).or(own);
+    Ok((id, name))
 }
 
 /// `chat_template_kwargs` as other OpenAI-style servers spell it, restricted to what this server passes to
@@ -1036,6 +1167,71 @@ struct Output {
     thinking: String,
     stats: TokenUsage,
     reason: mlxl3_native::GenerationStopReason,
+    /// OpenAI `tool_calls` (ids, `arguments` as JSON text); not empty: the turn ended on them.
+    tool_calls: Vec<Value>,
+}
+
+impl Output {
+    fn finish_reason(&self) -> &'static str {
+        if self.tool_calls.is_empty() {
+            self.reason.openai_finish_reason()
+        } else {
+            "tool_calls"
+        }
+    }
+
+    /// The non-streamed assistant message. Content is `null` when only tools are called.
+    fn message(&self) -> Value {
+        let mut message =
+            json!({"role":"assistant","content":self.answer,"reasoning_content":self.thinking});
+        if !self.tool_calls.is_empty() {
+            if self.answer.is_empty() {
+                message["content"] = Value::Null;
+            }
+            message["tool_calls"] = json!(self.tool_calls);
+        }
+        message
+    }
+}
+
+/// The stop reason and OpenAI tool calls of a bridge `complete` event. `"tool_calls"` comes
+/// with at least one call (a name and its arguments); every other reason with none. With
+/// `parallel` false only the first call is returned. None: the event is invalid.
+fn bridge_tool_calls(
+    event: &Value,
+    id: &str,
+    parallel: bool,
+) -> Option<(mlxl3_native::GenerationStopReason, Vec<Value>)> {
+    let reason = event["stop_reason"].as_str()?;
+    let calls = match event.get("tool_calls") {
+        None | Some(Value::Null) => &[][..],
+        Some(Value::Array(calls)) => calls.as_slice(),
+        Some(_) => return None,
+    };
+    if reason != "tool_calls" {
+        return calls
+            .is_empty()
+            .then_some(mlxl3_native::GenerationStopReason::parse(reason)?)
+            .map(|reason| (reason, Vec::new()));
+    }
+    if calls.is_empty() {
+        return None;
+    }
+    let base = id.strip_prefix("chatcmpl-").unwrap_or(id);
+    let calls = calls
+        .iter()
+        .take(if parallel { calls.len() } else { 1 })
+        .enumerate()
+        .map(|(index, call)| {
+            let name = call["name"].as_str().filter(|name| !name.is_empty())?;
+            let arguments = call.get("arguments").filter(|value| !value.is_null())?;
+            Some(
+                json!({"id":format!("call_{base}_{index}"), "type":"function",
+                "function":{"name":name, "arguments":arguments.to_string()}}),
+            )
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((mlxl3_native::GenerationStopReason::Eos, calls))
 }
 
 struct TokenUsage {
@@ -1197,7 +1393,7 @@ async fn cancel_and_drain(
 
 async fn generate(
     state: &State,
-    request: Value,
+    mut request: Value,
     id: &str,
     created: u64,
     sender: &mut Option<hyper::body::Sender>,
@@ -1208,6 +1404,11 @@ async fn generate(
         .map(mlxl3_native::structured::Schema::parse)
         .transpose()
         .map_err(|error| error.to_string())?;
+    // An HTTP option only: the bridge request does not carry it.
+    let parallel = request
+        .as_object_mut()
+        .and_then(|request| request.remove("parallel_tool_calls"))
+        != Some(json!(false));
     // The resident bridge serves one generation at a time.
     let mut bridge = state.bridge.lock().await;
     if reply.as_ref().is_some_and(Reply::is_closed) {
@@ -1300,10 +1501,7 @@ async fn generate(
                 }
             }
             Some("complete") => {
-                let Some(reason) = event["stop_reason"]
-                    .as_str()
-                    .and_then(mlxl3_native::GenerationStopReason::parse)
-                else {
+                let Some((reason, tool_calls)) = bridge_tool_calls(&event, id, parallel) else {
                     state.invalidate().await;
                     return Err("Missing or invalid bridge stop_reason".into());
                 };
@@ -1324,11 +1522,27 @@ async fn generate(
                             .await.map_err(|error| error.to_string())?;
                     }
                 }
+                if let Some(sender) = sender.as_mut().filter(|_| !tool_calls.is_empty()) {
+                    // Each call whole, in one chunk: clients join `tool_calls` deltas by index.
+                    let calls: Vec<_> = tool_calls
+                        .iter()
+                        .enumerate()
+                        .map(|(index, call)| {
+                            let mut call = call.clone();
+                            call["index"] = json!(index);
+                            call
+                        })
+                        .collect();
+                    send_sse(sender, json!({"id":id,"object":"chat.completion.chunk","created":created,
+                        "model":state.model,"choices":[{"index":0,"delta":{"tool_calls":calls},"finish_reason":null}]}), state.limits.send)
+                        .await?;
+                }
                 return Ok(Output {
                     answer,
                     thinking,
                     stats,
                     reason,
+                    tool_calls,
                 });
             }
             Some("error") => {
@@ -1925,7 +2139,7 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn absent_tool_calls_are_text_and_real_tool_calls_are_rejected() {
+    fn absent_tool_calls_are_text_and_malformed_tool_calls_are_rejected() {
         // ISSUE-195: the OpenAI SDK echoes `"tool_calls": null` or `[]` on plain text turns.
         for (key, value) in [
             ("tool_calls", json!(null)),
@@ -1940,24 +2154,252 @@ for line in sys.stdin:
                 assert_eq!(mapped["messages"][1], json!({"role":role,"content":"391"}));
             }
         }
-        for (key, value) in [
+        let call = |arguments: serde_json::Value| json!([{"id":"c","type":"function","function":{"name":"f","arguments":arguments}}]);
+        for (key, value, error) in [
+            ("tool_calls", json!([null]), "each tool call requires an id"),
+            ("tool_calls", json!({}), "tool_calls must be an array"),
+            ("tool_calls", json!("none"), "tool_calls must be an array"),
+            ("tool_calls", json!(false), "tool_calls must be an array"),
             (
                 "tool_calls",
-                json!([{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]),
+                json!([{"id":"","type":"function","function":{"name":"f","arguments":"{}"}}]),
+                "each tool call requires an id",
             ),
-            ("tool_calls", json!([null])),
-            ("tool_calls", json!({})),
-            ("tool_calls", json!("none")),
-            ("tool_calls", json!(false)),
-            ("function_call", json!({"name":"f","arguments":"{}"})),
-            ("function_call", json!("auto")),
+            (
+                "tool_calls",
+                json!([{"id":"c","type":"custom","function":{"name":"f","arguments":"{}"}}]),
+                "type \"function\"",
+            ),
+            (
+                "tool_calls",
+                json!([{"id":"c","type":"function","function":{"arguments":"{}"}}]),
+                "requires a function name",
+            ),
+            ("tool_calls", call(json!("{\"a\":")), "are not valid JSON"),
+            ("tool_calls", call(json!("[1]")), "must be a JSON object"),
+            ("tool_calls", call(json!("3")), "must be a JSON object"),
+            ("tool_calls", call(json!([1])), "must be a JSON object"),
+            (
+                "tool_calls",
+                json!([{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}},
+                    {"id":"c","type":"function","function":{"name":"g","arguments":"{}"}}]),
+                "duplicate tool call id",
+            ),
+            (
+                "function_call",
+                json!({"name":"f","arguments":"{}"}),
+                "without legacy function calls",
+            ),
+            (
+                "function_call",
+                json!("auto"),
+                "without legacy function calls",
+            ),
         ] {
             let mut message = json!({"role":"assistant","content":"391"});
             message[key] = value.clone();
+            let message = bridge_request(&history(message), "small").unwrap_err();
+            assert!(message.contains(error), "{key}={value}: {message}");
+        }
+        // Only an assistant writes calls.
+        let mut request = history(json!({"role":"assistant","content":"391"}));
+        request["messages"][0]["tool_calls"] = call(json!("{}"));
+        assert_eq!(
+            bridge_request(&request, "small").unwrap_err(),
+            "only assistant messages can contain tool_calls"
+        );
+    }
+
+    #[test]
+    fn openai_tool_history_reaches_the_templates_as_objects_with_names() {
+        let request = json!({"model":"small","messages":[
+            {"role":"user","content":"List the files, then read a.rs."},
+            {"role":"assistant","content":null,"reasoning_content":"Two calls.","tool_calls":[
+                {"id":"call_1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\"}"}},
+                {"id":"call_2","function":{"name":"read","arguments":{"path":"a.rs"}}},
+                {"id":"call_3","type":"function","function":{"name":"noop","arguments":""}}]},
+            {"role":"tool","tool_call_id":"call_2","content":[{"type":"text","text":"fn main"},{"type":"text","text":"() {}"}]},
+            {"role":"tool","tool_call_id":"call_1","content":"a.rs"},
+            {"role":"tool","tool_call_id":"call_3","name":"other","content":""},
+            {"role":"tool","tool_call_id":"trimmed","name":"grep","content":"none"},
+            {"role":"tool","content":"unnamed"},
+            {"role":"assistant","content":"Done.","tool_calls":null}]});
+        let mapped = bridge_request(&request, "small").unwrap();
+        assert_eq!(
+            mapped["messages"],
+            json!([
+                {"role":"user","content":"List the files, then read a.rs."},
+                {"role":"assistant","content":"","reasoning_content":"Two calls.","tool_calls":[
+                    {"id":"call_1","type":"function","function":{"name":"bash","arguments":{"command":"ls"}}},
+                    {"id":"call_2","type":"function","function":{"name":"read","arguments":{"path":"a.rs"}}},
+                    {"id":"call_3","type":"function","function":{"name":"noop","arguments":{}}}]},
+                {"role":"tool","tool_call_id":"call_2","name":"read","content":"fn main() {}"},
+                {"role":"tool","tool_call_id":"call_1","name":"bash","content":"a.rs"},
+                // the call the id names wins over the message's own name
+                {"role":"tool","tool_call_id":"call_3","name":"noop","content":""},
+                {"role":"tool","tool_call_id":"trimmed","name":"grep","content":"none"},
+                {"role":"tool","content":"unnamed"},
+                {"role":"assistant","content":"Done."}])
+        );
+        // Calls with text are kept as written; no tools offered: no client tools sent.
+        assert!(mapped.get("client_tools").is_none());
+        assert!(mapped.get("parallel_tool_calls").is_none());
+        for (message, error) in [
+            (
+                json!({"role":"tool","tool_call_id":1,"content":"x"}),
+                "tool_call_id must be a string",
+            ),
+            (
+                json!({"role":"tool","name":"","content":"x"}),
+                "non-empty string",
+            ),
+            (
+                json!({"role":"tool","name":1,"content":"x"}),
+                "non-empty string",
+            ),
+        ] {
+            let request = json!({"model":"small","messages":[message]});
+            let message = bridge_request(&request, "small").unwrap_err();
+            assert!(message.contains(error), "{message}");
+        }
+    }
+
+    #[test]
+    fn tools_and_tool_choice_select_what_the_model_is_offered() {
+        let tool = json!({"type":"function","function":{"name":"bash","description":"Run",
+            "parameters":{"type":"object","properties":{"command":{"type":"string"}}},"strict":true}});
+        let base =
+            json!({"model":"small","messages":[{"role":"user","content":"Hi"}],"tools":[tool]});
+        let mapped = bridge_request(&base, "small").unwrap();
+        assert_eq!(
+            mapped["client_tools"],
+            json!([{"type":"function","function":{"name":"bash","description":"Run",
+                "parameters":{"type":"object","properties":{"command":{"type":"string"}}}}}])
+        );
+        assert_eq!(mapped["parallel_tool_calls"], true);
+        for (field, value, offered, parallel) in [
+            ("tool_choice", json!("auto"), true, true),
+            ("tool_choice", json!(null), true, true),
+            ("tool_choice", json!("none"), false, true),
+            ("parallel_tool_calls", json!(false), true, false),
+            ("parallel_tool_calls", json!(true), true, true),
+            ("parallel_tool_calls", json!(null), true, true),
+        ] {
+            let mut request = base.clone();
+            request[field] = value.clone();
+            let mapped = bridge_request(&request, "small").unwrap();
             assert_eq!(
-                bridge_request(&history(message), "small").unwrap_err(),
-                "MLXL3 requires text messages without tool calls",
-                "{key}={value}"
+                mapped.get("client_tools").is_some(),
+                offered,
+                "{field}={value}"
+            );
+            if offered {
+                assert_eq!(mapped["parallel_tool_calls"], parallel, "{field}={value}");
+            }
+        }
+        // No tools: nothing offered, whatever the choice.
+        for tools in [json!(null), json!([])] {
+            let mut request = base.clone();
+            request["tools"] = tools;
+            request["tool_choice"] = json!("auto");
+            assert!(
+                bridge_request(&request, "small")
+                    .unwrap()
+                    .get("client_tools")
+                    .is_none()
+            );
+        }
+        for (field, value, error) in [
+            (
+                "tool_choice",
+                json!("required"),
+                "\"required\" is not supported",
+            ),
+            (
+                "tool_choice",
+                json!({"type":"function","function":{"name":"bash"}}),
+                "naming a function is not supported",
+            ),
+            ("tool_choice", json!("any"), "Invalid tool_choice"),
+            ("tool_choice", json!(1), "Invalid tool_choice"),
+            ("parallel_tool_calls", json!("yes"), "must be a boolean"),
+            ("tools", json!({}), "tools must be an array"),
+            ("tools", json!([{"type":"function"}]), "function object"),
+            (
+                "response_format",
+                json!({"type":"json_object"}),
+                "response_format and tools must be used separately",
+            ),
+        ] {
+            let mut request = base.clone();
+            request[field] = value.clone();
+            let message = bridge_request(&request, "small").unwrap_err();
+            assert!(message.contains(error), "{field}={value}: {message}");
+        }
+        // JSON output without offered tools stays allowed.
+        let mut request = base.clone();
+        request["tool_choice"] = json!("none");
+        request["response_format"] = json!({"type":"json_object"});
+        assert!(bridge_request(&request, "small").is_ok());
+    }
+
+    #[test]
+    fn bridge_tool_calls_become_openai_calls_or_invalidate_the_event() {
+        use mlxl3_native::GenerationStopReason::{Eos, MaxTokens};
+        let calls = json!([{"name":"bash","arguments":{"command":"ls"}},
+            {"name":"read","arguments":{"path":"a.rs"}}]);
+        let event = json!({"stop_reason":"tool_calls","tool_calls":calls});
+        let (reason, openai) = super::bridge_tool_calls(&event, "chatcmpl-7-3", true).unwrap();
+        assert_eq!(reason, Eos);
+        assert_eq!(
+            openai,
+            [
+                json!({"id":"call_7-3_0","type":"function",
+                    "function":{"name":"bash","arguments":"{\"command\":\"ls\"}"}}),
+                json!({"id":"call_7-3_1","type":"function",
+                    "function":{"name":"read","arguments":"{\"path\":\"a.rs\"}"}}),
+            ]
+        );
+        let (_, single) = super::bridge_tool_calls(&event, "chatcmpl-7-3", false).unwrap();
+        assert_eq!(single, openai[..1]);
+        for (event, expected) in [
+            (json!({"stop_reason":"eos"}), Some(Eos)),
+            (
+                json!({"stop_reason":"max_tokens","tool_calls":[]}),
+                Some(MaxTokens),
+            ),
+            (json!({"stop_reason":"eos","tool_calls":null}), Some(Eos)),
+            // a reason without its calls, or calls with another reason
+            (json!({"stop_reason":"tool_calls"}), None),
+            (json!({"stop_reason":"tool_calls","tool_calls":[]}), None),
+            (json!({"stop_reason":"eos","tool_calls":calls}), None),
+            (json!({"stop_reason":"tool_calls","tool_calls":{}}), None),
+            (
+                json!({"stop_reason":"tool_calls","tool_calls":[{"name":"","arguments":{}}]}),
+                None,
+            ),
+            (
+                json!({"stop_reason":"tool_calls","tool_calls":[{"arguments":{}}]}),
+                None,
+            ),
+            (
+                json!({"stop_reason":"tool_calls","tool_calls":[{"name":"f"}]}),
+                None,
+            ),
+            (
+                json!({"stop_reason":"tool_calls","tool_calls":[{"name":"f","arguments":null}]}),
+                None,
+            ),
+            (json!({"stop_reason":"unknown"}), None),
+            (json!({}), None),
+        ] {
+            assert_eq!(
+                super::bridge_tool_calls(&event, "chatcmpl-1", true).map(|(reason, calls)| {
+                    assert!(calls.is_empty());
+                    reason
+                }),
+                expected,
+                "{event}"
             );
         }
     }
@@ -2046,11 +2488,10 @@ for line in sys.stdin:
         assert!(body.contains(thinking) && body.contains("[DONE]"), "{body}");
         // Rejected before inference: the next request still gets its own echo.
         let mut calls = sent.clone();
-        calls[2]["tool_calls"] =
-            json!([{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]);
+        calls[2]["tool_calls"] = json!({});
         let (status, body) = post(json!({"model":"small","messages":calls})).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert!(body.contains("without tool calls"), "{body}");
+        assert!(body.contains("tool_calls must be an array"), "{body}");
         let (status, body) = post(json!({"model":"small","messages":sent})).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(body.contains(thinking), "{body}");
@@ -2563,6 +3004,110 @@ print(json.dumps({'prompt': prompt, 'ids': t.encode(prompt, add_special_tokens=F
             lengths.push(ids.len());
         }
         // The thinking is really in the prompt, not an empty think block.
+        assert!(lengths[1] > lengths[0], "{lengths:?}");
+    }
+
+    #[test]
+    #[ignore = "requires MLXL3_TOKENIZER_MODEL and local Python transformers; no download"]
+    fn local_transformers_render_openai_tool_history_like_reference() {
+        // Oracle: Hugging Face `apply_chat_template(tools=...)` on the client's OpenAI request,
+        // with each call's JSON `arguments` decoded as the transformers chat-template docs
+        // require, against this server's mapping and the bridge's rendering with client tools.
+        // A template's bare `tool | tojson` stays compact in the engine (`python_tojson`, for
+        // MCP tools too): the reference's declarations are rewritten to it, nothing else.
+        let model = std::env::var("MLXL3_TOKENIZER_MODEL").expect("set MLXL3_TOKENIZER_MODEL");
+        let tokenizer =
+            mlxl3_native::tokenizer::ChatTokenizer::load(std::path::Path::new(&model)).unwrap();
+        let tools = json!([
+            {"type":"function","function":{"name":"bash","description":"Run a shell command",
+                "parameters":{"type":"object","properties":{"command":{"type":"string"}},
+                    "required":["command"]}}},
+            {"type":"function","function":{"name":"read","description":"Read a file",
+                "parameters":{"type":"object","properties":{"path":{"type":"string"},
+                    "limit":{"type":"integer"}}}}}]);
+        let cases = [
+            json!([{"role":"system","content":"You are a coding agent."},
+                {"role":"user","content":"What is in a.rs?"}]),
+            json!([{"role":"system","content":"You are a coding agent."},
+                {"role":"user","content":"What is in a.rs?"},
+                {"role":"assistant","content":null,"tool_calls":[
+                    {"id":"call_1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\"}"}},
+                    // arguments as this server returns them: keys sorted (serde_json maps); a
+                    // client's own key order is not kept
+                    {"id":"call_2","type":"function","function":{"name":"read","arguments":"{\"limit\":20,\"path\":\"a.rs\"}"}}]},
+                {"role":"tool","tool_call_id":"call_1","content":"a.rs\nb.rs"},
+                {"role":"tool","tool_call_id":"call_2","content":"fn main() {}"}]),
+            json!([{"role":"user","content":"What is in a.rs?"},
+                {"role":"assistant","content":"Let me look.","tool_calls":[
+                    {"id":"call_1","type":"function","function":{"name":"read","arguments":"{\"path\":\"a.rs\"}"}}]},
+                {"role":"tool","tool_call_id":"call_1","content":"fn main() {}"},
+                {"role":"assistant","content":"An empty main."},
+                {"role":"user","content":"Thanks."}]),
+        ];
+        let mut lengths = Vec::new();
+        for messages in cases {
+            let output = std::process::Command::new(
+                std::env::var("MLXL3_TEST_PYTHON").unwrap_or("python3".into()),
+            )
+            .env("HF_HUB_OFFLINE", "1")
+            .env("TRANSFORMERS_OFFLINE", "1")
+            .arg("-c")
+            .arg(
+                r#"
+import json, sys
+from transformers import AutoTokenizer
+t = AutoTokenizer.from_pretrained(sys.argv[1], local_files_only=True, trust_remote_code=False)
+messages = json.loads(sys.argv[2])
+for message in messages:
+    for call in message.get('tool_calls') or []:
+        call['function']['arguments'] = json.loads(call['function']['arguments'])
+tools = json.loads(sys.argv[3])
+prompt = t.apply_chat_template(messages, tools=tools, tokenize=False, add_generation_prompt=True, preserve_thinking=True)
+# Known engine contract (tokenizer::python_tojson): `tojson` without options stays compact.
+for tool in tools:
+    prompt = prompt.replace(json.dumps(tool, ensure_ascii=False), json.dumps(tool, ensure_ascii=False, separators=(',', ':')))
+print(json.dumps({'prompt': prompt, 'ids': t.encode(prompt, add_special_tokens=False)}))
+"#,
+            )
+            .arg(&model)
+            .arg(messages.to_string())
+            .arg(tools.to_string())
+            .output()
+            .unwrap();
+            assert!(
+                output.status.success(),
+                "transformers failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let reference: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let mapped = bridge_request(
+                &json!({"model":"small","messages":messages,"tools":tools}),
+                "small",
+            )
+            .unwrap();
+            let offered =
+                mlxl3_native::tool_call::client_tools(mapped["client_tools"].as_array().unwrap())
+                    .unwrap();
+            let (literal, offered) = tokenizer
+                .literal_messages(mapped["messages"].as_array().unwrap(), &offered)
+                .unwrap();
+            let (prepared, images) =
+                mlxl3_native::vision_input::prepare_messages_as(&literal, None).unwrap();
+            assert!(images.is_empty());
+            let prompt = tokenizer
+                .render_values_with_template_options(
+                    &serde_json::Value::Array(prepared),
+                    Some(&offered),
+                    None,
+                    mlxl3_native::tokenizer::resolve_preserve_thinking(None),
+                )
+                .unwrap();
+            assert_eq!(prompt, reference["prompt"].as_str().unwrap());
+            let ids = tokenizer.encode(&prompt).unwrap();
+            assert_eq!(json!(ids), reference["ids"]);
+            lengths.push(ids.len());
+        }
+        // The tools and the calls are really in the prompts.
         assert!(lengths[1] > lengths[0], "{lengths:?}");
     }
 }

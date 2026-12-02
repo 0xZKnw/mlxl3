@@ -6,10 +6,10 @@ MLXL3 serves the loaded model behind an **OpenAI-compatible Chat Completions API
 
 | Tool | Status |
 | --- | --- |
-| Your own code (OpenAI SDKs, `curl`) | Works |
-| [Continue](#continue) | Chat and Edit work. Agent mode and autocomplete do not yet. |
-| [Zed](#zed) | Works with tools turned off for the model |
-| [OpenCode](#opencode) | Not yet: it always sends tool definitions |
+| Your own code (OpenAI SDKs, `curl`) | Works, including [tool calling](#tool-calling) |
+| [Continue](#continue) | Chat and Edit work. Agent mode uses tool calling, not yet checked with Continue. Autocomplete does not work. |
+| [Zed](#zed) | Works with tools turned off for the model. Tools on: not yet checked. |
+| [OpenCode](#opencode) | Not yet checked with tool calling; it also sends several requests at once |
 
 ## 1. Start the server
 
@@ -41,8 +41,9 @@ Use that `id` in the configurations below. It is the model's name in your local 
 
 | Supported | Rejected with HTTP 400 |
 | --- | --- |
-| Streaming and non-streaming chat, `stream_options.include_usage` | Tool and function calling (`tools`, `tool_choice`) |
-| `system`, `user` and `assistant` messages, text content parts | Stop sequences (`stop`, except an empty list) |
+| Streaming and non-streaming chat, `stream_options.include_usage` | `tool_choice` `"required"` or naming a function, legacy `function_call` |
+| `system`, `user`, `assistant` and `tool` messages, text content parts | Stop sequences (`stop`, except an empty list) |
+| Function tools: `tools`, `tool_choice` `"auto"` or `"none"`, `parallel_tool_calls` | |
 | Images for vision models (local data, no remote URLs) | `frequency_penalty` other than 0, `n` other than 1, `seed`, `logit_bias` |
 | `max_tokens` / `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `presence_penalty`, `repetition_penalty` | Any field MLXL3 does not know (for example `user`) |
 | `reasoning_effort` | A `model` that is not the one being served |
@@ -53,7 +54,36 @@ Use that `id` in the configurations below. It is the model's name in your local 
 - `GET /v1/capabilities` tells you what the running engine and model accept (images, reasoning levels, response formats). Query it rather than guessing.
 - Speculative decoding (MTP, DFlash2) is not used through the HTTP API.
 
-Tool calling over HTTP is the main missing piece: agent modes in coding tools rely on it.
+## Tool calling
+
+On the Mac engine (the Windows app does not support it yet), send function definitions in `tools`. When the model calls them, the response carries them in `message.tool_calls` (each with an `id`, the function `name` and its `arguments` as JSON text) with `finish_reason: "tool_calls"`. Your code runs the functions and sends the results back as `tool` messages with the matching `tool_call_id`, after the assistant message that holds the calls. MLXL3 never runs these functions itself.
+
+```python
+import json, os
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key=os.environ["MLXL3_API_KEY"])
+model = client.models.list().data[0].id
+tools = [{"type": "function", "function": {
+    "name": "get_time", "description": "Current time in a city",
+    "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]
+messages = [{"role": "user", "content": "What time is it in Paris?"}]
+
+reply = client.chat.completions.create(model=model, messages=messages, tools=tools, max_tokens=2048)
+message = reply.choices[0].message
+messages.append(message.model_dump(exclude_none=True))
+for call in message.tool_calls or []:
+    arguments = json.loads(call.function.arguments)
+    messages.append({"role": "tool", "tool_call_id": call.id, "content": f"14:05 in {arguments['city']}"})
+
+final = client.chat.completions.create(model=model, messages=messages, tools=tools, max_tokens=2048)
+print(final.choices[0].message.content)
+```
+
+- **Streaming:** text arrives in `delta.content` as usual; the calls come in one `delta.tool_calls` chunk (every call whole, with its `index`) just before the final chunk. Arguments are not streamed piece by piece.
+- **Choice:** `tool_choice` `"auto"` (the default) lets the model decide; `"none"` hides the tools. MLXL3 cannot force a call, so `"required"` and a named function are rejected. `parallel_tool_calls: false` returns only the first call.
+- **Formats:** the model writes calls in its own chat-template format (Qwen, LFM, Gemma, Inkling 2), which MLXL3 parses. A call is recognized when the answer starts with it; Inkling 2 may write text before its call. A call the model writes incompletely is sent back to it to retry, within the turn.
+- Arguments come back with their keys sorted. Tool names are 1 to 64 letters, digits, `_`, `-`, `.` or `:`; at most 128 tools per request. `response_format` and `tools` cannot be combined.
 
 ## Your own code
 
@@ -108,7 +138,7 @@ models:
 ```
 
 - `maxStopWords: 0` makes Continue send an empty stop list, which MLXL3 accepts. Without it, a request that carries stop words is rejected.
-- **Agent mode** needs tool calling, and **autocomplete** needs stop sequences, so leave them on another model for now.
+- **Agent mode** sends tools, which MLXL3 now accepts; it has not been checked with Continue yet. **Autocomplete** needs stop sequences, so leave it on another model.
 
 ## Zed
 
@@ -141,11 +171,11 @@ Add an OpenAI-compatible provider in `settings.json` and turn tools off for the 
 
 - Enter the API key in Zed's provider settings, not in `settings.json`.
 - Set `max_tokens` to the context length the server runs with.
-- With `"tools": false`, Zed sends no tool definitions, so its tool-based agent features are not available with this model. For a vision model, `"images": true` lets you attach images.
+- With `"tools": false`, Zed sends no tool definitions, so its tool-based agent features are not available with this model. MLXL3 now accepts tools, but `"tools": true` has not been checked with Zed yet; keep `"parallel_tool_calls": false` if you try it. For a vision model, `"images": true` lets you attach images.
 
 ## OpenCode
 
-Not supported yet. OpenCode always sends tool definitions, which MLXL3 rejects with `OpenAI tool calls are not supported by MLXL3`. It also sends several requests at once, which MLXL3 answers with "busy" retries. It will work once MLXL3 supports tool calling over HTTP.
+Not checked yet. OpenCode always sends tool definitions, which older MLXL3 engines rejected with `OpenAI tool calls are not supported by MLXL3`; engines with [tool calling](#tool-calling) accept them. OpenCode also sends several requests at once, which MLXL3 answers with "busy" retries.
 
 ## Troubleshooting
 
@@ -153,7 +183,8 @@ Not supported yet. OpenCode always sends tool definitions, which MLXL3 rejects w
 | --- | --- |
 | `Invalid API key` (401) | Missing or wrong key. Copy it again from Desktop, or check the key given to `--api-key-stdin`. |
 | `Model does not match this session` | The `model` field is not the served model. Use the `id` from `GET /v1/models`. |
-| `OpenAI tool calls are not supported by MLXL3` | The tool sent `tools`. Use a chat mode, or turn tools off for the model. |
+| `OpenAI tool calls are not supported by MLXL3` | An engine without [tool calling](#tool-calling): the Windows app, or an older Mac engine. Update the Mac engine, or turn tools off for the model. |
+| `tool_choice "required" is not supported by MLXL3` | The tool asked to force a call. Use `"auto"`. |
 | `Stop sequences are not supported by MLXL3` | The tool sent `stop`. In Continue, set `maxStopWords: 0`; don't use the model for autocomplete. |
 | `… is not supported by MLXL3` | The tool sent a field MLXL3 does not accept. |
 | `MLXL3 is busy; retry later` (429) | Another generation is running. Wait for it, or use one client at a time. |
@@ -166,4 +197,5 @@ On 2026-12-01, against `mlxl3 serve` with engine 2.0.40 and Inkling 2 Mini (EXL3
 - `curl` requests checked every status in the tables above: models with and without a key, streaming and non-streaming chat, `reasoning_effort` and the rejected fields. Each rejection returned the message quoted in Troubleshooting.
 - **Continue** and **Zed** were not run. Requests with the same fields they send (built from their source code: Continue with `maxStopWords: 0`, Zed with tools off) were accepted and streamed to the end.
 - **OpenCode 2.2.6** was run against the server and failed with the tool-call error described above.
-- The Python example was not run.
+- The Python examples were not run.
+- **Tool calling** was added afterwards and checked without a running model: unit tests of the HTTP mapping and of the engine's turn loop against a simulated engine, and the prompts the Qwen 3.6, Qwen 3.8 and Inkling 2 chat templates render for a tool history, compared with Hugging Face `transformers`. It was not yet run with a loaded model or an agent client.

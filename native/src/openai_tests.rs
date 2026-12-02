@@ -62,6 +62,13 @@ for line in sys.stdin:
  if mode=='output-limit': emit('delta',text='x'*3000,phase='answer')
  if mode=='error': emit('error',message='fixture error');continue
  if mode=='big-error': emit('error',message='é'*6000);continue
+ if mode.startswith('tools-'):
+  record({'tools':mode,'client_tools':request.get('client_tools'),'parallel':'parallel_tool_calls' in request})
+  if mode!='tools-only': emit('delta',text='Checking.',phase='answer')
+  calls=[{'name':'bash','arguments':{'command':'ls'}},{'name':'read','arguments':{'path':'a.rs'}}]
+  if mode=='tools-without-calls': calls=[]
+  emit('complete',stop_reason='tool_calls',tool_calls=calls,stats={'prompt_tokens':2,'generated_tokens':1})
+  continue
  if mode.startswith('stats-'):
   stats={'prompt_tokens':2,'generated_tokens':1}
   if mode=='stats-null': stats=None
@@ -661,6 +668,209 @@ fn loopback_origin_parser_rejects_authority_confusion() {
     }
 }
 
+fn tool_request(mode: &str, stream: bool, extra: Value) -> Request<Body> {
+    let mut body = json!({"model":"small","messages":[{"role":"user","content":mode}],
+        "stream":stream,"tools":[{"type":"function","function":{"name":"bash",
+            "parameters":{"type":"object","properties":{"command":{"type":"string"}}}}}]});
+    for (key, value) in extra.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    Request::builder()
+        .method(Method::POST)
+        .uri("/v1/chat/completions")
+        .header("authorization", "Bearer secret")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+/// The SSE `data:` values before `[DONE]`.
+fn sse_values(body: &str) -> Vec<Value> {
+    body.split("\n\n")
+        .filter_map(|event| event.strip_prefix("data: "))
+        .filter(|data| *data != "[DONE]")
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn tool_calls_reach_openai_clients_streamed_and_whole() {
+    let fixture = Fixture::new().await;
+    let expected = json!([
+        {"type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\"}"}},
+        {"type":"function","function":{"name":"read","arguments":"{\"path\":\"a.rs\"}"}}]);
+    let without_ids = |calls: &Value| {
+        let mut calls = calls.clone();
+        for call in calls.as_array_mut().unwrap() {
+            let id = call.as_object_mut().unwrap().remove("id").unwrap();
+            assert!(id.as_str().unwrap().starts_with("call_"), "{id}");
+            call.as_object_mut().unwrap().remove("index");
+        }
+        calls
+    };
+    // Whole: the calls, the text written with them, finish_reason "tool_calls".
+    let response = handle(
+        tool_request("tools-text", false, json!({})),
+        fixture.state.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let value: Value =
+        serde_json::from_slice(&to_bytes(response.into_body()).await.unwrap()).unwrap();
+    let choice = &value["choices"][0];
+    assert_eq!(choice["finish_reason"], "tool_calls");
+    assert_eq!(choice["message"]["content"], "Checking.");
+    assert_eq!(without_ids(&choice["message"]["tool_calls"]), expected);
+    let ids: Vec<_> = choice["message"]["tool_calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| call["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_ne!(ids[0], ids[1]);
+    fixture.released().await;
+    // Only calls: `content` is null, as OpenAI returns it.
+    let response = handle(
+        tool_request("tools-only", false, json!({})),
+        fixture.state.clone(),
+    )
+    .await
+    .unwrap();
+    let value: Value =
+        serde_json::from_slice(&to_bytes(response.into_body()).await.unwrap()).unwrap();
+    assert_eq!(value["choices"][0]["message"]["content"], Value::Null);
+    assert_eq!(value["choices"][0]["finish_reason"], "tool_calls");
+    fixture.released().await;
+    // parallel_tool_calls false: the first call only.
+    let response = handle(
+        tool_request("tools-text", false, json!({"parallel_tool_calls":false})),
+        fixture.state.clone(),
+    )
+    .await
+    .unwrap();
+    let value: Value =
+        serde_json::from_slice(&to_bytes(response.into_body()).await.unwrap()).unwrap();
+    assert_eq!(
+        without_ids(&value["choices"][0]["message"]["tool_calls"]),
+        json!([expected[0]])
+    );
+    fixture.released().await;
+    // Streamed: text deltas, one chunk with every call (with its index), then the finish.
+    let response = handle(
+        tool_request(
+            "tools-text",
+            true,
+            json!({"stream_options":{"include_usage":true}}),
+        ),
+        fixture.state.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = String::from_utf8(to_bytes(response.into_body()).await.unwrap().to_vec()).unwrap();
+    assert!(body.ends_with("data: [DONE]\n\n"), "{body}");
+    let values = sse_values(&body);
+    let deltas: Vec<_> = values
+        .iter()
+        .filter_map(|value| value["choices"].get(0))
+        .collect();
+    assert_eq!(deltas[0]["delta"], json!({"role":"assistant"}));
+    assert_eq!(deltas[1]["delta"], json!({"content":"Checking."}));
+    let calls = &deltas[2]["delta"]["tool_calls"];
+    assert_eq!(
+        calls
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|call| call["index"].clone())
+            .collect::<Vec<_>>(),
+        [json!(0), json!(1)]
+    );
+    assert_eq!(without_ids(calls), expected);
+    assert_eq!(deltas[3]["finish_reason"], "tool_calls");
+    assert_eq!(deltas.len(), 4, "{body}");
+    assert_eq!(values.last().unwrap()["usage"]["total_tokens"], 3);
+    fixture.released().await;
+    // What the bridge got: the normalized tools, never the HTTP-only option.
+    let records: Vec<Value> = fixture
+        .records()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|record: &Value| record.get("tools").is_some())
+        .collect();
+    assert_eq!(records.len(), 4);
+    for record in &records {
+        assert_eq!(record["parallel"], false);
+        assert_eq!(
+            record["client_tools"],
+            json!([{"type":"function","function":{"name":"bash",
+                "parameters":{"type":"object","properties":{"command":{"type":"string"}}}}}])
+        );
+    }
+    // tool_choice "none": no tools reach the bridge.
+    let response = handle(
+        tool_request("eos", false, json!({"tool_choice":"none"})),
+        fixture.state.clone(),
+    )
+    .await
+    .unwrap();
+    let value: Value =
+        serde_json::from_slice(&to_bytes(response.into_body()).await.unwrap()).unwrap();
+    assert_eq!(value["choices"][0]["finish_reason"], "stop");
+    assert!(value["choices"][0]["message"].get("tool_calls").is_none());
+    fixture.released().await;
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_tool_calls_end_without_calls_invalidates_the_bridge() {
+    for stream in [false, true] {
+        let fixture = Fixture::new().await;
+        let response = handle(
+            tool_request("tools-without-calls", stream, json!({})),
+            fixture.state.clone(),
+        )
+        .await
+        .unwrap();
+        let status = response.status();
+        let body =
+            String::from_utf8(to_bytes(response.into_body()).await.unwrap().to_vec()).unwrap();
+        if stream {
+            assert_eq!(status, StatusCode::OK);
+            assert!(body.contains("invalid bridge stop_reason"), "{body}");
+            assert!(
+                !body.contains("[DONE]") && !body.contains("tool_calls\":["),
+                "{body}"
+            );
+        } else {
+            assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        }
+        assert!(!fixture.state.healthy.load(Ordering::Acquire));
+        fixture.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn forced_tool_choices_are_rejected_before_the_bridge() {
+    let fixture = Fixture::new().await;
+    for choice in [
+        json!("required"),
+        json!({"type":"function","function":{"name":"bash"}}),
+    ] {
+        let response = handle(
+            tool_request("tools-text", false, json!({"tool_choice":choice})),
+            fixture.state.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        fixture.released().await;
+    }
+    assert!(!fixture.records().contains("tools-text"));
+    assert_fresh(&fixture).await;
+    fixture.finish().await;
+}
+
 #[tokio::test]
 async fn capabilities_describe_validator_and_hide_private_ready_fields() {
     let fixture = Fixture::new().await;
@@ -726,7 +936,6 @@ async fn capabilities_describe_validator_and_hide_private_ready_fields() {
     assert_eq!(caps["api"]["reasoning_effort"], cfg!(feature = "chat"));
     for (flag, field, value) in [
         ("stop_sequences", "stop", json!(["halt"])),
-        ("tool_calls", "tools", json!([{"type":"function"}])),
         ("seed", "seed", json!(1)),
         ("logit_bias", "logit_bias", json!({"1":1})),
         ("multiple_choices", "n", json!(2)),
@@ -737,6 +946,21 @@ async fn capabilities_describe_validator_and_hide_private_ready_fields() {
         let mut body: Value = serde_json::from_str(&completion_body("eos", false)).unwrap();
         body[field] = value;
         assert!(bridge_request(&body, "small").is_err(), "{flag}");
+    }
+    // Advertised tool choices are exactly the accepted ones.
+    assert_eq!(caps["api"]["tool_calls"], true);
+    for choice in ["auto", "none", "required"] {
+        let mut body: Value = serde_json::from_str(&completion_body("eos", false)).unwrap();
+        body["tools"] = json!([{"type":"function","function":{"name":"f"}}]);
+        body["tool_choice"] = json!(choice);
+        assert_eq!(
+            bridge_request(&body, "small").is_ok(),
+            caps["api"]["tool_choice"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(choice)),
+            "{choice}"
+        );
     }
     assert_eq!(caps["api"]["sampling"]["frequency_penalty"], false);
     let mut body: Value = serde_json::from_str(&completion_body("eos", false)).unwrap();

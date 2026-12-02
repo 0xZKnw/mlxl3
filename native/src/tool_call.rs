@@ -712,6 +712,62 @@ fn marker_suffix_start(text: &[u8], marker: &[u8]) -> usize {
         .unwrap_or(text.len())
 }
 
+/// Function tools one request may give (the OpenAI API limit).
+pub const MAX_CLIENT_TOOLS: usize = 128;
+
+/// The function tools an OpenAI client offers, in the form the chat templates render
+/// (`{"type":"function","function":{"name","description","parameters"}}`). Names are 1 to 64
+/// ASCII letters, digits, `_`, `-`, `.` or `:` and unique; `parameters` is a JSON object
+/// (omitted: no arguments); other fields (`strict`...) are ignored.
+pub fn client_tools(tools: &[Value]) -> Result<Vec<Value>> {
+    ensure!(
+        tools.len() <= MAX_CLIENT_TOOLS,
+        "tools accepts at most {MAX_CLIENT_TOOLS} functions"
+    );
+    let mut names = std::collections::HashSet::new();
+    tools
+        .iter()
+        .map(|tool| {
+            ensure!(
+                tool.get("type").and_then(Value::as_str) == Some("function"),
+                "each tool must have type \"function\""
+            );
+            let function = tool
+                .get("function")
+                .and_then(Value::as_object)
+                .context("each tool requires a function object")?;
+            let name = function
+                .get("name")
+                .and_then(Value::as_str)
+                .context("each function tool requires a name")?;
+            ensure!(
+                (1..=64).contains(&name.len())
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"_-.:".contains(&byte)),
+                "invalid tool name {name:?}: use 1 to 64 letters, digits, _, -, . or :"
+            );
+            ensure!(names.insert(name), "duplicate tool name {name:?}");
+            let mut normalized = Map::new();
+            normalized.insert("name".into(), Value::from(name));
+            match function.get("description") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(text)) => {
+                    normalized.insert("description".into(), Value::from(text.as_str()));
+                }
+                Some(_) => anyhow::bail!("the description of tool {name:?} must be a string"),
+            }
+            let parameters = match function.get("parameters") {
+                None | Some(Value::Null) => serde_json::json!({"type":"object", "properties":{}}),
+                Some(schema @ Value::Object(_)) => schema.clone(),
+                Some(_) => anyhow::bail!("the parameters of tool {name:?} must be a JSON object"),
+            };
+            normalized.insert("parameters".into(), parameters);
+            Ok(serde_json::json!({"type":"function", "function":normalized}))
+        })
+        .collect()
+}
+
 /// Tool rounds a chat request may run before its final answer (older clients: 5).
 pub const DEFAULT_TOOL_ROUNDS: usize = 5;
 /// Upper bound a request may ask for (the Agent mode asks for more than the chat).
@@ -812,6 +868,75 @@ pub fn shown_arguments(arguments: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn client_tools_are_normalized_for_the_templates() {
+        use serde_json::json;
+        let tools = super::client_tools(&[
+            json!({"type":"function", "function":{
+                "name":"read_file", "description":"Read a file", "strict":true,
+                "parameters":{"type":"object", "properties":{"path":{"type":"string"}}}
+            }}),
+            json!({"type":"function", "function":{"name":"mcp.server:list-all_2"}}),
+        ])
+        .unwrap();
+        assert_eq!(
+            tools,
+            [
+                json!({"type":"function", "function":{
+                    "name":"read_file", "description":"Read a file",
+                    "parameters":{"type":"object", "properties":{"path":{"type":"string"}}}
+                }}),
+                json!({"type":"function", "function":{
+                    "name":"mcp.server:list-all_2",
+                    "parameters":{"type":"object", "properties":{}}
+                }}),
+            ]
+        );
+        assert_eq!(
+            super::client_tools(&[]).unwrap(),
+            Vec::<serde_json::Value>::new()
+        );
+        let name = |name: &str| json!({"type":"function", "function":{"name":name}});
+        assert!(super::client_tools(&[name(&"a".repeat(64))]).is_ok());
+        let many: Vec<_> = (0..=super::MAX_CLIENT_TOOLS)
+            .map(|i| name(&format!("t{i}")))
+            .collect();
+        assert!(super::client_tools(&many[..super::MAX_CLIENT_TOOLS]).is_ok());
+        for (tools, error) in [
+            (many.clone(), "at most 128"),
+            (vec![json!({"function":{"name":"a"}})], "type \"function\""),
+            (
+                vec![json!({"type":"code_interpreter"})],
+                "type \"function\"",
+            ),
+            (vec![json!({"type":"function"})], "function object"),
+            (
+                vec![json!({"type":"function", "function":{}})],
+                "requires a name",
+            ),
+            (vec![name("")], "invalid tool name"),
+            (vec![name(&"a".repeat(65))], "invalid tool name"),
+            (vec![name("read file")], "invalid tool name"),
+            (vec![name("lire_fichier_é")], "invalid tool name"),
+            (vec![name("a"), name("b"), name("a")], "duplicate tool name"),
+            (
+                vec![json!({"type":"function", "function":{"name":"a", "description":1}})],
+                "must be a string",
+            ),
+            (
+                vec![json!({"type":"function", "function":{"name":"a", "parameters":"{}"}})],
+                "must be a JSON object",
+            ),
+            (
+                vec![json!({"type":"function", "function":{"name":"a", "parameters":[]}})],
+                "must be a JSON object",
+            ),
+        ] {
+            let message = super::client_tools(&tools).unwrap_err().to_string();
+            assert!(message.contains(error), "{message}");
+        }
+    }
+
     #[test]
     fn parses_inkling_tool_calls() {
         let m = super::INKLING_INVOKE;
