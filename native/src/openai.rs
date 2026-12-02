@@ -3007,6 +3007,7 @@ print(json.dumps({'prompt': prompt, 'ids': t.encode(prompt, add_special_tokens=F
         assert!(lengths[1] > lengths[0], "{lengths:?}");
     }
 
+    #[cfg(feature = "chat")]
     #[test]
     #[ignore = "requires MLXL3_TOKENIZER_MODEL and local Python transformers; no download"]
     fn local_transformers_render_openai_tool_history_like_reference() {
