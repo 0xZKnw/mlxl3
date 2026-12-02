@@ -1354,7 +1354,7 @@
     ".rope": 1,
     ".rope_with_freqs": 1,
     ".scalar_mul": 2,
-    ".shape": 44,
+    ".shape": 50,
     ".slice": 9,
     ".slice_update": 2,
     ".take": 1,
@@ -1410,6 +1410,7 @@
     "array API concatenate": 2,
     "array API conv1d": 1,
     "array API conv2d_depthwise": 1,
+    "array API conv2d_same": 1,
     "array API conv2d_stride2": 1,
     "array API dequantize_affine": 1,
     "array API disk_profile": 1,
@@ -1620,7 +1621,7 @@
     "mlx": 1
   },
   "native/src/cli.rs": {
-    "mlx": 2
+    "mlx": 3
   },
   "native/src/codec.rs": {
     ".to_f32": 2,
@@ -3015,7 +3016,7 @@
     "Array::sdpa": 1
   },
   "native/src/lib.rs": {
-    "mlx": 37
+    "mlx": 39
   },
   "native/src/linear.rs": {
     ".add": 11,
@@ -3317,7 +3318,7 @@
     ".to_f16_bits": 32,
     ".to_f32": 15,
     ".to_u32": 3,
-    ".transpose": 22,
+    ".transpose": 23,
     ".try_clone": 9,
     "Array::concatenate": 1,
     "Array::from_f16_bits": 42,
@@ -3385,7 +3386,7 @@
     "config MLXL3_PROMPT_CACHE_TRACE": 4,
     "config MLXL3_Q36_MOE_GROUP": 1,
     "config MLXL3_RETAIN_LOAD_CACHE": 1,
-    "mlx": 381,
+    "mlx": 383,
     "mlx_enabled": 1
   },
   "native/src/mcp.rs": {
@@ -3569,14 +3570,14 @@
     "config MLXL3_FLASH_MODEL": 1
   },
   "native/src/openai.rs": {
-    ".take": 18,
+    ".take": 19,
     ".transpose": 1,
-    "config MLXL3_TEST_PYTHON": 2,
-    "config MLXL3_TOKENIZER_MODEL": 2,
+    "config MLXL3_TEST_PYTHON": 3,
+    "config MLXL3_TOKENIZER_MODEL": 3,
     "mlx": 1
   },
   "native/src/openai_tests.rs": {
-    ".finish": 23,
+    ".finish": 26,
     ".take": 7,
     "config MLXL3_API_SIGNAL_FIXTURE": 1
   },
@@ -4282,6 +4283,59 @@
     "config MLXL3_TOPK_READBACK": 1,
     "shader mlxl3_topk_rows_{dtype}_{vocab}_{rank}_v1": 1
   },
+  "native/src/unlimited_svg.rs": {
+    ".add": 3,
+    ".argmax": 1,
+    ".astype": 6,
+    ".dtype": 1,
+    ".eval": 2,
+    ".log_probs": 1,
+    ".matmul": 1,
+    ".reshape": 7,
+    ".rms_norm": 3,
+    ".rope": 2,
+    ".shape": 14,
+    ".slice": 2,
+    ".softmax_precise": 1,
+    ".swiglu": 1,
+    ".take": 1,
+    ".to_u32": 1,
+    ".transpose": 3,
+    ".try_clone": 1,
+    "Array::concatenate": 3,
+    "Array::from_f32": 1,
+    "Array::from_i32": 1,
+    "Array::sdpa": 2,
+    "Array::sdpa_mask": 1,
+    "array::clear_cache": 1
+  },
+  "native/src/unlimited_svg_vision.rs": {
+    ".add": 10,
+    ".astype": 5,
+    ".broadcast_to": 1,
+    ".conv2d_same": 1,
+    ".conv2d_stride2": 2,
+    ".dtype": 1,
+    ".eval": 12,
+    ".gelu": 1,
+    ".layer_norm_without_weight": 1,
+    ".matmul": 5,
+    ".mul": 2,
+    ".reshape": 32,
+    ".scalar_mul": 1,
+    ".shape": 7,
+    ".sigmoid": 1,
+    ".slice": 7,
+    ".take": 1,
+    ".to_f32": 1,
+    ".transpose": 15,
+    "Array::concatenate": 7,
+    "Array::from_f32": 4,
+    "Array::from_i32": 1,
+    "Array::sdpa": 1,
+    "Array::sdpa_mask": 1,
+    "Array::zeros_dtype": 2
+  },
   "native/src/vision_input.rs": {
     ".sqrt": 3,
     ".sum": 1,
@@ -4356,11 +4410,13 @@
   },
   "native/tests/runtime_gpu.rs": {
     "Array::concatenate": 1,
+    "Array::from_bytes": 1,
     "Array::from_f16_bits": 6,
-    "Array::from_f32": 4,
+    "Array::from_f32": 8,
     "Array::from_u16": 1,
     "Array::zeros": 1,
     "array::Array": 1,
+    "array::Dtype": 3,
     "mlx": 3
   },
   "native/tests/uninitialized_bank_proof.cpp": {
@@ -4383,6 +4439,9 @@
     "mlx": 15,
     "mlx.metallib": 5,
     "mlx_enabled": 2
+  },
+  "scripts/build-macos-app.sh": {
+    "mlx": 1
   },
   "scripts/build-quantizer.sh": {
     "mlx": 1,
@@ -4432,6 +4491,11 @@
     "libjaccl.dylib": 1,
     "libmlx.dylib": 1,
     "mlx.metallib": 1
+  },
+  "scripts/dedupe-quantizer-mlx.sh": {
+    "libjaccl.dylib": 2,
+    "mlx": 8,
+    "mlx.metallib": 2
   },
   "scripts/experimental-draft-head.py": {
     "call mlx.core.array": 1,
