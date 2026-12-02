@@ -112,7 +112,7 @@ struct LabWorkspaceView: View {
                 .id(page)
             }
         }
-        .font(StudioFonts.mono(13))
+        .font(StudioFonts.ui(13))
         .foregroundStyle(StudioTheme.ink)
         .onExitCommand(perform: onBack)
     }
@@ -206,14 +206,14 @@ struct LabWorkspaceView: View {
         return HStack(alignment: .center, spacing: compact ? 18 : 34) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .center, spacing: 8) {
-                    Text(L("Tokens utilisés", "Tokens used")).font(StudioFonts.mono(12, weight: .medium))
+                    Text(L("Tokens utilisés", "Tokens used")).font(StudioFonts.ui(12, weight: .medium))
                         .foregroundStyle(StudioTheme.secondary)
                     if let change = Self.change(current: totals.totalTokens, previous: summary.previousPeriodTokens) {
                         trend(change)
                     }
                 }
                 Text(value(totals.totalTokens))
-                    .font(StudioFonts.mono(compact ? 36 : 42, weight: .semibold))
+                    .font(StudioFonts.ui(compact ? 36 : 42, weight: .semibold))
                     .tracking(-0.8)
                     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.45)
                     .accessibilityIdentifier("lab.usage.total")
@@ -222,7 +222,7 @@ struct LabWorkspaceView: View {
                 Text(generationCount(totals.generations) + " · " + days)
                     .foregroundStyle(StudioTheme.secondary)
                 if let prior = summary.previousPeriodTokens, let description = comparison(prior) {
-                    Text(description).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
+                    Text(description).font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -253,7 +253,7 @@ struct LabWorkspaceView: View {
                     let fraction = Self.formattedShare(Double(cached) / Double(totals.inputTokens), locale: locale)
                     Text(L("\(value(cached)) en cache · \(fraction) de l’entrée",
                            "\(value(cached)) cached · \(fraction) of input"))
-                        .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
+                        .font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.secondary)
                 }
             }
             .frame(width: min(304, width * (compact ? 0.40 : 0.39)))
@@ -268,7 +268,7 @@ struct LabWorkspaceView: View {
         let up = change > 0, flat = change == 0
         return Label(flat ? share : (up ? "+" : "−") + share,
                      systemImage: flat ? "arrow.right" : up ? "arrow.up.right" : "arrow.down.right")
-            .font(StudioFonts.mono(11.5, weight: .medium)).monospacedDigit()
+            .font(StudioFonts.ui(11.5, weight: .medium)).monospacedDigit()
             .foregroundStyle(StudioTheme.secondary)
             .padding(.horizontal, 7).frame(height: 19)
             .background(StudioTheme.contrast.opacity(0.06), in: Capsule())
@@ -291,9 +291,9 @@ struct LabWorkspaceView: View {
             HStack(spacing: 5) {
                 Circle().fill(isOutput ? Self.outputColor : StudioTheme.secondary)
                     .frame(width: 7, height: 7).accessibilityHidden(true)
-                Text(title).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
+                Text(title).font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.secondary)
             }
-            Text(value(count)).monospacedDigit().font(StudioFonts.mono(18, weight: .medium))
+            Text(value(count)).monospacedDigit().font(StudioFonts.ui(18, weight: .medium))
                 .foregroundStyle(isOutput ? Self.outputColor : StudioTheme.ink)
                 .lineLimit(1).minimumScaleFactor(0.55)
         }
@@ -328,10 +328,10 @@ struct LabWorkspaceView: View {
                         Rectangle().fill(StudioTheme.edge.opacity(0.7)).frame(height: 0.5).accessibilityHidden(true)
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(figure.name).font(StudioFonts.mono(11.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
-                        Text(figure.number).font(StudioFonts.mono(15, weight: .semibold)).monospacedDigit()
+                        Text(figure.name).font(StudioFonts.ui(11.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
+                        Text(figure.number).font(StudioFonts.ui(15, weight: .semibold)).monospacedDigit()
                             .foregroundStyle(figure.color).lineLimit(1).minimumScaleFactor(0.7)
-                        Text(figure.note).font(StudioFonts.mono(11.5)).foregroundStyle(StudioTheme.quiet)
+                        Text(figure.note).font(StudioFonts.ui(11.5)).foregroundStyle(StudioTheme.quiet)
                             .lineLimit(1).minimumScaleFactor(0.8)
                     }
                     .padding(.horizontal, 14).padding(.vertical, 9)
@@ -355,11 +355,11 @@ struct LabWorkspaceView: View {
 
     private func activityValue(_ name: String, _ number: String, note: String, compact: Bool, color: Color = StudioTheme.ink) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(name).font(StudioFonts.mono(12, weight: .medium)).foregroundStyle(StudioTheme.secondary)
-            Text(number).font(StudioFonts.mono(compact ? 17 : 20, weight: .semibold)).monospacedDigit()
+            Text(name).font(StudioFonts.ui(12, weight: .medium)).foregroundStyle(StudioTheme.secondary)
+            Text(number).font(StudioFonts.ui(compact ? 17 : 20, weight: .semibold)).monospacedDigit()
                 .foregroundStyle(color)
                 .lineLimit(1).minimumScaleFactor(0.65)
-            Text(note).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
+            Text(note).font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet)
                 .lineLimit(1).minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -387,7 +387,7 @@ struct LabWorkspaceView: View {
                 Text(L("Moy. tok/s", "Avg. tok/s")).frame(width: column, alignment: .trailing)
                 Text(L("Max. tok/s", "Max. tok/s")).frame(width: column, alignment: .trailing)
             }
-            .font(StudioFonts.mono(11.5, weight: .medium)).foregroundStyle(StudioTheme.quiet)
+            .font(StudioFonts.ui(11.5, weight: .medium)).foregroundStyle(StudioTheme.quiet)
             .padding(.horizontal, 16).padding(.vertical, 10).help(metricsHelp)
             ForEach(models) { model in
                 Rectangle().fill(StudioTheme.edge.opacity(0.7)).frame(height: 0.5).accessibilityHidden(true)
@@ -404,7 +404,7 @@ struct LabWorkspaceView: View {
                         rate(stats.decode?.average).frame(width: column, alignment: .trailing)
                         rate(stats.decode?.maximum).frame(width: column, alignment: .trailing)
                     }
-                    .font(StudioFonts.mono(13.5))
+                    .font(StudioFonts.ui(13.5))
                     let input = value(stats.inputTokens), output = value(stats.outputTokens)
                     let detail = generationCount(stats.generations) + " · " +
                         L("\(input) en entrée · \(output) en sortie", "\(input) input · \(output) output")
@@ -423,7 +423,7 @@ struct LabWorkspaceView: View {
                         .frame(width: 2 * column + 10, height: 4)
                         .accessibilityHidden(true)
                     }
-                    .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
+                    .font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.secondary)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .accessibilityElement(children: .ignore)
@@ -477,7 +477,7 @@ private struct LabDailyChart: View {
         let shown = hovered.flatMap { days.indices.contains($0) ? days[$0] : nil }
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(L("Activité quotidienne", "Daily activity")).font(StudioFonts.mono(12, weight: .medium))
+                Text(L("Activité quotidienne", "Daily activity")).font(StudioFonts.ui(12, weight: .medium))
                     .foregroundStyle(StudioTheme.secondary)
                 Spacer(minLength: 0)
                 Group {
@@ -491,7 +491,7 @@ private struct LabDailyChart: View {
                             .foregroundStyle(StudioTheme.quiet)
                     }
                 }
-                .font(StudioFonts.mono(12)).monospacedDigit().lineLimit(1)
+                .font(StudioFonts.ui(12)).monospacedDigit().lineLimit(1)
             }
             GeometryReader { geometry in
                 let count = CGFloat(days.count)
@@ -542,7 +542,7 @@ private struct LabDailyChart: View {
                 Spacer(minLength: 8)
                 Text(days.last?.formatted(locale: locale) ?? "")
             }
-            .font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.quiet)
+            .font(StudioFonts.ui(11)).foregroundStyle(StudioTheme.quiet)
         }
         .frame(maxHeight: .infinity)
         .studioCard(padding: 16)

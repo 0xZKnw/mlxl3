@@ -287,7 +287,7 @@ struct QuantizationStudioView: View {
           HStack(spacing: 10) {
             ProgressView().controlSize(.small)
             Text(L("Lecture de la configuration et des en-têtes…", "Reading configuration and headers…"))
-              .font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
+              .font(StudioFonts.ui(12.5)).foregroundStyle(StudioTheme.secondary)
             Spacer()
             Button(L("Annuler", "Cancel")) { quantizer.cancel() }.buttonStyle(.studio)
           }
@@ -296,10 +296,10 @@ struct QuantizationStudioView: View {
         if let source = quantizer.source {
           VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
-              Text(source.modelType.uppercased()).font(StudioFonts.mono(14, weight: .semibold))
+              Text(source.modelType.uppercased()).font(StudioFonts.ui(14, weight: .semibold))
               Spacer()
               Text(ByteCountFormatter.string(fromByteCount: source.sourceBytes, countStyle: .file))
-                .font(StudioFonts.mono(13, weight: .medium)).monospacedDigit().foregroundStyle(StudioTheme.secondary)
+                .font(StudioFonts.ui(13, weight: .medium)).monospacedDigit().foregroundStyle(StudioTheme.secondary)
             }
             HStack(spacing: 8) {
               compatibility(
@@ -308,7 +308,7 @@ struct QuantizationStudioView: View {
               compatibility(
                 L("Conversion EXL3", "EXL3 conversion"), available: source.conversionSupported)
             }
-            Text(source.reason).font(StudioFonts.mono(12)).foregroundStyle(
+            Text(source.reason).font(StudioFonts.ui(12)).foregroundStyle(
               source.conversionSupported ? StudioTheme.secondary : StudioTheme.warning)
               .fixedSize(horizontal: false, vertical: true)
             Text(
@@ -317,7 +317,7 @@ struct QuantizationStudioView: View {
                 : L(
                   "En-têtes vérifiés après téléchargement, avant conversion",
                   "Headers checked after download, before conversion")
-            ).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
+            ).font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet)
             Text(
               source.revision == "local"
                 ? source.source : source.source + " @ " + source.revision.prefix(12)
@@ -386,14 +386,14 @@ struct QuantizationStudioView: View {
             } else if quantizer.converting {
               ProgressView().controlSize(.small)
             }
-            Text(quantizer.phase).font(StudioFonts.mono(12.5)).textSelection(.enabled)
+            Text(quantizer.phase).font(StudioFonts.ui(12.5)).textSelection(.enabled)
             if let quality = quantizer.quality {
               Text(quality).font(StudioFonts.mono(11.5)).textSelection(.enabled)
               Text(
                 L(
                   "Validation limitée à une fenêtre indépendante de 256 tokens maximum.",
                   "Validation covers one independent window of at most 256 tokens.")
-              ).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
+              ).font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet)
             }
           }
           .studioCard(padding: 14, radius: 10)
@@ -409,17 +409,17 @@ struct QuantizationStudioView: View {
               ).frame(maxWidth: .infinity, alignment: .leading)
             }.frame(height: 170).studioCard(padding: 12, radius: 10).padding(.top, 8)
           }
-          .font(StudioFonts.mono(12.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
+          .font(StudioFonts.ui(12.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
         }
         Text(
           L(
             "Les modèles d’inférence sont éjectés avant conversion. Les poids source restent inchangés et la sortie doit être un nouveau dossier. LFM2 et LFM3 (denses) sont convertis par le moteur natif ; les autres architectures, dont LFM2-MoE et Ling, peuvent être lisibles par le moteur sans être convertibles ici.",
             "Interactive models are unloaded before conversion. Source weights remain unchanged and output must be a new folder. Dense LFM2 and LFM3 are converted by the native engine; other architectures, including LFM2-MoE and Ling, may run in the engine without being convertible here."
           )
-        ).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet).fixedSize(horizontal: false, vertical: true)
+        ).font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet).fixedSize(horizontal: false, vertical: true)
       }.padding(.horizontal, 32).padding(.top, 40).padding(.bottom, 36)
     }
-    .font(StudioFonts.mono(13))
+    .font(StudioFonts.ui(13))
   }
 
   private func compatibility(_ label: String, available: Bool) -> some View {
@@ -431,8 +431,8 @@ struct QuantizationStudioView: View {
 
   private func hint(_ title: String, _ explanation: String) -> some View {
     HStack(spacing: 5) {
-      Text(title).font(StudioFonts.mono(12.5, weight: .medium))
-      Image(systemName: "questionmark.circle").font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.quiet).help(explanation)
+      Text(title).font(StudioFonts.ui(12.5, weight: .medium))
+      Image(systemName: "questionmark.circle").font(StudioFonts.ui(11)).foregroundStyle(StudioTheme.quiet).help(explanation)
         .accessibilityLabel(explanation)
     }
   }
@@ -448,7 +448,7 @@ struct QuantizationStudioView: View {
           ))
         Slider(value: $quantizer.settings.bits, in: 2...8, step: 0.1).tint(studio.accentColor)
           .accessibilityLabel("BPW")
-        Text(String(format: "%.1f", quantizer.settings.bits)).font(StudioFonts.mono(12.5, weight: .medium)).monospacedDigit().frame(width: 32)
+        Text(String(format: "%.1f", quantizer.settings.bits)).font(StudioFonts.ui(12.5, weight: .medium)).monospacedDigit().frame(width: 32)
       }
       HStack {
         hint(
@@ -480,7 +480,7 @@ struct QuantizationStudioView: View {
         Text(
           quantizer.settings.calibration.isEmpty
             ? "WikiText-2" : URL(fileURLWithPath: quantizer.settings.calibration).lastPathComponent
-        ).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary).lineLimit(1).truncationMode(.middle)
+        ).font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.secondary).lineLimit(1).truncationMode(.middle)
         Spacer(minLength: 8)
         Button(L("Choisir…", "Choose…")) { chooseText(validation: false) }
           .buttonStyle(.studio(.secondary, height: 26))
@@ -505,7 +505,7 @@ struct QuantizationStudioView: View {
             ).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
           }.frame(height: 110).padding(.top, 6)
         }
-        .font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
+        .font(StudioFonts.ui(12.5)).foregroundStyle(StudioTheme.secondary)
       }
       HStack {
         hint(
@@ -515,7 +515,7 @@ struct QuantizationStudioView: View {
             "Vocabulary projection. Higher precision can help quality at a size cost. A tied head follows the plain FP16 embedding."
           ))
         if source.tiedHead {
-          Text(L("Liée à l’embedding · FP16", "Tied to embedding · FP16")).font(StudioFonts.mono(12))
+          Text(L("Liée à l’embedding · FP16", "Tied to embedding · FP16")).font(StudioFonts.ui(12))
             .foregroundStyle(StudioTheme.secondary)
         } else {
           Toggle(L("Conserver en FP16", "Keep FP16"), isOn: $quantizer.settings.keepHead)
@@ -546,7 +546,7 @@ struct QuantizationStudioView: View {
         }
       }
     }
-    .font(StudioFonts.mono(12.5))
+    .font(StudioFonts.ui(12.5))
   }
 
   private func chooseSource() {

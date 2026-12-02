@@ -37,12 +37,12 @@ struct ConversationDisplaySettings: View {
                     .font(StudioTheme.display(25)).tracking(StudioTheme.displayTracking(-0.5))
             }
             VStack(alignment: .leading, spacing: 9) {
-                Text(L("Largeur des réponses", "Response width")).font(StudioFonts.mono(13, weight: .medium))
+                Text(L("Largeur des réponses", "Response width")).font(StudioFonts.ui(13, weight: .medium))
                 HStack(spacing: 5) {
                     ForEach(ConversationReadingWidth.allCases, id: \.self) { width in
                         Button { studio.setReadingWidth(width) } label: {
                             Text(width.title)
-                                .font(StudioFonts.mono(12, weight: studio.readingWidth == width ? .semibold : .regular))
+                                .font(StudioFonts.ui(12, weight: studio.readingWidth == width ? .semibold : .regular))
                                 .frame(maxWidth: .infinity).frame(height: 32)
                         }
                         .buttonStyle(StudioControlStyle(emphasized: studio.readingWidth == width, cornerRadius: 8))
@@ -57,24 +57,24 @@ struct ConversationDisplaySettings: View {
                     Spacer()
                     Text("\(Int(studio.responseTextSize)) pt").monospacedDigit()
                         .foregroundStyle(StudioTheme.secondary)
-                }.font(StudioFonts.mono(13, weight: .medium))
+                }.font(StudioFonts.ui(13, weight: .medium))
                 HStack(spacing: 12) {
-                    Text("A").font(StudioFonts.mono(11)).accessibilityHidden(true)
+                    Text("A").font(StudioFonts.ui(11)).accessibilityHidden(true)
                     Slider(value: Binding(get: { studio.responseTextSize }, set: { studio.setResponseTextSize($0) }),
                            in: ResponseTextSize.range)
                         .tint(studio.accentColor)
                         .accessibilityLabel(L("Taille du texte", "Text size"))
                         .accessibilityValue("\(Int(studio.responseTextSize)) pt")
-                    Text("A").font(StudioFonts.mono(21)).accessibilityHidden(true)
+                    Text("A").font(StudioFonts.ui(21)).accessibilityHidden(true)
                 }
                 Text(L("Exemple de texte", "Sample text"))
-                    .font(StudioFonts.mono(studio.responseTextSize))
+                    .font(StudioFonts.ui(studio.responseTextSize))
                     .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
                     .padding(.vertical, 4)
                 Button(L("Réinitialiser la taille", "Reset text size")) {
                     studio.setResponseTextSize(ResponseTextSize.defaultValue)
                 }
-                .buttonStyle(StudioControlStyle(cornerRadius: 8)).font(StudioFonts.mono(11))
+                .buttonStyle(StudioControlStyle(cornerRadius: 8)).font(StudioFonts.ui(11))
                 .padding(.vertical, 4)
                 .foregroundStyle(StudioTheme.secondary)
                 .disabled(studio.responseTextSize == ResponseTextSize.defaultValue)

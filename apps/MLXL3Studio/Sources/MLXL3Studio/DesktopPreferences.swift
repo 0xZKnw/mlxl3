@@ -199,10 +199,10 @@ enum ConversationFont: String, CaseIterable, Sendable {
     }
     var title: String {
         switch self {
-        case .standard: L("OpenMono", "OpenMono")
+        case .standard: StudioFonts.uiFamily
         case .rounded: L("Arrondie", "Rounded")
         case .serif: L("Avec empattements", "Serif")
-        case .monospaced: L("SF Mono", "SF Mono")
+        case .monospaced: L("OpenMono", "OpenMono")
         }
     }
     var design: Font.Design {
@@ -213,11 +213,14 @@ enum ConversationFont: String, CaseIterable, Sendable {
         case .monospaced: .monospaced
         }
     }
-    /// Message text. Standard is the app's typeface (OpenMono); the other
-    /// choices keep the system designs.
+    /// Message text. Standard is the interface typeface, Monospaced the code
+    /// typeface (OpenMono); Rounded and Serif keep the system designs.
     func font(size: CGFloat, weight: Font.Weight) -> Font {
-        self == .standard ? StudioFonts.mono(size, weight: weight)
-            : .system(size: size, weight: weight, design: design)
+        switch self {
+        case .standard: StudioFonts.ui(size, weight: weight)
+        case .monospaced: StudioFonts.mono(size, weight: weight)
+        default: .system(size: size, weight: weight, design: design)
+        }
     }
 }
 

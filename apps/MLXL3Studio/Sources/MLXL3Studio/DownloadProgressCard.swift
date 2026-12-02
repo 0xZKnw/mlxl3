@@ -36,7 +36,7 @@ struct DownloadNotificationButton: View {
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 16) {
                 Text(L("Téléchargements", "Downloads"))
-                    .font(StudioFonts.mono(14, weight: .semibold))
+                    .font(StudioFonts.ui(14, weight: .semibold))
                 if let repo = library.lastDownloadRepo {
                     let job = library.pending.first { $0.repo == repo }
                     DownloadProgressCard(
@@ -47,7 +47,7 @@ struct DownloadNotificationButton: View {
                             ? { if let job { library.resume(job, studio: studio) } } : nil)
                 } else {
                     Text(L("Aucun téléchargement en cours", "No downloads in progress"))
-                        .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
+                        .font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.secondary)
                 }
             }
             .padding(18)
@@ -88,12 +88,12 @@ struct DownloadProgressCard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: status == .complete ? "checkmark.circle" : status == .failed ? "exclamationmark.circle" : "shippingbox")
-                    .font(StudioFonts.mono(16)).foregroundStyle(status == .failed ? .orange : StudioTheme.secondary)
+                    .font(StudioFonts.ui(16)).foregroundStyle(status == .failed ? .orange : StudioTheme.secondary)
                     .frame(width: 20, height: 22)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(repository.split(separator: "/").last.map(String.init) ?? repository)
-                        .font(StudioFonts.mono(12, weight: .semibold)).lineLimit(2).truncationMode(.middle)
-                    Text(title).font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.secondary)
+                        .font(StudioFonts.ui(12, weight: .semibold)).lineLimit(2).truncationMode(.middle)
+                    Text(title).font(StudioFonts.ui(11)).foregroundStyle(StudioTheme.secondary)
                 }
                 Spacer(minLength: 4)
                 if active {
@@ -114,16 +114,16 @@ struct DownloadProgressCard: View {
                     Text(volume(progress.completed) + " / " + (progress.total > 0 ? volume(progress.total) : "—"))
                     Spacer()
                     Text(fraction.formatted(.percent.precision(.fractionLength(0))))
-                }.font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.secondary).monospacedDigit()
+                }.font(StudioFonts.ui(11)).foregroundStyle(StudioTheme.secondary).monospacedDigit()
             } else if active {
                 ProgressView().controlSize(.small).accessibilityLabel(title)
             }
             if active && transferring, let rate = progress.bytesPerSecond {
                 Text((rate / 1_000_000).formatted(.number.precision(.fractionLength(1))) + " " + L("Mo/s", "MB/s"))
-                    .font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.secondary).monospacedDigit()
+                    .font(StudioFonts.ui(11)).foregroundStyle(StudioTheme.secondary).monospacedDigit()
             }
             if let message, status != .complete {
-                Text(message).font(StudioFonts.mono(11))
+                Text(message).font(StudioFonts.ui(11))
                     .foregroundStyle(status == .failed ? .orange : StudioTheme.secondary)
                     .textSelection(.enabled)
             }

@@ -37,7 +37,7 @@ struct MCPManagerView: View {
                     }
                     if names.isEmpty {
                         Text(L("Ajoutez un serveur pour connecter ses outils.", "Add a server to connect its tools."))
-                            .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
+                            .font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 18).padding(.top, 10)
@@ -143,7 +143,7 @@ struct MCPManagerView: View {
                             .padding(.top, 8)
                             .accessibilityLabel(L("Configuration JSON", "JSON configuration"))
                     }
-                    .font(StudioFonts.mono(13, weight: .medium))
+                    .font(StudioFonts.ui(13, weight: .medium))
                     HStack(spacing: 8) {
                         Button(L("Enregistrer", "Save")) { save() }
                             .buttonStyle(.studio(.primary)).disabled(name.isEmpty)
@@ -169,7 +169,7 @@ struct MCPManagerView: View {
                                 "Choisissez un projet pour limiter ses outils.",
                                 "Choose a project to restrict its tools.")
                     )
-                    .font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
+                    .font(StudioFonts.ui(12.5)).foregroundStyle(StudioTheme.secondary)
                     ForEach(studio.mcpTools) { tool in
                         SettingToggleRow(
                             title: tool.id, detail: tool.function.description,
@@ -190,13 +190,13 @@ struct MCPManagerView: View {
                                 "Testez une connexion pour afficher ses outils.",
                                 "Test a connection to list its tools.")
                         )
-                        .font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.quiet)
+                        .font(StudioFonts.ui(12.5)).foregroundStyle(StudioTheme.quiet)
                     }
                 }
             }
             .disabled(studio.isGenerating)
         }
-        .font(StudioFonts.mono(13))
+        .font(StudioFonts.ui(13))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { StudioAurora(animated: true).background(StudioTheme.canvas) }.foregroundStyle(StudioTheme.ink)
         .onExitCommand { studio.showMCPManager = false }

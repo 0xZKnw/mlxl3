@@ -293,7 +293,7 @@ struct ServerWorkspaceView: View {
           detail: studio.selectedModel == nil
             ? L("Choisissez un modèle dans la barre du haut.", "Choose a model in the top bar.") : nil
         ) {
-          Text(studio.selectedModelName ?? "—").font(StudioFonts.mono(13))
+          Text(studio.selectedModelName ?? "—").font(StudioFonts.ui(13))
             .foregroundStyle(StudioTheme.secondary).lineLimit(1).truncationMode(.middle)
         }
         SettingRow(
@@ -391,7 +391,7 @@ struct ServerWorkspaceView: View {
           .studioCard(padding: 12)
           .padding(.top, 8)
         }
-        .font(StudioFonts.mono(12.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
+        .font(StudioFonts.ui(12.5, weight: .medium)).foregroundStyle(StudioTheme.secondary)
       }
     }
   }

@@ -81,7 +81,7 @@ struct CodeFullscreenView: View {
         Button(action: onClose) {
           Label(L("Quitter le plein écran", "Exit full screen"),
                 systemImage: "arrow.down.right.and.arrow.up.left")
-            .font(StudioFonts.mono(11)).padding(.horizontal, 11).frame(height: 28)
+            .font(StudioFonts.ui(11)).padding(.horizontal, 11).frame(height: 28)
         }
         .buttonStyle(StudioControlStyle())
         .keyboardShortcut(.cancelAction)
@@ -106,7 +106,7 @@ struct CodeFullscreenView: View {
   private func mode(_ label: String, icon: String, preview: Bool) -> some View {
     Button { showingPreview = preview } label: {
       Label(label, systemImage: icon)
-        .font(StudioFonts.mono(10, weight: .medium))
+        .font(StudioFonts.ui(10, weight: .medium))
         .padding(.horizontal, 9).frame(height: 26)
         .foregroundStyle(showingPreview == preview ? StudioTheme.ink : StudioTheme.quiet)
         .background(showingPreview == preview ? StudioTheme.contrast.opacity(0.085) : .clear,

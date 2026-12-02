@@ -22,7 +22,7 @@ struct MTPTuningControls: View {
             if enabled {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(L("Profondeur", "Depth"))
-                        .font(StudioFonts.mono(11, weight: .medium))
+                        .font(StudioFonts.ui(11, weight: .medium))
                         .foregroundStyle(StudioTheme.secondary)
                         .fixedSize(horizontal: true, vertical: false)
                     Picker(L("Profondeur", "Depth"), selection: Binding(
@@ -42,18 +42,18 @@ struct MTPTuningControls: View {
             }
             if tuning {
                 HStack {
-                    Text(status).font(StudioFonts.mono(11, weight: .medium))
+                    Text(status).font(StudioFonts.ui(11, weight: .medium))
                     Spacer()
                     Button(L("Arrêter", "Stop"), action: cancel)
                         .buttonStyle(GlassPillButtonStyle())
                 }
                 ProgressView(value: progress).tint(StudioTheme.accent)
                 Text(dflash ? "Baseline → Auto → 2 → 7 · ↔" : L("Baseline → MTP1 → MTP2 → MTP3 · puis ordre inversé", "Baseline → MTP1 → MTP2 → MTP3 · then reverse order"))
-                    .font(StudioFonts.mono(9)).foregroundStyle(StudioTheme.quiet)
+                    .font(StudioFonts.ui(9)).foregroundStyle(StudioTheme.quiet)
             } else if !dflash || studio.selectedModel?.modelType != "qwen4_exp" || supported {
                 Button(action: tune) {
                     Label(L("Comparer les vitesses", "Compare speeds"), systemImage: "speedometer")
-                        .font(StudioFonts.mono(12, weight: .medium))
+                        .font(StudioFonts.ui(12, weight: .medium))
                         .padding(.horizontal, 12).frame(height: 32)
                 }
                 .buttonStyle(StudioToolbarStyle()).disabled(!canTune)
@@ -65,14 +65,14 @@ struct MTPTuningControls: View {
                     ForEach(rows) { row in
                         VStack(spacing: 4) {
                             HStack {
-                                Text(dflash ? row.dflashLabel : row.label).font(StudioFonts.mono(10, weight: .semibold))
+                                Text(dflash ? row.dflashLabel : row.label).font(StudioFonts.ui(10, weight: .semibold))
                                 if row.depth == winner {
-                                    Text(L("MEILLEUR", "BEST")).font(StudioFonts.mono(8, weight: .bold))
+                                    Text(L("MEILLEUR", "BEST")).font(StudioFonts.ui(8, weight: .bold))
                                         .foregroundStyle(StudioTheme.accent)
                                 }
                                 Spacer()
                                 Text(String(format: "%.1f tok/s", row.decodeTPS))
-                                    .font(StudioFonts.mono(10, weight: .medium)).monospacedDigit()
+                                    .font(StudioFonts.ui(10, weight: .medium)).monospacedDigit()
                                     .foregroundStyle(row.score == nil ? StudioTheme.quiet : StudioTheme.ink)
                             }
                             GeometryReader { geometry in
@@ -85,13 +85,13 @@ struct MTPTuningControls: View {
                             if let tie = row.nearTies?.first, row.reason == nil {
                                 Text(L("Quasi-égalité acceptée · écart \(String(format: "%.3f", tie.gap))",
                                        "Near tie accepted · gap \(String(format: "%.3f", tie.gap))"))
-                                    .font(StudioFonts.mono(9)).foregroundStyle(StudioTheme.quiet).frame(maxWidth: .infinity, alignment: .leading)
+                                    .font(StudioFonts.ui(9)).foregroundStyle(StudioTheme.quiet).frame(maxWidth: .infinity, alignment: .leading)
                             }
                             if let reason = row.reason {
                                 Text(reason == "zero_acceptance" ? L("Aucune proposition acceptée", "No proposals accepted")
                                      : reason == "target_mismatch" ? L("Sortie différente de la baseline", "Output differs from baseline")
                                      : L("Mesure insuffisante", "Insufficient measurement"))
-                                    .font(StudioFonts.mono(9)).foregroundStyle(StudioTheme.quiet).frame(maxWidth: .infinity, alignment: .leading)
+                                    .font(StudioFonts.ui(9)).foregroundStyle(StudioTheme.quiet).frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
                     }
@@ -99,13 +99,13 @@ struct MTPTuningControls: View {
                 .padding(12).background(StudioTheme.contrast.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
                 if rows.contains(where: { $0.sampled == true }) {
                     Text(L("Mesuré avec tes réglages d’échantillonnage.", "Measured with your sampling settings."))
-                        .font(StudioFonts.mono(9.5)).foregroundStyle(StudioTheme.quiet)
+                        .font(StudioFonts.ui(9.5)).foregroundStyle(StudioTheme.quiet)
                 }
                 Text(L("Réglage enregistré : ", "Saved setting: ") + (enabled ? label(depth) : "Baseline"))
-                    .font(StudioFonts.mono(10, weight: .medium)).foregroundStyle(StudioTheme.accent)
+                    .font(StudioFonts.ui(10, weight: .medium)).foregroundStyle(StudioTheme.accent)
                 if winner == 0 {
                     Text(L("Baseline retenue : aucun gain \(dflash ? "DFlash2" : "MTP") supérieur à 3 % mesuré sur ce test. Le résultat peut varier selon le prompt et les conditions du Mac.", "Baseline retained: no \(dflash ? "DFlash2" : "MTP") gain above 3% measured in this test. Results can vary with the prompt and Mac conditions."))
-                        .font(StudioFonts.mono(9.5)).foregroundStyle(StudioTheme.quiet)
+                        .font(StudioFonts.ui(9.5)).foregroundStyle(StudioTheme.quiet)
                 }
             }
             Text(dflash && studio.selectedModel?.modelType == "qwen4_exp" && !supported
@@ -117,7 +117,7 @@ struct MTPTuningControls: View {
                     ? L("Active le mode une fois pour préparer le draft, puis lance Tune.", "Enable the mode once to prepare the draft, then run Tune.")
                     : L("Deux prompts locaux, sans outils. Le meilleur mode est enregistré pour ce modèle et ce Mac. Baseline si le gain ne dépasse pas 3 %.", "Two local prompts, without tools. The best mode is saved for this model and Mac. Baseline if the gain is within 3%.")
                  : L("Mets le moteur à jour puis recharge le modèle pour utiliser Tune.", "Update the engine and reload the model to use Tune."))
-                .font(StudioFonts.mono(9.5)).foregroundStyle(StudioTheme.quiet)
+                .font(StudioFonts.ui(9.5)).foregroundStyle(StudioTheme.quiet)
         }
     }
 }

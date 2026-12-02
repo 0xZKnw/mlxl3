@@ -15,10 +15,10 @@ struct DSparkToolbarControl: View {
             HStack(spacing: 5) {
                 Text("DFlash2")
                 Text(studio.dsparkEnabled ? "On" : "Off")
-                    .font(StudioFonts.mono(10, weight: .medium))
+                    .font(StudioFonts.ui(10, weight: .medium))
                     .foregroundStyle(studio.dsparkEnabled ? studio.accentColor : StudioTheme.quiet)
             }
-            .font(StudioFonts.mono(11, weight: .semibold))
+            .font(StudioFonts.ui(11, weight: .semibold))
             .padding(.horizontal, 8).frame(height: 30)
         }
         .buttonStyle(WorkspaceControlStyle(selected: presented))
@@ -31,7 +31,7 @@ struct DSparkToolbarControl: View {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack {
                         Label(L("Accélération", "Acceleration"), systemImage: "bolt.fill")
-                            .font(StudioFonts.mono(18, weight: .semibold))
+                            .font(StudioFonts.ui(18, weight: .semibold))
                         Spacer()
                         Button { presented = false } label: { Image(systemName: "xmark").frame(width: 24, height: 24) }
                             .buttonStyle(StudioControlStyle()).accessibilityLabel(L("Fermer", "Close"))
@@ -63,20 +63,20 @@ struct DSparkSettingsContent: View {
         VStack(alignment: .leading, spacing: 12) {
             Toggle(isOn: Binding(get: { studio.dsparkEnabled || studio.dsparkDrafterDownloading },
                                  set: { studio.setDSparkEnabled($0) })) {
-                Text(L("Activer DFlash2", "Enable DFlash2")).font(StudioFonts.mono(13, weight: .semibold))
+                Text(L("Activer DFlash2", "Enable DFlash2")).font(StudioFonts.ui(13, weight: .semibold))
             }
             .toggleStyle(.switch)
             .disabled(studio.isGenerating)
             .help(L("Choix mémorisé. Le modèle cible vérifie chaque proposition du brouillon : le texte suit exactement sa loi d'échantillonnage.",
                     "Remembered. The target model verifies every draft proposal, so the text follows its sampling law exactly."))
-            Text(status).font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.secondary)
+            Text(status).font(StudioFonts.ui(11)).foregroundStyle(StudioTheme.secondary)
                 .accessibilityIdentifier("dspark-state")
             if let latest = studio.latestDSparkAcceptance {
                 Text(String(format: L("Dernière réponse : %d/%d propositions acceptées (%.0f %%) · %.2f tokens par bloc",
                                       "Latest answer: %d/%d proposals accepted (%.0f%%) · %.2f tokens per block"),
                             latest.accepted, latest.proposed,
                             100 * Double(latest.accepted) / Double(latest.proposed), latest.tokensPerBlock))
-                    .font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.secondary)
+                    .font(StudioFonts.ui(11)).foregroundStyle(StudioTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dspark-latest")
             }
@@ -89,11 +89,11 @@ struct DSparkSettingsContent: View {
                 }
                 Text(L("Téléchargement du brouillon DFlash2 (≈ 1 Go). Les réponses restent normales en attendant ; coupe l'interrupteur pour annuler.",
                        "Downloading the DFlash2 drafter (≈ 1 GB). Answers decode normally meanwhile; turn the switch off to cancel."))
-                    .font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.secondary)
+                    .font(StudioFonts.ui(11)).foregroundStyle(StudioTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let error = studio.dsparkDrafterError {
-                Text(error).font(StudioFonts.mono(11)).foregroundStyle(Color.orange)
+                Text(error).font(StudioFonts.ui(11)).foregroundStyle(Color.orange)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("dspark-drafter-error")
                 Button(L("Réessayer le téléchargement", "Retry the download")) { studio.retryDSparkDrafter() }
@@ -106,7 +106,7 @@ struct DSparkSettingsContent: View {
                      "DFlash2 drafter downloaded once for this model. The block width follows the acceptance so decoding is not slowed down.")
                  : L("Le brouillon DFlash2 (≈ 1 Go) se télécharge une fois pour ce modèle ; l'accélération s'active dès qu'il est installé.",
                      "The DFlash2 drafter (≈ 1 GB) is downloaded once for this model; the acceleration turns on as soon as it is installed."))
-                .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
+                .font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }

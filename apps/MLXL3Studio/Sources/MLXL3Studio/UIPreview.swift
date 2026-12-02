@@ -165,6 +165,30 @@ extension StudioModel {
             studio.conversations = [conversation]
             studio.selectedConversationID = conversation.id
         }
+        if ProcessInfo.processInfo.arguments.contains("--ui-preview-prose") {
+            let conversation = Conversation(title: "Mémoire unifiée", messages: [
+                ChatMessage(role: .user, content: "Pourquoi un Mac avec 24 Go peut faire tourner un modèle de 35B ?"),
+                ChatMessage(role: .assistant, content: """
+                Parce que le modèle n'a pas besoin de ses 35 milliards de paramètres en pleine précision. Deux choses se combinent.
+
+                ## La quantification
+
+                Chaque poids est stocké sur **4 bits** au lieu de 16. Un modèle de 35B passe ainsi d'environ 70 Go à un peu moins de 18 Go, avec une perte de qualité souvent invisible à l'usage.
+
+                ## La mémoire unifiée
+
+                Sur Apple Silicon, le CPU et le GPU partagent la même mémoire. Il n'y a pas de copie vers une carte graphique : le GPU lit les poids là où ils sont.
+
+                - les poids quantifiés tiennent dans la RAM ;
+                - le cache de contexte grandit avec la conversation ;
+                - macOS garde le reste pour tes autres apps.
+
+                Pour vérifier, lance `mlxl3 runtime-info` puis regarde la mémoire pendant une génération.
+                """)
+            ])
+            studio.conversations = [conversation]
+            studio.selectedConversationID = conversation.id
+        }
         if ProcessInfo.processInfo.arguments.contains("--ui-preview-stress") {
             let response = ChatMessage(role: .assistant, content: "", isStreaming: true)
             let conversation = Conversation(title: "QA · long streaming", messages: [ChatMessage(role: .user, content: "Generate a large HTML file"), response])

@@ -2,16 +2,15 @@ import AppKit
 import CoreText
 import SwiftUI
 
-/// Bundled typefaces. OpenMono (SIL OFL 1.1, anomalyco/openmono) is the app's
-/// typeface: interface, titles, code, the code editor and the ASCII aurora.
-/// Messages use it too unless another conversation font is chosen. When the
-/// font files are missing, every helper falls back to SF Mono.
+/// Bundled typefaces (SIL OFL 1.1). The interface, titles and messages use
+/// Schibsted Grotesk (`ui`); code, logs, paths, versions and the ASCII aurora
+/// use OpenMono (`mono`, anomalyco/openmono). When the files are missing, the
+/// helpers fall back to SF Pro and SF Mono.
 ///
-/// The app reads OpenMono one step heavier than asked (Regular → Medium,
-/// Medium → SemiBold…): the normal width at a Medium base was preferred to
-/// Regular and to the SemiCondensed and Condensed widths in a side-by-side
-/// comparison (2026-12-02). Faces are resolved by PostScript name so that
-/// each weight is exactly the bundled file.
+/// OpenMono reads one step heavier than asked (Regular → Medium, Medium →
+/// SemiBold…): the normal width at a Medium base was preferred in a
+/// side-by-side comparison (2026-12-02). Its faces are resolved by PostScript
+/// name so that each weight is exactly the bundled file.
 enum StudioFonts {
     /// Bundled styles, lightest first. Regular only serves light weights.
     static let styles = ["Regular", "Medium", "SemiBold", "Bold"]
@@ -27,6 +26,32 @@ enum StudioFonts {
         case .semibold, .bold, .heavy, .black: "Bold"
         default: "Medium"
         }
+    }
+
+    /// Interface and message family (Schibsted Grotesk, SIL OFL 1.1): one
+    /// variable font per slant, weights 400–900. Chosen 2026-12-02 over
+    /// Instrument Sans, Mona Sans, Bricolage Grotesque, IBM Plex Sans,
+    /// Atkinson Hyperlegible Next and a sans + serif pairing.
+    static let uiFamily = "Schibsted Grotesk"
+    static let uiFiles = ["SchibstedGrotesk.ttf", "SchibstedGrotesk-Italic.ttf"]
+
+    /// Registers the bundled fonts once and reports whether the interface family resolves.
+    static let uiAvailable: Bool = {
+        _ = monoAvailable
+        if let directory = fontDirectories().first(where: { directory in
+            uiFiles.allSatisfy { FileManager.default.fileExists(atPath: directory.appending(path: $0).path) }
+        }) {
+            for file in uiFiles {
+                CTFontManagerRegisterFontsForURL(directory.appending(path: file) as CFURL, .process, nil)
+            }
+        }
+        return NSFontManager.shared.availableMembers(ofFontFamily: uiFamily) != nil
+    }()
+
+    /// Interface text in the bundled sans-serif family, else SF Pro.
+    static func ui(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        guard uiAvailable else { return .system(size: size, weight: weight) }
+        return .custom(uiFamily, fixedSize: size).weight(weight)
     }
 
     /// Registers the bundled fonts once for this process and reports whether

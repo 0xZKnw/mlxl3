@@ -24,7 +24,7 @@ struct MessageActionsView: View {
     private func action(_ title: String, _ symbol: String, perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
             Image(systemName: symbol)
-                .font(StudioFonts.mono(11.5, weight: .medium))
+                .font(StudioFonts.ui(11.5, weight: .medium))
                 .foregroundStyle(StudioTheme.quiet)
                 .frame(width: 26, height: 26)
         }
@@ -48,7 +48,7 @@ struct ComposerVoiceControl: View {
             }.disabled(studio.isGenerating).help(L("Dictée sur ce Mac uniquement", "On-device dictation only"))
             if voice.starting { ProgressView().controlSize(.mini) }
             if let error = voice.error { Text(error).foregroundStyle(.orange).lineLimit(2).frame(maxWidth: 180) }
-        }.buttonStyle(.plain).font(StudioFonts.mono(13)).foregroundStyle(StudioTheme.secondary)
+        }.buttonStyle(.plain).font(StudioFonts.ui(13)).foregroundStyle(StudioTheme.secondary)
         .onDisappear { voice.stop() }
     }
 }

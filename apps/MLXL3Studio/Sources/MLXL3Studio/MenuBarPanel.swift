@@ -17,13 +17,13 @@ struct MenuBarPanel: View {
                     Spacer()
                     StatusDot(state: studio.engineState)
                     Text(studio.engineState.label)
-                        .font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.secondary)
+                        .font(StudioFonts.ui(11)).foregroundStyle(StudioTheme.secondary)
                         .lineLimit(1).help(studio.engineState.label)
                 }
 
                 VStack(alignment: .leading, spacing: 7) {
                     Text(L("Modèle actif", "Active model"))
-                        .font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.secondary)
+                        .font(StudioFonts.ui(11)).foregroundStyle(StudioTheme.secondary)
                     Text(studio.loadedModel?.name ?? (studio.canEject ? studio.selectedModelName : nil)
                          ?? L("Aucun modèle chargé", "No model loaded"))
                         .font(StudioTheme.display(23))
@@ -33,7 +33,7 @@ struct MenuBarPanel: View {
                             Text(model.architectureLabel)
                             Spacer()
                             Text(studio.contextLabel).monospacedDigit()
-                        }.font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.secondary)
+                        }.font(StudioFonts.ui(11)).foregroundStyle(StudioTheme.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -50,22 +50,22 @@ struct MenuBarPanel: View {
 
                 VStack(alignment: .leading, spacing: 9) {
                     HStack(alignment: .firstTextBaseline) {
-                        Text(L("Mémoire de l’app", "App memory")).font(StudioFonts.mono(12, weight: .medium))
+                        Text(L("Mémoire de l’app", "App memory")).font(StudioFonts.ui(12, weight: .medium))
                         Spacer()
-                        Text(memory(total)).font(StudioFonts.mono(15, weight: .medium)).monospacedDigit()
+                        Text(memory(total)).font(StudioFonts.ui(15, weight: .medium)).monospacedDigit()
                     }
                     if let total {
                         ProgressView(value: min(Double(total) / Double(ProcessInfo.processInfo.physicalMemory), 1))
                             .tint(StudioTheme.ink)
                     } else {
                         Text(L("Mesure indisponible", "Measurement unavailable"))
-                            .font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.quiet)
+                            .font(StudioFonts.ui(10)).foregroundStyle(StudioTheme.quiet)
                     }
                     HStack {
                         Text(L("Moteur \(memory(engine))", "Engine \(memory(engine))"))
                         Spacer()
                         Text("UI \(memory(interface))")
-                    }.font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.secondary).monospacedDigit()
+                    }.font(StudioFonts.ui(10)).foregroundStyle(StudioTheme.secondary).monospacedDigit()
                 }
                 .help(L("Empreinte mémoire macOS du moteur et de l’interface sur \(memory(ProcessInfo.processInfo.physicalMemory)).",
                         "macOS memory footprint of the engine and interface, out of \(memory(ProcessInfo.processInfo.physicalMemory))."))
@@ -89,7 +89,7 @@ struct MenuBarPanel: View {
                     }.buttonStyle(WorkspaceControlStyle())
                         .help(L("Quitter MLXL3", "Quit MLXL3"))
                         .accessibilityLabel(L("Quitter MLXL3", "Quit MLXL3"))
-                }.font(StudioFonts.mono(12, weight: .medium))
+                }.font(StudioFonts.ui(12, weight: .medium))
             }
             .padding(20)
         }
@@ -108,9 +108,9 @@ struct MenuBarPanel: View {
 
     private func metric(_ title: String, _ value: String?, _ unit: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.secondary)
-            Text(value ?? "—").font(StudioFonts.mono(21, weight: .medium)).monospacedDigit()
-            Text(unit).font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.quiet)
+            Text(title).font(StudioFonts.ui(10)).foregroundStyle(StudioTheme.secondary)
+            Text(value ?? "—").font(StudioFonts.ui(21, weight: .medium)).monospacedDigit()
+            Text(unit).font(StudioFonts.ui(10)).foregroundStyle(StudioTheme.quiet)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 

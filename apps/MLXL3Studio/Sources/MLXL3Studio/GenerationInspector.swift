@@ -13,7 +13,7 @@ struct GenerationInspector: View {
                         .tracking(StudioTheme.displayTracking(-0.7))
                     Text(studio.selectedModel?.name ?? L("Aucun modèle sélectionné", "No model selected"))
                         .lineLimit(2)
-                        .font(StudioFonts.mono(13))
+                        .font(StudioFonts.ui(13))
                         .foregroundStyle(StudioTheme.quiet)
                 }
                 Spacer()
@@ -21,7 +21,7 @@ struct GenerationInspector: View {
                     studio.showInspector = false
                 } label: {
                     Image(systemName: "xmark")
-                        .font(StudioFonts.mono(13, weight: .bold))
+                        .font(StudioFonts.ui(13, weight: .bold))
                         .frame(width: 28, height: 28)
                 }
                 .buttonStyle(WorkspaceControlStyle())
@@ -53,7 +53,7 @@ struct GenerationInspector: View {
                                         Spacer()
                                         Text("\(studio.samplingTopK)").monospacedDigit()
                                     }
-                                    .font(StudioFonts.mono(13, weight: .medium))
+                                    .font(StudioFonts.ui(13, weight: .medium))
                                     .foregroundStyle(StudioTheme.secondary)
                                     // Keep integer values without macOS drawing 201 overlapping tick marks.
                                     Slider(
@@ -103,7 +103,7 @@ struct GenerationInspector: View {
                                         "\(mode) uses greedy sampling. Disable \(mode) to change these settings."),
                                     systemImage: "lock"
                                 )
-                                .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
+                                .font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet)
                             }
                         }
 
@@ -130,7 +130,7 @@ struct GenerationInspector: View {
                         if let runtime = studio.runtimeIdentity, !runtime.isEmpty {
                             DisclosureGroup(L("Détails du moteur", "Engine details")) {
                                 Text(runtime).textSelection(.enabled)
-                            }.font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
+                            }.font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet)
                         }
 
                         Button(L("Projets et profils enregistrés", "Projects and saved profiles")) {
@@ -145,13 +145,13 @@ struct GenerationInspector: View {
                                         "Schéma JSON optionnel. Une réponse non conforme échoue explicitement ; le texte est livré après validation. MCP est désactivé pour cette requête. Vide = texte libre.",
                                         "Optional JSON schema. Invalid output fails explicitly; text is delivered after validation. MCP is disabled for this request. Empty = free text."
                                     )
-                                ).font(StudioFonts.mono(12)).foregroundStyle(.secondary)
+                                ).font(StudioFonts.ui(12)).foregroundStyle(.secondary)
                                 Button(L("Revenir au texte libre", "Use free text")) { studio.responseSchema = "" }
                             }
                         }
                         SettingCard(title: L("Instruction système", "System instruction"), icon: "command", grouped: false) {
                             TextEditor(text: $studio.systemPrompt)
-                                .font(StudioFonts.mono(13))
+                                .font(StudioFonts.ui(13))
                                 .scrollContentBackground(.hidden)
                                 .frame(height: 150)
                                 .accessibilityLabel(L("Instruction système", "System instruction"))
@@ -164,7 +164,7 @@ struct GenerationInspector: View {
                                 .overlay(alignment: .topLeading) {
                                     if studio.systemPrompt.isEmpty {
                                         Text(L("Comportement optionnel du modèle…", "Optional model behavior…"))
-                                            .font(StudioFonts.mono(13))
+                                            .font(StudioFonts.ui(13))
                                             .foregroundStyle(StudioTheme.quiet)
                                             .padding(.horizontal, 14)
                                             .padding(.vertical, 15)
@@ -188,7 +188,7 @@ struct GenerationInspector: View {
                                 ForEach(studio.mcpErrors.keys.sorted(), id: \.self) { key in
                                     Text(studio.mcpErrors[key] ?? "").foregroundStyle(.red)
                                 }
-                            }.font(StudioFonts.mono(12))
+                            }.font(StudioFonts.ui(12))
                         } else {
                             SettingCard(title: "MCP", icon: "shippingbox", grouped: false) {
                                 HStack {
@@ -199,14 +199,14 @@ struct GenerationInspector: View {
                                                 "\(studio.mcpServerCount) connected server\(studio.mcpServerCount == 1 ? "" : "s")"
                                             )
                                         )
-                                        .font(StudioFonts.mono(13, weight: .semibold))
+                                        .font(StudioFonts.ui(13, weight: .semibold))
                                         Text(
                                             L(
                                                 "\(studio.mcpToolCount) outil\(studio.mcpToolCount == 1 ? "" : "s") disponible\(studio.mcpToolCount == 1 ? "" : "s")",
                                                 "\(studio.mcpToolCount) available tool\(studio.mcpToolCount == 1 ? "" : "s")"
                                             )
                                         )
-                                        .font(StudioFonts.mono(13, weight: .medium))
+                                        .font(StudioFonts.ui(13, weight: .medium))
                                         .foregroundStyle(StudioTheme.quiet)
                                     }
                                     Spacer()
@@ -217,7 +217,7 @@ struct GenerationInspector: View {
 
                                 if let error = studio.mcpErrors.sorted(by: { $0.key < $1.key }).first {
                                     Text("\(error.key) · \(error.value)")
-                                        .font(StudioFonts.mono(13, weight: .medium))
+                                        .font(StudioFonts.ui(13, weight: .medium))
                                         .foregroundStyle(Color(red: 1, green: 0.56, blue: 0.56))
                                         .lineLimit(3)
                                 }
@@ -245,7 +245,7 @@ struct GenerationInspector: View {
                                         "Local MCP tools stay on this Mac. Exa and remote servers may receive your request and return data."
                                     )
                                 )
-                                .font(StudioFonts.mono(13, weight: .medium))
+                                .font(StudioFonts.ui(13, weight: .medium))
                                 .foregroundStyle(StudioTheme.quiet)
                                 .fixedSize(horizontal: false, vertical: true)
                             }
@@ -309,13 +309,13 @@ private struct ContextSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(L("Contexte utilisé", "Context used"))
-                .font(StudioFonts.mono(13, weight: .medium))
+                .font(StudioFonts.ui(13, weight: .medium))
                 .foregroundStyle(StudioTheme.secondary)
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(studio.contextLabel)
-                    .font(StudioFonts.mono(26, weight: .medium)).tracking(-1)
+                    .font(StudioFonts.ui(26, weight: .medium)).tracking(-1)
                     .monospacedDigit()
-                Text("tokens").font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.secondary)
+                Text("tokens").font(StudioFonts.ui(10)).foregroundStyle(StudioTheme.secondary)
             }
             .accessibilityElement(children: .combine)
             if let limit = studio.activeContextLimit, limit > 0, let used = studio.contextUsed {
@@ -335,7 +335,7 @@ private struct ContextSettings: View {
                         Text(advised.formatted()).monospacedDigit().fixedSize()
                         Image(systemName: "arrow.up.to.line.compact")
                     }
-                    .font(StudioFonts.mono(12, weight: .medium))
+                    .font(StudioFonts.ui(12, weight: .medium))
                     .padding(.horizontal, 9).padding(.vertical, 8)
                 }
                 .buttonStyle(StudioControlStyle(emphasized: true))
@@ -345,21 +345,21 @@ private struct ContextSettings: View {
             if let cache = studio.draftContextBytes, let model = studio.modelResidentBytes {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(L("Modèle + contexte", "Model + context")).font(StudioFonts.mono(11))
+                        Text(L("Modèle + contexte", "Model + context")).font(StudioFonts.ui(11))
                         Text(L("Estimation à contexte plein", "Full-context estimate"))
-                            .font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.secondary)
+                            .font(StudioFonts.ui(10)).foregroundStyle(StudioTheme.secondary)
                     }
                     Spacer()
-                    Text(memory(model + cache)).font(StudioFonts.mono(13, weight: .semibold)).monospacedDigit()
+                    Text(memory(model + cache)).font(StudioFonts.ui(13, weight: .semibold)).monospacedDigit()
                 }
                 .help(L("Modèle \(memory(model)) + cache \(memory(cache)). Hors buffers de calcul, autres caches et macOS.", "Model \(memory(model)) + cache \(memory(cache)). Excludes compute buffers, other caches and macOS."))
                 if model + cache > Double(ProcessInfo.processInfo.physicalMemory) * 0.85 {
                     Label(L("Peu de marge mémoire pour le calcul et macOS.", "Little memory headroom for compute and macOS."),
-                          systemImage: "exclamationmark.triangle").font(StudioFonts.mono(10)).foregroundStyle(.orange)
+                          systemImage: "exclamationmark.triangle").font(StudioFonts.ui(10)).foregroundStyle(.orange)
                 }
             } else {
                 Text(L("Estimation mémoire indisponible", "Memory estimate unavailable"))
-                    .font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.secondary)
+                    .font(StudioFonts.ui(10)).foregroundStyle(StudioTheme.secondary)
             }
             Button(action: studio.saveContextAndReload) {
                 Label(L("Appliquer et recharger", "Apply and reload"), systemImage: "arrow.clockwise")
@@ -397,7 +397,7 @@ struct SettingCard<Content: View>: View {
                 StudioSectionTitle(title: title, icon: icon)
             } else {
                 Label(title, systemImage: icon)
-                    .font(StudioFonts.mono(14, weight: .semibold))
+                    .font(StudioFonts.ui(14, weight: .semibold))
                     .foregroundStyle(StudioTheme.ink)
                     .padding(.horizontal, 3)
                     .accessibilityAddTraits(.isHeader)
@@ -414,7 +414,7 @@ struct SettingCard<Content: View>: View {
                     .allowsHitTesting(false)
             }
         }
-        .font(StudioFonts.mono(13))
+        .font(StudioFonts.ui(13))
     }
 }
 
@@ -431,7 +431,7 @@ private struct SliderSetting: View {
                 Spacer()
                 Text(String(format: format, value)).monospacedDigit()
             }
-            .font(StudioFonts.mono(13, weight: .medium))
+            .font(StudioFonts.ui(13, weight: .medium))
             .foregroundStyle(StudioTheme.secondary)
             Slider(value: $value, in: range)
                 .accessibilityLabel(label)
@@ -453,7 +453,7 @@ private struct InspectorValue: View {
                 .foregroundStyle(StudioTheme.contrast.opacity(0.78))
                 .multilineTextAlignment(.trailing)
         }
-        .font(StudioFonts.mono(13, weight: .medium))
+        .font(StudioFonts.ui(13, weight: .medium))
     }
 }
 
@@ -486,7 +486,7 @@ struct ContextLimitField: View {
                 .onChange(of: text) { value = Int(text) ?? -1 }
             if let maximum {
                 Text(L("Maximum du modèle", "Model maximum") + " · " + maximum.formatted())
-                    .font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.secondary)
+                    .font(StudioFonts.ui(10)).foregroundStyle(StudioTheme.secondary)
             }
             if let maximum, value < 0 || value > maximum {
                 Text(
@@ -494,7 +494,7 @@ struct ContextLimitField: View {
                         "Saisissez un entier de 0 à \(maximum.formatted()).",
                         "Enter a whole number from 0 to \(maximum.formatted()).")
                 )
-                .font(StudioFonts.mono(12)).foregroundStyle(.orange)
+                .font(StudioFonts.ui(12)).foregroundStyle(.orange)
             }
         }
         .onAppear { text = String(value) }
@@ -527,7 +527,7 @@ private struct RecommendedSamplingMenu: View {
                 Spacer()
                 Text(active?.title ?? L("Personnalisé", "Custom")).foregroundStyle(StudioTheme.quiet)
             }
-            .font(StudioFonts.mono(13, weight: .medium))
+            .font(StudioFonts.ui(13, weight: .medium))
         }
         .menuStyle(.borderlessButton)
         .disabled(studio.isGenerating || studio.samplingLocked)

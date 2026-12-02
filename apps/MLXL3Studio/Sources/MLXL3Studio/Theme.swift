@@ -68,8 +68,8 @@ enum StudioTheme {
     /// Display titles in OpenMono: regular in the Aurora styles, semibold in
     /// Graphite at about two thirds of the size (the Graphite layout is denser).
     static func display(_ size: CGFloat) -> Font {
-        style.isGraphite ? StudioFonts.mono((size * 0.68).rounded(), weight: .semibold)
-            : StudioFonts.mono(size, weight: .regular)
+        style.isGraphite ? StudioFonts.ui((size * 0.68).rounded(), weight: .semibold)
+            : StudioFonts.ui(size, weight: .regular)
     }
     static func displayTracking(_ tracking: CGFloat) -> CGFloat {
         style.isGraphite ? tracking * 0.4 : tracking
@@ -79,7 +79,7 @@ enum StudioTheme {
 extension View {
     func studioAppearance(_ theme: AppTheme, accent: AppAccent = .violet, customAccent: Color = AppAccent.custom.color) -> some View {
         preferredColorScheme(theme.colorScheme)
-            .font(StudioFonts.mono(13))
+            .font(StudioFonts.ui(13))
             .tint(accent == .custom ? customAccent : accent.color)
     }
 
@@ -103,10 +103,10 @@ struct StudioCaption: View {
     var body: some View {
         let text = L(french, english)
         if StudioTheme.style.isGraphite {
-            Text(text).font(StudioFonts.mono(max(11, size + 1), weight: .semibold))
+            Text(text).font(StudioFonts.ui(max(11, size + 1), weight: .semibold))
                 .foregroundStyle(colored ? AnyShapeStyle(StudioTheme.secondary) : AnyShapeStyle(.foreground))
         } else {
-            Text(text.uppercased()).font(StudioFonts.mono(size, weight: .medium)).tracking(tracking)
+            Text(text.uppercased()).font(StudioFonts.ui(size, weight: .medium)).tracking(tracking)
                 .foregroundStyle(colored ? AnyShapeStyle(StudioTheme.quiet) : AnyShapeStyle(.foreground))
         }
     }
@@ -118,7 +118,7 @@ struct StudioCaption: View {
 /// Reduce Motion, or `active == false`, shows the plain label in `color`.
 struct StudioShimmerText: View {
     let text: String
-    var font: Font = StudioFonts.mono(13, weight: .medium)
+    var font: Font = StudioFonts.ui(13, weight: .medium)
     var active = true
     var color: Color = StudioTheme.secondary
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -405,15 +405,15 @@ struct StudioBackButton: View {
         Button(action: action) {
             HStack(spacing: 9) {
                 Image(systemName: "chevron.left")
-                    .font(StudioFonts.mono(12, weight: .semibold))
+                    .font(StudioFonts.ui(12, weight: .semibold))
                     .frame(width: 18)
                     .foregroundStyle(StudioTheme.quiet)
                 Text(L("Retour", "Back"))
-                    .font(StudioFonts.mono(13))
+                    .font(StudioFonts.ui(13))
                     .foregroundStyle(StudioTheme.secondary)
                 Spacer(minLength: 4)
                 Text("esc")
-                    .font(StudioFonts.mono(11))
+                    .font(StudioFonts.ui(11))
                     .foregroundStyle(StudioTheme.quiet)
                     .accessibilityHidden(true)
             }
@@ -436,7 +436,7 @@ struct StudioSidebarHeader: View {
         let graphite = style.isGraphite
         HStack(spacing: 8) {
             MonogramMark(size: graphite ? 24 : 32)
-            Text(title).font(StudioFonts.mono(graphite ? 15 : 17, weight: .semibold)).tracking(graphite ? -0.2 : -0.5)
+            Text(title).font(StudioFonts.ui(graphite ? 15 : 17, weight: .semibold)).tracking(graphite ? -0.2 : -0.5)
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
         }

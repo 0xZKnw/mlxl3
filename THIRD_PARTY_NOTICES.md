@@ -364,14 +364,26 @@ to render GitHub-flavored Markdown. Copyright 2018–2026 MarkedJS and
 2011–2018 Christopher Jeffrey; MIT license. The complete license is in
 `apps/MLXL3Studio/Resources/marked.LICENSE` and is included with the desktop app.
 
+## Schibsted Grotesk
+
+Source: <https://github.com/schibsted/schibsted-grotesk>, as published in
+<https://github.com/google/fonts/tree/main/ofl/schibstedgrotesk>.
+
+MLXL3 Desktop for macOS bundles the unmodified Schibsted Grotesk variable fonts
+(upright and italic) in `apps/MLXL3Studio/Resources/Fonts/`, renamed
+`SchibstedGrotesk.ttf` and `SchibstedGrotesk-Italic.ttf`. It is the interface
+and message typeface. Copyright 2023 The Schibsted-Grotesk Project Authors.
+Licensed under the SIL Open Font License, Version 1.1; a copy is shipped next to
+the fonts as `SchibstedGrotesk-OFL.txt`.
+
 ## OpenMono and OpenMono Nerd
 
 Source: <https://github.com/anomalyco/openmono> (release v1.001).
 
 MLXL3 Desktop for macOS bundles six unmodified OpenMono styles (Regular,
 Medium, MediumItalic, SemiBold, Bold, BoldItalic) and OpenMono Nerd Regular
-in `apps/MLXL3Studio/Resources/Fonts/`. OpenMono is the app's typeface;
-OpenMono Nerd draws the language, file and tool icons. OpenMono is derived from
+in `apps/MLXL3Studio/Resources/Fonts/`. OpenMono is the code typeface (code,
+logs, paths, versions and the ASCII aurora); OpenMono Nerd draws the language, file and tool icons. OpenMono is derived from
 Iosevka. Copyright (c) 2015-2026, Renzhi Li (aka. Belleve Invis); Copyright (c)
 2025, Ahmed Hatem; Copyright (c) 2026, Anomaly. Both fonts are licensed under
 the SIL Open Font License, Version 1.1; a copy is shipped next to the fonts as

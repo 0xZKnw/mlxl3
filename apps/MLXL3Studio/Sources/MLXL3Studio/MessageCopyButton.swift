@@ -20,7 +20,7 @@ struct MessageCopyButton: View {
       copied = MessageClipboard.copy(message, to: pasteboard)
     } label: {
       Image(systemName: copied ? "checkmark" : "doc.on.doc")
-        .font(StudioFonts.mono(11.5, weight: .medium))
+        .font(StudioFonts.ui(11.5, weight: .medium))
         .foregroundStyle(copied ? StudioTheme.ink : StudioTheme.quiet)
         .contentTransition(.symbolEffect(.replace))
         .frame(width: 26, height: 26)

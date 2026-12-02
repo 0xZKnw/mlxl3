@@ -45,9 +45,9 @@ struct ModelSelectionMenu: View {
                 HStack(spacing: 7) {
                     StatusDot(state: studio.engineState)
                     Text(studio.selectedModelName ?? L("Choisir un modèle", "Choose a model"))
-                        .font(StudioFonts.mono(StudioTheme.style.isGraphite ? 12.5 : 11, weight: .medium))
+                        .font(StudioFonts.ui(StudioTheme.style.isGraphite ? 12.5 : 11, weight: .medium))
                         .lineLimit(1).truncationMode(.middle)
-                    Image(systemName: "chevron.down").font(StudioFonts.mono(8, weight: .semibold))
+                    Image(systemName: "chevron.down").font(StudioFonts.ui(8, weight: .semibold))
                         .foregroundStyle(StudioTheme.quiet)
                 }
                 .padding(.horizontal, 10).frame(height: 30).frame(maxWidth: 210)
@@ -62,7 +62,7 @@ struct ModelSelectionMenu: View {
             if studio.modelUnloadControl != .hidden {
                 Button(action: studio.unloadModelFromToolbar) {
                     Image(systemName: "eject")
-                        .font(StudioFonts.mono(11, weight: .semibold))
+                        .font(StudioFonts.ui(11, weight: .semibold))
                         .frame(width: 30, height: 30)
                 }
                 .buttonStyle(WorkspaceControlStyle())
@@ -206,14 +206,14 @@ struct ModelManagerView: View {
         let decision = studio.isDecisionModel(model)
         return HStack(alignment: .center, spacing: 13) {
             Image(systemName: decision ? "checklist.checked" : "cube.transparent")
-                .font(StudioFonts.mono(17, weight: .light))
+                .font(StudioFonts.ui(17, weight: .light))
                 .foregroundStyle(loaded ? StudioTheme.ink : StudioTheme.secondary)
                 .frame(width: 38, height: 38)
                 .background(StudioTheme.contrast.opacity(0.055), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    Text(model.name).font(StudioFonts.mono(14, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                    Text(model.name).font(StudioFonts.ui(14, weight: .medium)).lineLimit(1).truncationMode(.middle)
                         .textSelection(.enabled)
                     if loaded {
                         StudioStatusPill(text: L("Chargé", "Loaded"), color: StudioTheme.success)
@@ -223,7 +223,7 @@ struct ModelManagerView: View {
                 let kind: String = decision ? L("DÉCISION · ", "DECISION · ") : ""
                 let bits: String = model.bits.map { String(format: "%.2f BPW", $0) } ?? "—"
                 Text("\(kind)\(model.architectureLabel) · EXL3 · \(bits) · \(model.size)")
-                .font(StudioFonts.mono(12)).monospacedDigit().foregroundStyle(StudioTheme.quiet).lineLimit(1)
+                .font(StudioFonts.ui(12)).monospacedDigit().foregroundStyle(StudioTheme.quiet).lineLimit(1)
             }
             Spacer(minLength: 8)
             if decision {
@@ -250,7 +250,7 @@ struct ModelManagerView: View {
                 }
                 .disabled(removalBlocked)
             } label: {
-                Image(systemName: "ellipsis").font(StudioFonts.mono(13, weight: .medium))
+                Image(systemName: "ellipsis").font(StudioFonts.ui(13, weight: .medium))
                     .frame(width: 28, height: 28).contentShape(Rectangle())
             }
             .menuStyle(.button).buttonStyle(StudioRowStyle()).menuIndicator(.hidden).fixedSize()
@@ -283,11 +283,11 @@ private struct HubBrowserView: View {
                     StudioIconButton(icon: "arrow.clockwise", label: L("Actualiser", "Refresh"), action: library.refresh)
                 }
                 HStack(spacing: 9) {
-                    Image(systemName: "magnifyingglass").font(StudioFonts.mono(13)).foregroundStyle(StudioTheme.quiet)
+                    Image(systemName: "magnifyingglass").font(StudioFonts.ui(13)).foregroundStyle(StudioTheme.quiet)
                     TextField(L("Rechercher sur Hugging Face…", "Search Hugging Face…"), text: $library.query)
                         .textFieldStyle(.plain).onSubmit { library.search() }
                     if library.searching { ProgressView().controlSize(.small) }
-                    Text("EXL3").font(StudioFonts.mono(11, weight: .semibold)).foregroundStyle(StudioTheme.quiet)
+                    Text("EXL3").font(StudioFonts.ui(11, weight: .semibold)).foregroundStyle(StudioTheme.quiet)
                         .padding(.horizontal, 6).frame(height: 20)
                         .background(StudioTheme.contrast.opacity(0.07), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
@@ -315,21 +315,21 @@ private struct HubBrowserView: View {
                                     HStack(spacing: 14) {
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(model.id.split(separator: "/").last.map(String.init) ?? model.id).font(
-                                                StudioFonts.mono(13, weight: .medium)
+                                                StudioFonts.ui(13, weight: .medium)
                                             ).lineLimit(2).multilineTextAlignment(.leading)
                                             Text(model.id.split(separator: "/").first.map(String.init) ?? "").font(
-                                                StudioFonts.mono(12)
+                                                StudioFonts.ui(12)
                                             ).foregroundStyle(StudioTheme.quiet)
                                         }
                                         Spacer()
                                         if model.gated {
-                                            Image(systemName: "lock").font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.quiet)
+                                            Image(systemName: "lock").font(StudioFonts.ui(11)).foregroundStyle(StudioTheme.quiet)
                                                 .help(L("Accès restreint", "Gated repository"))
                                         }
                                         Label(model.downloads.formatted(), systemImage: "arrow.down").font(
-                                            StudioFonts.mono(12)
+                                            StudioFonts.ui(12)
                                         ).monospacedDigit().foregroundStyle(StudioTheme.quiet)
-                                        Image(systemName: "chevron.right").font(StudioFonts.mono(10, weight: .semibold))
+                                        Image(systemName: "chevron.right").font(StudioFonts.ui(10, weight: .semibold))
                                             .foregroundStyle(StudioTheme.quiet)
                                     }.padding(.vertical, 12).padding(.horizontal, 14).frame(
                                         maxWidth: .infinity, alignment: .leading
@@ -374,7 +374,7 @@ private struct HubBrowserView: View {
             StudioSectionTitle(title: L("Recommandés", "Recommended"), icon: "sparkles")
             ForEach(ModelLibrary.recommendedFamilies) { family in
               VStack(alignment: .leading, spacing: 9) {
-                Text(family.id).font(StudioFonts.mono(12, weight: .medium)).foregroundStyle(StudioTheme.quiet)
+                Text(family.id).font(StudioFonts.ui(12, weight: .medium)).foregroundStyle(StudioTheme.quiet)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12)], spacing: 12) {
                   ForEach(family.models) { model in
                     Button {
@@ -382,20 +382,20 @@ private struct HubBrowserView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 9) {
                             HStack {
-                                Image(systemName: model.symbol).font(StudioFonts.mono(21, weight: .light)).foregroundStyle(
+                                Image(systemName: model.symbol).font(StudioFonts.ui(21, weight: .light)).foregroundStyle(
                                     StudioTheme.accent)
                                 Spacer()
-                                Text("EXL3").font(StudioFonts.mono(11, weight: .semibold)).foregroundStyle(
+                                Text("EXL3").font(StudioFonts.ui(11, weight: .semibold)).foregroundStyle(
                                     StudioTheme.quiet)
                             }
                             Spacer(minLength: 6)
                             Text(model.title).font(StudioTheme.display(25))
-                            Text(model.parameters).font(StudioFonts.mono(13, weight: .medium))
-                            Text(model.quantization).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
+                            Text(model.parameters).font(StudioFonts.ui(13, weight: .medium))
+                            Text(model.quantization).font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.secondary)
                             HStack {
-                                Text(L("Voir le modèle", "View model")).font(StudioFonts.mono(12))
+                                Text(L("Voir le modèle", "View model")).font(StudioFonts.ui(12))
                                 Spacer()
-                                Image(systemName: "arrow.up.right").font(StudioFonts.mono(12))
+                                Image(systemName: "arrow.up.right").font(StudioFonts.ui(12))
                             }.foregroundStyle(StudioTheme.quiet).padding(.top, 3)
                         }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                             .aspectRatio(1, contentMode: .fit)
@@ -417,7 +417,7 @@ private struct HubBrowserView: View {
                     .buttonStyle(.studio(.quiet, height: 26))
                 Spacer()
                 Link("Hugging Face ↗", destination: URL(string: "https://huggingface.co/\(detail.id)")!).font(
-                    StudioFonts.mono(12, weight: .medium)
+                    StudioFonts.ui(12, weight: .medium)
                 ).foregroundStyle(StudioTheme.secondary)
             }
             Text(detail.id).font(StudioTheme.display(23)).lineLimit(2).textSelection(
@@ -453,7 +453,7 @@ private struct HubBrowserView: View {
                     if let variant = library.selectedVariant {
                         Text(ByteCountFormatter.string(fromByteCount: variant.sizeBytes, countStyle: .file)).font(
                             StudioTheme.display(24))
-                        Text(L("à télécharger", "to download")).font(StudioFonts.mono(12)).foregroundStyle(
+                        Text(L("à télécharger", "to download")).font(StudioFonts.ui(12)).foregroundStyle(
                             StudioTheme.quiet)
                     }
                 }
@@ -472,7 +472,7 @@ private struct HubBrowserView: View {
                             "Flash Next uses SSD streaming: download size is not the required RAM. The engine loads experts on demand into a bounded cache; memory use depends on context and available memory."
                         )
                     )
-                    .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
+                    .font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 } else {
                     ModelAdviceView(sizeBytes: variant.sizeBytes, preview: variant.preview)
@@ -499,7 +499,7 @@ private struct HubBrowserView: View {
                     "EXL3 indique le format, pas une garantie de compatibilité de l’architecture.",
                     "EXL3 describes the format, not a guarantee of architecture compatibility.")
             )
-            .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
+            .font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet)
         }
     }
 }
@@ -511,16 +511,16 @@ private struct PendingDownloadsView: View {
     var body: some View {
         ForEach(library.pending) { job in
             HStack(alignment: .center, spacing: 12) {
-                Image(systemName: "pause.circle").font(StudioFonts.mono(17, weight: .light)).foregroundStyle(StudioTheme.warning)
+                Image(systemName: "pause.circle").font(StudioFonts.ui(17, weight: .light)).foregroundStyle(StudioTheme.warning)
                     .frame(width: 38, height: 38)
                     .background(StudioTheme.contrast.opacity(0.055), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(job.repo).font(StudioFonts.mono(13, weight: .medium)).lineLimit(2)
+                    Text(job.repo).font(StudioFonts.ui(13, weight: .medium)).lineLimit(2)
                     Text(
                         ByteCountFormatter.string(fromByteCount: job.retained_bytes, countStyle: .file) + " · "
                             + L("interrompu", "interrupted"))
-                        .font(StudioFonts.mono(12)).monospacedDigit().foregroundStyle(StudioTheme.quiet)
+                        .font(StudioFonts.ui(12)).monospacedDigit().foregroundStyle(StudioTheme.quiet)
                 }
                 Spacer(minLength: 8)
                 Button(L("Reprendre", "Resume")) { library.resume(job, studio: studio) }

@@ -155,7 +155,7 @@ struct LabComparisonView: View {
                 }
                 TextField(L("Saisis une question commune…", "Enter a shared question…"),
                           text: $draft.prompt, axis: .vertical)
-                    .font(StudioFonts.mono(14)).textFieldStyle(.plain).lineLimit(3...8)
+                    .font(StudioFonts.ui(14)).textFieldStyle(.plain).lineLimit(3...8)
                     .focused($writingPrompt)
                     .accessibilityLabel(L("Prompt commun", "Shared prompt"))
                     .accessibilityIdentifier("lab.compare.prompt")
@@ -184,7 +184,7 @@ struct LabComparisonView: View {
                 ? L("Deux réponses sans outils, avec l’effort par défaut. Le prompt et la limite de sortie de 16 384 tokens laissent plus ou moins de place à chaque cible.",
                     "Two tool-free responses at the default effort. The prompt and the 16,384-token output limit determine how much room each target gets.")
                 : L("Les modèles répondent l’un après l’autre.", "The models run one at a time."))
-                .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
+                .font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet)
             if draft.prompt.utf8.count > 65_536 {
                 StudioNotice(kind: .error, text: L("Le prompt dépasse la limite de 64 Kio.", "The prompt exceeds the 64 KiB limit."))
             }
@@ -220,14 +220,14 @@ struct LabComparisonView: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: first ? "rectangle.lefthalf.inset.filled" : "rectangle.righthalf.inset.filled")
-                    .font(StudioFonts.mono(17)).foregroundStyle(StudioTheme.secondary)
+                    .font(StudioFonts.ui(17)).foregroundStyle(StudioTheme.secondary)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(label).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
-                    Text(comparisonLabel(selected, among: models.map(\.name))).font(StudioFonts.mono(13.5, weight: .medium))
+                    Text(label).font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.secondary)
+                    Text(comparisonLabel(selected, among: models.map(\.name))).font(StudioFonts.ui(13.5, weight: .medium))
                         .foregroundStyle(StudioTheme.ink).lineLimit(1).truncationMode(.middle)
                 }
                 Spacer(minLength: 3)
-                Image(systemName: "chevron.up.chevron.down").font(StudioFonts.mono(9, weight: .semibold))
+                Image(systemName: "chevron.up.chevron.down").font(StudioFonts.ui(9, weight: .semibold))
                     .foregroundStyle(StudioTheme.quiet)
             }.padding(.horizontal, 13).frame(height: 54).frame(maxWidth: .infinity, alignment: .leading)
                 .background(StudioTheme.panel, in: RoundedRectangle(cornerRadius: StudioPageMetrics.card, style: .continuous))
@@ -303,7 +303,7 @@ struct LabComparisonView: View {
             }
             let prompt = comparison.prompt
             let needsDisclosure = prompt.count > 220 || prompt.prefix(220).filter(\.isNewline).count > 2
-            Text(prompt).font(StudioFonts.mono(13.5)).textSelection(.enabled)
+            Text(prompt).font(StudioFonts.ui(13.5)).textSelection(.enabled)
                 .lineLimit(needsDisclosure && !showingFullPrompt ? 3 : nil)
             if needsDisclosure {
                 Button(showingFullPrompt ? L("Réduire le prompt", "Collapse prompt") : L("Voir le prompt entier", "Show full prompt")) {
@@ -313,7 +313,7 @@ struct LabComparisonView: View {
             Text(comparison.budget == LabComparison.noOutputLimit
                 ? L("Jusqu’à la fin de la réponse ou du contexte", "Until the answer ends or the context fills")
                 : L("Jusqu’à \(comparison.budget) tokens par réponse", "Up to \(comparison.budget) tokens per response"))
-                .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
+                .font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet)
             if !comparison.isRunning && sites.count == 2 {
                 Button { showingSites = true } label: {
                     Label(L("Comparer les sites", "Compare sites"), systemImage: "rectangle.split.2x1")
@@ -361,7 +361,7 @@ private struct LabSiteComparisonView: View {
             HStack(alignment: .top, spacing: 16) {
                 ForEach(pages) { page in
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(page.title).font(StudioFonts.mono(13, weight: .semibold)).lineLimit(1).help(page.title)
+                        Text(page.title).font(StudioFonts.ui(13, weight: .semibold)).lineLimit(1).help(page.title)
                         GeometryReader { surface in
                             InlineHTMLPreview(
                                 source: page.source,
@@ -414,7 +414,7 @@ private struct LabComparisonAnswer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(title).font(StudioFonts.mono(15, weight: .semibold))
+                Text(title).font(StudioFonts.ui(15, weight: .semibold))
                     .lineLimit(2).help(run.model.name).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 6)
                 if run.phase != .complete {
@@ -461,8 +461,8 @@ private struct LabComparisonAnswer: View {
 
     private func reading(_ title: String, value: String?, color: Color = StudioTheme.ink) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(StudioFonts.mono(12, weight: .medium)).foregroundStyle(StudioTheme.secondary)
-            Text(value ?? "—").font(StudioFonts.mono(17, weight: .semibold)).monospacedDigit()
+            Text(title).font(StudioFonts.ui(12, weight: .medium)).foregroundStyle(StudioTheme.secondary)
+            Text(value ?? "—").font(StudioFonts.ui(17, weight: .semibold)).monospacedDigit()
                 .foregroundStyle(value == nil ? StudioTheme.secondary : color)
         }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
     }

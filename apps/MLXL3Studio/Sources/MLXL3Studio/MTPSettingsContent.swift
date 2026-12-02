@@ -25,10 +25,10 @@ struct MTPToolbarControl: View {
                 }
                 Text("MTP")
                 Text(badge)
-                    .font(StudioFonts.mono(10, weight: .medium))
+                    .font(StudioFonts.ui(10, weight: .medium))
                     .foregroundStyle(studio.mtpError != nil ? Color.orange : studio.mtpRememberedEnabled ? studio.accentColor : StudioTheme.quiet)
             }
-            .font(StudioFonts.mono(11, weight: .semibold))
+            .font(StudioFonts.ui(11, weight: .semibold))
             .padding(.horizontal, 8).frame(height: 30)
         }
         .buttonStyle(WorkspaceControlStyle(selected: presented))
@@ -44,7 +44,7 @@ struct MTPToolbarControl: View {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack {
                         Label(L("Accélération", "Acceleration"), systemImage: "bolt.fill")
-                            .font(StudioFonts.mono(18, weight: .semibold))
+                            .font(StudioFonts.ui(18, weight: .semibold))
                         Spacer()
                         Button { presented = false } label: { Image(systemName: "xmark").frame(width: 24, height: 24) }
                             .buttonStyle(StudioControlStyle()).accessibilityLabel(L("Fermer", "Close"))
@@ -81,13 +81,13 @@ struct MTPSettingsContent: View {
         VStack(alignment: .leading, spacing: 12) {
             Toggle(isOn: Binding(get: { studio.mtpRememberedEnabled }, set: { studio.setMTPEnabled($0) })) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(L("Activer MTP", "Enable MTP")).font(StudioFonts.mono(13, weight: .semibold))
+                    Text(L("Activer MTP", "Enable MTP")).font(StudioFonts.ui(13, weight: .semibold))
                 }
             }
             .toggleStyle(.switch)
             .disabled(studio.isGenerating || !studio.engineState.isReady)
             .help(L("Choix mémorisé par modèle. MTP utilise le décodage déterministe et vérifie les propositions avec le modèle cible.", "Remembered per model. MTP uses deterministic decoding and verifies proposals with the target model."))
-            Text(status).font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.secondary)
+            Text(status).font(StudioFonts.ui(11)).foregroundStyle(StudioTheme.secondary)
                 .accessibilityIdentifier("mtp-state")
             if studio.mtpDownloading {
                 if studio.mtpDownloadTotal > 0 {
@@ -95,7 +95,7 @@ struct MTPSettingsContent: View {
                 } else { ProgressView().controlSize(.small) }
             }
             if let error = studio.mtpError {
-                Text(error).font(StudioFonts.mono(10)).foregroundStyle(.red).textSelection(.enabled)
+                Text(error).font(StudioFonts.ui(10)).foregroundStyle(.red).textSelection(.enabled)
                 Button(L("Réessayer l’activation", "Retry activation")) { studio.setMTPEnabled(true) }
                     .disabled(studio.isGenerating || studio.mtpDownloading || !studio.engineState.isReady)
             }
@@ -106,9 +106,9 @@ struct MTPSettingsContent: View {
                     Button(L("Choisir une tête compatible…", "Choose a matching head…"), action: studio.chooseMTPHead)
                         .disabled(studio.mtpDownloading || studio.isGenerating)
                     if !studio.mtpHeadPath.isEmpty {
-                        Text(studio.mtpHeadPath).font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.quiet).textSelection(.enabled)
+                        Text(studio.mtpHeadPath).font(StudioFonts.ui(10)).foregroundStyle(StudioTheme.quiet).textSelection(.enabled)
                     }
-                }.font(StudioFonts.mono(10.5))
+                }.font(StudioFonts.ui(10.5))
             }
         }
     }

@@ -2,7 +2,7 @@ import AppKit
 import CoreText
 import SwiftUI
 
-/// `--check-fonts`: the bundled OpenMono faces and OpenMono Nerd icons resolve
+/// `--check-fonts`: the bundled Schibsted Grotesk, OpenMono faces and OpenMono Nerd icons resolve
 /// from the source checkout, every icon code point is drawn by the font in one
 /// cell, and the language, file and tool mappings pick the expected icons.
 enum FontsCheck {
@@ -27,6 +27,18 @@ enum FontsCheck {
                   && StudioFonts.style(for: .semibold) == "Bold" && StudioFonts.style(for: .light) == "Regular",
                   "Medium base mapping changed")
         try check(StudioFonts.nsMono(12).fontName == "OpenMono-Medium", "Code editor font is not OpenMono Medium")
+
+        // Interface: Schibsted Grotesk, regular to black and italic, used for messages too;
+        // the monospaced message choice is OpenMono.
+        try check(StudioFonts.uiAvailable, "Schibsted Grotesk did not register")
+        let members = NSFontManager.shared.availableMembers(ofFontFamily: StudioFonts.uiFamily) ?? []
+        try check(members.count >= 12, "Schibsted Grotesk has \(members.count) of 12 styles")
+        let regular = NSFontManager.shared.font(withFamily: StudioFonts.uiFamily, traits: [], weight: 5, size: 12)
+        let bold = NSFontManager.shared.font(withFamily: StudioFonts.uiFamily, traits: .boldFontMask, weight: 9, size: 12)
+        try check(regular?.familyName == StudioFonts.uiFamily && bold?.familyName == StudioFonts.uiFamily
+                  && regular?.fontName != bold?.fontName, "Schibsted Grotesk weights do not resolve")
+        try check(ConversationFont.standard.title == StudioFonts.uiFamily && ConversationFont.monospaced.title == "OpenMono",
+                  "Message font titles changed")
 
         // Icons: each code point is a real glyph of OpenMono Nerd, one cell wide,
         // inside the Nerd Fonts range of its icon set (NERD-FONTS.md).
@@ -89,7 +101,7 @@ enum FontsCheck {
         try check(tool("fetch_url", server: "web", #"{"url":"https://a.b"}"#) == NerdIcons.globe, "MCP fetch icon")
         try check(tool("create_issue", server: "github", #"{}"#) == NerdIcons.tools, "Other MCP icon")
 
-        return "Font checks passed: \(StudioFonts.styles.count + StudioFonts.italicStyles.count) OpenMono faces, "
+        return "Font checks passed: Schibsted Grotesk \(members.count) styles, \(StudioFonts.styles.count + StudioFonts.italicStyles.count) OpenMono faces, "
             + "\(actions.count + NerdIcons.kinds.count) Nerd icons drawn in one cell, \(NerdIcons.aliases.count) aliases, "
             + "\(languages.count) languages, \(files.count) files, 7 tool calls"
     }

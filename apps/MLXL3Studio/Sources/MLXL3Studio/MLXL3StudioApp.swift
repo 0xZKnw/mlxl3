@@ -58,7 +58,7 @@ struct MLXL3StudioApp: App {
                 exit(1)
             }
         }
-        _ = StudioFonts.monoAvailable
+        _ = StudioFonts.uiAvailable
         let preview = Self.previewProcess
         _studio = StateObject(wrappedValue: preview ? StudioModel.uiPreview() : StudioModel(unified: true))
     }

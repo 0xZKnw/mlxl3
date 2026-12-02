@@ -606,7 +606,7 @@ private struct MarkdownChunkView: View, Equatable {
         case let .ordered(indent, number, text):
             HStack(alignment: .firstTextBaseline, spacing: 9) {
                 Text(number + ".")
-                    .font(StudioFonts.mono(12 * textScale, weight: .bold))
+                    .font(StudioFonts.ui(12 * textScale, weight: .bold))
                     .foregroundStyle(StudioTheme.contrast.opacity(0.48))
                     .frame(minWidth: 18, alignment: .trailing)
                 animatedText(text, size: 15, weight: .regular)
@@ -1131,7 +1131,7 @@ struct CodeBlockView: View, Equatable {
                     // The language as written, quietly; no capitals.
                     if let icon { NerdIconView(glyph: icon, size: 16) }
                     Text(language.flatMap { $0.isEmpty ? nil : $0.lowercased() } ?? "code")
-                        .font(StudioFonts.mono(11.5, weight: .medium))
+                        .font(StudioFonts.ui(11.5, weight: .medium))
                         .foregroundStyle(StudioTheme.quiet)
                         .lineLimit(1).truncationMode(.middle)
                 } else {
@@ -1148,7 +1148,7 @@ struct CodeBlockView: View, Equatable {
                 Spacer(minLength: 8)
                 if streaming {
                     Text(L("Écriture…", "Writing…"))
-                        .font(StudioFonts.mono(10)).foregroundStyle(StudioTheme.quiet)
+                        .font(StudioFonts.ui(10)).foregroundStyle(StudioTheme.quiet)
                 }
                 if canPreview {
                     HStack(spacing: 2) {
@@ -1188,7 +1188,7 @@ struct CodeBlockView: View, Equatable {
                 // One running page at a time: the full-screen window owns the preview.
                 Label(L("Aperçu affiché en plein écran", "Preview shown full screen"),
                       systemImage: "arrow.up.left.and.arrow.down.right")
-                    .font(StudioFonts.mono(11)).foregroundStyle(StudioTheme.quiet)
+                    .font(StudioFonts.ui(11)).foregroundStyle(StudioTheme.quiet)
                     .frame(maxWidth: .infinity).frame(height: 76)
                     .accessibilityIdentifier("code.fullscreen.placeholder")
             } else if showingPreview && canPreview && studio.studioDocument == nil {
@@ -1216,7 +1216,7 @@ struct CodeBlockView: View, Equatable {
     private func modeButton(_ label: String, icon: String, preview: Bool) -> some View {
         Button { showingPreview = preview } label: {
             Label(label, systemImage: icon)
-                .font(StudioFonts.mono(10, weight: .medium))
+                .font(StudioFonts.ui(10, weight: .medium))
                 .padding(.horizontal, 9).frame(height: 26)
                 .foregroundStyle(showingPreview == preview ? StudioTheme.ink : StudioTheme.quiet)
                 .background(showingPreview == preview ? StudioTheme.contrast.opacity(0.085) : .clear,
@@ -1368,7 +1368,7 @@ private struct MarkdownTableView: View {
             source: source,
             streaming: streaming
         )
-        .font(StudioFonts.mono(12.5 * textScale, weight: isHeader ? .semibold : .regular))
+        .font(StudioFonts.ui(12.5 * textScale, weight: isHeader ? .semibold : .regular))
         .foregroundStyle(StudioTheme.contrast.opacity(isHeader ? 0.92 : 0.76))
         .containerRelativeFrame(.horizontal, alignment: frameAlignment(column)) { [count = header.count, scale = textScale] width, _ in
             max(260 * scale, width / CGFloat(max(1, count)) - 24)

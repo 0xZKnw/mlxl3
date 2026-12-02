@@ -73,7 +73,7 @@ struct AppSettingsView: View {
             .id(selection)
             .transition(.opacity)
         }
-        .font(StudioFonts.mono(13))
+        .font(StudioFonts.ui(13))
         .foregroundStyle(StudioTheme.ink)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { StudioAurora(animated: true).background(StudioTheme.canvas) }
@@ -121,7 +121,7 @@ struct AppSettingsView: View {
                             set: { studio.setCompletionNotificationsEnabled($0) }
                         ))
                     if let status = studio.notificationStatus {
-                        Text(status).font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
+                        Text(status).font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -147,7 +147,7 @@ struct AppSettingsView: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
                         }
-                        .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.secondary)
+                        .font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.secondary)
                     }
                 }
             case .appearance:
@@ -333,7 +333,7 @@ private struct HuggingFaceAccountView: View {
                     "Hugging Face stores your token locally. For a gated model, also accept its license on the website."
                 )
             )
-            .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
+            .font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet)
             .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -393,7 +393,7 @@ struct MCPSettingsControls: View {
                     "MCP servers may receive your requests and access the Internet, even when launched locally."
                 )
             )
-            .font(StudioFonts.mono(12)).foregroundStyle(StudioTheme.quiet)
+            .font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet)
             .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -410,12 +410,12 @@ private struct UpdateSettingsCard: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center, spacing: 13) {
                     stateIcon
-                        .font(StudioFonts.mono(17, weight: .medium))
+                        .font(StudioFonts.ui(17, weight: .medium))
                         .frame(width: 40, height: 40)
                         .background(StudioTheme.contrast.opacity(0.06), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(statusTitle).font(StudioFonts.mono(14, weight: .semibold))
-                        Text(statusDetail).font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
+                        Text(statusTitle).font(StudioFonts.ui(14, weight: .semibold))
+                        Text(statusDetail).font(StudioFonts.ui(12.5)).foregroundStyle(StudioTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                     }
@@ -657,7 +657,7 @@ struct UpdateTransferView: View {
                         Text(rate.map { bytes($0) + "/s" } ?? L("Calcul du débit…", "Measuring speed…"))
                     }
                 }
-                .font(StudioFonts.mono(13, weight: .medium))
+                .font(StudioFonts.ui(13, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(StudioTheme.secondary)
             }
