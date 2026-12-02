@@ -5,7 +5,7 @@ use std::path::PathBuf;
 #[command(
     version,
     about = "Native MLXL3 Rust/Metal runtime",
-    after_help = "Powered by MTPLX https://github.com/youssofal/MTPLX"
+    after_help = "Powered by MTPLX https://github.com/youssofal/mtplx"
 )]
 pub(crate) struct Cli {
     #[arg(long, global = true)]
@@ -414,4 +414,26 @@ pub(crate) fn resolve_model_path(
             .context("unknown registered model")?
             .path,
     ))
+}
+
+#[cfg(test)]
+mod attribution_tests {
+    use super::Cli;
+    use clap::CommandFactory;
+
+    /// The MTPLX NOTICE requires "Powered by MTPLX" and its link in-product; the CLI help is
+    /// one of the places it names, alongside Settings → License in the Desktop app.
+    #[test]
+    fn help_shows_mtplx_attribution() {
+        for help in [
+            Cli::command().render_help(),
+            Cli::command().render_long_help(),
+        ] {
+            let help = help.to_string();
+            assert!(
+                help.contains("Powered by MTPLX https://github.com/youssofal/mtplx"),
+                "{help}"
+            );
+        }
+    }
 }

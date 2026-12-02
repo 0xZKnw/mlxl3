@@ -18,6 +18,13 @@ import Foundation
         let starButton = try Regex(
             #"Button \{ NSWorkspace\.shared\.open\(LegalNotice\.repository\) \} label: \{\s*Label\(L\("Étoile sur GitHub", "Star on GitHub"\), systemImage: "star"\)\s*\}\s*\.buttonStyle\(\.studio\(\.quiet, height: 24\)\)\s*\.accessibilityIdentifier\("settings\.star"\)"#)
         check(settings.contains(starButton), "Settings must offer the GitHub star link")
+        // The MTPLX NOTICE requires "Powered by MTPLX" and its link in-product: the License
+        // section footer carries it (the engine's --help prints it too, see native/src/cli.rs).
+        check(LegalNotice.mtplxAttribution.contains("Powered by MTPLX"), "MTPLX attribution lost its wording")
+        check(LegalNotice.mtplxAttribution.contains("github.com/youssofal/mtplx"), "MTPLX attribution lost its link")
+        let footer = try Regex(
+            #"title: L\("Licence", "License"\), icon: "doc\.text",\s*footer: L\([^)]*\)\s*\+ " " \+ LegalNotice\.mtplxAttribution"#)
+        check(settings.contains(footer), "Settings → License footer must show the MTPLX attribution")
         for (version, expected) in [
             ("2.2.1", "\(repo)/tree/v2.2.1"),
             ("1.0.0", "\(repo)/tree/v1.0.0"),

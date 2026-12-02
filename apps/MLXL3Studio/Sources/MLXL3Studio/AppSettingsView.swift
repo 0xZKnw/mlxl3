@@ -493,6 +493,7 @@ private struct UpdateSettingsCard: View {
                 footer: L(
                     "Les composants tiers et les modèles gardent leurs propres licences.",
                     "Third-party components and models keep their own licenses.")
+                    + " " + LegalNotice.mtplxAttribution
             ) {
                 SettingRow(
                     title: LegalNotice.copyright,
@@ -522,13 +523,6 @@ private struct UpdateSettingsCard: View {
                     }
                     .buttonStyle(.studio(.quiet, height: 24))
                     .accessibilityIdentifier("settings.star")
-                }
-                SettingRow(
-                    title: "Powered by MTPLX",
-                    detail: L("Décodage spéculatif MTP, par Youssof Altoukhi.", "MTP speculative decoding, by Youssof Altoukhi.")
-                ) {
-                    Link("github.com/youssofal/mtplx", destination: LegalNotice.mtplx)
-                        .font(StudioFonts.mono(12))
                 }
             }
         }

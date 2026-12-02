@@ -1,13 +1,14 @@
 import Foundation
 
 /// The GPL-3.0 "Appropriate Legal Notices" (section 0 and 5(d)) shown in Settings,
-/// plus the in-product MTPLX attribution required by its Apache-2.0 NOTICE.
+/// plus the in-product MTPLX attribution required by its Apache-2.0 NOTICE (also printed by
+/// the engine's `--help`).
 enum LegalNotice {
     static let licenseIdentifier = "GPL-3.0-or-later"
     static let copyright = "Copyright © 2026 MLXL3 contributors"
     static let repository = URL(string: "https://github.com/0xZKnw/mlxl3")!
     static let onlineLicense = URL(string: "https://github.com/0xZKnw/mlxl3/blob/main/LICENSE")!
-    static let mtplx = URL(string: "https://github.com/youssofal/mtplx")!
+    static let mtplxAttribution = "Powered by MTPLX · github.com/youssofal/mtplx"
 
     /// The source of the running Desktop release: its `vX.Y.Z` tag when the version is a
     /// canonical release triplet, otherwise (0.0.0 dev builds, betas, garbage) the repository.
