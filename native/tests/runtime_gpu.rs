@@ -424,3 +424,430 @@ fn lfm3_real_checkpoints_match_independent_reference() -> Result<()> {
     }
     Ok(())
 }
+
+/// name -> (dtype, shape, little-endian bytes).
+type FixtureTensors = std::collections::BTreeMap<String, (String, Vec<i32>, Vec<u8>)>;
+
+/// Minimal safetensors reader for test fixtures: name -> (dtype, shape, bytes).
+fn read_fixture_tensors(path: &std::path::Path) -> Result<FixtureTensors> {
+    let data = std::fs::read(path)?;
+    ensure!(data.len() >= 8, "fixture too short");
+    let header_len = u64::from_le_bytes(data[..8].try_into()?) as usize;
+    ensure!(8 + header_len <= data.len(), "invalid fixture header");
+    let header: serde_json::Value = serde_json::from_slice(&data[8..8 + header_len])?;
+    let body = &data[8 + header_len..];
+    let mut out = std::collections::BTreeMap::new();
+    for (name, spec) in header.as_object().context("invalid fixture header")? {
+        if name == "__metadata__" {
+            continue;
+        }
+        let dtype = spec["dtype"].as_str().context("dtype")?.to_owned();
+        let shape: Vec<i32> = serde_json::from_value(spec["shape"].clone())?;
+        let offsets: [usize; 2] = serde_json::from_value(spec["data_offsets"].clone())?;
+        ensure!(
+            offsets[0] <= offsets[1] && offsets[1] <= body.len(),
+            "invalid offsets for {name}"
+        );
+        out.insert(
+            name.clone(),
+            (dtype, shape, body[offsets[0]..offsets[1]].to_vec()),
+        );
+    }
+    Ok(out)
+}
+
+/// KL(reference || test) in nats per row of f32 logits, and whether the argmaxes agree.
+fn kl_rows(reference: &[f32], test: &[f32], vocab: usize) -> Vec<(f64, bool)> {
+    reference
+        .chunks_exact(vocab)
+        .zip(test.chunks_exact(vocab))
+        .map(|(r, t)| {
+            let log_softmax = |x: &[f32]| {
+                let max = x.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
+                let sum = x.iter().map(|&v| (v as f64 - max).exp()).sum::<f64>().ln() + max;
+                x.iter().map(|&v| v as f64 - sum).collect::<Vec<_>>()
+            };
+            let (lr, lt) = (log_softmax(r), log_softmax(t));
+            let kl = lr
+                .iter()
+                .zip(&lt)
+                .map(|(&a, &b)| a.exp() * (a - b))
+                .sum::<f64>();
+            let argmax = |x: &[f64]| {
+                x.iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.total_cmp(b.1))
+                    .map(|(i, _)| i)
+                    .unwrap_or(usize::MAX)
+            };
+            (kl, argmax(&lr) == argmax(&lt))
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "physical GPU, MLXL3_USVG_MODEL (EXL3 checkpoint) and MLXL3_USVG_REFDUMP (refdump.safetensors)"]
+fn unlimited_svg_language_model_matches_exllamav3_and_official() -> Result<()> {
+    use mlxl3_native::{array::Dtype, unlimited_svg::UnlimitedSvg};
+    let model_dir = std::env::var("MLXL3_USVG_MODEL")?;
+    let fixture =
+        read_fixture_tensors(std::path::Path::new(&std::env::var("MLXL3_USVG_REFDUMP")?))?;
+    let mut model = UnlimitedSvg::load(std::path::Path::new(&model_dir))?;
+    let vocab = model.vocab_size() as usize;
+    let prefix = 1060usize;
+    let mut summary = Vec::new();
+    for image in ["svgstack-eval-000", "chart-eval-000"] {
+        let get = |suffix: &str| {
+            fixture
+                .get(&format!("{image}.{suffix}"))
+                .context(format!("{image}.{suffix}"))
+        };
+        let (dtype, shape, bytes) = get("ids")?;
+        ensure!(dtype == "I32" && shape.len() == 1, "ids must be int32");
+        let ids = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| i32::from_le_bytes(*b) as u32)
+            .collect::<Vec<_>>();
+        let (dtype, shape, bytes) = get("features_bf16_autocast")?;
+        ensure!(
+            dtype == "BF16" && shape == &[1057, model.hidden_size()],
+            "features shape"
+        );
+        let features = Array::from_bytes(bytes, shape, Dtype::BFloat16)?;
+        let decode = |suffix: &str| -> Result<(Vec<f32>, usize)> {
+            let (dtype, shape, bytes) = get(suffix)?;
+            ensure!(
+                dtype == "F16" && shape.len() == 2 && shape[1] as usize == vocab,
+                "{suffix} shape"
+            );
+            let values = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| f16::from_le_bytes(*b).to_f32())
+                .collect::<Vec<_>>();
+            Ok((values, shape[0] as usize))
+        };
+        let (official, rows) = decode("official_fp32_logits")?;
+        let (exl3, rows_exl3) = decode("exl3_v1_logits")?;
+        ensure!(
+            rows == rows_exl3 && rows > 0 && ids.len() == prefix + rows,
+            "fixture row counts"
+        );
+        model.reset();
+        let hidden = model.embed_with_image(&ids, &features)?;
+        let logits = model.forward_embeddings(&hidden, true)?;
+        ensure!(
+            logits.shape() == [1, ids.len() as i32, vocab as i32],
+            "logits shape"
+        );
+        let test = logits
+            .slice(1, prefix as i32 - 1, (prefix + rows) as i32 - 1)?
+            .astype(Dtype::Float32)?
+            .to_f32()?;
+        ensure!(
+            test.len() == rows * vocab && test.iter().all(|v| v.is_finite()),
+            "non-finite logits"
+        );
+        for (name, reference) in [("exllamav3_v1", &exl3), ("official_fp32", &official)] {
+            let rows_kl = kl_rows(reference, &test, vocab);
+            let mean = rows_kl.iter().map(|r| r.0).sum::<f64>() / rows_kl.len() as f64;
+            let max = rows_kl.iter().map(|r| r.0).fold(0.0, f64::max);
+            let top1 = rows_kl.iter().filter(|r| r.1).count() as f64 / rows_kl.len() as f64;
+            println!(
+                "USVG_PARITY {image} vs {name}: positions {} kl_mean {mean:.3e} kl_max {max:.3e} top1 {top1:.4}",
+                rows_kl.len()
+            );
+            summary.push((name, mean, top1));
+        }
+        // Reference: ExLlamaV3 itself against the official FP32 model on the same positions
+        let ref_kl = kl_rows(&official, &exl3, vocab);
+        println!(
+            "USVG_PARITY {image} exllamav3_v1 vs official_fp32: kl_mean {:.3e} top1 {:.4}",
+            ref_kl.iter().map(|r| r.0).sum::<f64>() / ref_kl.len() as f64,
+            ref_kl.iter().filter(|r| r.1).count() as f64 / ref_kl.len() as f64
+        );
+    }
+    // Same quantized weights: the native path must reproduce ExLlamaV3 (gate preregistered in opti.md)
+    for (name, mean, top1) in summary {
+        if name == "exllamav3_v1" {
+            ensure!(
+                mean <= 2e-3 && top1 >= 0.99,
+                "native vs ExLlamaV3: kl_mean {mean:.3e}, top1 {top1:.4}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn fixture_f32(entry: &(String, Vec<i32>, Vec<u8>)) -> Result<Vec<f32>> {
+    let (dtype, _, bytes) = entry;
+    Ok(match dtype.as_str() {
+        "F32" => bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect(),
+        "F16" => bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| f16::from_le_bytes(*b).to_f32())
+            .collect(),
+        "BF16" => bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| f32::from_bits((u16::from_le_bytes(*b) as u32) << 16))
+            .collect(),
+        other => anyhow::bail!("unsupported fixture dtype {other}"),
+    })
+}
+
+fn max_abs_diff(a: &[f32], b: &[f32]) -> Result<f32> {
+    ensure!(
+        a.len() == b.len() && !a.is_empty(),
+        "length mismatch {} vs {}",
+        a.len(),
+        b.len()
+    );
+    ensure!(
+        a.iter().chain(b).all(|v| v.is_finite()),
+        "non-finite values"
+    );
+    Ok(a.iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f32::max))
+}
+
+#[test]
+#[ignore = "MLXL3_USVG_MODEL and MLXL3_USVG_INTERP (torch CPU oracle, make_interp_fixture.py); CPU only"]
+fn unlimited_svg_position_tables_match_torch_interpolation() -> Result<()> {
+    use mlxl3_native::unlimited_svg_vision::{resize_grid_bicubic_aa, resize_rows_linear};
+    let model = std::path::PathBuf::from(std::env::var("MLXL3_USVG_MODEL")?);
+    let weights = read_fixture_tensors(&model.join("model-vision.safetensors"))?;
+    let oracle = read_fixture_tensors(std::path::Path::new(&std::env::var("MLXL3_USVG_INTERP")?))?;
+    let get = |map: &std::collections::BTreeMap<String, (String, Vec<i32>, Vec<u8>)>,
+               name: &str| {
+        map.get(name).context(name.to_owned()).and_then(fixture_f32)
+    };
+    let sam = get(&weights, "model.sam_model.pos_embed")?;
+    let ours = resize_grid_bicubic_aa(&sam, 64, 768, 128);
+    let diff = max_abs_diff(&ours, &get(&oracle, "sam_pos_128")?)?;
+    println!("USVG_INTERP sam_pos 64->128 max_abs {diff:.3e}");
+    ensure!(
+        diff <= 1e-5,
+        "SAM position table differs from torch: {diff}"
+    );
+    let clip = get(
+        &weights,
+        "model.vision_model.embeddings.position_embedding.weight",
+    )?;
+    let ours = resize_grid_bicubic_aa(&clip[1024..], 16, 1024, 32);
+    let diff = max_abs_diff(&ours, &get(&oracle, "clip_pos_32")?)?;
+    println!("USVG_INTERP clip_pos 16->32 max_abs {diff:.3e}");
+    ensure!(
+        diff <= 1e-5,
+        "CLIP position table differs from torch: {diff}"
+    );
+    let rel = get(&weights, "model.sam_model.blocks.2.attn.rel_pos_h")?;
+    let ours = resize_rows_linear(&rel, 127, 64, 255);
+    let diff = max_abs_diff(&ours, &get(&oracle, "rel_pos_h_2_255")?)?;
+    println!("USVG_INTERP rel_pos 127->255 max_abs {diff:.3e}");
+    ensure!(
+        diff <= 1e-6,
+        "relative position table differs from torch: {diff}"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "MLXL3_USVG_REF directory with pad-src*.png / pad-official*.png (PIL oracle, make_pad_fixture.py); CPU only"]
+fn unlimited_svg_preprocessing_matches_pil_pad() -> Result<()> {
+    use mlxl3_native::unlimited_svg_vision::padded_rgb;
+    let dir = std::path::PathBuf::from(std::env::var("MLXL3_USVG_REF")?);
+    for (source, official) in [
+        ("pad-src.png", "pad-official.png"),
+        ("pad-src-tall.png", "pad-official-tall.png"),
+    ] {
+        let ours = padded_rgb(&dir.join(source))?;
+        let expected = image::open(dir.join(official))?.to_rgb8().into_raw();
+        ensure!(ours.len() == expected.len(), "{source}: size");
+        let differing = ours.iter().zip(&expected).filter(|(a, b)| a != b).count();
+        let max = ours
+            .iter()
+            .zip(&expected)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        println!(
+            "USVG_PAD {source}: differing bytes {differing} / {} max_abs {max}",
+            ours.len()
+        );
+        ensure!(
+            differing == 0,
+            "{source}: {differing} bytes differ from PIL (max {max})"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "physical GPU, MLXL3_USVG_MODEL and MLXL3_USVG_REFDUMP"]
+fn unlimited_svg_vision_matches_reference_pipeline() -> Result<()> {
+    use mlxl3_native::{array::Dtype, checkpoint, unlimited_svg_vision::VisionEncoder};
+    let model = std::env::var("MLXL3_USVG_MODEL")?;
+    let fixture =
+        read_fixture_tensors(std::path::Path::new(&std::env::var("MLXL3_USVG_REFDUMP")?))?;
+    let checkpoint = checkpoint::inspect(std::path::Path::new(&model))?;
+    let encoder = VisionEncoder::from_checkpoint(&checkpoint, 1280)?;
+    for image in ["svgstack-eval-000", "chart-eval-000"] {
+        let get = |suffix: &str| {
+            fixture
+                .get(&format!("{image}.{suffix}"))
+                .context(format!("{image}.{suffix}"))
+        };
+        let pixel = fixture_f32(get("pixel")?)?;
+        ensure!(get("pixel")?.1 == [1, 3, 2048, 2048], "pixel shape");
+        let pixel = Array::from_f32(&pixel, &[1, 3, 2048, 2048])?.transpose(&[0, 2, 3, 1])?;
+        let start = std::time::Instant::now();
+        let trace = encoder.trace(&pixel)?;
+        let seconds = start.elapsed().as_secs_f64();
+        let compare = |name: &str, ours: &Array, reference: &[f32]| -> Result<(f32, f32)> {
+            let ours = ours.astype(Dtype::Float32)?.to_f32()?;
+            let diff = max_abs_diff(&ours, reference)?;
+            let scale = reference.iter().map(|v| v.abs()).fold(0.0, f32::max);
+            let num = ours
+                .iter()
+                .zip(reference)
+                .map(|(a, b)| ((a - b) as f64).powi(2))
+                .sum::<f64>();
+            let den = reference.iter().map(|b| (*b as f64).powi(2)).sum::<f64>();
+            let rel = (num / den).sqrt() as f32;
+            println!(
+                "USVG_VISION {image} {name}: max_abs {diff:.3e} (ref max {scale:.3e}) rel_l2 {rel:.3e}"
+            );
+            Ok((diff, rel))
+        };
+        // SAM reference is NCHW (1, 1024, 32, 32); ours is NHWC
+        let sam = trace.sam.transpose(&[0, 3, 1, 2])?;
+        let (_, sam_rel) = compare("sam_fp32", &sam, &fixture_f32(get("sam_fp32")?)?)?;
+        let (_, clip_rel) = compare("clip_fp32", &trace.clip, &fixture_f32(get("clip_fp32")?)?)?;
+        // CLIP alone on the reference SAM output separates CLIP errors from SAM differences
+        let reference_sam = Array::from_f32(&fixture_f32(get("sam_fp32")?)?, &[1, 1024, 32, 32])?
+            .transpose(&[0, 2, 3, 1])?;
+        let (_, clip_only_rel) = compare(
+            "clip_on_reference_sam",
+            &encoder.clip_from_sam(&reference_sam)?,
+            &fixture_f32(get("clip_fp32")?)?,
+        )?;
+        let (_, proj_rel) = compare(
+            "projector_fp32",
+            &trace.projected,
+            &fixture_f32(get("projector_fp32")?)?,
+        )?;
+        let (_, feat_rel) = compare(
+            "features_vs_bf16_autocast",
+            &trace.features,
+            &fixture_f32(get("features_bf16_autocast")?)?,
+        )?;
+        println!("USVG_VISION {image} encode seconds {seconds:.2}");
+        // MLX FP32 GEMM on M5 GPUs runs at reduced (TF32-like) precision: the bar is the official BF16 pipeline's own
+        // distance to its FP32 reference on the same image (see opti.md FEAT-2026-12-02-USVG-NATIVE)
+        let official = fixture_f32(get("features_bf16_autocast")?)?;
+        let projector = fixture_f32(get("projector_fp32")?)?;
+        let rows = (0..32usize)
+            .flat_map(|r| {
+                (0..32usize).flat_map(move |c| (0..1280usize).map(move |d| (r * 33 + c) * 1280 + d))
+            })
+            .map(|i| official[i])
+            .collect::<Vec<_>>();
+        let bf16_rel = {
+            let num = rows
+                .iter()
+                .zip(&projector)
+                .map(|(a, b)| ((a - b) as f64).powi(2))
+                .sum::<f64>();
+            let den = projector.iter().map(|b| (*b as f64).powi(2)).sum::<f64>();
+            (num / den).sqrt() as f32
+        };
+        println!(
+            "USVG_VISION {image} official_bf16_vs_fp32 projector rel_l2 {bf16_rel:.3e} (native {proj_rel:.3e}, features {feat_rel:.3e})"
+        );
+        ensure!(
+            sam_rel <= 1e-2
+                && clip_only_rel <= 2e-2
+                && proj_rel <= 0.5 * bf16_rel
+                && clip_rel.is_finite(),
+            "{image}: vision differs from the reference pipeline"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "physical GPU, MLXL3_USVG_MODEL and MLXL3_USVG_REFDUMP"]
+fn unlimited_svg_end_to_end_matches_official() -> Result<()> {
+    use mlxl3_native::{
+        array::Dtype, checkpoint, unlimited_svg::UnlimitedSvg, unlimited_svg_vision::VisionEncoder,
+    };
+    let model_dir = std::env::var("MLXL3_USVG_MODEL")?;
+    let fixture =
+        read_fixture_tensors(std::path::Path::new(&std::env::var("MLXL3_USVG_REFDUMP")?))?;
+    let checkpoint = checkpoint::inspect(std::path::Path::new(&model_dir))?;
+    let mut model = UnlimitedSvg::from_checkpoint(&checkpoint)?;
+    let encoder = VisionEncoder::from_checkpoint(&checkpoint, model.hidden_size())?;
+    let vocab = model.vocab_size() as usize;
+    let prefix = 1060usize;
+    for image in ["svgstack-eval-000", "chart-eval-000"] {
+        let get = |suffix: &str| {
+            fixture
+                .get(&format!("{image}.{suffix}"))
+                .context(format!("{image}.{suffix}"))
+        };
+        let (_, _, bytes) = get("ids")?;
+        let ids = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| i32::from_le_bytes(*b) as u32)
+            .collect::<Vec<_>>();
+        let official = fixture_f32(get("official_fp32_logits")?)?;
+        let rows = official.len() / vocab;
+        ensure!(ids.len() == prefix + rows, "fixture rows");
+        let pixel = Array::from_f32(&fixture_f32(get("pixel")?)?, &[1, 3, 2048, 2048])?
+            .transpose(&[0, 2, 3, 1])?;
+        let native_features = encoder.encode(&pixel)?;
+        let official_features =
+            Array::from_f32(&fixture_f32(get("features_bf16_autocast")?)?, &[1057, 1280])?;
+        let mut results = Vec::new();
+        for (name, features) in [
+            ("native_vision", &native_features),
+            ("official_bf16_features", &official_features),
+        ] {
+            model.reset();
+            let logits =
+                model.forward_embeddings(&model.embed_with_image(&ids, features)?, true)?;
+            let test = logits
+                .slice(1, prefix as i32 - 1, (prefix + rows) as i32 - 1)?
+                .astype(Dtype::Float32)?
+                .to_f32()?;
+            ensure!(test.iter().all(|v| v.is_finite()), "non-finite logits");
+            let kl = kl_rows(&official, &test, vocab);
+            let mean = kl.iter().map(|r| r.0).sum::<f64>() / kl.len() as f64;
+            let top1 = kl.iter().filter(|r| r.1).count() as f64 / kl.len() as f64;
+            println!("USVG_E2E {image} {name} vs official_fp32: kl_mean {mean:.3e} top1 {top1:.4}");
+            results.push((name, mean, top1));
+        }
+        let (_, mean, top1) = results[0];
+        ensure!(
+            mean <= 0.01 && top1 >= 0.98,
+            "{image}: end to end kl_mean {mean:.3e} top1 {top1:.4}"
+        );
+    }
+    Ok(())
+}

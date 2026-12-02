@@ -322,6 +322,30 @@ pub(crate) enum Command {
         #[arg(long)]
         batch: bool,
     },
+    /// Vectorize an image into SVG with Unlimited-SVG (EXL3); JSON lines on stdout.
+    #[cfg(all(feature = "mlx", feature = "chat"))]
+    Svg {
+        model: PathBuf,
+        #[arg(long)]
+        image: PathBuf,
+        /// Generated tokens at most; the default keeps prompt + SVG within the 8192 tokens the EXL3 quant was
+        /// calibrated and checked on (the model itself declares 32768 positions).
+        #[arg(long, default_value_t = 7132)]
+        max_tokens: usize,
+        /// 0 = greedy (icons, illustrations, charts); ~0.6 for photos.
+        #[arg(long, default_value_t = 0.0)]
+        temperature: f32,
+        #[arg(long, default_value_t = 1.0)]
+        top_p: f32,
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+        /// Progress event period in tokens (0 disables progress events).
+        #[arg(long, default_value_t = 64)]
+        progress_every: usize,
+        /// Also write the SVG document to this file.
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]

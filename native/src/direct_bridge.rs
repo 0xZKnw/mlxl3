@@ -353,6 +353,7 @@ pub(super) fn run(registry_path: Option<&Path>, name: &str, requested: i32) -> R
                             request.response_schema.as_deref(),
                             rounds,
                             reasoning_budget,
+                            request.client_tools,
                         )
                     });
                     if result.is_err() || cancelled.load(Ordering::Relaxed) || request.memory_saver

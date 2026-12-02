@@ -90,6 +90,7 @@ final class StudioModel: ObservableObject {
     private weak var activeMessageReference: ChatMessage?
     @Published var selectedProjectID: UUID?
     let imageGeneration: ImageGeneration
+    let svgVectorizer = SVGVectorizer()
     @Published var showImages = false
     @Published var showWorkspace = false
     @Published var showMCPManager = false
@@ -1304,7 +1305,7 @@ final class StudioModel: ObservableObject {
 
     var storageHasActiveWork: Bool {
         isGenerating || localServer.active || decision.active || decision.server.active || imageGeneration.running
-            || quantizer.converting || labComparison.isRunning || modeTransition != nil || modelLibrary.downloading != nil
+            || svgVectorizer.running || quantizer.converting || labComparison.isRunning || modeTransition != nil || modelLibrary.downloading != nil
     }
 
     func removeLocalModel(_ model: LocalModel, trashFiles: Bool, storagePreview: ModelStorageItem) {

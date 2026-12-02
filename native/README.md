@@ -135,9 +135,13 @@ Build with `mlx,chat`, then serve a registered model or supported model path:
 
 The API provides text `/v1/chat/completions`, including streaming, `/v1/models`
 and `/v1/capabilities`. Capabilities separate HTTP-adapter support from public
-bridge metadata. Stop sequences, tool calls, constrained JSON Schema, images,
+bridge metadata. Function tools (`tools`, `tool_choice` `auto`/`none`,
+`parallel_tool_calls`) are offered to the chat template; the first step that
+calls them ends the turn with OpenAI `tool_calls` and `finish_reason:
+tool_calls`, and the engine never runs them (the client sends `tool` results
+back). Forced tool choices, stop sequences, constrained JSON Schema, images,
 MTP/DFlash through HTTP and unsupported sampling options are explicitly rejected;
-MCP support in the app does not add these HTTP features. `reasoning_effort` is
+MCP tools in the app are separate from these client tools. `reasoning_effort` is
 passed to the chat template; `/v1/capabilities` lists under
 `bridge.reasoning_effort_template_levels` the levels the loaded template does not
 reject.

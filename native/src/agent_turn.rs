@@ -86,6 +86,9 @@ pub struct Turn<'a> {
     pub keep_raw: bool,
     /// Keep per-step `raw` fields in the transcript returned to the client.
     pub persist_raw: bool,
+    /// The tools belong to the client (the OpenAI HTTP API): the first step that calls them
+    /// ends the turn with its calls, which the engine never runs.
+    pub client_tools: bool,
 }
 
 /// How the turn ended, for the bridge's `complete` event.
@@ -102,6 +105,8 @@ pub struct TurnEnd {
     /// The JSON answer was validated and shown.
     pub json_answer: bool,
     pub rounds: usize,
+    /// The calls a client-tools turn ends on (`stop_reason` `"tool_calls"`), in written order.
+    pub tool_calls: Vec<tool_call::ToolCall>,
 }
 
 /// Steering lets a running MCP call finish. A simultaneous Stop wins at the next boundary.
@@ -259,6 +264,7 @@ fn yielded_turn(
         turn_context: Some(serialize_turn_history(history, persist_raw)?),
         json_answer: false,
         rounds,
+        tool_calls: Vec::new(),
     })
 }
 
@@ -470,6 +476,33 @@ fn run_steps(
                 Err(error) => (Vec::new(), Some(error)),
             }
         };
+        // A client-tools step cut before its end (token budget, context) ends the turn: a retry
+        // could not finish the unreadable call.
+        let unreadable = unreadable
+            .filter(|_| !turn.client_tools || output.stop_reason == GenerationStopReason::Eos);
+        if turn.client_tools && !calls.is_empty() {
+            // The client runs the calls and sends their results in its next request.
+            let calls = calls
+                .into_iter()
+                .map(|mut call| {
+                    if let Some(full) = tool_call::offered_name(&call.name, &offered) {
+                        call.name = full.to_owned();
+                    }
+                    call
+                })
+                .collect();
+            return Ok(TurnEnd {
+                assistant: answer,
+                raw,
+                token_hash: output.token_hash,
+                context_full: output.context_used >= context_limit,
+                stop_reason: "tool_calls",
+                turn_context: None,
+                json_answer: false,
+                rounds: round,
+                tool_calls: calls,
+            });
+        }
         let context_full = output.context_used >= context_limit;
         if context_full && !tools.is_empty() && !context_retry {
             // B4: a step cut by the end of the context runs once more after old tool exchanges
@@ -530,7 +563,9 @@ fn run_steps(
         }
         if (calls.is_empty() && unreadable.is_none()) || context_full || final_round {
             // At the limit nothing more runs: the turn ends on what the model wrote.
-            let limited = final_round && (!calls.is_empty() || unreadable.is_some());
+            // (Client tools never run here: their limit is only on unreadable calls.)
+            let limited =
+                final_round && !turn.client_tools && (!calls.is_empty() || unreadable.is_some());
             let assistant = validated_json.clone().unwrap_or_else(|| answer.clone());
             if let Some(answer) = &validated_json {
                 host.answer_shown();
@@ -559,6 +594,7 @@ fn run_steps(
                 turn_context,
                 json_answer: validated_json.is_some(),
                 rounds: round,
+                tool_calls: Vec::new(),
             });
         }
         context_retry = false;
@@ -1112,7 +1148,143 @@ mod tests {
             allowed_tools: None,
             original_length: 2,
             origins: &[],
+            client_tools: false,
         }
+    }
+
+    fn client_turn(tool_rounds: usize) -> Turn<'static> {
+        Turn {
+            client_tools: true,
+            ..turn(100_000, tool_rounds)
+        }
+    }
+
+    fn client_tools() -> Vec<Value> {
+        vec![
+            json!({"type":"function", "function":{"name":"fs.read_file", "parameters":{}}}),
+            json!({"type":"function", "function":{"name":"bash", "parameters":{}}}),
+        ]
+    }
+
+    fn written(text: &str, stop: GenerationStopReason) -> Scripted {
+        Scripted {
+            raw: text.into(),
+            answer: String::new(),
+            tool_text: text.into(),
+            stop,
+            cut: None,
+            context_used: None,
+        }
+    }
+
+    #[test]
+    fn client_tool_calls_end_the_turn_without_running() -> Result<()> {
+        let text = format!(
+            "<tool_call>{}</tool_call>\n<tool_call>{}</tool_call>",
+            json!({"name":"read_file", "arguments":{"path":"a.rs"}}),
+            json!({"name":"bash", "arguments":{"command":"ls"}})
+        );
+        let mut step = written(&text, GenerationStopReason::Eos);
+        step.answer = "Looking.".into();
+        let mut host = ScriptHost::new(vec![step]);
+        let end = run_turn(&mut host, dialogue(), &client_tools(), &client_turn(5))?;
+        assert!(
+            host.calls.is_empty(),
+            "client tools never run in the engine"
+        );
+        assert_eq!(
+            end,
+            TurnEnd {
+                assistant: "Looking.".into(),
+                raw: text.clone(),
+                token_hash: "hash-1".into(),
+                context_full: false,
+                stop_reason: "tool_calls",
+                turn_context: None,
+                json_answer: false,
+                rounds: 0,
+                tool_calls: vec![
+                    // the bare name one offered tool carries is that tool
+                    tool_call::ToolCall {
+                        name: "fs.read_file".into(),
+                        arguments: json!({"path":"a.rs"})
+                    },
+                    tool_call::ToolCall {
+                        name: "bash".into(),
+                        arguments: json!({"command":"ls"})
+                    },
+                ],
+            }
+        );
+        assert!(
+            host.events
+                .iter()
+                .all(|event| event["type"] != "tool_start" && event["type"] != "tool_result")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn client_tools_return_unoffered_names_and_text_answers_unchanged() -> Result<()> {
+        let text = format!(
+            "<tool_call>{}</tool_call>",
+            json!({"name":"web_search", "arguments":{"q":"x"}})
+        );
+        let mut host = ScriptHost::new(vec![written(&text, GenerationStopReason::Eos)]);
+        let end = run_turn(&mut host, dialogue(), &client_tools(), &client_turn(5))?;
+        assert_eq!(end.stop_reason, "tool_calls");
+        assert_eq!(end.tool_calls[0].name, "web_search");
+        let mut host = ScriptHost::new(vec![answer("Done.")]);
+        let end = run_turn(&mut host, dialogue(), &client_tools(), &client_turn(5))?;
+        assert_eq!(
+            (
+                end.stop_reason,
+                end.assistant.as_str(),
+                end.tool_calls.len()
+            ),
+            ("eos", "Done.", 0)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_unreadable_client_call_is_retried_only_after_a_complete_step() -> Result<()> {
+        let broken = "<tool_call>{\"name\":\"bash\", \"arguments\":</tool_call>";
+        let fixed = format!(
+            "<tool_call>{}</tool_call>",
+            json!({"name":"bash", "arguments":{"command":"ls"}})
+        );
+        let mut host = ScriptHost::new(vec![
+            written(broken, GenerationStopReason::Eos),
+            written(&fixed, GenerationStopReason::Eos),
+        ]);
+        let end = run_turn(&mut host, dialogue(), &client_tools(), &client_turn(5))?;
+        assert_eq!((end.stop_reason, end.rounds), ("tool_calls", 1));
+        assert_eq!(end.tool_calls[0].arguments, json!({"command":"ls"}));
+        let retry = &host.requests[1].dialogue;
+        assert_eq!(retry[retry.len() - 2]["content"], broken);
+        assert!(
+            retry[retry.len() - 1]["content"]
+                .as_str()
+                .is_some_and(|note| note.starts_with("Your tool call could not be read"))
+        );
+        // cut by the token budget: the turn ends on it instead of retrying
+        let mut host = ScriptHost::new(vec![written(broken, GenerationStopReason::MaxTokens)]);
+        let end = run_turn(&mut host, dialogue(), &client_tools(), &client_turn(5))?;
+        assert_eq!(
+            (end.stop_reason, end.rounds, end.tool_calls.len()),
+            ("max_tokens", 0, 0)
+        );
+        assert_eq!(host.requests.len(), 1);
+        // the last allowed round ends with the model's own stop reason
+        let mut host = ScriptHost::new(vec![
+            written(broken, GenerationStopReason::Eos),
+            written(broken, GenerationStopReason::Eos),
+        ]);
+        let end = run_turn(&mut host, dialogue(), &client_tools(), &client_turn(1))?;
+        assert_eq!((end.stop_reason, end.rounds), ("eos", 1));
+        assert!(host.calls.is_empty());
+        Ok(())
     }
 
     #[test]
@@ -1130,6 +1302,7 @@ mod tests {
                 turn_context: None,
                 json_answer: false,
                 rounds: 0,
+                tool_calls: Vec::new(),
             }
         );
         assert_eq!(host.statuses(), ["Preparing context"]);

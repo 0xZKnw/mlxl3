@@ -1,0 +1,282 @@
+import AppKit
+import Foundation
+import UniformTypeIdentifiers
+
+/// FEAT-2026-12-02-USVG-NATIVE: image → SVG with Unlimited-SVG (EXL3 8bpw) on the native engine (`mlxl3-rs svg`).
+enum SVGModelPackage {
+    static let repository = "0xzknw/Unlimited-SVG-EXL3-8bpw"
+    /// Immutable revision; later revisions only add the model card.
+    static let revision = "24945bccfb727fc56ca8dcb71f6f3bac390dcc02"
+    static let directoryName = "Unlimited-SVG-EXL3-8bpw"
+
+    /// Files the engine reads (`checkpoint::inspect`, the vision tower and `tokenizer.json`).
+    static let files: [ImageModelDownloadFile] = ([
+        ("config.json", 3400, "badd9809009318abf3f5439ebe9c37315ca34d5bb53785572b0d702aef74357c"),
+        ("model-vision.safetensors", 802_803_056, "a3c3430bbd88cf8647c28fd34b11fbd37f5d6c7fc677d610e0d7237aec2fd336"),
+        ("model.safetensors", 3_277_588_703, "49ede8aaef94a3a9abb1af5670dc1c02cc7eaaa30c9a7ac6a4eb7312d91893df"),
+        ("model.safetensors.index.json", 659_686, "71166718c636c6c0b82743b95010c26f3d2cd2848d9013af96c05ffa178f1392"),
+        ("quantization_config.json", 2_686_863, "c48f4c7ad7aba894cf7000aed788e1ce2bd0e54c641d13169c72594c7d8c701d"),
+        ("special_tokens_map.json", 801, "ab4bd57ce17d62e39e0a39e739de1e407484f090f0b2c7e391312bca7a5b061a"),
+        ("tokenizer.json", 10_350_376, "1c48b414abc79b697aeda45882188988393557ac349850e684fa1cd5c47304ad"),
+        ("tokenizer_config.json", 760_325, "6c0effa3f079bc97fb363e3813c0d272adde38d6c8645a06e0e1d554fef87f94"),
+    ] as [(String, Int64, String)]).map { name, size, sha256 in
+        let remote = URL(string: "https://huggingface.co")!.appendingPathComponent(repository)
+            .appendingPathComponent("resolve").appendingPathComponent(revision).appendingPathComponent(name)
+        return ImageModelDownloadFile(filename: name, url: remote, size: size, sha256: sha256)
+    }
+
+    static var totalBytes: Int64 { files.reduce(0) { $0 + $1.size } }
+
+    static func destination(modelsRoot: URL = ImageModelCatalog.defaultModelsRoot) -> URL {
+        modelsRoot.appendingPathComponent(directoryName, isDirectory: true)
+    }
+
+    /// Discovery only stats the files (exact published sizes); the installer verified their SHA-256.
+    static func isInstalled(at directory: URL) -> Bool {
+        files.allSatisfy { file in
+            let url = directory.appendingPathComponent(file.filename).resolvingSymlinksInPath()
+            guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  info.isRegularFile == true, let size = info.fileSize else { return false }
+            return Int64(size) == file.size
+        }
+    }
+
+    /// Managed folder first, then an `hf download` snapshot of this repository.
+    static func installedDirectory(modelsRoot: URL = ImageModelCatalog.defaultModelsRoot,
+                                   hubCache: URL? = ImageModelCatalog.defaultHubCache) -> URL? {
+        let managed = destination(modelsRoot: modelsRoot)
+        if isInstalled(at: managed) { return managed }
+        guard let hubCache else { return nil }
+        let snapshots = hubCache.appendingPathComponent("models--" + repository.replacingOccurrences(of: "/", with: "--"))
+            .appendingPathComponent("snapshots", isDirectory: true)
+        let pinned = snapshots.appendingPathComponent(revision, isDirectory: true)
+        if isInstalled(at: pinned) { return pinned }
+        let revisions = (try? FileManager.default.contentsOfDirectory(atPath: snapshots.path)) ?? []
+        return revisions.sorted().lazy
+            .map { snapshots.appendingPathComponent($0, isDirectory: true) }
+            .first(where: isInstalled(at:))
+    }
+}
+
+/// One JSON line of `mlxl3-rs svg`.
+struct SVGEngineEvent: Decodable, Equatable {
+    let event: String
+    var tokens: Int?
+    var text: String?
+    var svg: String?
+    var finished: Bool?
+    var seconds: Double?
+    var encode_seconds: Double?
+    var prefill_seconds: Double?
+    var decode_seconds: Double?
+    var message: String?
+}
+
+struct SVGVectorization: Equatable {
+    let svg: String
+    let tokens: Int
+    /// Vision encoding + image prefill + decoding (model loading excluded).
+    let seconds: Double
+    let decodeSeconds: Double
+    let source: URL
+
+    var tokensPerSecond: Double? { decodeSeconds > 0 ? Double(tokens) / decodeSeconds : nil }
+
+    /// `<source name>.svg`, never empty.
+    var filename: String {
+        let stem = source.deletingPathExtension().lastPathComponent
+        return (stem.isEmpty ? "Vector" : stem) + ".svg"
+    }
+}
+
+enum SVGStyle: String, CaseIterable, Identifiable {
+    /// Greedy decoding: icons, logos, illustrations and charts (the model card's default).
+    case graphic
+    /// Sampling at T 0.6 for photographs (the model card's advice).
+    case photo
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .graphic: L("Graphique / icône", "Graphic / icon")
+        case .photo: L("Photo", "Photo")
+        }
+    }
+    var temperature: Double { self == .photo ? 0.6 : 0 }
+}
+
+@MainActor
+final class SVGVectorizer: ObservableObject {
+    enum Availability: Equatable {
+        case checking, installed(URL), missing, downloading(Int64, Int64), failed(String)
+    }
+
+    @Published private(set) var availability: Availability = .checking
+    @Published private(set) var source: URL?
+    @Published private(set) var sourcePreview: NSImage?
+    @Published var style: SVGStyle = .graphic
+    @Published private(set) var running = false
+    @Published private(set) var status = ""
+    @Published private(set) var generatedTokens = 0
+    @Published private(set) var liveText = ""
+    @Published private(set) var result: SVGVectorization?
+    @Published private(set) var resultPreview: NSImage?
+    @Published private(set) var error: String?
+
+    /// Keeps prompt (1060 tokens) + SVG within the 8192 tokens the EXL3 quant was calibrated and checked on.
+    static let maxTokens = 7132
+    static let progressEvery = 32
+
+    private let modelsRoot: URL
+    private let hubCache: URL?
+    private let executable: URL?
+    private var downloadTask: Task<Void, Never>?
+    private var runTask: Task<Void, Never>?
+
+    init(modelsRoot: URL = ImageModelCatalog.defaultModelsRoot, hubCache: URL? = ImageModelCatalog.defaultHubCache,
+         executable: URL? = nil) {
+        self.modelsRoot = modelsRoot
+        self.hubCache = hubCache
+        self.executable = executable
+    }
+
+    var modelDirectory: URL? {
+        if case let .installed(url) = availability { return url }
+        return nil
+    }
+
+    var canRun: Bool { modelDirectory != nil && source != nil && !running }
+
+    func refresh() async {
+        if case .downloading = availability { return }
+        let root = modelsRoot, cache = hubCache
+        let found = await Task.detached { SVGModelPackage.installedDirectory(modelsRoot: root, hubCache: cache) }.value
+        if case .downloading = availability { return }
+        availability = found.map(Availability.installed) ?? .missing
+    }
+
+    func download() {
+        guard downloadTask == nil, !running else { return }
+        availability = .downloading(0, SVGModelPackage.totalBytes)
+        let destination = SVGModelPackage.destination(modelsRoot: modelsRoot)
+        let progress: @Sendable (Int64, Int64) async -> Void = { [weak self] completed, total in
+            await self?.downloaded(completed, of: total)
+        }
+        downloadTask = Task { [weak self] in
+            do {
+                try await ImageModelDownload().install(files: SVGModelPackage.files, to: destination, progress: progress)
+                self?.availability = .installed(destination)
+            } catch is CancellationError {
+                self?.availability = .missing
+            } catch {
+                self?.availability = .failed(error.localizedDescription)
+            }
+            self?.downloadTask = nil
+        }
+    }
+
+    private func downloaded(_ completed: Int64, of total: Int64) {
+        guard case .downloading = availability else { return }
+        availability = .downloading(completed, total)
+    }
+
+    func cancelDownload() { downloadTask?.cancel() }
+
+    func choose(_ url: URL) {
+        guard !running, url.isFileURL else { return }
+        source = url
+        sourcePreview = NSImage(contentsOf: url)
+        result = nil
+        resultPreview = nil
+        error = nil
+        liveText = ""
+        generatedTokens = 0
+    }
+
+    static func arguments(model: URL, image: URL, style: SVGStyle) -> [String] {
+        ["svg", model.path, "--image", image.path, "--max-tokens", String(maxTokens),
+         "--temperature", String(style.temperature), "--progress-every", String(progressEvery)]
+    }
+
+    /// Parses the final line; a cut or missing document is an error, never a result.
+    static func vectorization(from line: Data, source: URL) throws -> SVGVectorization {
+        let event = try JSONDecoder().decode(SVGEngineEvent.self, from: line)
+        if event.event == "error" { throw SVGVectorizerError.engine(event.message ?? "") }
+        guard event.event == "done" else { throw SVGVectorizerError.engine(L("Réponse du moteur incomplète.", "Incomplete engine response.")) }
+        guard let svg = event.svg, !svg.isEmpty else {
+            throw SVGVectorizerError.engine(event.finished == false
+                ? L("SVG coupé : limite de tokens atteinte.", "SVG cut off: token limit reached.")
+                : L("Le modèle n’a pas produit de SVG.", "The model produced no SVG."))
+        }
+        let decode = event.decode_seconds ?? 0
+        let seconds = (event.encode_seconds ?? 0) + (event.prefill_seconds ?? 0) + decode
+        return SVGVectorization(svg: svg, tokens: event.tokens ?? 0, seconds: seconds, decodeSeconds: decode, source: source)
+    }
+
+    func run() {
+        guard canRun, let model = modelDirectory, let image = source else { return }
+        running = true
+        error = nil
+        result = nil
+        resultPreview = nil
+        liveText = ""
+        generatedTokens = 0
+        status = L("Chargement du modèle…", "Loading the model…")
+        let arguments = Self.arguments(model: model, image: image, style: style)
+        let command = CLICommand(executable: executable)
+        runTask = Task { [weak self] in
+            do {
+                let last = try await command.output(arguments) { line in
+                    guard let self, let event = try? JSONDecoder().decode(SVGEngineEvent.self, from: line) else { return }
+                    switch event.event {
+                    case "loaded": self.status = L("Lecture de l’image…", "Reading the image…")
+                    case "progress":
+                        self.generatedTokens = event.tokens ?? self.generatedTokens
+                        self.liveText = event.text ?? self.liveText
+                        self.status = L("Écriture du SVG…", "Writing the SVG…")
+                    default: break
+                    }
+                }
+                let output = try Self.vectorization(from: last, source: image)
+                guard let self else { return }
+                self.result = output
+                self.generatedTokens = output.tokens
+                self.resultPreview = NSImage(data: Data(output.svg.utf8))
+            } catch is CancellationError {
+                self?.error = nil
+            } catch {
+                self?.error = error.localizedDescription
+            }
+            self?.running = false
+            self?.status = ""
+            self?.runTask = nil
+        }
+    }
+
+    func cancel() { runTask?.cancel() }
+
+    func copyCode() {
+        guard let svg = result?.svg else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(svg, forType: .string)
+    }
+
+    func save(select: @MainActor (NSSavePanel) -> URL?) {
+        guard let result else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.svg]
+        panel.nameFieldStringValue = result.filename
+        panel.directoryURL = result.source.deletingLastPathComponent()
+        guard let url = select(panel) else { return }
+        do { try Data(result.svg.utf8).write(to: url, options: .atomic) } catch { self.error = error.localizedDescription }
+    }
+}
+
+enum SVGVectorizerError: LocalizedError {
+    case engine(String)
+    var errorDescription: String? {
+        switch self {
+        case let .engine(message): message.isEmpty ? L("Le moteur a échoué.", "The engine failed.") : message
+        }
+    }
+}
