@@ -36,7 +36,7 @@ unsafe extern "C" {
     );
 }
 
-fn zeros<T: Clone + Default>(count: usize) -> Result<Vec<T>> {
+pub(crate) fn zeros<T: Clone + Default>(count: usize) -> Result<Vec<T>> {
     let mut values = Vec::new();
     values.try_reserve_exact(count)?;
     values.resize(count, T::default());
@@ -171,7 +171,7 @@ impl Pcg64 {
 }
 
 /// NumPy's pairwise summation; `T` is `f32` or `f64`.
-fn pairwise<T>(values: &[T]) -> T
+pub(crate) fn pairwise<T>(values: &[T]) -> T
 where
     T: Copy + std::ops::Add<Output = T> + std::ops::Neg<Output = T> + Default,
 {
@@ -220,7 +220,7 @@ fn mean64(values: impl Iterator<Item = f32>, count: usize) -> f64 {
 }
 
 /// Normalized Sylvester matrix, as `sylvester_hadamard(128) * HAD_SCALE` in FP32.
-fn hadamard() -> Vec<f32> {
+pub(crate) fn hadamard() -> Vec<f32> {
     let scale = (1.0 / (HAD as f64).sqrt()) as f32;
     (0..HAD * HAD)
         .map(|index| {
@@ -300,6 +300,96 @@ fn row_rms(weight: &[f32], cols: usize) -> Vec<f32> {
             (total / count).sqrt()
         })
         .collect()
+}
+
+/// `a @ b.T` for row-major `a` (`[m, k]`) and `b` (`[n, k]`): NumPy's call when the
+/// right operand is a transposed view, as the converter's public weight is.
+pub fn product_transposed(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Result<Vec<f32>> {
+    ensure!(
+        a.len() == m * k && b.len() == n * k && m > 1 && n > 1 && k > 0,
+        "invalid product shape"
+    );
+    let mut out = zeros::<f32>(m * n)?;
+    // Shapes checked above; only this call writes the fresh output.
+    unsafe {
+        sgemm(
+            101,
+            111,
+            112,
+            m as i64,
+            n as i64,
+            k as i64,
+            1.0,
+            a.as_ptr(),
+            k as i64,
+            b.as_ptr(),
+            k as i64,
+            0.0,
+            out.as_mut_ptr(),
+            n as i64,
+        )
+    };
+    Ok(out)
+}
+
+/// `a @ b` for dense row-major matrices.
+pub fn product_dense(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Result<Vec<f32>> {
+    ensure!(
+        a.len() == m * k && b.len() == k * n && m > 1 && n > 1 && k > 0,
+        "invalid product shape"
+    );
+    let mut out = zeros::<f32>(m * n)?;
+    product(a, b, m, k, n, &mut out);
+    Ok(out)
+}
+
+/// `inner_matrix_to_public`: left rotation, `suh`, right rotation, `svh`, FP16 rounding.
+pub fn inner_to_public(
+    inner: &[f32],
+    rows: usize,
+    cols: usize,
+    suh: &[f32],
+    svh: &[f32],
+) -> Result<Vec<f32>> {
+    ensure!(
+        rows.is_multiple_of(HAD)
+            && cols.is_multiple_of(HAD)
+            && rows.checked_mul(cols) == Some(inner.len())
+            && !inner.is_empty()
+            && suh.len() == rows
+            && svh.len() == cols,
+        "invalid inner matrix or scales"
+    );
+    let had = hadamard();
+    let mut out = zeros::<f32>(inner.len())?;
+    for (target, block) in out
+        .chunks_exact_mut(HAD * cols)
+        .zip(inner.chunks_exact(HAD * cols))
+    {
+        product(&had, block, HAD, HAD, cols, target);
+    }
+    for (row, scale) in out.chunks_exact_mut(cols).zip(suh) {
+        for value in row {
+            *value *= scale;
+        }
+    }
+    let mut block = zeros::<f32>(rows * HAD)?;
+    let mut rotated = zeros::<f32>(rows * HAD)?;
+    for start in (0..cols).step_by(HAD) {
+        for (row, target) in block.as_chunks_mut::<HAD>().0.iter_mut().enumerate() {
+            target.copy_from_slice(&out[row * cols + start..row * cols + start + HAD]);
+        }
+        product(&block, &had, rows, HAD, HAD, &mut rotated);
+        for (row, source) in rotated.as_chunks::<HAD>().0.iter().enumerate() {
+            out[row * cols + start..row * cols + start + HAD].copy_from_slice(source);
+        }
+    }
+    for row in out.chunks_exact_mut(cols) {
+        for (value, scale) in row.iter_mut().zip(svh) {
+            *value = half::f16::from_f32(*value * scale).to_f32();
+        }
+    }
+    Ok(out)
 }
 
 pub struct Basis {

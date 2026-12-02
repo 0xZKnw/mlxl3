@@ -1,7 +1,8 @@
 """Bitwise parity of the engine's whole-module quantization against PonyExl3.
 
 Physical Metal test: run alone on the GPU. The oracle is the maintained converter
-called unchanged with its `native` search backend; the engine runs `quantize-module`
+function that measures and emits a module (`ldlq_quantize_layer`), called unchanged
+with its `native` search backend and a stub fixture; the engine runs `quantize-module`
 in one process. MLX must stay unimported on both sides.
 """
 
@@ -32,7 +33,7 @@ CASES = {
         (2048, 1536, 2100, 4, 1),
     ],
 }
-NAMES = ("suh", "svh", "packed", "reconstructed")
+NAMES = ("suh", "svh", "packed")
 
 
 def inputs(case, seed):
@@ -45,58 +46,66 @@ def inputs(case, seed):
     acts = rng.standard_normal((act_rows, rows), dtype=np.float32) @ (
         np.eye(rows, dtype=np.float32) + np.float32(0.35) * mix
     )
-    return np.ascontiguousarray(public), np.ascontiguousarray(acts, dtype=np.float32)
+    # Calibration rows are captured in FP16.
+    return np.ascontiguousarray(public), np.ascontiguousarray(acts, dtype=np.float16)
+
+
+STATS = (
+    "regularize_g_scale",
+    "regularize_g_scale_mse",
+    "regularize_g_scale_evals",
+    "regularize_zero_out_scales",
+    "regularize_zero_in_scales",
+    "hessian_diag_mean",
+    "ldl_retries",
+    "public_mse",
+    "public_rel_rms",
+    "output_mse",
+    "output_rel_rms",
+)
 
 
 def oracle(public, acts, k, cb):
+    """`ldlq_quantize_layer`, the function the converter measures and emits with."""
+    from types import SimpleNamespace
+
     from ponyexl3.convert import direct, hessian
     from ponyexl3.ref.codebook import CodebookMode
 
-    direct.read_source_public_matrix = lambda *_: public.copy()
+    rows, cols = public.shape
+    # The converter reads a `[outputs, inputs]` tensor and works on its transposed view.
+    direct.read_source_public_matrix = lambda *_: np.ascontiguousarray(public.T).T
+    layer = SimpleNamespace(in_features=rows, out_features=cols, k=k, mcg=cb == 1, mul1=cb == 2)
+    hessian.build_layer_fixture = lambda *_, activations: SimpleNamespace(
+        source=None,
+        oracle=SimpleNamespace(layer=layer, cb=CodebookMode(cb)),
+        activations=activations.astype(np.float32),
+    )
     started = time.perf_counter()
-    basis = direct.prepare_layer_quantization_basis(
+    result = hessian.ldlq_quantize_layer(
         None,
         None,
-        None,
-        CodebookMode(cb),
+        "module",
+        search_backend="native",
         scale_mode="computed",
-        search_backend="native",
+        calibration_activations=acts,
         quant_bits=k,
-    )
-    inner, _ = hessian._public_activations_to_inner_for_backend(
-        acts, basis.suh, search_backend="native"
-    )
-    prepared, _ = hessian._prepare_activation_hessian(inner, sigma_reg=0.025, hessian_shrinkage=0.0)
-    ldl = hessian.block_ldl(prepared.hessian, block_size=16, sigma_reg=0.025)
-    result = hessian.ldlq_inner_matrix(
-        basis.target_inner,
-        ldl.l,
-        k=k,
-        cb=CodebookMode(cb),
-        search_backend="native",
-        collect_states=False,
+        compare_oracle=False,
+        fast_metrics=False,
         compute_proxy=False,
     )
     elapsed = time.perf_counter() - started
     if "mlx.core" in sys.modules:
         raise RuntimeError("the native oracle imported MLX")
-    stats = basis.stats
+    if result.stats.get("native_ldlq_matrix") is not True:
+        raise RuntimeError("the oracle did not use the whole-matrix native loop")
     return (
         {
-            "suh": np.asarray(basis.suh, np.float32),
-            "svh": np.asarray(basis.svh, np.float32),
-            "packed": np.asarray(result.packed, np.uint16),
-            "reconstructed": np.asarray(result.reconstructed, np.float32),
+            "suh": np.asarray(result.layer.suh, np.float32),
+            "svh": np.asarray(result.layer.svh, np.float32),
+            "packed": np.asarray(result.layer.trellis, np.uint16),
         },
-        {
-            "scale": stats["regularize_g_scale"],
-            "mse": stats["regularize_g_scale_mse"],
-            "evaluations": int(stats["regularize_g_scale_evals"]),
-            "zero_out_scales": int(stats["regularize_zero_out_scales"]),
-            "zero_in_scales": int(stats["regularize_zero_in_scales"]),
-            "hessian_diag_mean": prepared.diag_mean,
-            "ldl_retries": ldl.retries,
-        },
+        {key: float(result.stats[key]) for key in STATS},
         elapsed,
     )
 
@@ -105,9 +114,9 @@ def engine(binary, public, acts, k, cb, timeout):
     rows, cols = public.shape
     with tempfile.TemporaryDirectory(prefix="mlxl3-module-") as directory:
         root = Path(directory)
-        public.astype("<f4").tofile(root / "public.f32")
+        np.ascontiguousarray(public.T, dtype="<f4").tofile(root / "source.f32")
         acts.astype("<f4").tofile(root / "acts.f32")
-        command = [str(binary), "quantize-module", "public.f32", "acts.f32", "out"]
+        command = [str(binary), "quantize-module", "source.f32", "acts.f32", "out", "--metrics"]
         for name, value in [
             ("inputs", rows),
             ("outputs", cols),
@@ -141,7 +150,7 @@ def engine(binary, public, acts, k, cb, timeout):
             or {p.name: p.stat().st_size for p in out.iterdir() if p.name != "report.json"} != sizes
         ):
             raise RuntimeError("incomplete or foreign module report")
-        search = report["global_scale"]
+        search, stats = report["global_scale"], report["stats"]
         return (
             {
                 "suh": np.fromfile(out / "suh.f32", "<f4"),
@@ -149,16 +158,16 @@ def engine(binary, public, acts, k, cb, timeout):
                 "packed": np.fromfile(out / "packed.u16", "<u2").reshape(
                     rows // 16, cols // 16, 16 * k
                 ),
-                "reconstructed": np.fromfile(out / "reconstructed.f32", "<f4").reshape(rows, cols),
             },
             {
-                "scale": search["scale"],
-                "mse": search["mse"],
-                "evaluations": search["evaluations"],
-                "zero_out_scales": report["zero_out_scales"],
-                "zero_in_scales": report["zero_in_scales"],
+                "regularize_g_scale": search["scale"],
+                "regularize_g_scale_mse": search["mse"],
+                "regularize_g_scale_evals": float(search["evaluations"]),
+                "regularize_zero_out_scales": float(report["zero_out_scales"]),
+                "regularize_zero_in_scales": float(report["zero_in_scales"]),
                 "hessian_diag_mean": report["hessian_diag_mean"],
-                "ldl_retries": report["ldl_retries"],
+                "ldl_retries": float(report["ldl_retries"]),
+                **{key: stats[key] for key in STATS[7:]},
             },
             elapsed,
         )

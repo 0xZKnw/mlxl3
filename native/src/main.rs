@@ -1511,7 +1511,7 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::QuantizeModule {
-            public,
+            source,
             activations,
             output,
             inputs,
@@ -1526,6 +1526,7 @@ fn run(cli: Cli) -> Result<()> {
             feedback_rows,
             max_scratch_bytes,
             skip_global_scale,
+            metrics,
         } => {
             let shape = [
                 inputs,
@@ -1538,7 +1539,7 @@ fn run(cli: Cli) -> Result<()> {
             ];
             #[cfg(all(target_os = "macos", feature = "direct-metal"))]
             mlxl3_native::convert_module::run(
-                &public,
+                &source,
                 &activations,
                 &output,
                 shape,
@@ -1546,11 +1547,11 @@ fn run(cli: Cli) -> Result<()> {
                 sigma_reg,
                 hessian_shrinkage,
                 max_scratch_bytes,
-                !skip_global_scale,
+                [!skip_global_scale, metrics],
             )?;
             #[cfg(not(all(target_os = "macos", feature = "direct-metal")))]
             {
-                let _ = (public, activations, output, shape, seed);
+                let _ = (source, activations, output, shape, seed, metrics);
                 let _ = (
                     sigma_reg,
                     hessian_shrinkage,

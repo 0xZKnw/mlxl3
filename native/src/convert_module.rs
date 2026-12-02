@@ -9,8 +9,8 @@ use anyhow::{Context, Result, ensure};
 use std::sync::atomic::AtomicBool;
 
 pub struct Request<'a> {
-    /// Public weight, `[inputs, outputs]` row-major.
-    pub public: &'a [f32],
+    /// Source weight, `[outputs, inputs]` row-major (the checkpoint's linear layout).
+    pub source: &'a [f32],
     pub inputs: usize,
     pub outputs: usize,
     /// Public calibration rows, `[activation_rows, inputs]`.
@@ -25,6 +25,8 @@ pub struct Request<'a> {
     pub feedback_rows: usize,
     pub scratch_bytes: u64,
     pub global_scale: bool,
+    /// Also compute the measurement statistics (public and output errors).
+    pub metrics: bool,
 }
 
 pub struct Module {
@@ -42,7 +44,18 @@ pub fn quantize(
     cancelled: &AtomicBool,
 ) -> Result<Module> {
     let (rows, cols) = (request.inputs, request.outputs);
-    let mut basis = convert_basis::regularize(request.public, rows, cols, request.seed)?;
+    ensure!(
+        rows > 0 && cols > 0 && rows.checked_mul(cols) == Some(request.source.len()),
+        "source weight shape mismatch"
+    );
+    // The converter works on the transposed (public) view of the checkpoint tensor.
+    let mut public = convert_basis::zeros::<f32>(request.source.len())?;
+    for (output, line) in request.source.chunks_exact(rows).enumerate() {
+        for (input, value) in line.iter().enumerate() {
+            public[input * cols + output] = *value;
+        }
+    }
+    let mut basis = convert_basis::regularize(&public, rows, cols, request.seed)?;
     let mut search = serde_json::json!({"scale":1.0,"mse":null,"evaluations":0});
     if request.global_scale {
         let sample = convert_basis::sample_tiles(&basis.inner, rows, cols, 3)?;
@@ -112,7 +125,11 @@ pub fn quantize(
         output.packed.len() == words && output.reconstructed.len() == rows * cols,
         "incomplete module result"
     );
-    let report = serde_json::json!({"schema":1,"status":"complete","inputs":rows,"outputs":cols,"activation_rows":request.activation_rows,"k":request.k,"codebook":request.codebook as u32,"seed":request.seed,"sigma_reg":request.sigma_reg,"hessian_shrinkage":request.shrinkage,"buf_rows":request.buf_rows,"feedback_rows":request.feedback_rows,"max_scratch_bytes":request.scratch_bytes,"global_scale":search,"zero_out_scales":basis.zero_out,"zero_in_scales":basis.zero_in,"hessian_diag_mean":prepared.diag_mean,"dead_channels":prepared.dead,"ldl_retries":prepared.retries,"packed_words":words,"arithmetic":output.arithmetic});
+    let mut stats = serde_json::Value::Null;
+    if request.metrics {
+        stats = metrics(request, &public, &basis, &output.reconstructed)?;
+    }
+    let report = serde_json::json!({"schema":1,"stats":stats,"status":"complete","inputs":rows,"outputs":cols,"activation_rows":request.activation_rows,"k":request.k,"codebook":request.codebook as u32,"seed":request.seed,"sigma_reg":request.sigma_reg,"hessian_shrinkage":request.shrinkage,"buf_rows":request.buf_rows,"feedback_rows":request.feedback_rows,"max_scratch_bytes":request.scratch_bytes,"global_scale":search,"zero_out_scales":basis.zero_out,"zero_in_scales":basis.zero_in,"hessian_diag_mean":prepared.diag_mean,"dead_channels":prepared.dead,"ldl_retries":prepared.retries,"packed_words":words,"arithmetic":output.arithmetic});
     Ok(Module {
         suh: basis.suh,
         svh: basis.svh,
@@ -122,12 +139,63 @@ pub fn quantize(
     })
 }
 
+/// `float(np.sum(v * v))` in FP32, pairwise over the given order.
+fn sum_squares(values: impl Iterator<Item = f32>, count: usize) -> Result<f64> {
+    let mut squares = convert_basis::zeros::<f32>(count)?;
+    for (slot, value) in squares.iter_mut().zip(values) {
+        *slot = value * value;
+    }
+    Ok(f64::from(0.0 + convert_basis::pairwise(&squares)))
+}
+
+fn relative_rms(sse: f64, reference: f64, count: usize) -> f64 {
+    (sse / count as f64).sqrt() / ((reference / count as f64).sqrt() + 1e-20)
+}
+
+/// The measurement statistics of `ldlq_quantize_layer` without oracle or proxy.
+fn metrics(
+    request: &Request,
+    public: &[f32],
+    basis: &convert_basis::Basis,
+    reconstructed: &[f32],
+) -> Result<serde_json::Value> {
+    let (rows, cols, samples) = (request.inputs, request.outputs, request.activation_rows);
+    let restored =
+        convert_basis::inner_to_public(reconstructed, rows, cols, &basis.suh, &basis.svh)?;
+    // The source sum runs in the checkpoint tensor's own memory order.
+    let public_reference = sum_squares(request.source.iter().copied(), public.len())?;
+    let public_sse = sum_squares(
+        restored.iter().zip(public).map(|(q, w)| q - w),
+        public.len(),
+    )?;
+    let source_y = convert_basis::product_transposed(
+        request.activations,
+        request.source,
+        samples,
+        rows,
+        cols,
+    )?;
+    let converted_y =
+        convert_basis::product_dense(request.activations, &restored, samples, rows, cols)?;
+    let output_sse = sum_squares(
+        converted_y.iter().zip(&source_y).map(|(q, y)| q - y),
+        source_y.len(),
+    )?;
+    let output_reference = sum_squares(source_y.iter().copied(), source_y.len())?;
+    Ok(serde_json::json!({
+        "public_mse": public_sse / public.len() as f64,
+        "public_rel_rms": relative_rms(public_sse, public_reference, public.len()),
+        "output_mse": output_sse / source_y.len() as f64,
+        "output_rel_rms": relative_rms(output_sse, output_reference, source_y.len()),
+    }))
+}
+
 /// `quantize-module`: FP32 files in, `suh.f32`, `svh.f32`, `packed.u16`,
 /// `reconstructed.f32` and `report.json` published atomically.
 /// `shape` is `[inputs, outputs, activation_rows, k, codebook, buf_rows, feedback_rows]`.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
-    public: &std::path::Path,
+    source: &std::path::Path,
     activations: &std::path::Path,
     destination: &std::path::Path,
     shape: [u32; 7],
@@ -135,7 +203,7 @@ pub fn run(
     sigma_reg: f64,
     shrinkage: f64,
     scratch: u64,
-    global_scale: bool,
+    [global_scale, metrics]: [bool; 2],
 ) -> Result<()> {
     use std::io::Write;
     let [
@@ -159,7 +227,7 @@ pub fn run(
         !destination.try_exists()?,
         "output directory already exists"
     );
-    let weight = crate::convert_matmul::read_values(public, inputs * outputs)?;
+    let weight = crate::convert_matmul::read_values(source, inputs * outputs)?;
     let rows = crate::convert_matmul::read_values(activations, rows_values)?;
     let (cancelled, signals) = crate::quantize::cancellation_flag()?;
     let result = objc::rc::autoreleasepool(|| {
@@ -167,7 +235,7 @@ pub fn run(
         quantize(
             &mut engine,
             &Request {
-                public: &weight,
+                source: &weight,
                 inputs,
                 outputs,
                 activations: &rows,
@@ -181,6 +249,7 @@ pub fn run(
                 feedback_rows,
                 scratch_bytes: scratch,
                 global_scale,
+                metrics,
             },
             &cancelled,
         )
