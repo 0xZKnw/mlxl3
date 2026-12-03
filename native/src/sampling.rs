@@ -59,6 +59,47 @@ pub fn expand_compact_row(values: &[f32], ids: &[u32], vocab: usize) -> Result<V
 /// Largest top-k served by `Sampler::sparse_distribution`.
 pub const SPARSE_MAX_K: usize = 256;
 
+/// SPEED-2026-12-03-SAMPLER-TOPP: the indices of the top-p nucleus, best first: the shortest prefix
+/// of the order "weight decreasing, then token increasing" whose weights, added in that order, reach
+/// `threshold` (all of them when none does). Only that prefix is sorted: the best `width` of the
+/// rest are selected, sorted and added (256, then 4096 unless the row is flat, then the whole rest) until the
+/// mass is reached. The order is
+/// total (tokens are distinct), so the prefix, its order and the f64 sums are those of a full sort.
+fn nucleus_order(tokens: &[u32], weights: &[f64], threshold: f64) -> Vec<usize> {
+    let better = |left: &usize, right: &usize| {
+        weights[*right]
+            .total_cmp(&weights[*left])
+            .then(tokens[*left].cmp(&tokens[*right]))
+    };
+    let mut order: Vec<usize> = (0..tokens.len()).collect();
+    let (mut sorted, mut mass, mut width) = (0, 0f64, 256usize);
+    while sorted < order.len() {
+        let rest = &mut order[sorted..];
+        let take = width.min(rest.len());
+        if take < rest.len() {
+            rest.select_nth_unstable_by(take - 1, better);
+        }
+        // the order is total: a stable sort gives the same result and is faster on long rests here
+        rest[..take].sort_by(better);
+        for (offset, &index) in rest[..take].iter().enumerate() {
+            mass += weights[index];
+            if mass >= threshold {
+                order.truncate(sorted + offset + 1);
+                return order;
+            }
+        }
+        sorted += take;
+        // a flat row (the best 256 hold under a quarter of the mass to reach) sorts the whole rest
+        // at once; otherwise one more selection of 4096 comes first
+        width = if width < 4096 && mass >= threshold / 4. {
+            4096
+        } else {
+            usize::MAX
+        };
+    }
+    order
+}
+
 /// Sampling policy of one generation request.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sampler {
@@ -204,23 +245,8 @@ impl Sampler {
         );
         let mut tokens: Vec<_> = candidates.iter().map(|(index, _)| *index as u32).collect();
         if self.top_p < 1. {
-            let mut order: Vec<_> = (0..tokens.len()).collect();
-            order.sort_by(|&left, &right| {
-                weights[right]
-                    .total_cmp(&weights[left])
-                    .then(tokens[left].cmp(&tokens[right]))
-            });
             let threshold = f64::from(self.top_p) * total;
-            let mut mass = 0.;
-            let mut kept = 0;
-            for &index in &order {
-                mass += weights[index];
-                kept += 1;
-                if mass >= threshold {
-                    break;
-                }
-            }
-            order.truncate(kept);
+            let order = nucleus_order(&tokens, &weights, threshold);
             tokens = order.iter().map(|&index| tokens[index]).collect();
             weights = order.iter().map(|&index| weights[index]).collect();
             total = weights.iter().sum();
@@ -1011,6 +1037,213 @@ mod tests {
         };
         assert_eq!(draws(7), draws(7));
         assert_ne!(draws(7), draws(8));
+    }
+
+    /// The top-p order of the code before SPEED-2026-12-03-SAMPLER-TOPP: a full sort, then the prefix.
+    fn nucleus_by_full_sort(tokens: &[u32], weights: &[f64], threshold: f64) -> Vec<usize> {
+        let mut order: Vec<_> = (0..tokens.len()).collect();
+        order.sort_by(|&left, &right| {
+            weights[right]
+                .total_cmp(&weights[left])
+                .then(tokens[left].cmp(&tokens[right]))
+        });
+        let mut mass = 0.;
+        let mut kept = 0;
+        for &index in &order {
+            mass += weights[index];
+            kept += 1;
+            if mass >= threshold {
+                break;
+            }
+        }
+        order.truncate(kept);
+        order
+    }
+
+    #[test]
+    fn nucleus_order_equals_the_full_sort_prefix() {
+        let mut random = seeded_state(20261203);
+        let mut next = |bound: u64| xorshift(&mut random) % bound;
+        let mut covered = [false; 4];
+        for case in 0..3000 {
+            let len = match case % 4 {
+                0 => 1 + next(8) as usize,
+                1 => 1 + next(300) as usize,
+                2 => 250 + next(800) as usize,
+                _ => 1 + next(5000) as usize,
+            };
+            // few distinct levels force ties; a wide spread gives long tails
+            let levels = 1 + next(if case % 3 == 0 { 4 } else { 1000 });
+            let spread = [0.5f64, 4., 40.][case % 3];
+            let mut tokens: Vec<u32> = (0..len as u32).map(|t| t * 3 + (case as u32 % 3)).collect();
+            // shuffle the token order: the candidates are not sorted by token
+            for i in (1..tokens.len()).rev() {
+                tokens.swap(i, next(i as u64 + 1) as usize);
+            }
+            let weights: Vec<f64> = (0..len)
+                .map(|_| match next(50) {
+                    0 => 0.,
+                    _ => (-(next(levels) as f64) / levels as f64 * spread).exp(),
+                })
+                .collect();
+            let total: f64 = weights.iter().sum();
+            let top_p = [0., 0.1, 0.5, 0.8, 0.95, 0.999, 1.0 - f64::EPSILON][next(7) as usize];
+            let threshold = top_p * total;
+            let expected = nucleus_by_full_sort(&tokens, &weights, threshold);
+            let actual = nucleus_order(&tokens, &weights, threshold);
+            assert_eq!(actual, expected, "case {case}: len {len}, top_p {top_p}");
+            covered[0] |= expected.len() > 256;
+            covered[1] |= expected.len() > 1024 + 256;
+            covered[2] |= expected.len() == len && len > 256;
+            covered[3] |= expected.len() == 1;
+        }
+        assert_eq!(covered, [true; 4], "the cases miss a growth step");
+        // a threshold no prefix reaches keeps every candidate, fully sorted
+        let (tokens, weights) = ([5u32, 1, 9, 3], [0.25, 0.5, 0.25, 0.]);
+        assert_eq!(
+            nucleus_order(&tokens, &weights, 2.),
+            nucleus_by_full_sort(&tokens, &weights, 2.)
+        );
+        assert_eq!(nucleus_order(&tokens, &weights, 2.), vec![1, 0, 2, 3]);
+    }
+
+    /// Full sampled distributions (T > 0, top-p < 1) are unchanged field by field.
+    #[test]
+    fn top_p_distribution_is_unchanged() -> Result<()> {
+        let mut random = seeded_state(7);
+        for case in 0..200 {
+            let vocab = 1 + (xorshift(&mut random) % 4000) as usize;
+            let values: Vec<f32> = (0..vocab)
+                .map(|_| match xorshift(&mut random) % 97 {
+                    0 => f32::NEG_INFINITY,
+                    _ => -((xorshift(&mut random) % 3000) as f32) / 100.,
+                })
+                .collect();
+            if values.iter().all(|value| !value.is_finite()) {
+                continue;
+            }
+            let temperature = [0.3f32, 0.7, 1.0, 1.6][case % 4];
+            let top_p = [0.5f32, 0.8, 0.95, 0.999][(case / 4) % 4];
+            let sampler = Sampler::new(temperature, 0, top_p, 1.0, 0.0)?;
+            let Distribution::Weighted {
+                tokens,
+                weights,
+                total,
+            } = sampler.distribution(values.clone(), &History::default(), &[])?
+            else {
+                panic!("sampled distribution expected");
+            };
+            // the reference: candidates, weights and total as `select` computes them, then a full sort
+            let maximum = values
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .fold(f32::MIN, f32::max);
+            let candidates: Vec<(usize, f32)> = values
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, v)| v.is_finite())
+                .collect();
+            let all_tokens: Vec<u32> = candidates.iter().map(|&(i, _)| i as u32).collect();
+            let all_weights: Vec<f64> = candidates
+                .iter()
+                .map(|&(_, v)| (((v - maximum) / temperature) as f64).exp())
+                .collect();
+            let all_total: f64 = all_weights.iter().sum();
+            let order =
+                nucleus_by_full_sort(&all_tokens, &all_weights, f64::from(top_p) * all_total);
+            let expected_tokens: Vec<u32> = order.iter().map(|&i| all_tokens[i]).collect();
+            let expected_weights: Vec<f64> = order.iter().map(|&i| all_weights[i]).collect();
+            let expected_total: f64 = expected_weights.iter().sum();
+            assert_eq!(tokens, expected_tokens, "case {case}");
+            assert_eq!(
+                weights.iter().map(|w| w.to_bits()).collect::<Vec<_>>(),
+                expected_weights
+                    .iter()
+                    .map(|w| w.to_bits())
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(total.to_bits(), expected_total.to_bits());
+        }
+        Ok(())
+    }
+
+    /// Microbenchmark (not a gain on its own): one top-p distribution of a 130 560-value row.
+    #[test]
+    #[ignore = "timing only"]
+    fn top_p_distribution_timing() -> Result<()> {
+        // real rows (MLXL3_SAMPLER_ROWS: raw f32 rows of MLXL3_SAMPLER_VOCAB values) or a synthetic one
+        let vocab: usize = std::env::var("MLXL3_SAMPLER_VOCAB")
+            .ok()
+            .map(|value| value.parse())
+            .transpose()?
+            .unwrap_or(130_560);
+        let rows: Vec<Vec<f32>> = match std::env::var("MLXL3_SAMPLER_ROWS") {
+            Ok(path) => std::fs::read(path)?
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect::<Vec<_>>()
+                .chunks(vocab)
+                .map(<[f32]>::to_vec)
+                .collect(),
+            Err(_) => {
+                let mut random = seeded_state(11);
+                vec![
+                    (0..vocab)
+                        .map(|i| {
+                            let v = -8. - ((xorshift(&mut random) % 100_000) as f32) / 5000.;
+                            if i % 997 == 0 { v + 6. } else { v }
+                        })
+                        .collect(),
+                ]
+            }
+        };
+        let sampler = Sampler::new(1.0, 0, 0.95, 1.0, 0.0)?;
+        let history = History::default();
+        let (mut whole, mut new, mut old, mut kept) = (0f64, 0f64, 0f64, Vec::new());
+        for values in &rows {
+            let started = std::time::Instant::now();
+            for _ in 0..10 {
+                if let Distribution::Weighted { tokens, .. } =
+                    sampler.distribution(values.clone(), &history, &[])?
+                {
+                    kept.push(tokens.len());
+                }
+            }
+            whole += started.elapsed().as_secs_f64() * 100.;
+            let maximum = values.iter().copied().fold(f32::MIN, f32::max);
+            let tokens: Vec<u32> = (0..values.len() as u32).collect();
+            let weights: Vec<f64> = values
+                .iter()
+                .map(|&v| ((v - maximum) as f64).exp())
+                .collect();
+            let threshold = 0.95 * weights.iter().sum::<f64>();
+            let started = std::time::Instant::now();
+            for _ in 0..10 {
+                std::hint::black_box(nucleus_order(&tokens, &weights, threshold));
+            }
+            new += started.elapsed().as_secs_f64() * 100.;
+            let started = std::time::Instant::now();
+            for _ in 0..10 {
+                std::hint::black_box(nucleus_by_full_sort(&tokens, &weights, threshold));
+            }
+            old += started.elapsed().as_secs_f64() * 100.;
+        }
+        kept.sort_unstable();
+        let n = rows.len() as f64;
+        eprintln!(
+            "{} rows: whole top-p distribution {:.3} ms/row (nucleus median {}, max {}); nucleus step {:.3} ms/row, full-sort step {:.3} ms/row",
+            rows.len(),
+            whole / n,
+            kept[kept.len() / 2],
+            kept[kept.len() - 1],
+            new / n,
+            old / n
+        );
+        Ok(())
     }
 
     fn weighted(pairs: &[(u32, f64)]) -> Distribution {
