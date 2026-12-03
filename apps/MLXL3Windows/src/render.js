@@ -8,21 +8,41 @@ export function escapeHtml(text) {
 
 export const SOURCE_SCHEME = "mlxl3-source://";
 
+const emphasis = (escaped) => escaped
+  .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+  .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+
+// Private-use delimiters of a link placeholder. The same characters in the text are written as
+// entities first (they render identically), so a placeholder can never be forged.
+const OPEN = "\uE000";
+const CLOSE = "\uE001";
+
 // Links on already-escaped text. Citations become numbered chips when the id is one of the
 // message's sources (an invented id stays plain text); http(s) links open in the browser
-// through the shell, never inside the WebView. Other schemes stay text.
+// through the shell, never inside the WebView. Other schemes stay text. Each link is swapped
+// for a placeholder while emphasis runs, so `*` in a URL (legal) never reaches the target,
+// and emphasis may still span a link.
 function links(escaped, sources) {
-  return escaped.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (whole, label, target) => {
-    if (target.startsWith(SOURCE_SCHEME)) {
-      const id = target.slice(SOURCE_SCHEME.length);
-      // Mac: the source host is compared case-insensitively.
-      const index = sources.findIndex((source) => escapeHtml(source.id).toLowerCase() === id.toLowerCase());
-      if (index === -1) return label;
-      return `<button class="cite" data-source="${escapeHtml(sources[index].id)}" title="${escapeHtml(sources[index].label ?? "")}">${index + 1}</button>`;
-    }
-    if (/^https?:\/\//i.test(target)) return `<a href="#" class="link" data-url="${target}">${label}</a>`;
-    return whole;
-  });
+  const rendered = [];
+  const text = escaped
+    .replace(/[\uE000\uE001]/g, (c) => `&#${c.charCodeAt(0)};`)
+    .replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (whole, label, target) => {
+      let html;
+      if (target.startsWith(SOURCE_SCHEME)) {
+        const id = target.slice(SOURCE_SCHEME.length);
+        // Mac: the source host is compared case-insensitively.
+        const index = sources.findIndex((source) => escapeHtml(source.id).toLowerCase() === id.toLowerCase());
+        if (index === -1) return label;
+        html = `<button class="cite" data-source="${escapeHtml(sources[index].id)}" title="${escapeHtml(sources[index].label ?? "")}">${index + 1}</button>`;
+      } else if (/^https?:\/\//i.test(target)) {
+        html = `<a href="#" class="link" data-url="${target}">${emphasis(label)}</a>`;
+      } else {
+        return whole;
+      }
+      rendered.push(html);
+      return `${OPEN}${rendered.length - 1}${CLOSE}`;
+    });
+  return emphasis(text).replace(/\uE000(\d+)\uE001/g, (_, i) => rendered[Number(i)]);
 }
 
 function inline(text, sources = []) {
@@ -31,9 +51,7 @@ function inline(text, sources = []) {
     if (part.length > 2 && part.startsWith("`") && part.endsWith("`")) {
       return `<code>${escapeHtml(part.slice(1, -1))}</code>`;
     }
-    return links(escapeHtml(part), sources)
-      .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+    return links(escapeHtml(part), sources);
   }).join("");
 }
 
