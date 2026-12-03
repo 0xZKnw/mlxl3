@@ -124,7 +124,8 @@ impl TileQuantizer {
     pub fn new(k: u32, codebook: Codebook) -> Result<Self> {
         match std::env::var("MLXL3_QUANT_KERNEL") {
             Ok(kernel) => Self::with_kernel(k, codebook, &kernel),
-            Err(std::env::VarError::NotPresent) => Self::with_kernel(k, codebook, "ported"),
+            // Packed backpointers for K2–4 (identical words, CONVERT-NATIVE-20261203-P1).
+            Err(std::env::VarError::NotPresent) => Self::with_kernel(k, codebook, "packed"),
             Err(error) => Err(error.into()),
         }
     }
@@ -141,8 +142,8 @@ impl TileQuantizer {
         let options = CompileOptions::new();
         options.set_fast_math_enabled(false);
         // Every kernel emits identical words. `ported` are the maintained converter's
-        // searches (shared predecessor reads, codeword table, ordered K7/8); `packed` is
-        // `ported` with K-bit backpointers for K2–4.
+        // searches (shared predecessor reads, codeword table, ordered K7/8); `packed`,
+        // the default, is `ported` with K-bit backpointers for K2–4.
         // `packed` stores K-bit labels for K2–4 (the ported K4/codebook-2 pair keeps
         // the original search) and is the ported search everywhere else.
         let (kernel, packed_bits) = match (kernel, k, codebook) {
