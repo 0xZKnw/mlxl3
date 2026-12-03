@@ -294,6 +294,7 @@ queue_after_preferences() {
     queue_app_check image-history-ui tests/image-history-ui-check.swift tests/image-model-fixtures.swift tests/image-saving-settings-check.swift
     queue_app_check svg-vectorizer tests/svg-vectorizer-check.swift
     queue_app_check workspace-features tests/workspace-features-check.swift
+    queue_app_check memories tests/memories-check.swift
     combine RecommendedModelsCombined.swift "${app_sources}/ModelManager.swift" tests/recommended-models-ui-check.swift
     queue_compile recommendations "${(@)sources:#*/ModelManager.swift}" "${math_objects[@]}" \
         "${test_dir}/RecommendedModelsCombined.swift" -o "${test_dir}/recommendations-check"
@@ -444,6 +445,9 @@ run_after_preferences() {
     grep -q '^svg-vectorizer: pure checks passed' "${test_dir}/svg-vectorizer.log"
     await_compile workspace-features
     "${test_dir}/workspace-features-check" "$PWD/tests/fake-desktop-engine.py"
+    await_compile memories
+    run_fixture_check "${test_dir}/memories-check" "$PWD/tests/fake-desktop-engine.py" | tee "${test_dir}/memories.log"
+    grep -q '^Memories checks passed:' "${test_dir}/memories.log"
     await_compile recommendations
     run_fixture_check "${test_dir}/recommendations-check"
     await_compile responsiveness

@@ -35,7 +35,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .models:
             L("Démarrage automatique et gestion de la mémoire.", "Automatic startup and memory management.")
         case .conversations:
-            L("Importer et exporter votre historique.", "Import and export your history.")
+            L("Historique, souvenirs, import et export.", "History, memories, import and export.")
         case .connections:
             L("Comptes et outils connectés.", "Connected accounts and tools.")
         case .privacy: L("Où vos données sont traitées et envoyées.", "Where your data is processed and sent.")
@@ -246,6 +246,7 @@ struct AppSettingsView: View {
                         .accessibilityLabel(L("Importer une sauvegarde…", "Import a backup…"))
                     }
                 }
+                MemorySettingsSection()
             case .connections:
                 SettingCard(title: "Hugging Face", icon: "key") {
                     HuggingFaceAccountView(library: studio.modelLibrary)
