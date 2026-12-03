@@ -8,6 +8,7 @@
 //! worker in `engines/exl3`.
 
 pub mod agent;
+pub mod deeplink;
 pub mod documents;
 pub mod extract;
 pub mod framer;

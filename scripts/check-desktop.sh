@@ -299,6 +299,7 @@ queue_after_preferences() {
     queue_compile recommendations "${(@)sources:#*/ModelManager.swift}" "${math_objects[@]}" \
         "${test_dir}/RecommendedModelsCombined.swift" -o "${test_dir}/recommendations-check"
     queue_app_check responsiveness tests/responsiveness-check.swift
+    queue_app_check benchmark-card tests/benchmark-card-check.swift
     queue_app_check conversation-store tests/conversation-store-check.swift
     queue_app_check engine-prune tests/engine-prune-check.swift
     combine BridgeDispatchCombined.swift "${app_sources}/MLXL3Bridge.swift" tests/bridge-dispatch-check.swift
@@ -313,6 +314,8 @@ queue_tail() {
     queue_app_check aurora-shader tests/aurora-shader-check.swift -O
     queue_compile cli-command -O "${app_sources}/CLICommand.swift" \
         tests/cli-command-check.swift -o "${test_dir}/cli-command-check"
+    queue_compile hub-deeplink "${app_sources}/HubDeepLink.swift" "${app_sources}/Localization.swift" \
+        tests/hub-deeplink-check.swift -o "${test_dir}/hub-deeplink-check"
     queue_compile legal-notice -O "${app_sources}/LegalNotice.swift" \
         tests/legal-notice-check.swift -o "${test_dir}/legal-notice-check"
     queue_compile download-progress -O "${app_sources}/ModelDownloadProgress.swift" \
@@ -452,6 +455,9 @@ run_after_preferences() {
     run_fixture_check "${test_dir}/recommendations-check"
     await_compile responsiveness
     "${test_dir}/responsiveness-check"
+    # Lab benchmark card: measured values only, missing values as dashes, no private data, PNG size.
+    await_compile benchmark-card
+    run_fixture_check "${test_dir}/benchmark-card-check"
     await_compile conversation-store
     "${test_dir}/conversation-store-check"
     await_compile engine-prune
@@ -480,6 +486,9 @@ run_tail() {
     # bridge (large pipe output, line progress, cancellation and stderr errors).
     await_compile cli-command
     "${test_dir}/cli-command-check" "${test_python}"
+    # mlxl3:// Hugging Face links: strict parsing, fuzzed engine rule, EXL3 refusal, no automatic download.
+    await_compile hub-deeplink
+    "${test_dir}/hub-deeplink-check"
     await_compile legal-notice
     "${test_dir}/legal-notice-check"
     await_compile download-progress

@@ -80,7 +80,11 @@ struct MLXL3StudioApp: App {
                         appDelegate.configureMenuBar(with: studio)
                     }
                 }
+                // `mlxl3://` links (Hugging Face "Use this model") go to the open window instead of a new one.
+                .handlesExternalEvents(preferring: [HubDeepLink.scheme], allowing: ["*"])
+                .onOpenURL { url in studio.handleOpenURL(url) }
         }
+        .handlesExternalEvents(matching: [HubDeepLink.scheme])
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact(showsTitle: false))
         .defaultSize(width: 1280, height: 820)

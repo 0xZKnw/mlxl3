@@ -31,6 +31,7 @@ struct LabComparisonView: View {
     @State private var editing = false
     @State private var showingFullPrompt = false
     @State private var showingSites = false
+    @State private var benchmarkCard: BenchmarkCard?
     @State private var thinkingSupported = false
     @FocusState private var writingPrompt: Bool
 
@@ -297,6 +298,15 @@ struct LabComparisonView: View {
                     Button(L("Arrêter", "Stop")) { comparison.cancel() }.buttonStyle(.studio(.secondary, height: 26))
                         .accessibilityIdentifier("lab.compare.stop")
                 } else {
+                    if let card = BenchmarkCard.comparison(comparison.runs) {
+                        Button { benchmarkCard = card } label: {
+                            Label(L("Carte de benchmark", "Benchmark card"), systemImage: "photo.on.rectangle")
+                        }
+                        .buttonStyle(.studio(.secondary, height: 26))
+                        .help(L("Créer une image à partager avec les mesures de cette comparaison.",
+                                "Make a shareable image of this comparison’s measurements."))
+                        .accessibilityIdentifier("lab.compare.card")
+                    }
                     Button(L("Modifier", "Edit")) { editing = true }.buttonStyle(.studio(.secondary, height: 26))
                         .accessibilityIdentifier("lab.compare.edit")
                 }
@@ -324,6 +334,7 @@ struct LabComparisonView: View {
         }
         .studioCard(padding: 16)
         .accessibilityIdentifier("lab.compare.submitted")
+        .sheet(item: $benchmarkCard) { BenchmarkCardSheet(card: $0) }
     }
 }
 

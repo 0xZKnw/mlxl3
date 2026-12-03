@@ -159,6 +159,8 @@ final class ModelLibrary: ObservableObject {
     @Published private(set) var pending: [PendingDownload] = []
     @Published private(set) var discardingStorageID: String?
     @Published var authMessage: String?
+    /// The repository a `mlxl3://` link opened, shown with a note that nothing downloads without a click.
+    @Published private(set) var linkedRepo: String?
     private var resultLimit = 60
     private var cacheDate = Date()
     private var searchTask: Task<Void, Never>?
@@ -194,10 +196,31 @@ final class ModelLibrary: ObservableObject {
         }
     }
 
+    /// Opens the repository a `mlxl3://models/download` link names. A repository without a
+    /// supported EXL3 checkpoint is refused on the search page; nothing is ever downloaded here.
+    func openFromLink(_ link: HubDeepLink) {
+        query = ""
+        open(link.repo, revision: link.revision, fromLink: true)
+    }
+
+    /// Shows why a `mlxl3://` link was refused, on the search page.
+    func refuseLink(_ message: String) {
+        detailTask?.cancel()
+        loadingDetail = false
+        detail = nil
+        linkedRepo = nil
+        error = message
+    }
+
     func open(_ repo: String, revision: String? = nil, preferredVariant: String? = nil) {
+        open(repo, revision: revision, preferredVariant: preferredVariant, fromLink: false)
+    }
+
+    private func open(_ repo: String, revision: String?, preferredVariant: String? = nil, fromLink: Bool) {
         detailTask?.cancel()
         loadingDetail = true
         error = nil
+        if !fromLink, linkedRepo?.caseInsensitiveCompare(repo) != .orderedSame { linkedRepo = nil }
         if Date().timeIntervalSince(cacheDate) > 120 {
             searchCache.removeAll(); detailCache.removeAll(); cacheDate = Date()
         }
@@ -218,11 +241,24 @@ final class ModelLibrary: ObservableObject {
                 if let preferredVariant, !value.variants.contains(where: { $0.id == preferredVariant }) {
                     throw MLXL3BridgeError.invalidResponse
                 }
+                if fromLink {
+                    let support = HubDeepLink.support(variantArchitectures: value.variants.map { $0.preview?.architectureSupported })
+                    if let refusal = HubDeepLink.refusal(support, repo: value.id) {
+                        refuseLink(refusal)
+                        return
+                    }
+                    linkedRepo = value.id
+                }
                 detail = value
                 variantID = preferredVariant ?? value.variants.first?.id ?? ""
                 loadingDetail = false
             } catch is CancellationError { }
-            catch { self.error = error.localizedDescription; loadingDetail = false }
+            catch {
+                // A link that fails must not leave the previous repository's page on screen.
+                if fromLink { refuseLink(error.localizedDescription) } else {
+                    self.error = error.localizedDescription; loadingDetail = false
+                }
+            }
         }
     }
 
@@ -230,6 +266,7 @@ final class ModelLibrary: ObservableObject {
         detailTask?.cancel()
         loadingDetail = false
         detail = nil
+        linkedRepo = nil
         error = nil
     }
 

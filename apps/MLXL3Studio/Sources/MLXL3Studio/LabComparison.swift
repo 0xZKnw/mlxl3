@@ -29,6 +29,9 @@ final class LabComparison: ObservableObject {
         var targetReducedByContext = false
         var isThinking = false
         var htmlDocument: String?
+        /// What the engine measured for this run, kept for the benchmark card.
+        var stats: GenerationStats?
+        var engineVersion: String?
     }
 
     @Published private(set) var runs: [Run] = []
@@ -160,6 +163,7 @@ final class LabComparison: ObservableObject {
                     throw MLXL3BridgeError.commandFailed(event.message ?? L("Erreur du moteur.", "Engine error."))
                 }
                 if event.type == "ready", started == nil {
+                    runs[index].engineVersion = event.version
                     let target = runs[index].target
                     if target != nil, event.agentLoopSupported != true {
                         throw MLXL3BridgeError.commandFailed(
@@ -217,6 +221,7 @@ final class LabComparison: ObservableObject {
                     default: .unknown
                     }
                     if let stats = event.stats {
+                        runs[index].stats = stats
                         runs[index].decodeTps = LabDecodeUsage.measurement(stats)?.average
                         runs[index].generatedTokens = stats.generatedTokens >= 0 ? stats.generatedTokens : nil
                     }

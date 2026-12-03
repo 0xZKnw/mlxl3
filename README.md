@@ -129,11 +129,11 @@ Keep a model resident behind an **OpenAI-compatible API** on loopback or your lo
 
 ### 🧪 Lab
 
-See token usage per model and per day, time to first text and decode speed, compare two models side by side on the same prompt, and inspect or export individual generations as JSON.
+See token usage per model and per day, time to first text and decode speed, compare two models side by side on the same prompt, and inspect or export individual generations as JSON. **Benchmark card** turns a measured generation or a finished comparison into a shareable PNG (model and bits per weight, Mac chip and memory, engine version, decode and prefill speed, time to first token, prompt and output length, drafter) that you can copy, save or share. It only shows values the Lab measured, never the prompt text or a file path.
 
 ### 📦 Models
 
-Browse Hugging Face from the app, read model cards, and download pinned revisions with resume, size and hash checks. **Quantization Studio** converts supported Safetensors models (dense LFM2 and LFM3) to EXL3 on your Mac with the engine's native converter, with a simple mode and an expert mode for calibration and quality checks.
+Browse Hugging Face from the app, read model cards, and download pinned revisions with resume, size and hash checks. A link such as `mlxl3://models/download?repo=turboderp/Qwen3.8-27B-exl3` opens that repository in Models: you check the variant and its size, and nothing downloads until you click **Download**. Links to repositories without a complete EXL3 checkpoint, or with an architecture MLXL3 does not run, are refused. **Quantization Studio** converts supported Safetensors models (dense LFM2 and LFM3) to EXL3 on your Mac with the engine's native converter, with a simple mode and an expert mode for calibration and quality checks.
 
 ## Models
 
