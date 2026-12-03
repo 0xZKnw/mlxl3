@@ -1,0 +1,51 @@
+name: Commit attribution
+# Fails when a commit message carries a coding-agent attribution: a
+# Co-authored-by trailer for an agent or bot address (Claude Code, Devin, Codex,
+# Cursor, Copilot...) or a "Generated with [Agent]" line. Human co-authors pass.
+# Rules: AGENTS.md, "Commits et attribution". Local hook: .githooks/commit-msg.
+on:
+  push:
+    branches: [main]
+  pull_request:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+jobs:
+  agent-trailers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # Full commit history without file contents, except this check's scripts.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: |
+            .githooks
+            scripts/git
+      - name: Lint the hook and scripts
+        run: |
+          command -v shellcheck >/dev/null || sudo apt-get install -y -qq shellcheck
+          shellcheck -s sh .githooks/commit-msg scripts/git/agent-attribution.sh scripts/git/test-agent-attribution.sh
+      - name: Self-test
+        run: sh scripts/git/test-agent-attribution.sh
+      - name: Check commit messages
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            # The PR's commits that the target branch does not have yet.
+            sh scripts/git/agent-attribution.sh check "$HEAD_SHA" --not "origin/$BASE_REF"
+          elif git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            sh scripts/git/agent-attribution.sh check "$BEFORE..$AFTER"
+          else
+            # New branch or rewritten history: check the pushed commit only.
+            sh scripts/git/agent-attribution.sh check -n 1 "$AFTER"
+          fi

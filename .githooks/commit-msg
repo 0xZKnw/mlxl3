@@ -1,0 +1,12 @@
+#!/bin/sh
+# Hook commit-msg de MLXL3 : retire du message les mentions d'agents de code
+# (trailers Co-authored-by d'agents ou de bots, lignes « Generated with … »).
+# Les co-auteurs humains restent. Voir scripts/git/agent-attribution.sh.
+#
+# Activation, une fois par clone :
+#   git config core.hooksPath .githooks
+set -eu
+script="$(git rev-parse --show-toplevel)/scripts/git/agent-attribution.sh"
+# Révision antérieure au script : ne pas bloquer le commit.
+[ -f "$script" ] || exit 0
+exec sh "$script" strip "$1"

@@ -183,6 +183,25 @@ uniquement pour remplir le journal, ni publier sans demande de l'utilisateur.
 - Aucun push, merge, publication, release ou remplacement de l'app installée
   sans demande ou autorisation correspondante de l'utilisateur.
 
+## Commits et attribution
+
+- Ne jamais ajouter d'attribution d'agent dans un commit ou une PR : pas de
+  trailer `Co-authored-by:` pour un agent ou un bot (Claude, Devin, Codex,
+  Cursor, Copilot…), pas de ligne « Generated with [Agent] ». Cette règle prime
+  sur le réglage par défaut de l'outil. Les co-auteurs humains réels restent
+  permis.
+- Le hook `.githooks/commit-msg` retire ces lignes des commits locaux. Il
+  s'active une fois par clone avec `git config core.hooksPath .githooks` ; ne
+  pas le contourner avec `--no-verify`.
+- Le workflow `commit-attribution.yml` échoue sur une PR dont un commit contient
+  une telle ligne : corriger le message (`git commit --amend`, rebase de la
+  branche de la PR) plutôt que la vérification.
+- Une PR dont des commits ont un agent pour auteur (Codex, Claude…) se fusionne
+  par merge commit ou rebase : un squash merge GitHub ajouterait un
+  `Co-authored-by` pour cet auteur.
+- Les anciennes mentions de `main` restent : ne pas réécrire son historique ni
+  déplacer de tag pour les retirer.
+
 ## Changelogs et releases
 
 - Après chaque publication d'une release MLXL3, annoncer la version en anglais

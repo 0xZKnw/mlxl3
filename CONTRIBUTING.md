@@ -73,6 +73,22 @@ physical tests explicitly, one at a time, with the required model and hardware.
 List skipped or unavailable checks in the PR instead of treating them as passed.
 Documentation-only changes need link and format checks, not an inference run.
 
+## Commit messages
+
+Commits and pull requests carry no coding-agent attribution: no
+`Co-authored-by` trailer for an agent or bot address (Claude Code, Devin, Codex,
+Cursor, Copilot...) and no "Generated with [Agent]" line. Real human co-authors
+are welcome. Enable the repository hook once per clone; it removes those lines
+before each commit:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+If you already use hooks in `.git/hooks`, copy `.githooks/commit-msg` there
+instead. The `Commit attribution` workflow fails a pull request whose commits
+still contain such a line; amend or rebase the branch to fix the messages.
+
 ## Engine, numerical and performance changes
 
 Read [opti.md](opti.md) and its relevant historical reports before proposing or
