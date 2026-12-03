@@ -2063,6 +2063,7 @@ fn run(cli: Cli) -> Result<()> {
             model,
             context_length,
         } => {
+            mlxl3_native::env_overrides::report();
             #[cfg(all(feature = "mlx", feature = "chat"))]
             native_bridge(cli.registry.as_deref(), &model, context_length)?;
             #[cfg(all(

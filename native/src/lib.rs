@@ -76,6 +76,7 @@ pub mod dflash;
 mod draft_storage;
 #[cfg(feature = "mlx")]
 pub(crate) mod embedding;
+pub mod env_overrides;
 #[cfg(any(all(target_os = "macos", feature = "direct-metal"), test, kani))]
 mod expert_ar_policy;
 #[cfg(any(all(target_os = "macos", feature = "direct-metal"), test, kani))]
