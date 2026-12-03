@@ -8742,8 +8742,14 @@ mod tests {
         let mut model = Inkling2::load(Path::new(&model_dir))?;
         let taps: Vec<usize> = vec![5, 23, 41, model.visit_count()];
         let prompt: Vec<u32> = (0..26).map(|i| 1000 + 37 * i).collect();
+        // SPEED-2026-12-03-INK2M-DEC V2: wider blocks with `MLXL3_INKLING_MAX_ROWS` (default 8)
+        let max_rows: usize = std::env::var("MLXL3_INKLING_MAX_ROWS")
+            .ok()
+            .map(|v| v.parse())
+            .transpose()?
+            .unwrap_or(8);
         let mut rows = Vec::new();
-        for t in 1..=8usize {
+        for t in 1..=max_rows {
             let mut times = Vec::new();
             for rep in 0..6 {
                 model.reset();
