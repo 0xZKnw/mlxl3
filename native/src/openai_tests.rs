@@ -1335,6 +1335,34 @@ async fn nonstreaming_backpressure_keeps_admission_bounded_until_abort() {
     fixture.finish().await;
 }
 
+/// RUSTSEC-2026-0258 (h2 unbounded empty DATA frames) and the HTTP/1 header deadline:
+/// the server must not speak cleartext HTTP/2 (h2c prior knowledge) at all.
+#[tokio::test]
+async fn cleartext_http2_prior_knowledge_is_refused() {
+    use tokio::io::AsyncReadExt;
+    let fixture = Fixture::new().await;
+    let mut socket = TcpStream::connect(fixture.address).await.unwrap();
+    // Connection preface, then an empty SETTINGS frame (length 0, type 4, no flags, stream 0).
+    socket
+        .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0")
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    timeout(Duration::from_secs(3), socket.read_to_end(&mut response))
+        .await
+        .expect("the server kept an HTTP/2 connection open")
+        .unwrap();
+    // An HTTP/2 server answers with its own SETTINGS frame (type byte 4 at offset 3).
+    assert!(
+        response.is_empty() || response.starts_with(b"HTTP/1."),
+        "HTTP/2 answer: {:?}",
+        &response[..response.len().min(16)]
+    );
+    assert_eq!(fixture.state.admission.available_permits(), 1);
+    assert!(fixture.records().is_empty());
+    fixture.finish().await;
+}
+
 #[tokio::test]
 async fn slow_headers_close_without_claiming_generation_admission() {
     use tokio::io::AsyncReadExt;
