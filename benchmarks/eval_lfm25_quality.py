@@ -78,7 +78,17 @@ def scored_count(total: int, first: int, last: int) -> int:
 
 
 def native_window(
-    binary, model, tokens, labels, teacher, stderr, timeout, *, score_first=0, score_last=None
+    binary,
+    model,
+    tokens,
+    labels,
+    teacher,
+    stderr,
+    timeout,
+    *,
+    score_first=0,
+    score_last=None,
+    env=None,
 ):
     if (
         teacher.ndim != 2
@@ -100,7 +110,7 @@ def native_window(
     deadline = time.monotonic() + timeout
     total = np.zeros(3, dtype=np.float64)
     matches = 0
-    with stderr.open("w") as errors, JsonProcess(command, stderr=errors) as process:
+    with stderr.open("w") as errors, JsonProcess(command, stderr=errors, env=env) as process:
         for index, token in enumerate(tokens):
             values = native_logits(process.receive(deadline), token, teacher.shape[1])
             if score_first <= index <= score_last:

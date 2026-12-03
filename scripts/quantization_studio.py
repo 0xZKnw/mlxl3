@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 INFERENCE = {
+    "inkling2_loop",
     "lfm2",
     "lfm3",
     "lfm2_moe",
@@ -29,8 +30,9 @@ INFERENCE = {
     "gemma4",
 }
 # model_type -> `mlxl3-convert convert-model --family`; the converter captures
-# calibration with the engine's own forward pass (dense LFM2/LFM3/Qwen3.5 text models).
-CONVERSION = {"lfm2": "lfm2", "lfm3": "lfm3", "qwen3_5": "qwen3_5"}
+# calibration with the engine's own forward pass (dense LFM2/LFM3/Qwen3.5 text models
+# and the routed experts of Inkling 2 Mini).
+CONVERSION = {"lfm2": "lfm2", "lfm3": "lfm3", "qwen3_5": "qwen3_5", "inkling2_loop": "inkling2_loop"}
 LAYER_TYPES = {
     "lfm2": ({"conv", "full_attention"}, {"conv", "full_attention"}),
     "lfm3": ({"conv"}, {"conv", "full_attention", "sliding_attention"}),
@@ -41,6 +43,23 @@ TIED_ONLY = {"lfm2", "lfm3"}
 VALIDATION_TOKENS = 257
 MAX_JSON = 8 * 1024 * 1024
 MAX_FILES = 20_000
+# Files copied by the native Inkling adapter alongside the exported shards.
+INKLING_ASSETS = {
+    "config.json",
+    "configuration.json",
+    "generation_config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "vocab.json",
+    "merges.txt",
+    "chat_template.jinja",
+    "preprocessor_config.json",
+    "video_preprocessor_config.json",
+    "LICENSE",
+    "mtp.safetensors",
+    "processor_config.json",
+    "special_tokens_map.json",
+}
 _JOB_RECORD: Path | None = None
 _JOB_LOCK = threading.Lock()
 _CHILD: subprocess.Popen | None = None
@@ -177,9 +196,93 @@ def text_config(config: dict) -> dict:
     return text if isinstance(text, dict) else config
 
 
+def inkling_packed_source(config: dict) -> bool:
+    quant = config.get("quantization_config")
+    return (
+        config.get("model_type") == "inkling2_loop"
+        and isinstance(quant, dict)
+        and quant.get("quant_method") == "modelopt"
+        and quant.get("quant_algo") == "NVFP4"
+    )
+
+
+def inkling_row_bytes(layers: int, experts: int, hidden: int, intermediate: int) -> int:
+    """Bytes for one F16 calibration row in every routed gate, up and down projection.
+
+    raises: ValueError
+    post: __return__ > 0
+    post: __return__ == layers * experts * (4 * hidden + 2 * intermediate)
+    """
+    if any(type(n) is not int or n <= 0 for n in (layers, experts, hidden, intermediate)):
+        raise ValueError("Invalid Inkling calibration dimensions")
+    return 2 * layers * experts * (2 * hidden + intermediate)
+
+
+def inkling_candidate_bytes(weights: int, scale_bytes: int, lower: int, upper: int) -> int:
+    """Space occupied by all candidate files before the native allocator chooses each bank.
+
+    pre: weights > 0 and scale_bytes > 0 and 2 <= lower <= upper <= 8
+    post: __return__ >= weights * upper // 8 + scale_bytes
+    post: lower != upper or __return__ == weights * lower // 8 + scale_bytes
+    post: lower == upper or __return__ == weights * lower // 8 + weights * upper // 8 + 2 * scale_bytes
+    """
+    staged = weights * lower // 8 + scale_bytes
+    if lower != upper:
+        staged += weights * upper // 8 + scale_bytes
+    return staged
+
+
+def inkling_disk_bytes(
+    config: dict, rows: int, bits: float, protected_bytes: int
+) -> tuple[int, int]:
+    """Peak additional bytes on the job and output volumes, before combining shared volumes."""
+    layers, experts, hidden = (
+        config.get(key) for key in ("num_hidden_layers", "n_routed_experts", "hidden_size")
+    )
+    intermediate = config.get("intermediate_size", config.get("moe_intermediate_size"))
+    row_bytes = inkling_row_bytes(layers, experts, hidden, intermediate)
+    modules = 3 * layers * experts
+    weights = modules * hidden * intermediate
+    scales = modules * 2 * (hidden + intermediate)  # SU and SV, FP16
+    # Match the bracketing K values in convert_model::inkling_widths. K=7 uses K6 and K8.
+    widths = (2, 3, 4, 5, 6, 8)
+    lower = max(k for k in widths if k <= bits)
+    upper = min(k for k in widths if k >= bits)
+    staged = inkling_candidate_bytes(weights, scales, lower, upper)
+    candidates = 1 if lower == upper else 2
+    # The allocator never exceeds its rounded bit budget. All candidate files survive
+    # until the winning shards, FP16 scales, raw tensors, MCG markers and assets exist.
+    output = (round(weights * bits) + 7) // 8 + scales + modules * 4 + protected_bytes
+    # Allow for per-tensor headers, pretty-printed reports, logs and filesystem blocks.
+    capture = rows * row_bytes + 4096 + modules * 256
+    overhead = 65536 + modules * 8192 * (1 + candidates)
+    return capture, staged + output + overhead
+
+
+def require_inkling_space(
+    work: Path, destination: Path, capture: int, output: int, download_bytes: int = 0
+) -> None:
+    job = capture + download_bytes
+    volumes = [(work, job), (destination, output)]
+    if work.stat().st_dev == destination.stat().st_dev:
+        volumes = [(work, job + output)]
+    for path, required in volumes:
+        free = shutil.disk_usage(path).free
+        if free < required:
+            raise ValueError(
+                f"Insufficient free disk space for Inkling on {path}: "
+                f"estimated {required / 1024**3:.2f} GiB needed, {free / 1024**3:.2f} GiB free"
+            )
+
+
 def compatibility(config: dict, size: int, *, already_quantized: bool = False) -> dict:
     kind = config.get("model_type", "unknown")
     text = text_config(config)
+    already_quantized = bool(
+        already_quantized
+        or config.get("quantization")
+        or (config.get("quantization_config") and not inkling_packed_source(config))
+    )
     convertible = kind in CONVERSION and not already_quantized
     reason = (
         "Native EXL3 converter available"
@@ -188,6 +291,13 @@ def compatibility(config: dict, size: int, *, already_quantized: bool = False) -
     )
     if already_quantized:
         reason = "Source is already quantized; choose original BF16/FP16 Safetensors weights"
+    if kind == "inkling2_loop":
+        convertible = not already_quantized and inkling_packed_source(config)
+        reason = (
+            "Native conversion of routed Inkling experts (tested on miniature checkpoints)"
+            if convertible
+            else "Choose the original Inkling 2 Mini ModelOpt NVFP4/MXFP8 checkpoint"
+        )
     if kind in TIED_ONLY and not config.get(
         "tie_word_embeddings", config.get("tie_embedding", False)
     ):
@@ -206,7 +316,11 @@ def compatibility(config: dict, size: int, *, already_quantized: bool = False) -
                 False,
                 "Calibration requires the native hybrid layer layout of this architecture",
             )
-    if kind in CONVERSION and (text.get("num_experts") or text.get("moe_intermediate_size")):
+    if (
+        kind in CONVERSION
+        and kind != "inkling2_loop"
+        and (text.get("num_experts") or text.get("moe_intermediate_size"))
+    ):
         convertible, reason = False, "Routed-expert conversion is not available in Desktop"
     return {
         "model_type": kind,
@@ -226,6 +340,12 @@ def inspect_local(folder: Path) -> dict:
     if config_path.is_symlink():
         raise ValueError("Linked model configuration refused")
     config = read_json(config_path)
+    inkling = inkling_packed_source(config)
+    protected = (
+        sum((folder / name).stat().st_size for name in INKLING_ASSETS if (folder / name).is_file())
+        if inkling
+        else 0
+    )
     quantized = bool(
         config.get("quantization")
         or config.get("quantization_config")
@@ -238,7 +358,12 @@ def inspect_local(folder: Path) -> dict:
         )
     tensors, owners, total, parameters = {}, {}, 0, 0
     identity = {"config": hashlib.sha256(config_path.read_bytes()).hexdigest(), "files": {}}
-    for name in ("tokenizer.json", "tokenizer_config.json", "model.safetensors.index.json"):
+    for name in (
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "model.safetensors.index.json",
+        "hf_quant_config.json",
+    ):
         asset = folder / name
         if asset.is_symlink():
             raise ValueError("Linked model metadata refused")
@@ -251,6 +376,10 @@ def inspect_local(folder: Path) -> dict:
         stat = file.stat()
         total += stat.st_size
         identity["files"][file.name] = [stat.st_size, stat.st_mtime_ns]
+        # The official Inkling release ships this auxiliary checkpoint outside
+        # the language model's shard index. Its tensor names can overlap.
+        if config.get("model_type") == "inkling2_loop" and file.name == "mtp.safetensors":
+            continue
         with safe_open(file, framework="numpy") as handle:
             for key in handle.keys():  # noqa: SIM118
                 if key in tensors or len(tensors) >= 200_000:
@@ -272,6 +401,11 @@ def inspect_local(folder: Path) -> dict:
                 tensors[key] = shape
                 owners[key] = file.name
                 parameters += count
+                if inkling and ".mlp.experts." not in key:
+                    width = {"F16": 2, "BF16": 2, "F32": 4}.get(item.get_dtype())
+                    if width is None:
+                        raise ValueError(f"Unsupported non-expert tensor dtype for {key}")
+                    protected += count * width
     index_path = folder / "model.safetensors.index.json"
     if index_path.exists():
         if index_path.is_symlink():
@@ -288,12 +422,26 @@ def inspect_local(folder: Path) -> dict:
             raise ValueError("Incomplete, unsafe or inconsistent Safetensors shard index")
         if set(index) != set(tensors):
             raise ValueError("Shard index does not match all source tensors")
-    quantized = bool(
-        config.get("quantization")
-        or config.get("quantization_config")
-        or (folder / "quantization_config.json").exists()
+    result = compatibility(
+        config, total, already_quantized=(folder / "quantization_config.json").exists()
     )
-    result = compatibility(config, total, already_quantized=quantized)
+    if result["model_type"] == "inkling2_loop" and result["conversion_supported"]:
+        text_config = config.get("text_config")
+        result["inkling_protected_bytes"] = protected
+        layers = text_config.get("num_hidden_layers") if isinstance(text_config, dict) else None
+        if (
+            type(layers) is not int
+            or not 1 <= layers <= len(tensors) // 4
+            or any(
+                f"model.llm.layers.{layer}.mlp.experts.{projection}{suffix}" not in tensors
+                for layer in range(layers)
+                for projection in ("w13_weight", "w2_weight")
+                for suffix in ("", "_scale")
+            )
+        ):
+            result.update(
+                conversion_supported=False, reason="Incomplete Inkling expert banks or scales"
+            )
     if not (folder / "tokenizer.json").is_file():
         result.update(
             conversion_supported=False,
@@ -331,11 +479,7 @@ def probe(source: str) -> dict:
     result = compatibility(
         config,
         sum(f.size or 0 for f in weights),
-        already_quantized=bool(
-            config.get("quantization")
-            or config.get("quantization_config")
-            or any(f.rfilename == "quantization_config.json" for f in files)
-        ),
+        already_quantized=any(f.rfilename == "quantization_config.json" for f in files),
     )
     if (
         not weights
@@ -357,17 +501,18 @@ def probe(source: str) -> dict:
     return result
 
 
-def download(source: dict, cache: Path) -> Path:
+def download(source: dict, cache: Path, destination: Path, options: dict) -> Path:
     if source["revision"] == "local":
         return Path(source["source"])
     from huggingface_hub import HfApi, hf_hub_download
 
     repo, revision = source["source"], source["revision"]
-    files = HfApi().list_repo_files(repo, revision=revision)
+    api = HfApi()
+    files = api.model_info(repo, revision=revision, files_metadata=True).siblings or []
     selected = [
-        name
-        for name in files
-        if "/" not in name
+        entry
+        for entry in files
+        if "/" not in (name := entry.rfilename)
         and (
             name.endswith((".safetensors", ".json", ".model", ".txt", ".jinja", ".md"))
             or name.startswith(("LICENSE", "NOTICE"))
@@ -375,7 +520,29 @@ def download(source: dict, cache: Path) -> Path:
     ]
     if not selected or len(selected) > MAX_FILES:
         raise ValueError("Invalid source file list")
-    for index, name in enumerate(selected):
+    if any(type(f.size) is not int or f.size < 0 for f in selected):
+        raise ValueError("Missing download size in the pinned Hub file list")
+    download_bytes = sum(f.size for f in selected)
+    if download_bytes > shutil.disk_usage(cache.parent).free:
+        raise ValueError("Insufficient free disk space for source download")
+    if source["model_type"] == "inkling2_loop":
+        config = read_json(Path(hf_hub_download(repo, "config.json", revision=revision)))
+        protected = sum(f.size for f in selected if f.rfilename in INKLING_ASSETS)
+        for f in selected:
+            if f.rfilename.endswith(".safetensors") and f.rfilename != "mtp.safetensors":
+                # Only request shard headers before committing space to the download.
+                header = api.parse_safetensors_file_metadata(repo, f.rfilename, revision=revision)
+                protected += sum(
+                    tensor.data_offsets[1] - tensor.data_offsets[0]
+                    for name, tensor in header.tensors.items()
+                    if ".mlp.experts." not in name
+                )
+        capture, output = inkling_disk_bytes(
+            config["text_config"], options["rows"], options["bits"], protected
+        )
+        require_inkling_space(cache.parent, destination, capture, output, download_bytes)
+    for index, entry in enumerate(selected):
+        name = entry.rfilename
         emit("progress", phase="download", completed=index, total=len(selected), text=name)
         hf_hub_download(repo, name, revision=revision, local_dir=cache)
     emit(
@@ -413,7 +580,7 @@ def default_calibration() -> Path:
 
 
 PROGRESS = (
-    (re.compile(r"capture: sequence (\d+)/(\d+)"), "calib"),
+    (re.compile(r"capture: (?:Inkling )?sequence (\d+)/(\d+)"), "calib"),
     (re.compile(r"\[convert\] (\d+)/(\d+)"), "convert"),
 )
 
@@ -516,10 +683,17 @@ def validate_quality(
         timeout=1800,
     )
     tokens = summary.get("tokens")
-    vocabulary = text_config(read_json(source / "config.json")).get("vocab_size", 0)
+    source_config = read_json(source / "config.json")
+    text = text_config(source_config)
+    vocabulary = (
+        text.get("unpadded_vocab_size", 0)
+        if source_config.get("model_type") == "inkling2_loop"
+        else text.get("vocab_size", 0)
+    )
     if (
         not isinstance(tokens, list)
         or not 33 <= len(tokens) <= VALIDATION_TOKENS
+        or type(vocabulary) is not int
         or not 1 < vocabulary <= 262_144
         or any(type(t) is not int or not 0 <= t < vocabulary for t in tokens)
     ):
@@ -532,8 +706,25 @@ def validate_quality(
     ):
         raise ValueError("Incomplete or nonfinite teacher logits")
     emit("progress", phase="validation", completed=1, total=2, text="native EXL3 engine")
+    # Match the source teacher's dense precision. Ordinary Inkling generation
+    # can requantize the head and dense weights at load time.
+    student_env = None
+    if config.get("model_type") == "inkling2_loop":
+        student_env = {
+            **os.environ,
+            "MLXL3_INKLING_HEAD_BITS": "16",
+            "MLXL3_INKLING_DENSE_BITS": "16",
+            "MLXL3_INKLING_EMBED_BITS": "16",
+        }
     result = native_window(
-        native, output, tokens[:-1], tokens[1:], teacher, work / "native-validation.log", 120
+        native,
+        output,
+        tokens[:-1],
+        tokens[1:],
+        teacher,
+        work / "native-validation.log",
+        120,
+        env=student_env,
     )
     metrics = {
         "tokens": result["tokens"],
@@ -567,17 +758,23 @@ def convert(request: dict) -> dict:
     destination = Path(request["output"]).expanduser().absolute()
     if destination.exists() or not destination.parent.is_dir() or destination.is_symlink():
         raise ValueError("Choose a new output folder; existing files are never overwritten")
-    physical_memory = (
-        os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
-        if sys.platform != "darwin"
-        else int(subprocess.check_output(["/usr/sbin/sysctl", "-n", "hw.memsize"], timeout=3))
-    )
-    if expected["source_bytes"] > physical_memory * 0.65:
-        raise ValueError(
-            "Dense calibration needs the source model in RAM; this model is too large for this Mac"
+    inkling = expected["model_type"] == "inkling2_loop"
+    if inkling and options["excluded"]:
+        raise ValueError("Individual expert exclusions are incompatible with Inkling expert banks")
+    if not inkling:
+        physical_memory = (
+            os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+            if sys.platform != "darwin"
+            else int(subprocess.check_output(["/usr/sbin/sysctl", "-n", "hw.memsize"], timeout=3))
         )
-    if shutil.disk_usage(destination.parent).free < max(expected["source_bytes"], 64 * 1024 * 1024):
-        raise ValueError("Insufficient free disk space for conversion and calibration")
+        if expected["source_bytes"] > physical_memory * 0.65:
+            raise ValueError(
+                "Dense calibration needs the source model in RAM; this model is too large for this Mac"
+            )
+        if shutil.disk_usage(destination.parent).free < max(
+            expected["source_bytes"], 64 * 1024 * 1024
+        ):
+            raise ValueError("Insufficient free disk space for conversion and calibration")
     jobs = Path(request["jobs"])
     jobs.mkdir(parents=True, exist_ok=True)
     job = Path(tempfile.mkdtemp(prefix="conversion-", dir=jobs))
@@ -598,8 +795,9 @@ def convert(request: dict) -> dict:
     _JOB_RECORD = job / "job.json"
     save()
     emit("job", path=str(job))
+    capture_dir = None
     try:
-        source = download(expected, job / "source")
+        source = download(expected, job / "source", destination.parent, options)
         actual = inspect_local(source)
         if not actual["conversion_supported"] or actual["model_type"] != expected["model_type"]:
             raise ValueError(actual["reason"])
@@ -613,13 +811,19 @@ def convert(request: dict) -> dict:
             if not any(key == prefix or key.startswith(prefix + ".") for key in actual["modules"]):
                 raise ValueError(f"Exclusion matches no source module: {prefix}")
         exclusions = list(options["excluded"])
-        if options["keep_head"] and "lm_head" in actual["modules"]:
+        if not inkling and options["keep_head"] and "lm_head" in actual["modules"]:
             exclusions.append("lm_head")
         calibration_text = Path(options["calibration"] or default_calibration())
         if not calibration_text.is_file():
             raise ValueError("The calibration text is missing from this package")
         work = job / "work"
         work.mkdir()
+        if inkling:
+            config = read_json(source / "config.json")["text_config"]
+            capture_bytes, output_bytes = inkling_disk_bytes(
+                config, options["rows"], options["bits"], actual["inkling_protected_bytes"]
+            )
+            require_inkling_space(work, destination.parent, capture_bytes, output_bytes)
         emit(
             "progress",
             phase="calibration",
@@ -627,7 +831,11 @@ def convert(request: dict) -> dict:
             total=0,
             text="Capturing calibration; source weights stay unchanged",
         )
-        calibration = work / "calibration.safetensors"
+        # Native Inkling capture writes a NamedTempFile beside its output. Isolate
+        # both files so an interrupted child cannot leave a reservoir in the job.
+        if inkling:
+            capture_dir = tempfile.TemporaryDirectory(dir=work, prefix="inkling-calibration-")
+        calibration = (Path(capture_dir.name) if capture_dir else work) / "calibration.safetensors"
         report["calibration"] = run_child(
             [
                 str(tool),
@@ -667,9 +875,20 @@ def convert(request: dict) -> dict:
         report["conversion"] = run_child(command, work, "convert")
         if report["conversion"].get("status") != "complete":
             raise ValueError("The converter did not report a complete checkpoint")
-        calibration.unlink()
-        checkpoint = run_child([str(tool), "inspect", str(destination)], work, "inspect")
-        if checkpoint.get("model_type") != actual["model_type"] or not checkpoint.get("modules"):
+        if capture_dir:
+            capture_dir.cleanup()
+            capture_dir = None
+        else:
+            calibration.unlink()
+        checkpoint = run_child(
+            [str(tool), "inspect", str(destination), "--summary"], work, "inspect"
+        )
+        count = checkpoint.get("module_count")
+        if (
+            checkpoint.get("model_type") != actual["model_type"]
+            or type(count) is not int
+            or count < 1
+        ):
             raise ValueError("Converted checkpoint does not match the source architecture")
         if inspect_local(source)["fingerprint"] != actual["fingerprint"]:
             raise ValueError("Source changed during conversion; output remains unregistered")
@@ -691,6 +910,11 @@ def convert(request: dict) -> dict:
             error=str(error),
             traceback=traceback.format_exc(),
         )
+        if capture_dir:
+            try:
+                capture_dir.cleanup()
+            except OSError as cleanup_error:
+                report["calibration_cleanup_error"] = str(cleanup_error)
         save()
         raise
 

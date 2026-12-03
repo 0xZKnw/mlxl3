@@ -1,6 +1,9 @@
 {
   "baseline_sha": "f3f2c1d5e564cacf1b2bf2675bf972c8fc4f3ea6",
   "required_harnesses": [
+    "convert_inkling::inkling_expert_byte_range_cannot_cross_the_tensor",
+    "inkling_calibration::proofs::inkling_capture_slots_use_the_correct_byte_range",
+    "contracts::inkling_warmup_ids_fit_all_nonempty_vocabularies",
     "inkling2_vision_slot::vision_slot_preserves_checkpoint_and_releases_only_when_requested",
     "agent_loop::reasoning_cut_reserves_answer_tokens",
     "agent_turn::queued_guidance_never_overrides_stop_or_starts_a_tool",

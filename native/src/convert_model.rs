@@ -8,6 +8,7 @@
 use crate::{
     checkpoint::{self, TensorInfo},
     codec::Codebook,
+    convert_inkling::{ExpertBank, ExpertProjection},
     convert_io::{self, Json},
     convert_module::{self, Request},
     gpu::ldlq::LdlqEngine,
@@ -60,6 +61,8 @@ pub enum Family {
     /// out), codebook marker tensors, and a tied head quantized from the embeddings
     /// as `lm_head`, as ExLlamaV3 stores it.
     Qwen35,
+    /// Original Inkling 2 Mini NVFP4/MXFP8 routed experts.
+    Inkling,
 }
 
 impl Family {
@@ -71,6 +74,7 @@ impl Family {
             "lfm2_moe" => Self::Lfm2Moe,
             "ling" => Self::Ling,
             "qwen3_5" => Self::Qwen35,
+            "inkling2_loop" => Self::Inkling,
             other => bail!("unknown model family {other:?}"),
         })
     }
@@ -83,6 +87,7 @@ impl Family {
             Self::Lfm2Moe => "lfm2_moe",
             Self::Ling => "ling",
             Self::Qwen35 => "qwen3_5",
+            Self::Inkling => "inkling2_loop",
         }
     }
 
@@ -100,7 +105,7 @@ impl Family {
     /// Routed experts, directory calibration, FP32 plain tensors kept and
     /// measurement in groups of 32 modules (`measure_in_groups`).
     fn moe(self) -> bool {
-        matches!(self, Self::Lfm2Moe | Self::Ling)
+        matches!(self, Self::Lfm2Moe | Self::Ling | Self::Inkling)
     }
 }
 
@@ -140,7 +145,7 @@ struct Source {
 }
 
 impl Source {
-    fn open(dir: &Path) -> Result<Self> {
+    fn open(dir: &Path, family: Family) -> Result<Self> {
         let index = dir.join("model.safetensors.index.json");
         let weight_map: BTreeMap<String, String> = if index.is_file() {
             let value: Value = serde_json::from_slice(&std::fs::read(&index)?)
@@ -152,7 +157,9 @@ impl Source {
             for entry in std::fs::read_dir(dir)? {
                 let name = entry?.file_name();
                 let name = name.to_str().context("non UTF-8 file name")?;
-                if name.ends_with(".safetensors") {
+                if name.ends_with(".safetensors")
+                    && !(family == Family::Inkling && name == "mtp.safetensors")
+                {
                     shards.push(name.to_owned());
                 }
             }
@@ -191,6 +198,32 @@ impl Source {
                     .all(|b| (0x20..0x7f).contains(&b) && b != b'"' && b != b'\\'),
                 "unsupported tensor name {name:?}"
             );
+        }
+        if family == Family::Inkling {
+            // Every non-expert tensor is part of the output. A truncated index must
+            // never turn a valid vision, attention, or routing tensor into silent loss.
+            for (file, header) in &shards {
+                ensure!(
+                    file != "mtp.safetensors",
+                    "Inkling draft weights must be a separate sidecar"
+                );
+                for name in header.keys() {
+                    ensure!(
+                        weight_map.get(name) == Some(file),
+                        "{name} in {file} is missing or misplaced in the index"
+                    );
+                }
+            }
+            for entry in std::fs::read_dir(dir)? {
+                let filename = entry?.file_name();
+                let name = filename.to_str().context("non UTF-8 file name")?;
+                if name.ends_with(".safetensors") && name != "mtp.safetensors" {
+                    ensure!(
+                        shards.contains_key(name),
+                        "source shard {name} is missing from the index"
+                    );
+                }
+            }
         }
         Ok(Self {
             dir: dir.to_owned(),
@@ -345,6 +378,18 @@ fn excluded_tensor(name: &str) -> bool {
 
 /// The fusion sibling group a module's K is tied to, if any.
 fn sibling(key: &str, family: Family) -> Option<String> {
+    if family == Family::Inkling {
+        let (layer, expert_projection) = key.rsplit_once(".experts.")?;
+        let (_, projection) = expert_projection.split_once('.')?;
+        // The engine stacks every expert in a layer. Gate and up share a bank,
+        // while all down projections use an independently packed bank.
+        let bank = if projection == "down_proj" {
+            "down"
+        } else {
+            "gate_up"
+        };
+        return Some(format!("{layer}.experts._{bank}"));
+    }
     if family.adapter() {
         // `model\.layers\.\d+\.feed_forward(?:\.experts\.\d+)?\.w[13]`
         let lfm = key
@@ -636,6 +681,7 @@ fn candidate_bits(bits: f64) -> Vec<u32> {
 
 struct Module {
     key: String,
+    packed_expert: Option<(std::sync::Arc<ExpertBank>, usize, ExpertProjection)>,
     inputs: usize,
     outputs: usize,
     candidates: Vec<u32>,
@@ -643,6 +689,9 @@ struct Module {
 
 /// Discovered modules in emission order and the plain tensors in natural order.
 fn discover(source: &Source, options: &Options) -> Result<(Vec<Module>, Vec<String>)> {
+    if options.family == Family::Inkling {
+        return discover_inkling(source, options);
+    }
     let excluded = |key: &str| {
         options.exclude.iter().any(|p| {
             key == p
@@ -684,6 +733,7 @@ fn discover(source: &Source, options: &Options) -> Result<(Vec<Module>, Vec<Stri
         };
         modules.push(Module {
             key: key.to_owned(),
+            packed_expert: None,
             inputs,
             outputs,
             candidates,
@@ -715,6 +765,135 @@ fn discover(source: &Source, options: &Options) -> Result<(Vec<Module>, Vec<Stri
             !plain.iter().any(|name| name == "lm_head.weight"),
             "a tied head cannot be excluded from quantization (the engine reads the embeddings)"
         );
+    }
+    plain.sort_by(|a, b| natural_cmp(a, b));
+    Ok((modules, plain))
+}
+
+fn inkling_widths(
+    bits: f64,
+    experts: usize,
+    top_k: usize,
+    hidden: usize,
+    intermediate: usize,
+) -> Result<Vec<u32>> {
+    // Ask the inference path about the actual bank shape and supported widths.
+    let (e, k, i, h) = (
+        i32::try_from(experts)?,
+        i32::try_from(top_k)?,
+        i32::try_from(hidden)?,
+        i32::try_from(intermediate)?,
+    );
+    let supported: Vec<u32> = (2..=8)
+        .filter(|&bits| crate::contracts::switch_glu_layout(e, k, i, h, bits as usize).is_some())
+        .collect();
+    let lower = supported
+        .iter()
+        .copied()
+        .rev()
+        .find(|&v| f64::from(v) <= bits)
+        .context("unsupported Inkling bank geometry or bit budget")?;
+    let upper = supported
+        .iter()
+        .copied()
+        .find(|&v| f64::from(v) >= bits)
+        .context("unsupported Inkling bank geometry or bit budget")?;
+    Ok(if lower == upper {
+        vec![lower]
+    } else {
+        vec![lower, upper]
+    })
+}
+
+/// Discover every routed projection by the published stacked-bank layout. Using the
+/// config's loop *visits* instead of its physical layers would emit duplicate experts.
+fn discover_inkling(source: &Source, options: &Options) -> Result<(Vec<Module>, Vec<String>)> {
+    let config: Value = serde_json::from_slice(&std::fs::read(source.dir.join("config.json"))?)?;
+    ensure!(
+        config["model_type"] == "inkling2_loop",
+        "expected the Inkling 2 Mini source"
+    );
+    let text = &config["text_config"];
+    let dimension = |name: &str| -> Result<usize> {
+        usize::try_from(
+            text[name]
+                .as_u64()
+                .filter(|&x| x > 0)
+                .with_context(|| format!("invalid Inkling text_config.{name}"))?,
+        )
+        .context("dimension overflow")
+    };
+    let layers = dimension("num_hidden_layers")?;
+    let experts = dimension("n_routed_experts")?;
+    let hidden = dimension("hidden_size")?;
+    let intermediate = dimension(if text.get("intermediate_size").is_some() {
+        "intermediate_size"
+    } else {
+        "moe_intermediate_size"
+    })?;
+    let top_k = dimension("num_experts_per_tok")?;
+    let widths = inkling_widths(options.bits, experts, top_k, hidden, intermediate)?;
+    let tensors: BTreeMap<_, _> = source
+        .weight_map
+        .keys()
+        .map(|name| (name.clone(), source.tensor(name).clone()))
+        .collect();
+    let mut consumed = BTreeSet::new();
+    let mut modules = Vec::new();
+    for layer in 0..layers {
+        let bank = std::sync::Arc::new(ExpertBank::from_tensors(
+            &tensors,
+            layer,
+            experts,
+            hidden,
+            intermediate,
+        )?);
+        let prefix = format!("model.llm.layers.{layer}.mlp.experts");
+        for stack in ["w13_weight", "w2_weight"] {
+            for suffix in ["", "_scale", "_amax", "_outer_scale_denominator"] {
+                consumed.insert(format!("{prefix}.{stack}{suffix}"));
+            }
+        }
+        for expert in 0..experts {
+            for projection in [
+                ExpertProjection::Gate,
+                ExpertProjection::Up,
+                ExpertProjection::Down,
+            ] {
+                let key = format!("{prefix}.{expert}.{}", projection.name());
+                ensure!(
+                    !excluded_by(&key, &options.exclude),
+                    "Inkling runtime requires every routed expert: cannot exclude {key}"
+                );
+                let (inputs, outputs) = if projection == ExpertProjection::Down {
+                    (intermediate, hidden)
+                } else {
+                    (hidden, intermediate)
+                };
+                modules.push(Module {
+                    key,
+                    inputs,
+                    outputs,
+                    candidates: widths.clone(),
+                    packed_expert: Some((bank.clone(), expert, projection)),
+                });
+            }
+        }
+    }
+    let mut plain = Vec::new();
+    for (name, tensor) in &tensors {
+        if !consumed.contains(name) {
+            ensure!(
+                !name.contains(".mlp.experts."),
+                "unrecognized packed Inkling expert tensor {name}"
+            );
+            ensure!(
+                matches!(tensor.dtype.as_str(), "BF16" | "F16" | "F32"),
+                "unsupported non-expert tensor {name} with dtype {}",
+                tensor.dtype
+            );
+            plain.push(name.clone());
+        }
     }
     plain.sort_by(|a, b| natural_cmp(a, b));
     Ok((modules, plain))
@@ -1002,7 +1181,7 @@ enum Payload {
     Staged(PathBuf, u64),
     /// A source tensor converted to FP16.
     Plain(String),
-    /// A source FP32 tensor copied as is.
+    /// A source tensor copied as is, including BF16 route weights and FP32 controllers.
     Raw(String),
     /// A little-endian 32-bit scalar.
     Scalar(u32),
@@ -1013,6 +1192,7 @@ fn numpy_dtype(dtype: &str) -> &'static str {
         "U16" => "uint16",
         "F16" => "float16",
         "F32" => "float32",
+        "BF16" => "bfloat16",
         _ => "int32",
     }
 }
@@ -1023,6 +1203,7 @@ fn dtype_rank(dtype: &str) -> u32 {
         "U16" => 10,
         "F16" => 11,
         "F32" => 15,
+        "BF16" => 12,
         _ => 13,
     }
 }
@@ -1072,7 +1253,26 @@ fn write_shard(path: &Path, entries: &mut [&Entry], source: &Source) -> Result<u
                 data
             }
             Payload::Plain(name) => plain_f16(source.tensor(name))?,
-            Payload::Raw(name) => source.tensor(name).read_bytes()?,
+            Payload::Raw(name) => {
+                // The original Inkling embedding/head can approach a gigabyte each.
+                // Copy in bounded chunks from the inode whose header was inspected.
+                use std::os::unix::fs::FileExt;
+                let info = source.tensor(name);
+                let (file, start) = info.source()?;
+                ensure!(
+                    info.data_offsets[1] - info.data_offsets[0] == entry.bytes,
+                    "invalid raw size for {name}"
+                );
+                let mut chunk = vec![0u8; 64 * 1024];
+                let mut written = 0;
+                while written < entry.bytes {
+                    let len = (entry.bytes - written).min(chunk.len() as u64) as usize;
+                    file.read_exact_at(&mut chunk[..len], start + written)?;
+                    out.write_all(&chunk[..len])?;
+                    written += len as u64;
+                }
+                continue;
+            }
             Payload::Scalar(value) => value.to_le_bytes().to_vec(),
         };
         ensure!(
@@ -1129,7 +1329,7 @@ fn calibration(path: &Path) -> Result<BTreeMap<String, TensorInfo>> {
 /// embeddings: then `lm_head.weight` names the embedding tensor for discovery,
 /// measurement and the plan, while the embeddings themselves stay a plain tensor.
 fn open_source(source_dir: &Path, options: &Options) -> Result<(Source, bool)> {
-    let mut source = Source::open(source_dir)?;
+    let mut source = Source::open(source_dir, options.family)?;
     let tied = options.family == Family::Qwen35
         && truthy(qwen_text_config(source_dir)?.get("tie_word_embeddings"))
         && !source.weight_map.contains_key("lm_head.weight");
@@ -1165,11 +1365,11 @@ pub fn run(
     let (source, tied_head) = open_source(source_dir, options)?;
     ensure!(
         options.family.moe() || !source.weight_map.keys().any(|k| k.contains(".experts.")),
-        "routed experts need the lfm2_moe or ling family"
+        "routed experts need a compatible MoE family"
     );
     let (modules, plain) = discover(&source, options)?;
     match options.family {
-        Family::Generic => {}
+        Family::Generic | Family::Inkling => {}
         Family::Qwen35 => check_qwen35(source_dir, &modules, options)?,
         Family::Lfm2 | Family::Lfm3 => check_lfm2(&source, &modules, options)?,
         Family::Lfm2Moe => check_lfm2_moe(&source, &modules, options)?,
@@ -1205,7 +1405,10 @@ pub fn run(
     let rounded = options.bits.round_ties_even();
     // `_fixed_uniform_bits`: measurement cannot change a strictly uniform plan.
     let fixed_uniform = (options.bits - rounded).abs() <= 1e-9
-        && candidate_bits(options.bits) == [rounded as u32]
+        && modules
+            .iter()
+            .filter(|m| !is_output_head(&m.key))
+            .all(|m| m.candidates == [rounded as u32])
         && (!heads || options.head_bits == rounded as u32);
 
     let parent = destination
@@ -1256,6 +1459,7 @@ pub fn run(
     let plan = if fixed_uniform {
         json!({
             "mode": "fixed_uniform",
+            "average_bits": rounded,
             "bit_plan": modules.iter().map(|m| (m.key.clone(), json!(rounded as u32))).collect::<Map<_, _>>(),
         })
     } else {
@@ -1339,12 +1543,17 @@ pub fn run(
         let info = source.tensor(name);
         let count: usize = info.shape.iter().product();
         // The MoE adapters keep FP32 source tensors (router, biases) in FP32.
-        let raw = options.family.moe() && info.dtype == "F32";
+        let dtype = match (info.dtype.as_str(), options.family) {
+            ("BF16", Family::Inkling) => "BF16",
+            ("F32", family) if family.moe() => "F32",
+            _ => "F16",
+        };
+        let raw = options.family == Family::Inkling || dtype == "F32";
         let entry = Entry {
             name: name.clone(),
-            dtype: if raw { "F32" } else { "F16" },
+            dtype,
             shape: info.shape.clone(),
-            bytes: count as u64 * if raw { 4 } else { 2 },
+            bytes: count as u64 * if dtype == "F32" { 4 } else { 2 },
             payload: if raw {
                 Payload::Raw(name.clone())
             } else {
@@ -1406,7 +1615,7 @@ pub fn run(
         stage.path().join("model.safetensors.index.json"),
         python_json(&json!({"metadata": {"total_size": total_size}, "weight_map": weight_map}))?,
     )?;
-    let quantization = if options.family == Family::Qwen35 {
+    let mut quantization = if options.family == Family::Qwen35 {
         // ExLlamaV3's summary fields, so hubs and loaders can read the format at a glance.
         json!({
             "quant_method": "exl3",
@@ -1419,6 +1628,12 @@ pub fn run(
     } else {
         json!({"quant_method": "exl3", "tensor_storage": storage})
     };
+    if options.family == Family::Inkling {
+        quantization["bits"] = plan
+            .get("average_bits")
+            .cloned()
+            .unwrap_or(json!(options.bits));
+    }
     std::fs::write(
         stage.path().join("quantization_config.json"),
         if options.family == Family::Ling {
@@ -1435,15 +1650,40 @@ pub fn run(
     let mut copied = Vec::new();
     let license = matches!(
         options.family,
-        Family::Lfm2 | Family::Lfm3 | Family::Lfm2Moe | Family::Qwen35
+        Family::Lfm2 | Family::Lfm3 | Family::Lfm2Moe | Family::Qwen35 | Family::Inkling
     )
     .then_some("LICENSE");
-    for name in ASSETS.iter().copied().chain(license) {
+    let inkling_assets: &[&str] = if options.family == Family::Inkling {
+        &[
+            "mtp.safetensors",
+            "processor_config.json",
+            "special_tokens_map.json",
+        ]
+    } else {
+        &[]
+    };
+    for name in ASSETS
+        .iter()
+        .copied()
+        .chain(license)
+        .chain(inkling_assets.iter().copied())
+    {
         let path = source_dir.join(name);
         if path.is_file() {
             std::fs::copy(&path, stage.path().join(name))?;
             copied.push(name);
         }
+    }
+    if options.family == Family::Inkling {
+        // Keep the architecture and tokenizer configuration; its source ModelOpt
+        // recipe no longer describes the exported routed experts.
+        let config_path = stage.path().join("config.json");
+        let mut config: Value = serde_json::from_slice(&std::fs::read(&config_path)?)?;
+        config
+            .as_object_mut()
+            .context("invalid Inkling config")?
+            .remove("quantization_config");
+        std::fs::write(config_path, python_json(&config)?)?;
     }
     if options.family == Family::Ling {
         // Native MLX architecture: `config.json` without `auto_map`, in source key order.
@@ -1499,6 +1739,22 @@ pub fn run(
     Ok(())
 }
 
+/// A fixed plan intentionally skips measurement. A measured Inkling bank must have
+/// a finite error for every member, otherwise comparing its grouped candidates is invalid.
+fn candidate_score(stats: &Value, family: Family, measured: bool) -> Result<Option<f64>> {
+    if !measured {
+        return Ok(None);
+    }
+    let score = stats["output_rel_rms"]
+        .as_f64()
+        .filter(|x| x.is_finite() && *x >= 0.0);
+    ensure!(
+        family != Family::Inkling || score.is_some(),
+        "missing or invalid relative RMS measurement"
+    );
+    Ok(score)
+}
+
 /// Quantize every candidate, staging `packed ++ suh ++ svh` per `(module, K)`.
 fn measure(
     source: &Source,
@@ -1519,7 +1775,12 @@ fn measure(
     let mut records = Vec::new();
     let mut index = 0;
     for (position, module) in modules.iter().enumerate() {
-        let weight = read_f32(source.tensor(&format!("{}.weight", module.key)))?;
+        let weight = match &module.packed_expert {
+            Some((bank, expert, projection)) => bank
+                .read(*expert, *projection)
+                .with_context(|| format!("reading {}", module.key))?,
+            None => read_f32(source.tensor(&format!("{}.weight", module.key)))?,
+        };
         let (activation_rows, _) = activations
             .shape(&module.key)?
             .context("calibration disappeared")?;
@@ -1569,20 +1830,26 @@ fn measure(
                 out.write_all(&half::f16::from_f32(*value).to_le_bytes())?;
             }
             out.flush()?;
-            let score = result.report["stats"]["output_rel_rms"]
-                .as_f64()
-                .filter(|s| s.is_finite())
-                .unwrap_or(f64::INFINITY);
-            eprintln!(
-                "[convert] {index:03}/{total:03} {} K={k} output_rel_rms={score:.6}",
-                module.key
-            );
-            candidates.push(Candidate {
-                module: module.key.clone(),
-                k,
-                score,
-                weight: (module.inputs * module.outputs) as u64,
-            });
+            let score = candidate_score(&result.report["stats"], options.family, !fixed_uniform)
+                .with_context(|| format!("{} K={k}", module.key))?;
+            if fixed_uniform {
+                eprintln!(
+                    "[convert] {index:03}/{total:03} {} K={k} output_rel_rms=not measured",
+                    module.key
+                );
+            } else {
+                let score = score.unwrap_or(f64::INFINITY);
+                eprintln!(
+                    "[convert] {index:03}/{total:03} {} K={k} output_rel_rms={score:.6}",
+                    module.key
+                );
+                candidates.push(Candidate {
+                    module: module.key.clone(),
+                    k,
+                    score,
+                    weight: (module.inputs * module.outputs) as u64,
+                });
+            }
             records.push(
                 json!({"module": module.key, "k": k, "score": score, "report": result.report}),
             );
@@ -1710,6 +1977,103 @@ mod tests {
         assert!(allocate(&list, 4.75, &missing, Family::Generic).is_err());
     }
 
+    #[test]
+    fn inkling_budget_keeps_each_stacked_bank_uniform() {
+        let mut candidates = Vec::new();
+        for expert in 0..3 {
+            for proj in ["gate_proj", "up_proj", "down_proj"] {
+                let name = format!("model.llm.layers.0.mlp.experts.{expert}.{proj}");
+                // At K4, the single highest-scoring upgrade is an individual gate.
+                // The only legal upgrade that fits the budget is every down together.
+                let error = if expert == 1 && proj == "gate_proj" {
+                    10.
+                } else {
+                    1.
+                };
+                candidates.push(candidate(&name, 3, error, 128));
+                candidates.push(candidate(&name, 4, 0.1, 128));
+            }
+        }
+        let plan = allocate(&candidates, 10. / 3., &BTreeMap::new(), Family::Inkling).unwrap();
+        for expert in 0..3 {
+            for (name, k) in [("gate_proj", 3), ("up_proj", 3), ("down_proj", 4)] {
+                assert_eq!(
+                    plan["bit_plan"][format!("model.llm.layers.0.mlp.experts.{expert}.{name}")],
+                    k
+                );
+            }
+        }
+        assert_eq!(plan["spent_weighted_bits"], 3840);
+    }
+
+    #[test]
+    fn missing_inkling_errors_are_allowed_only_when_measurement_was_skipped() {
+        for stats in [
+            Value::Null,
+            json!({"output_rel_rms":f64::NAN}),
+            json!({"output_rel_rms":-1}),
+            json!({"output_rel_rms":"inf"}),
+        ] {
+            assert!(candidate_score(&stats, Family::Inkling, true).is_err());
+            assert_eq!(
+                candidate_score(&stats, Family::Inkling, false).unwrap(),
+                None
+            );
+        }
+        assert_eq!(
+            candidate_score(&json!({"output_rel_rms":0.0}), Family::Inkling, true).unwrap(),
+            Some(0.0)
+        );
+    }
+
+    #[test]
+    fn inkling_candidate_widths_can_always_be_opened_by_the_runtime() {
+        for (target, ks) in [
+            (2.0, vec![2]),
+            (3.33, vec![3, 4]),
+            (6.0, vec![6]),
+            (6.5, vec![6, 8]),
+            (7., vec![6, 8]),
+            (7.5, vec![6, 8]),
+            (8., vec![8]),
+        ] {
+            assert_eq!(inkling_widths(target, 128, 8, 2304, 1152).unwrap(), ks);
+        }
+        assert!(inkling_widths(3., 1, 2, 128, 128).is_err());
+        assert!(inkling_widths(3., 2, 2, 64, 128).is_err());
+    }
+
+    #[test]
+    fn inkling_indexes_cannot_silently_drop_plain_tensors() {
+        let root = tempfile::tempdir().unwrap();
+        synthetic(
+            root.path(),
+            json!({}),
+            &[("norm.weight", vec![128]), ("gate.bias", vec![2])],
+        );
+        let index = root.path().join("model.safetensors.index.json");
+        std::fs::write(
+            &index,
+            json!({"weight_map":{"norm.weight":"model.safetensors"}}).to_string(),
+        )
+        .unwrap();
+        assert!(Source::open(root.path(), Family::Inkling).is_err());
+        std::fs::write(&index, json!({"weight_map":{"norm.weight":"model.safetensors", "gate.bias":"model.safetensors"}}).to_string()).unwrap();
+        assert!(Source::open(root.path(), Family::Inkling).is_ok());
+        std::fs::copy(
+            root.path().join("model.safetensors"),
+            root.path().join("mtp.safetensors"),
+        )
+        .unwrap();
+        assert!(Source::open(root.path(), Family::Inkling).is_ok());
+        std::fs::copy(
+            root.path().join("model.safetensors"),
+            root.path().join("unindexed.safetensors"),
+        )
+        .unwrap();
+        assert!(Source::open(root.path(), Family::Inkling).is_err());
+    }
+
     /// A zero-filled BF16 checkpoint with the given tensor shapes.
     fn synthetic(dir: &Path, config: Value, tensors: &[(&str, Vec<usize>)]) {
         let mut header = serde_json::Map::new();
@@ -1765,7 +2129,7 @@ mod tests {
             })
         };
         synthetic(dir.path(), config("lfm3"), &tensors);
-        let source = Source::open(dir.path()).unwrap();
+        let source = Source::open(dir.path(), Family::Lfm2).unwrap();
         let options = |family, exclude: &[&str]| Options {
             bits: 4.5,
             head_bits: 6,
@@ -1795,7 +2159,7 @@ mod tests {
         assert!(check_lfm2(&source, &modules, &lfm2).is_err());
         let other = tempfile::tempdir().unwrap();
         synthetic(other.path(), config("lfm2"), &tensors);
-        let source = Source::open(other.path()).unwrap();
+        let source = Source::open(other.path(), Family::Lfm3).unwrap();
         let (modules, _) = discover(&source, &lfm3).unwrap();
         assert!(check_lfm2(&source, &modules, &lfm3).is_err());
         assert_eq!(Family::parse("lfm3").unwrap().name(), "lfm3");

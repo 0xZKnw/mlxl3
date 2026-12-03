@@ -1,0 +1,333 @@
+{
+  "experiment": "INKLING-NATIVE-20261202",
+  "date": "2026-12-02",
+  "base": "43deef5f8fd4522162db30329f44571809f17230",
+  "environment": {
+    "machine": "Apple M5",
+    "physical_ram_bytes": 25769803776,
+    "system": "macOS 27.3 (26C5056a)",
+    "power_observed_at_close": "battery 61%",
+    "thermal_conditions": "not measured",
+    "tools": {
+      "cargo": "1.100.0",
+      "mlx": "0.32.2",
+      "torch": "2.15.0",
+      "transformers": "5.24.0",
+      "safetensors": "0.8.0"
+    }
+  },
+  "scope": "Two deterministic untrained miniature text checkpoints; 2 physical layers including repeated visits, NVFP4 and MXFP8, 2 experts, separate evaluation text of 40 predictions; all model data generated offline. No full-size, vision, speed, or memory-peak validation.",
+  "criteria": {
+    "source_logits_and_independent_decoded_logits": {
+      "relative_l2_max": 0.035,
+      "mean_kl_max": 0.001
+    },
+    "export_against_original": {
+      "relative_l2_max": 0.3,
+      "mean_kl_max": 0.05
+    },
+    "capture_max_relative_error_per_row": 0.04
+  },
+  "reproduction": {
+    "converter": "cargo build --locked --release --no-default-features --features mlx,direct-metal,chat --bin mlxl3-rs (keep a separate copy)",
+    "inference": "cargo build --locked --release --no-default-features --features mlx,chat --bin mlxl3-rs",
+    "case": "HF_HUB_OFFLINE=1 python tests/physical_inkling_conversion.py --engine <converter> --inference-engine <inference> --variant <all|sparse> --bits <4|10/3> --rows 128 --output <new directory>",
+    "evaluation": "Native source teacher and inference engine with 16-bit dense projections/head for the quality comparison; each command runs separately. The NumPy decoder used by the independent Torch reference is test-only.",
+    "runs_per_case": 1,
+    "speed_benchmark": false
+  },
+  "final_runs": [
+    {
+      "fixture": "all",
+      "target_code_bpw": "4",
+      "fixture_bytes": 593287,
+      "conversion_and_reload": "passed",
+      "expert_modules": 12,
+      "independent_decode": {
+        "relative_l2": 0.001938107396453295,
+        "mean_kl": 1.2761350365634937e-06,
+        "top1_agreement": 1.0
+      },
+      "versus_original": {
+        "relative_l2": 0.18085046189454937,
+        "mean_kl": 0.011239496742025895,
+        "top1_agreement": 0.85
+      },
+      "source_quality_gate": "passed",
+      "greedy_bridge": {
+        "prompt_tokens": 40,
+        "generated_token": 4,
+        "token_hash": "cd3ac65e44f721b1"
+      },
+      "raw_report": "final-all-4.json"
+    },
+    {
+      "fixture": "sparse",
+      "target_code_bpw": "4",
+      "fixture_bytes": 593287,
+      "conversion_and_reload": "passed",
+      "expert_modules": 12,
+      "independent_decode": {
+        "relative_l2": 0.0017526506655758155,
+        "mean_kl": 1.096867672289403e-06,
+        "top1_agreement": 1.0
+      },
+      "versus_original": {
+        "relative_l2": 0.23875052741869504,
+        "mean_kl": 0.019362706622646577,
+        "top1_agreement": 0.85
+      },
+      "source_quality_gate": "passed",
+      "greedy_bridge": {
+        "prompt_tokens": 40,
+        "generated_token": 76,
+        "token_hash": "cbbb28b684142a79"
+      },
+      "raw_report": "final-sparse-4.json"
+    },
+    {
+      "fixture": "all",
+      "target_code_bpw": "10/3",
+      "fixture_bytes": 593287,
+      "conversion_and_reload": "passed",
+      "expert_modules": 12,
+      "independent_decode": {
+        "relative_l2": 0.0017893289165916962,
+        "mean_kl": 1.1143654900944563e-06,
+        "top1_agreement": 1.0
+      },
+      "versus_original": {
+        "relative_l2": 0.32171638085214127,
+        "mean_kl": 0.03531901426002303,
+        "top1_agreement": 0.575
+      },
+      "source_quality_gate": "failed",
+      "greedy_bridge": {
+        "prompt_tokens": 40,
+        "generated_token": 4,
+        "token_hash": "cd3ac65e44f721b1"
+      },
+      "raw_report": "final-all-mixed.json"
+    }
+  ],
+  "earlier_runs": [
+    {
+      "local_artifact": "build/inkling-native/physical-1/report.json",
+      "status": "failed",
+      "passed": false,
+      "fixture_sha256": "acfb415cd4660321a14cbc3991ad0e50069eaa73e9d97e4cfdb6449499007f51",
+      "error": "RuntimeError: ['python', 'scripts/quantization_studio.py'] exited 1:  ype\": \"progress\", \"phase\": \"convert\", \"completed\": 10, \"total\": 12, \"text\": \"[convert] 010/012 model.llm.layers.1.mlp.experts.1.gate_proj K=4 output_rel_rms=inf\"}\n{\"type\": \"log\", \"text\": \"[convert] 011/012 model.llm.layers.1.mlp.experts.1.up_proj K=4 output_rel_rms=inf\"}\n{\"type\": \"progress\", \"phase\": \"convert\", \"completed\": 11, \"total\": 12, \"text\": \"[convert] 011/012 model.llm.layers.1.mlp.experts.1.up_proj K=4 output_rel_rms=inf\"}\n{\"type\": \"log\", \"text\": \"[convert] 012/012 model.llm.layers.1.mlp.experts.1.down_proj K=4 output_rel_rms=inf\"}\n{\"type\": \"progress\", \"phase\": \"convert\", \"completed\": 12, \"total\": 12, \"text\": \"[convert] 012/012 model.llm.layers.1.mlp.experts.1.down_proj K=4 output_rel_rms=inf\"}\n{\"type\": \"progress\", \"phase\": \"validation\", \"completed\": 0, \"total\": 2, \"text\": \"source teacher\"}\n{\"type\": \"progress\", \"phase\": \"validation\", \"completed\": 1, \"total\": 2, \"text\": \"native EXL3 engine\"}\n{\"type\": \"error\", \"text\": \"native process exited before a complete JSON response (2)\"}\n"
+    },
+    {
+      "local_artifact": "build/inkling-native/physical-2/report.json",
+      "status": "complete",
+      "passed": true,
+      "target_code_bits": 4.0,
+      "fixture_sha256": "acfb415cd4660321a14cbc3991ad0e50069eaa73e9d97e4cfdb6449499007f51",
+      "source": {
+        "relative_l2": 0.0012713813515561492,
+        "mean_kl": 5.662029505621464e-07,
+        "top1_agreement": 1.0
+      },
+      "exl3": {
+        "relative_l2": 0.21104345127014387,
+        "mean_kl": 0.015042813449014387,
+        "top1_agreement": 0.675
+      },
+      "engine_sha256": "c30d9883beb07399139f2dcd7dad4d511025f241e150a0e667a227c604ada75a"
+    },
+    {
+      "local_artifact": "build/inkling-native/physical-sparse-1/report.json",
+      "status": "failed",
+      "passed": false,
+      "target_code_bits": 4.0,
+      "fixture_sha256": "ec39bfb2f28c7a4dc46bfb016b75719ccfdf0eb73c38c59d89e431da79d7a074",
+      "source": {
+        "relative_l2": 0.0011561984514590472,
+        "mean_kl": 4.988901190010222e-07,
+        "top1_agreement": 1.0
+      },
+      "error": "ValueError: logits diverged: relative L2 0.3344959952762763, mean KL 0.04040317299571307"
+    },
+    {
+      "local_artifact": "build/inkling-native/physical-mixed-1/report.json",
+      "status": "failed",
+      "passed": false,
+      "target_code_bits": 3.3333333333333335,
+      "fixture_sha256": "acfb415cd4660321a14cbc3991ad0e50069eaa73e9d97e4cfdb6449499007f51",
+      "source": {
+        "relative_l2": 0.0012713813515561492,
+        "mean_kl": 5.662029505621464e-07,
+        "top1_agreement": 1.0
+      },
+      "error": "ValueError: logits diverged: relative L2 0.34238412937686163, mean KL 0.04070016996963791"
+    },
+    {
+      "local_artifact": "build/inkling-native/physical-sparse128-1/report.json",
+      "status": "complete",
+      "passed": true,
+      "target_code_bits": 4.0,
+      "calibration_rows_per_expert": 128,
+      "fixture_sha256": "ec39bfb2f28c7a4dc46bfb016b75719ccfdf0eb73c38c59d89e431da79d7a074",
+      "source": {
+        "relative_l2": 0.0011561984514590472,
+        "mean_kl": 4.988901190010222e-07,
+        "top1_agreement": 1.0
+      },
+      "exl3": {
+        "relative_l2": 0.23875052741869504,
+        "mean_kl": 0.019362706622646577,
+        "top1_agreement": 0.85
+      },
+      "engine_vs_decoded": {
+        "relative_l2": 0.0017526506655758155,
+        "mean_kl": 1.096867672289403e-06,
+        "top1_agreement": 1.0
+      },
+      "engine_sha256": "6e1296b97007a4441830a7fd46153113055337886ba4b7fc0144cc59173d07a1"
+    },
+    {
+      "local_artifact": "build/inkling-native/physical-mixed128-1/report.json",
+      "status": "failed",
+      "passed": false,
+      "target_code_bits": 3.3333333333333335,
+      "calibration_rows_per_expert": 128,
+      "fixture_sha256": "acfb415cd4660321a14cbc3991ad0e50069eaa73e9d97e4cfdb6449499007f51",
+      "source": {
+        "relative_l2": 0.0012713813515561492,
+        "mean_kl": 5.662029505621464e-07,
+        "top1_agreement": 1.0
+      },
+      "exl3": {
+        "relative_l2": 0.32171638085214127,
+        "mean_kl": 0.03531901426002303,
+        "top1_agreement": 0.575
+      },
+      "engine_vs_decoded": {
+        "relative_l2": 0.0017893289165916962,
+        "mean_kl": 1.1143654900944563e-06,
+        "top1_agreement": 1.0
+      },
+      "engine_sha256": "6e1296b97007a4441830a7fd46153113055337886ba4b7fc0144cc59173d07a1",
+      "error": "ValueError: logits diverged: relative L2 0.32171638085214127, mean KL 0.03531901426002303"
+    },
+    {
+      "local_artifact": "build/inkling-native/physical-all128-1/report.json",
+      "status": "complete",
+      "passed": true,
+      "target_code_bits": 4.0,
+      "calibration_rows_per_expert": 128,
+      "fixture_sha256": "acfb415cd4660321a14cbc3991ad0e50069eaa73e9d97e4cfdb6449499007f51",
+      "source": {
+        "relative_l2": 0.0012713813515561492,
+        "mean_kl": 5.662029505621464e-07,
+        "top1_agreement": 1.0
+      },
+      "exl3": {
+        "relative_l2": 0.18085046189454937,
+        "mean_kl": 0.011239496742025895,
+        "top1_agreement": 0.85
+      },
+      "engine_vs_decoded": {
+        "relative_l2": 0.001938107396453295,
+        "mean_kl": 1.2761350365634937e-06,
+        "top1_agreement": 1.0
+      },
+      "engine_sha256": "6e1296b97007a4441830a7fd46153113055337886ba4b7fc0144cc59173d07a1"
+    }
+  ],
+  "checks": {
+    "rust_cpu": {
+      "command": "cargo test --locked --offline --no-default-features --features chat",
+      "passed": 781,
+      "ignored": 19
+    },
+    "rust_converter": {
+      "command": "cargo test --locked --offline --no-default-features --features mlx,direct-metal,chat -- --test-threads=1",
+      "passed_including_doctests": 932,
+      "ignored": 564
+    },
+    "python": {
+      "passed": 210,
+      "skipped": 78,
+      "subtests_passed": 2,
+      "separate_physical_tile_test": "1 passed, 7 bit widths x 3 codebooks",
+      "remaining_skips": "77 Linux-only Kani runner tests"
+    },
+    "studio_swift": {
+      "sdk": "26.5",
+      "checks_passed": 65,
+      "agent_sandbox_checks_passed": 631,
+      "agent_protocol_checks_passed": 153,
+      "sdk_27_2": "SwiftUIMacros missing from Command Line Tools",
+      "network_opt_in_checks": "skipped"
+    },
+    "kani": {
+      "version": "0.68.0",
+      "full_suite": "not rerun (502 required harnesses)",
+      "harnesses": [
+        {
+          "subject": "expert byte interval",
+          "input": "four symbolic usize",
+          "checks": 41,
+          "covers": 3,
+          "initial_implementation": "180 s timeout"
+        },
+        {
+          "subject": "capture byte offsets",
+          "input": "u64 base, u8 width, slot, row limit",
+          "checks": 18,
+          "covers": 3
+        },
+        {
+          "subject": "warmup token inside the vocabulary",
+          "input": "u8 slot, any nonzero u32 vocabulary size",
+          "checks": 10,
+          "covers": 3
+        }
+      ]
+    },
+    "crosshair": {
+      "version": "0.0.101",
+      "symbolic_search": "two formula conditions on capture size and three on staged candidates confirmed by CrossHair; progress matched for both formats with 1 <= i <= n <= 9; floating quality gate conditions not confirmed in 15 seconds per condition"
+    },
+    "local_checks": "cargo fmt, strict Clippy (chat, mlx+chat, mlx+direct-metal+chat, all targets), Ruff, MLX inventory, git diff --check",
+    "remote_ci": "local branch not pushed; no CI run for the changed code",
+    "ci_proof_report_gate": {
+      "scope": "Replay of the two historical CrossHair reports through the exact GitHub Actions shell step, with six negative controls. The verifier itself was not rerun.",
+      "replay_exit_codes": {
+        "historical reports": 0,
+        "empty rows": 1,
+        "uncertain rows": 1,
+        "missing candidate": 1,
+        "extra uncertainty": 1,
+        "tool error": 17,
+        "empty candidates": 1
+      },
+      "previous_step_on_uncertain_rows": 0
+    }
+  },
+  "source_sha256": {
+    ".github/workflows/quantization.yml": "f9eaf5c6ea897b7d7cffeeea26ac7c697b40c555c0e8ec76e3bf2d55cfc553b8",
+    "README.md": "c8e1c159b1c15e49346ad721163e7414676dcc22dbd3134fb865dca201502c72",
+    "apps/MLXL3Studio/Sources/MLXL3Studio/QuantizationStudio.swift": "71cb4fbaaa89e7971ce80a4c30a0c9ff5a34013a91e9dc03ca847a2f44253374",
+    "benchmarks/eval_lfm25_quality.py": "0331f13e5f1181ce75a86d7f2d7a1a4221e0a2b217f04f5cc1e96b581046b7a4",
+    "docs/native-coverage/mlx-sites.json": "2988e14ac6aad629ba521845aded1e52fe99c332ad705f031b96283b5b5c41b8",
+    "native/src/calibration_capture.rs": "b617c9424387a4fa2984fec25e41d543923ea44d730abf96589664c90eb9bb3f",
+    "native/src/cli.rs": "672626a1d19f82e3ecca67f38b90b75173c2064b4a9177548dce65bff9344f3d",
+    "native/src/contracts.rs": "1abe7e69ab5da3386d16a1cb5e4df6b5597023b76f1a5a7653f29fb007627138",
+    "native/src/convert_inkling.rs": "751499bceb4e3bce357cf5b98e475eac75b5bb59f0e592b41bd8e172f287e687",
+    "native/src/convert_model.rs": "6a0d9cf2db035373149a580246355337aa90f9901226a7326f19dd531db115ef",
+    "native/src/inkling2.rs": "d8c2070287affd7c4bd1190046f8a6f9fa1ba7497e150dabeb94b8e69d1b9c14",
+    "native/src/inkling2_draft.rs": "ab4e819b699f2a538d925517529cac44aad95004af51aed3a0464f20bd33b410",
+    "native/src/inkling2_source.rs": "5e0320565b82581e85e57767d0074e9076191de22e2eb23702bb0d1286d58ea4",
+    "native/src/inkling_calibration.rs": "87c2d0cd0049b4bd16886037f0e7f1ec50aebccf27f8fdf8b88b6119a0083374",
+    "native/src/lib.rs": "0cca29b758285cb47844b33429c230a801e689e1518f742c96ec6d20be07b163",
+    "native/src/main.rs": "8bc76ecf88e6433ec35e79497f709ce789f9931f6526046c6be718f2da553846",
+    "scripts/kani_obligations.json": "ebc6a73454866daf950d28154fdcf1fe13fd6d0eabb1fdc80faebe3f99201d29",
+    "scripts/quantization_studio.py": "7c6353e6815dafbec986e25255478340535613c82dcc27cff703e55ca6b410d9",
+    "tests/physical_inkling_conversion.py": "4eb01f622bf7cecc11b0b5061019b03c30f184a2efe97e78dabacd33e62c1b78",
+    "tests/test_physical_inkling_conversion.py": "658a92b1f1ece0a03f1caf437fc12cad21e048ac09631cf6661196500a4c015c",
+    "tests/test_quantization_studio.py": "f74f27d85eae2228c71de8091c0bc4c47a4058e8a65c5dfa725c4b7f7d55eb58"
+  }
+}

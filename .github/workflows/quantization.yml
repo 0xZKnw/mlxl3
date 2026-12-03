@@ -14,6 +14,25 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  inkling-fixtures:
+    runs-on: macos-26
+    timeout-minutes: 15
+    env:
+      HF_HUB_OFFLINE: '1'
+      PYTHONPATH: scripts:benchmarks
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install CPU oracle and test dependencies
+        run: python -m pip install torch==2.15.0 transformers==5.24.0 numpy==2.5.5 safetensors==0.8.0 tokenizers==0.23.3 pytest==9.1.1
+      - name: Check the Studio and the miniature reference models offline
+        run: |
+          python -m pytest -q tests/test_quantization_studio.py tests/test_physical_inkling_conversion.py
+          python tests/physical_inkling_conversion.py --fixture-only --output build/inkling-dense
+          python tests/physical_inkling_conversion.py --fixture-only --variant sparse --output build/inkling-sparse
   packing-proof:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -119,6 +138,21 @@ jobs:
           crosshair check tests/lfm25_profile_contracts.py --report_all --per_condition_timeout=20 > build/proofs/profile-crosshair.log 2>&1
           cat build/proofs/profile-crosshair.log
           python -c "from pathlib import Path; text = Path('build/proofs/profile-crosshair.log').read_text(); assert text.count('info: Confirmed over all paths.') == 3, text"
+      - name: Verify the Inkling disk estimates
+        shell: bash
+        run: |
+          mkdir -p build/proofs
+          check_contract() {
+            local report="build/proofs/$1.log"
+            crosshair check "quantization_studio.$1" --report_all --per_condition_timeout=20 2>&1 | tee "$report"
+            awk -v expected="$2" '
+              /: info: Confirmed over all paths\.$/ { confirmed++; next }
+              /: (info|warning|error):/ { failed = 1 }
+              END { exit (failed || confirmed != expected) }
+            ' "$report"
+          }
+          check_contract inkling_row_bytes 2
+          check_contract inkling_candidate_bytes 3
       - name: Search for counterexamples to routed calibration alignment
         run: |
           crosshair check tests/lfm25_calibration_contracts.py --report_all --per_condition_timeout=20 > build/proofs/calibration-crosshair.log 2>&1

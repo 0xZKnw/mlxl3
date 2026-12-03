@@ -17,6 +17,7 @@ pub(crate) mod cold_ready;
 mod contracts;
 #[cfg(target_os = "macos")]
 pub mod convert_basis;
+pub mod convert_inkling;
 #[cfg(target_os = "macos")]
 pub mod convert_io;
 pub mod convert_matmul;
@@ -133,6 +134,8 @@ pub mod inkling2_lookup;
 pub mod inkling2_vision;
 #[cfg(any(feature = "mlx", test, kani))]
 mod inkling2_vision_slot;
+#[cfg(any(all(feature = "mlx", feature = "chat"), test, kani))]
+mod inkling_calibration;
 pub mod inkling_stray;
 #[cfg(feature = "mlx")]
 pub mod lfm2;

@@ -4,6 +4,9 @@
 //! Reference: Transformers PR #51050 (`modeling_inkling2_loop.py` at 6173a2f6) and mlx-lm PR #2086.
 //! The 24 decoder layers are visited 48 times per token (layers `core_start..core_end` run
 //! `num_passes` times with shared weights); every visit owns its KV cache and convolution states.
+#[path = "inkling2_source.rs"]
+mod source;
+
 use crate::{
     array::{Array, Dtype},
     checkpoint::{self, Checkpoint},
@@ -2705,6 +2708,20 @@ enum InputNorms {
     Split { q: Array, k: Array, v: Array },
 }
 
+enum Experts {
+    Quantized(Box<Exl3SwitchGlu>),
+    Source(Box<source::SourceExperts>),
+}
+
+impl Experts {
+    fn forward(&self, x: &Array, selected: &Array, scores: &Array) -> Result<Array> {
+        match self {
+            Self::Quantized(bank) => bank.forward(x, selected, scores),
+            Self::Source(bank) => bank.forward(x, selected, scores),
+        }
+    }
+}
+
 struct Moe {
     /// `[hidden, experts]` FP32.
     router_t: Array,
@@ -2712,7 +2729,7 @@ struct Moe {
     /// dtype.
     router_bf16: Option<Array>,
     bias: Array,
-    experts: Exl3SwitchGlu,
+    experts: Experts,
     top_k: usize,
     scale: f32,
 }
@@ -3127,7 +3144,7 @@ struct Layer {
 }
 
 impl Layer {
-    fn load(checkpoint: &Checkpoint, index: usize, c: &TextConfig) -> Result<Self> {
+    fn load(checkpoint: &Checkpoint, index: usize, c: &TextConfig, source: bool) -> Result<Self> {
         let prefix = format!("model.llm.layers.{index}");
         let hidden = c.hidden_size;
         let sliding = c.is_sliding(index)?;
@@ -3234,14 +3251,18 @@ impl Layer {
                 router_t: router,
                 router_bf16,
                 bias,
-                experts: Exl3SwitchGlu::from_inkling_checkpoint(
-                    checkpoint,
-                    &format!("{prefix}.mlp.experts"),
-                    c.n_routed_experts,
-                    c.num_experts_per_tok as i32,
-                    c.mlp_gate_softcap,
-                    c.mlp_up_softcap,
-                )?,
+                experts: if source {
+                    Experts::Source(Box::new(source::SourceExperts::load(checkpoint, index, c)?))
+                } else {
+                    Experts::Quantized(Box::new(Exl3SwitchGlu::from_inkling_checkpoint(
+                        checkpoint,
+                        &format!("{prefix}.mlp.experts"),
+                        c.n_routed_experts,
+                        c.num_experts_per_tok as i32,
+                        c.mlp_gate_softcap,
+                        c.mlp_up_softcap,
+                    )?))
+                },
                 top_k: c.num_experts_per_tok,
                 scale: c.route_scale,
             },
@@ -4246,6 +4267,18 @@ impl Inkling2 {
     }
 
     pub fn from_checkpoint_with(checkpoint: &Checkpoint, precision: Precision) -> Result<Self> {
+        Self::load_model(checkpoint, precision, false)
+    }
+
+    /// The original checkpoint before EXL3 conversion. Only the expert bank
+    /// differs from inference. Dense projections, embeddings and the head use
+    /// the engine's FP16 path without additional affine quantization.
+    #[cfg(feature = "chat")]
+    pub(crate) fn from_source(checkpoint: &Checkpoint) -> Result<Self> {
+        Self::load_model(checkpoint, Precision::FULL, true)
+    }
+
+    fn load_model(checkpoint: &Checkpoint, precision: Precision, source: bool) -> Result<Self> {
         // APP-F1: without a limit the MLX buffer cache grew by 3.4-3.9 GB during a long generation
         // (`MLXL3_ALLOCATOR_CACHE_MIB` still overrides it)
         crate::array::set_default_cache_limit(INKLING_CACHE_LIMIT)?;
@@ -4298,8 +4331,16 @@ impl Inkling2 {
             "unsupported Inkling 2 configuration"
         );
         let hidden = c.hidden_size;
-        let embeddings =
-            Embeddings::load(checkpoint, c.vocab_size, hidden, embed_bits_requested()?)?;
+        let embeddings = Embeddings::load(
+            checkpoint,
+            c.vocab_size,
+            hidden,
+            if source {
+                Some(16)
+            } else {
+                embed_bits_requested()?
+            },
+        )?;
         let embed_norm = f32_weight(checkpoint, "model.llm.embed_norm.weight", &[hidden])?;
         let norm = f32_weight(checkpoint, "model.llm.norm.weight", &[hidden])?;
         let final_query = f32_weight(checkpoint, "model.llm.attn_res.output_query", &[hidden])?
@@ -4356,7 +4397,9 @@ impl Inkling2 {
             }
         };
         let layers = (0..c.num_hidden_layers)
-            .map(|i| Layer::load(checkpoint, i, &c).with_context(|| format!("Inkling layer {i}")))
+            .map(|i| {
+                Layer::load(checkpoint, i, &c, source).with_context(|| format!("Inkling layer {i}"))
+            })
             .collect::<Result<Vec<_>>>()?;
         let mut visits: Vec<usize> = (0..lc.core_start).collect();
         for _ in 0..lc.num_passes {

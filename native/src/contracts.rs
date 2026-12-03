@@ -1,6 +1,11 @@
 //! Checked arithmetic shared by checkpoint and GPU-facing production paths.
 
-#[cfg(any(feature = "mlx", test, kani))]
+#[cfg(any(
+    feature = "mlx",
+    all(target_os = "macos", feature = "direct-metal"),
+    test,
+    kani
+))]
 pub fn switch_glu_layout(
     experts: i32,
     top_k: i32,
@@ -1630,6 +1635,43 @@ pub fn q36_moe_group_setting(value: Option<&str>) -> Option<usize> {
             }
             _ => None,
         },
+    }
+}
+
+/// Keep the published warm-up sequence whenever its IDs fit the checkpoint.
+#[cfg(any(feature = "mlx", test, kani))]
+pub(crate) fn inkling_warmup_token(index: u8, vocab: std::num::NonZeroU32) -> u32 {
+    (1000 + 37 * u32::from(index)) % vocab
+}
+
+#[test]
+fn inkling_warmup_stays_in_the_unpadded_vocabulary() {
+    for size in [1, 2, 96, 128, 1000, 3627, 3628, 200_058, u32::MAX] {
+        let vocab = std::num::NonZeroU32::new(size).unwrap();
+        for index in 0..72 {
+            let id = inkling_warmup_token(index, vocab);
+            let original = 1000 + 37 * u32::from(index);
+            assert!(id < size);
+            if original < size {
+                assert_eq!(id, original);
+            }
+        }
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn inkling_warmup_ids_fit_all_nonempty_vocabularies() {
+    let index = kani::any::<u8>();
+    let size = kani::any::<u32>();
+    if let Some(vocab) = std::num::NonZeroU32::new(size) {
+        let id = inkling_warmup_token(index, vocab);
+        let original = 1000 + 37 * u32::from(index);
+        assert!(id < size);
+        assert!(original >= size || id == original);
+        kani::cover!(size == 1 && id == 0);
+        kani::cover!(size == 96 && index == 71 && id < original);
+        kani::cover!(size == 200_058 && index == 71 && id == original);
     }
 }
 

@@ -25,6 +25,9 @@ pub(crate) enum Command {
     },
     Inspect {
         path: PathBuf,
+        /// Validate the complete checkpoint and omit the per-tensor inventory from stdout.
+        #[arg(long)]
+        summary: bool,
     },
     #[command(alias = "add")]
     Register {
@@ -138,7 +141,7 @@ pub(crate) enum Command {
         /// `mcg`, `mul1` or `3inst`.
         #[arg(long, default_value = "mcg")]
         codebook: String,
-        /// `generic`, `lfm2`, `lfm3`, `lfm2_moe`, `ling` or `qwen3_5`.
+        /// `generic`, `lfm2`, `lfm3`, `lfm2_moe`, `ling`, `qwen3_5` or `inkling2_loop` (routed experts).
         #[arg(long, default_value = "generic")]
         family: String,
         #[arg(long, default_value_t = 5.0)]
@@ -241,9 +244,7 @@ pub(crate) enum Command {
         trace: Option<PathBuf>,
     },
     /// Resident JSON-lines decision bridge consumed by MLXL3 Desktop.
-    DecideBridge {
-        model: String,
-    },
+    DecideBridge { model: String },
     /// Serve a d1 decision model over HTTP: `POST /v1/decide`.
     DecideServe {
         model: String,
