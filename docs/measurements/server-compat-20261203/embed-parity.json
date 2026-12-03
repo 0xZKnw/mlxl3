@@ -1,0 +1,42 @@
+{
+ "checks": {
+  "count": true,
+  "indices": true,
+  "width": true,
+  "finite": true,
+  "unit_norm": true,
+  "cosine_ge_0.999": true,
+  "usage_tokens": true,
+  "retrieval_sanity": true,
+  "ollama_same": true,
+  "base64_same": true,
+  "batch_independent": true,
+  "no_truncate_400": true,
+  "chat_refused_400": true
+ },
+ "cosines": [
+  0.9999988862025746,
+  0.9999990333427453,
+  0.9999991660667762,
+  0.9999987293463574,
+  0.999999018004102,
+  0.9999987284872562,
+  0.9999987980447868,
+  0.9999990823420719
+ ],
+ "ok": true,
+ "usage": {
+  "prompt_tokens": 653,
+  "total_tokens": 653
+ },
+ "reference_token_lengths": [
+  8,
+  21,
+  11,
+  28,
+  43,
+  2,
+  28,
+  1603
+ ]
+}

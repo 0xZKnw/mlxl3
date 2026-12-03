@@ -125,7 +125,7 @@ Run [Liquid d1](https://huggingface.co/LiquidAI/d1-2B) decision models: ask type
 
 ### 🌐 Server
 
-Keep a model resident behind an **OpenAI-compatible API** on loopback or your local network, with a generated bearer key, live logs and copy-ready `curl` commands.
+Keep a model resident behind **OpenAI, Anthropic and Ollama-compatible APIs** on loopback or your local network, with a generated bearer key, live logs and copy-ready `curl` commands.
 
 ### 🧪 Lab
 
@@ -174,14 +174,19 @@ curl http://127.0.0.1:8000/v1/chat/completions \
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /v1/models` | Loaded model |
-| `POST /v1/chat/completions` | Chat Completions, JSON or SSE streaming, images for vision models, `reasoning_effort` |
+| `POST /v1/chat/completions` | Chat Completions, JSON or SSE streaming, tools, images for vision models, `reasoning_effort`, `stop`, `seed` |
+| `POST /v1/messages` | Anthropic Messages, so Claude Code and the Anthropic SDKs can use a local model |
+| `POST /api/chat` · `/api/generate` · `GET /api/tags` | Ollama API, for Ollama clients |
+| `POST /v1/embeddings` · `/api/embed` | Embeddings, when serving `LFM2.5-Embedding-350M` |
 | `GET /v1/capabilities` | What the running engine supports: query it rather than assuming |
 | `POST /v1/decide` | Decision models (`mlxl3 decide-serve`) |
 | `GET /health` · `GET /ready` | Liveness and readiness |
 
 A non-loopback host always requires an API key. `mlxl3 --help` lists every command, including `inspect`, `mcp` and the speculative-decoding helpers. Details are in the [engine documentation](native/README.md).
 
-**Use it from other tools.** Continue, Zed, the OpenAI SDKs and other OpenAI-compatible clients can chat with the served model. Tool calling over HTTP is not supported yet, so agent modes that need it (OpenCode, Continue's Agent mode) don't work. Setup and limits are in [Use MLXL3 with other tools](docs/integrations.md).
+`mlxl3 serve --mtp-head` or `--dflash-draft` adds speculative decoding to every request. Requests that arrive while one runs wait their turn.
+
+**Use it from other tools.** Claude Code, OpenCode, Continue, Zed, Ollama clients and the OpenAI or Anthropic SDKs can use the served model, with tool calling. Setup and limits are in [Use MLXL3 with other tools](docs/integrations.md).
 
 ## Privacy and security
 

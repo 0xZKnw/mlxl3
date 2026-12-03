@@ -69,6 +69,27 @@ for line in sys.stdin:
   if mode=='tools-without-calls': calls=[]
   emit('complete',stop_reason='tool_calls',tool_calls=calls,stats={'prompt_tokens':2,'generated_tokens':1})
   continue
+ if mode.startswith('echo'):
+  record({'echo':request['messages'],'stop':request.get('stop'),'seed':request.get('seed'),
+   'reasoning_effort':request.get('reasoning_effort'),'mtp':request.get('mtp'),
+   'dflash2':request.get('dflash2'),'client_tools':request.get('client_tools'),
+   'max_tokens':request.get('max_tokens'),'temperature':request.get('temperature'),
+   'response_schema':request.get('response_schema')})
+ if mode.startswith('think'):
+  emit('delta',text='pondering',phase='thinking')
+  emit('delta',text='Answer.',phase='answer')
+  emit('complete',stop_reason='eos',stats={'prompt_tokens':2,'generated_tokens':1,'cached_prompt_tokens':1,'prefill_seconds':0.5,'decode_seconds':0.25})
+  continue
+ if mode.startswith('stopper'):
+  record({'stopper':request.get('stop')})
+  for piece in ['Hello wor','ld E','ND tail']: emit('delta',text=piece,phase='answer')
+  emit('complete',stop_reason='eos',stats={'prompt_tokens':2,'generated_tokens':1})
+  continue
+ if mode.startswith('nearmiss'):
+  for piece in ['Hello E','N','d']: emit('delta',text=piece,phase='answer')
+  emit('complete',stop_reason='eos',stats={'prompt_tokens':2,'generated_tokens':1})
+  continue
+ if mode.startswith('slow'): time.sleep(.3)
  if mode.startswith('stats-'):
   stats={'prompt_tokens':2,'generated_tokens':1}
   if mode=='stats-null': stats=None
@@ -106,6 +127,8 @@ impl Fixture {
             body_bytes: 4096,
             event_bytes: 4096,
             output_bytes: 2048,
+            queue: Duration::from_millis(500),
+            queue_depth: 0,
         })
         .await
     }
@@ -147,6 +170,8 @@ impl Fixture {
             }),
             child: Arc::new(Mutex::new(child)),
             admission: Arc::new(Semaphore::new(1)),
+            waiting: AtomicUsize::new(0),
+            speculation: Speculation::default(),
             healthy: AtomicBool::new(true),
             limits,
         });
@@ -934,9 +959,18 @@ async fn capabilities_describe_validator_and_hide_private_ready_fields() {
         json!(bridge_request(&body, "small").is_ok())
     );
     assert_eq!(caps["api"]["reasoning_effort"], cfg!(feature = "chat"));
+    // SERVER-2026-12-03: stop sequences and seeds are advertised and accepted.
     for (flag, field, value) in [
         ("stop_sequences", "stop", json!(["halt"])),
         ("seed", "seed", json!(1)),
+    ] {
+        assert_eq!(caps["api"][flag], true);
+        let mut body: Value = serde_json::from_str(&completion_body("eos", false)).unwrap();
+        body[field] = value;
+        assert!(bridge_request(&body, "small").is_ok(), "{flag}");
+    }
+    // Speculation is the server's choice (`serve --mtp-head`), not a request field.
+    for (flag, field, value) in [
         ("logit_bias", "logit_bias", json!({"1":1})),
         ("multiple_choices", "n", json!(2)),
         ("mtp", "mtp", json!(true)),
@@ -1087,6 +1121,7 @@ for line in sys.stdin:
             "small",
             "",
             Limits::default(),
+            Speculation::default(),
             Duration::from_secs(5),
             async {
                 let _ = stopped.await;
@@ -1493,6 +1528,7 @@ async fn startup_timeout_invalid_ready_and_missing_pipes_reap_the_child() {
                     drain: Duration::from_millis(200),
                     ..Limits::default()
                 },
+                Speculation::default(),
                 Duration::from_millis(wait),
                 std::future::pending(),
             ),
@@ -1510,6 +1546,7 @@ async fn startup_timeout_invalid_ready_and_missing_pipes_reap_the_child() {
         "small",
         "",
         Limits::default(),
+        Speculation::default(),
         Duration::from_secs(1),
         std::future::pending(),
     )
@@ -1537,6 +1574,7 @@ async fn shutdown_after_ready_reaps_child_and_joins_stderr() {
             "small",
             "",
             Limits::default(),
+            Speculation::default(),
             Duration::from_secs(1),
             async {
                 let _ = stopped.await;
@@ -1589,6 +1627,7 @@ async fn sigterm_during_startup_kills_and_reaps_bridge() {
                 drain: Duration::from_millis(300),
                 ..Limits::default()
             },
+            Speculation::default(),
             Duration::from_secs(10),
             shutdown,
         )
@@ -1695,5 +1734,926 @@ async fn a_real_nonreading_tcp_client_is_closed_before_it_resumes_reading() {
     drop(socket);
     fixture.released().await;
     assert_fresh(&fixture).await;
+    fixture.finish().await;
+}
+
+// ---- SERVER-2026-12-03: Anthropic, Ollama, stop, seed, queue, keys ----
+
+fn post(path: &str, body: Value, header: (&str, &str)) -> Request<Body> {
+    Request::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header(header.0, header.1)
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+fn get(path: &str) -> Request<Body> {
+    Request::builder()
+        .method(Method::GET)
+        .uri(path)
+        .header("authorization", "Bearer secret")
+        .body(Body::empty())
+        .unwrap()
+}
+
+const BEARER: (&str, &str) = ("authorization", "Bearer secret");
+const X_API_KEY: (&str, &str) = ("x-api-key", "secret");
+
+async fn send(fixture: &Fixture, request: Request<Body>) -> (StatusCode, String) {
+    let response = handle(request, fixture.state.clone()).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body()).await.unwrap();
+    fixture.released().await;
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+fn json_of(body: &str) -> Value {
+    serde_json::from_str(body).unwrap_or_else(|error| panic!("{error}: {body}"))
+}
+
+/// `(event name, data)` pairs of an Anthropic SSE body.
+fn anthropic_events(body: &str) -> Vec<(String, Value)> {
+    body.split("\n\n")
+        .filter(|event| !event.is_empty())
+        .map(|event| {
+            let (name, data) = event.split_once('\n').unwrap();
+            let name = name.strip_prefix("event: ").unwrap().to_owned();
+            (name, json_of(data.strip_prefix("data: ").unwrap()))
+        })
+        .collect()
+}
+
+/// The records the fake bridge wrote under `key`, in order.
+fn recorded(fixture: &Fixture, key: &str) -> Vec<Value> {
+    fixture
+        .records()
+        .lines()
+        .map(json_of)
+        .filter_map(|record| record.get(key).cloned())
+        .collect()
+}
+
+#[tokio::test]
+async fn anthropic_messages_answer_whole_and_streamed_with_thinking_blocks() {
+    let fixture = Fixture::new().await;
+    let body = json!({"model":"claude-sonnet-4-5","max_tokens":1,"metadata":{"user_id":"u"},
+        "messages":[{"role":"user","content":[{"type":"text","text":"think","cache_control":{"type":"ephemeral"}}]}]});
+    let (status, whole) = send(&fixture, post("/v1/messages", body.clone(), X_API_KEY)).await;
+    assert_eq!(status, StatusCode::OK, "{whole}");
+    let whole = json_of(&whole);
+    assert_eq!(whole["type"], "message");
+    assert_eq!(whole["model"], "small", "replies name the served model");
+    assert!(whole["id"].as_str().unwrap().starts_with("msg_"));
+    assert_eq!(
+        whole["content"],
+        json!([{"type":"thinking","thinking":"pondering","signature":""},
+            {"type":"text","text":"Answer."}])
+    );
+    assert_eq!(whole["stop_reason"], "end_turn");
+    assert_eq!(whole["stop_sequence"], Value::Null);
+    assert_eq!(whole["usage"]["input_tokens"], 1);
+    assert_eq!(whole["usage"]["cache_read_input_tokens"], 1);
+    assert_eq!(whole["usage"]["output_tokens"], 1);
+
+    let mut streamed = body.clone();
+    streamed["stream"] = json!(true);
+    let (status, sse) = send(&fixture, post("/v1/messages", streamed, BEARER)).await;
+    assert_eq!(status, StatusCode::OK);
+    let events = anthropic_events(&sse);
+    let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "message_start",
+            "content_block_start",
+            "content_block_delta",
+            "content_block_stop",
+            "content_block_start",
+            "content_block_delta",
+            "content_block_stop",
+            "message_delta",
+            "message_stop"
+        ]
+    );
+    for (name, data) in &events {
+        assert_eq!(&data["type"], name.as_str(), "event name and type agree");
+    }
+    assert_eq!(events[1].1["content_block"]["type"], "thinking");
+    assert_eq!(
+        events[2].1["delta"],
+        json!({"type":"thinking_delta","thinking":"pondering"})
+    );
+    assert_eq!(events[4].1["index"], 1);
+    assert_eq!(
+        events[5].1["delta"],
+        json!({"type":"text_delta","text":"Answer."})
+    );
+    assert_eq!(events[7].1["delta"]["stop_reason"], "end_turn");
+    assert_eq!(events[7].1["usage"]["output_tokens"], 1);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn anthropic_tools_round_trip_through_the_bridge() {
+    let fixture = Fixture::new().await;
+    let tools = json!([{"name":"bash","description":"Run","input_schema":{"type":"object","properties":{"command":{"type":"string"}}}},
+        {"type":"web_search_20250305","name":"web_search","max_uses":3}]);
+    let body = json!({"model":"m","max_tokens":1,"tools":tools,"tool_choice":{"type":"auto","disable_parallel_tool_use":false},
+        "messages":[{"role":"user","content":"tools-both"}]});
+    let (status, whole) = send(&fixture, post("/v1/messages", body.clone(), X_API_KEY)).await;
+    assert_eq!(status, StatusCode::OK, "{whole}");
+    let whole = json_of(&whole);
+    assert_eq!(whole["stop_reason"], "tool_use");
+    let content = whole["content"].as_array().unwrap();
+    assert_eq!(content[0], json!({"type":"text","text":"Checking."}));
+    assert_eq!(content[1]["type"], "tool_use");
+    assert!(content[1]["id"].as_str().unwrap().starts_with("toolu_"));
+    assert_eq!(content[1]["name"], "bash");
+    assert_eq!(content[1]["input"], json!({"command":"ls"}));
+    assert_eq!(content[2]["input"], json!({"path":"a.rs"}));
+    // only the custom tool reaches the bridge, as an OpenAI function
+    let offered = recorded(&fixture, "client_tools");
+    assert_eq!(offered[0].as_array().unwrap().len(), 1);
+    assert_eq!(offered[0][0]["function"]["name"], "bash");
+
+    let mut streamed = body;
+    streamed["stream"] = json!(true);
+    let (_, sse) = send(&fixture, post("/v1/messages", streamed, X_API_KEY)).await;
+    let events = anthropic_events(&sse);
+    let starts: Vec<&Value> = events
+        .iter()
+        .filter(|(name, _)| name == "content_block_start")
+        .map(|(_, data)| &data["content_block"])
+        .collect();
+    assert_eq!(starts[0]["type"], "text");
+    assert_eq!(starts[1]["type"], "tool_use");
+    assert_eq!(starts[1]["input"], json!({}));
+    let partial: Vec<Value> = events
+        .iter()
+        .filter(|(_, data)| data["delta"]["type"] == "input_json_delta")
+        .map(|(_, data)| json_of(data["delta"]["partial_json"].as_str().unwrap()))
+        .collect();
+    assert_eq!(partial, [json!({"command":"ls"}), json!({"path":"a.rs"})]);
+    let delta = &events
+        .iter()
+        .find(|(name, _)| name == "message_delta")
+        .unwrap()
+        .1;
+    assert_eq!(delta["delta"]["stop_reason"], "tool_use");
+
+    // The client's next turn: its tool_use and tool_result blocks become OpenAI history.
+    let history = json!({"model":"m","max_tokens":1,"system":[{"type":"text","text":"echo-history"}],
+        "tools":tools,"thinking":{"type":"disabled"},
+        "messages":[{"role":"user","content":"list"},
+            {"role":"assistant","content":[{"type":"thinking","thinking":"plan","signature":"s"},
+                {"type":"text","text":"Checking."},
+                {"type":"tool_use","id":"toolu_1","name":"bash","input":{"command":"ls"}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":[{"type":"text","text":"a.rs"}]},
+                {"type":"tool_result","tool_use_id":"toolu_1b","is_error":true,"content":"boom"},
+                {"type":"text","text":"and?"}]}]});
+    let (status, body) = send(&fixture, post("/v1/messages", history, X_API_KEY)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let echo = recorded(&fixture, "echo").pop().unwrap();
+    assert_eq!(echo[0], json!({"role":"system","content":"echo-history"}));
+    assert_eq!(echo[2]["reasoning_content"], "plan");
+    assert_eq!(
+        echo[2]["tool_calls"][0]["function"]["arguments"],
+        json!({"command":"ls"})
+    );
+    assert_eq!(
+        echo[3],
+        json!({"role":"tool","content":"a.rs","tool_call_id":"toolu_1","name":"bash"})
+    );
+    assert_eq!(echo[4]["content"], "Error: boom");
+    assert_eq!(echo[5], json!({"role":"user","content":"and?"}));
+    assert_eq!(
+        recorded(&fixture, "reasoning_effort").pop().unwrap(),
+        "none",
+        "thinking disabled turns reasoning off"
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn anthropic_errors_use_the_anthropic_shape() {
+    let fixture = Fixture::new().await;
+    let (status, body) = send(
+        &fixture,
+        post(
+            "/v1/messages",
+            json!({"messages":[]}),
+            ("x-api-key", "wrong"),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        json_of(&body),
+        json!({"type":"error","error":{"type":"authentication_error","message":"Invalid API key"}})
+    );
+    for bad in [
+        json!({"messages":[{"role":"developer","content":"x"}]}),
+        json!({"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://x"}}]}]}),
+        json!({"messages":[],"tool_choice":{"type":"sometimes"}}),
+        json!({"messages":[],"invented":true}),
+        json!({"messages":[],"stop_sequences":[""]}),
+    ] {
+        let (status, body) = send(&fixture, post("/v1/messages", bad.clone(), X_API_KEY)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(
+            json_of(&body)["error"]["type"],
+            "invalid_request_error",
+            "{bad}"
+        );
+    }
+    assert!(
+        !fixture.records().contains("\"request\""),
+        "nothing reached the bridge"
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn stop_sequences_end_the_answer_before_the_match_on_every_api() {
+    let fixture = Fixture::new().await;
+    // OpenAI, whole and streamed: the bridge gets the list, the client never sees "END".
+    let body = json!({"model":"small","max_tokens":1,"stop":"END",
+        "messages":[{"role":"user","content":"stopper"}]});
+    let (status, whole) = send(&fixture, post("/v1/chat/completions", body.clone(), BEARER)).await;
+    assert_eq!(status, StatusCode::OK, "{whole}");
+    let whole = json_of(&whole);
+    assert_eq!(whole["choices"][0]["message"]["content"], "Hello world ");
+    assert_eq!(whole["choices"][0]["finish_reason"], "stop");
+    assert_eq!(recorded(&fixture, "stopper").pop().unwrap(), json!(["END"]));
+    let mut streamed = body.clone();
+    streamed["stream"] = json!(true);
+    let (_, sse) = send(&fixture, post("/v1/chat/completions", streamed, BEARER)).await;
+    let pieces: Vec<String> = sse_values(&sse)
+        .iter()
+        .filter_map(|chunk| {
+            chunk["choices"][0]["delta"]["content"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(pieces.concat(), "Hello world ");
+    assert!(
+        pieces.iter().all(|piece| !piece.contains('E')),
+        "{pieces:?}"
+    );
+    // Anthropic names the sequence.
+    let anthropic = json!({"max_tokens":1,"stop_sequences":["END","never"],
+        "messages":[{"role":"user","content":"stopper"}]});
+    let (_, whole) = send(&fixture, post("/v1/messages", anthropic, X_API_KEY)).await;
+    let whole = json_of(&whole);
+    assert_eq!(whole["content"][0]["text"], "Hello world ");
+    assert_eq!(whole["stop_reason"], "stop_sequence");
+    assert_eq!(whole["stop_sequence"], "END");
+    // Ollama options.stop, streamed by default.
+    let ollama = json!({"model":"x","options":{"stop":["END"]},
+        "messages":[{"role":"user","content":"stopper"}]});
+    let (_, lines) = send(&fixture, post("/api/chat", ollama, BEARER)).await;
+    let lines: Vec<Value> = lines.lines().map(json_of).collect();
+    let text: String = lines
+        .iter()
+        .filter_map(|line| line["message"]["content"].as_str())
+        .collect();
+    assert_eq!(text, "Hello world ");
+    assert_eq!(lines.last().unwrap()["done_reason"], "stop");
+    // A held-back tail that does not become a stop sequence is delivered at the end.
+    let near = json!({"model":"small","max_tokens":1,"stream":true,"stop":["END"],
+        "messages":[{"role":"user","content":"nearmiss"}]});
+    let (_, sse) = send(&fixture, post("/v1/chat/completions", near, BEARER)).await;
+    let text: String = sse_values(&sse)
+        .iter()
+        .filter_map(|chunk| chunk["choices"][0]["delta"]["content"].as_str())
+        .collect();
+    assert_eq!(text, "Hello ENd");
+    // Invalid lists never reach the bridge.
+    for stop in [json!(""), json!([1]), json!(vec!["x"; 17])] {
+        let mut bad = body.clone();
+        bad["stop"] = stop.clone();
+        let (status, _) = send(&fixture, post("/v1/chat/completions", bad, BEARER)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{stop}");
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn seeds_metadata_and_any_model_name_are_accepted() {
+    let fixture = Fixture::new().await;
+    let body = json!({"model":"gpt-4o","user":"me","store":false,"metadata":{"a":"b"},
+        "logprobs":false,"seed":-1,"max_tokens":1,
+        "messages":[{"role":"user","content":"echo-openai"}]});
+    let (status, whole) = send(
+        &fixture,
+        post("/v1/chat/completions", body, ("x-api-key", "secret")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{whole}");
+    assert_eq!(json_of(&whole)["model"], "small");
+    assert_eq!(recorded(&fixture, "seed").pop().unwrap(), json!(u64::MAX));
+    // still refused: options that would change the answer
+    for (key, value) in [
+        ("min_p", json!(0.1)),
+        ("logprobs", json!(true)),
+        ("seed", json!("7")),
+    ] {
+        let mut bad = json!({"messages":[{"role":"user","content":"echo"}]});
+        bad[key] = value;
+        let (status, _) = send(&fixture, post("/v1/chat/completions", bad, BEARER)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{key}");
+    }
+    // a key sent twice, or two different keys, is refused
+    let mut both = post(
+        "/v1/chat/completions",
+        json!({"messages":[{"role":"user","content":"eos"}]}),
+        BEARER,
+    );
+    both.headers_mut().insert(
+        "x-api-key",
+        hyper::header::HeaderValue::from_static("other"),
+    );
+    let (status, _) = send(&fixture, both).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn ollama_endpoints_list_show_and_generate() {
+    let fixture = Fixture::new().await;
+    let root = Request::builder().uri("/").body(Body::empty()).unwrap();
+    let (status, text) = send(&fixture, root).await;
+    assert_eq!(
+        (status, text.as_str()),
+        (StatusCode::OK, "MLXL3 is running")
+    );
+    let (_, tags) = send(&fixture, get("/api/tags")).await;
+    assert_eq!(json_of(&tags)["models"][0]["name"], "small");
+    let (_, version) = send(&fixture, get("/api/version")).await;
+    assert!(json_of(&version)["version"].is_string());
+    let (status, show) = send(
+        &fixture,
+        post("/api/show", json!({"model":"small"}), BEARER),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let show = json_of(&show);
+    assert!(
+        show["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("completion"))
+    );
+    assert_eq!(show["model_info"]["mlxl3.context_length"], 131072);
+
+    // /api/chat, whole: message, counters and durations in nanoseconds
+    let chat = json!({"model":"llama3.2","stream":false,"options":{"seed":7,"num_ctx":4096,"num_predict":1},
+        "messages":[{"role":"user","content":"think"}]});
+    let (status, whole) = send(&fixture, post("/api/chat", chat, BEARER)).await;
+    assert_eq!(status, StatusCode::OK, "{whole}");
+    let whole = json_of(&whole);
+    assert_eq!(
+        whole["message"],
+        json!({"role":"assistant","content":"Answer.","thinking":"pondering"})
+    );
+    assert_eq!(whole["done"], true);
+    assert_eq!(whole["done_reason"], "stop");
+    assert_eq!(whole["prompt_eval_count"], 2);
+    assert_eq!(whole["eval_count"], 1);
+    assert_eq!(whole["prompt_eval_duration"], 500_000_000u64);
+    assert_eq!(whole["eval_duration"], 250_000_000u64);
+    assert!(whole["created_at"].as_str().unwrap().ends_with('Z'));
+
+    // /api/chat streams by default: NDJSON lines, one done line last
+    let (_, lines) = send(
+        &fixture,
+        post(
+            "/api/chat",
+            json!({"messages":[{"role":"user","content":"think"}]}),
+            BEARER,
+        ),
+    )
+    .await;
+    let lines: Vec<Value> = lines.lines().map(json_of).collect();
+    assert_eq!(lines[0]["message"]["thinking"], "pondering");
+    assert_eq!(lines[1]["message"]["content"], "Answer.");
+    assert!(lines[..2].iter().all(|line| line["done"] == false));
+    assert_eq!(lines.last().unwrap()["done"], true);
+
+    // /api/generate: the empty load request answers at once; a prompt streams `response`
+    let (_, loaded) = send(
+        &fixture,
+        post("/api/generate", json!({"model":"x"}), BEARER),
+    )
+    .await;
+    assert_eq!(json_of(&loaded)["done_reason"], "load");
+    let (_, lines) = send(
+        &fixture,
+        post("/api/generate", json!({"prompt":"think"}), BEARER),
+    )
+    .await;
+    let lines: Vec<Value> = lines.lines().map(json_of).collect();
+    assert_eq!(lines[0]["thinking"], "pondering");
+    assert_eq!(lines[1]["response"], "Answer.");
+    // Ollama error shape
+    let (status, body) = send(
+        &fixture,
+        post(
+            "/api/chat",
+            json!({"messages":[],"options":{"min_p":0.2}}),
+            BEARER,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(json_of(&body)["error"].as_str().unwrap().contains("min_p"));
+    // Ollama tool calls: arguments as objects
+    let (_, whole) = send(
+        &fixture,
+        post(
+            "/api/chat",
+            json!({"stream":false,"tools":[{"type":"function","function":{"name":"bash","parameters":{"type":"object"}}}],
+                "messages":[{"role":"user","content":"tools-both"}]}),
+            BEARER,
+        ),
+    )
+    .await;
+    assert_eq!(
+        json_of(&whole)["message"]["tool_calls"][0],
+        json!({"function":{"name":"bash","arguments":{"command":"ls"}}})
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_busy_bridge_queues_requests_up_to_the_queue_depth() {
+    let fixture = Fixture::with_limits(Limits {
+        body: Duration::from_millis(500),
+        write: Duration::from_millis(500),
+        event: Duration::from_secs(2),
+        generation: Duration::from_secs(4),
+        send: Duration::from_millis(500),
+        drain: Duration::from_millis(500),
+        body_bytes: 4096,
+        event_bytes: 4096,
+        output_bytes: 2048,
+        queue: Duration::from_secs(3),
+        queue_depth: 1,
+    })
+    .await;
+    let request = |mode: &str| {
+        post(
+            "/v1/chat/completions",
+            json!({"messages":[{"role":"user","content":mode}],"max_tokens":1}),
+            BEARER,
+        )
+    };
+    let first = tokio::spawn(handle(request("slow-a"), fixture.state.clone()));
+    fixture.wait_for("slow-a").await;
+    let second = tokio::spawn(handle(request("slow-b"), fixture.state.clone()));
+    timeout(Duration::from_secs(1), async {
+        while fixture.state.waiting.load(Ordering::Acquire) == 0 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("second request did not queue");
+    // the queue is full: the third is told to retry
+    let third = handle(request("eos"), fixture.state.clone()).await.unwrap();
+    assert_eq!(third.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(third.headers()["retry-after"], "1");
+    for (task, mode) in [(first, "slow-a"), (second, "slow-b")] {
+        let response = task.await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let value =
+            json_of(std::str::from_utf8(&to_bytes(response.into_body()).await.unwrap()).unwrap());
+        assert_eq!(
+            value["choices"][0]["message"]["content"],
+            format!("fresh:{mode}")
+        );
+    }
+    assert_eq!(fixture.state.waiting.load(Ordering::Acquire), 0);
+    fixture.released().await;
+    fixture.finish().await;
+}
+
+#[test]
+fn speculation_is_added_to_every_generation_as_configured() {
+    let greedy = json!({"temperature":0.0,"repetition_penalty":1.0,"presence_penalty":0.0});
+    let sampled = json!({"temperature":0.7,"repetition_penalty":1.0,"presence_penalty":0.0});
+    let mut request = sampled.clone();
+    Speculation::default().apply(&mut request, &json!({}));
+    assert_eq!(request, sampled, "nothing configured: unchanged");
+    let mtp = Speculation {
+        mtp_head: Some("/m/head".into()),
+        mtp_depth: 2,
+        ..Speculation::default()
+    };
+    let mut request = sampled.clone();
+    mtp.apply(&mut request, &json!({}));
+    assert_eq!(
+        (
+            &request["mtp"],
+            &request["mtp_head_path"],
+            &request["mtp_depth"]
+        ),
+        (&json!(true), &json!("/m/head"), &json!(2))
+    );
+    let dflash = Speculation {
+        dflash_draft: Some("/d".into()),
+        dflash_mode: 3,
+        ..Speculation::default()
+    };
+    let mut request = greedy.clone();
+    dflash.apply(&mut request, &json!({}));
+    assert_eq!(
+        (&request["dflash2"], &request["dflash_mode"]),
+        (&json!(true), &json!(3))
+    );
+    // a greedy-only DFlash2 target decodes sampled requests plainly
+    let mut request = sampled.clone();
+    dflash.apply(&mut request, &json!({"dflash_sampling_supported":false}));
+    assert!(request.get("dflash2").is_none());
+    let mut request = sampled.clone();
+    dflash.apply(&mut request, &json!({"dflash_sampling_supported":true}));
+    assert_eq!(request["dflash2"], true);
+}
+
+// ---- SERVER-2026-12-03-EMBED: /v1/embeddings, /api/embed, /api/embeddings ----
+
+/// An embedding bridge: each text becomes `[len, 1, 0.5]`; the first text picks a failure.
+const FAKE_EMBED: &str = r#"
+import json,sys
+log=sys.argv[1]
+for line in sys.stdin:
+ request=json.loads(line)
+ with open(log,'a') as f: f.write(json.dumps({'request':request})+'\n')
+ rid=request['request_id']
+ def emit(kind,**kwargs): print(json.dumps({'type':kind,'request_id':rid,**kwargs}),flush=True)
+ if request['type']!='embed':
+  emit('error',message='this model makes embeddings only'); continue
+ texts=request['input']
+ first=texts[0]
+ if first=='too-long': emit('error',message='input 0 has 999 tokens',invalid_request=True); continue
+ if first=='broken': emit('error',message='device lost'); continue
+ rows=[[float(len(t)),1.0,0.5] for t in texts]
+ if first=='short': rows=rows[1:]
+ if first=='ragged': rows[0]=rows[0][:2]
+ if first=='text': rows[0]=['x',1,2]
+ emit('embeddings',data=rows,prompt_tokens=sum(len(t)+1 for t in texts))
+"#;
+
+async fn embedding_fixture() -> Fixture {
+    Fixture::with_ready(
+        Limits {
+            body: Duration::from_millis(100),
+            write: Duration::from_millis(100),
+            event: Duration::from_millis(300),
+            generation: Duration::from_secs(2),
+            send: Duration::from_millis(100),
+            drain: Duration::from_millis(300),
+            body_bytes: 4096,
+            event_bytes: 4096,
+            output_bytes: 2048,
+            queue: Duration::from_millis(500),
+            queue_depth: 0,
+        },
+        "secret",
+        FAKE_EMBED,
+        json!({"runtime_version":"1.4.5","bridge_protocol":1,"model_context_limit":512,
+            "context_limit":512,"embeddings_supported":true,"chat_supported":false,
+            "embedding_dimensions":3}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn openai_embeddings_keep_input_order_usage_and_base64_floats() {
+    let fixture = embedding_fixture().await;
+    let (status, body) = send(
+        &fixture,
+        post(
+            "/v1/embeddings",
+            json!({"model":"text-embedding-3-small","input":["ab","hello"],
+            "user":"u","dimensions":3}),
+            BEARER,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body = json_of(&body);
+    assert_eq!(body["object"], "list");
+    assert_eq!(body["model"], "small");
+    assert_eq!(
+        body["data"][0],
+        json!({"object":"embedding","index":0,"embedding":[2.0,1.0,0.5]})
+    );
+    assert_eq!(body["data"][1]["index"], 1);
+    assert_eq!(body["data"][1]["embedding"], json!([5.0, 1.0, 0.5]));
+    assert_eq!(body["usage"], json!({"prompt_tokens":9,"total_tokens":9}));
+    let sent = recorded(&fixture, "request");
+    assert_eq!(sent[0]["input"], json!(["ab", "hello"]));
+    assert_eq!(sent[0]["truncate"], true);
+
+    // a lone string, as base64 little-endian f32
+    let (status, body) = send(
+        &fixture,
+        post(
+            "/v1/embeddings",
+            json!({"input":"abc","encoding_format":"base64"}),
+            X_API_KEY,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(json_of(&body)["data"][0]["embedding"].as_str().unwrap())
+        .unwrap();
+    let floats: Vec<f32> = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|chunk| f32::from_le_bytes(*chunk))
+        .collect();
+    assert_eq!(floats, [3.0, 1.0, 0.5]);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn embedding_requests_are_checked_before_the_bridge() {
+    let fixture = embedding_fixture().await;
+    for (body, needle) in [
+        (json!({"input":[1,2,3]}), "token arrays"),
+        (json!({"input":[]}), "1 to 2048"),
+        (json!({"input":""}), "must not be empty"),
+        (json!({"input":"a","dimensions":4}), "dimensions must be 3"),
+        (
+            json!({"input":"a","encoding_format":"int8"}),
+            "encoding_format",
+        ),
+        (
+            json!({"input":"a","truncate":false}),
+            "truncate is not supported",
+        ),
+        (json!({"prompt":"a"}), "prompt is not supported"),
+    ] {
+        let (status, text) = send(&fixture, post("/v1/embeddings", body.clone(), BEARER)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {text}");
+        assert!(text.contains(needle), "{body}: {text}");
+        assert_eq!(json_of(&text)["error"]["type"], "invalid_request_error");
+    }
+    assert!(
+        recorded(&fixture, "request").is_empty(),
+        "nothing reached the bridge"
+    );
+    // the Ollama API keeps its own error shape and accepts its own fields
+    let (status, text) = send(
+        &fixture,
+        post(
+            "/api/embed",
+            json!({"model":"m","input":"a","truncate":"no"}),
+            BEARER,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        json_of(&text)["error"]
+            .as_str()
+            .unwrap()
+            .contains("truncate")
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn ollama_embed_and_legacy_embeddings_answer_in_ollama_shape() {
+    let fixture = embedding_fixture().await;
+    let (status, body) = send(
+        &fixture,
+        post(
+            "/api/embed",
+            json!({"model":"all-minilm","input":["ab","c"],"truncate":false,
+            "keep_alive":"5m","options":{}}),
+            BEARER,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body = json_of(&body);
+    assert_eq!(
+        body["embeddings"],
+        json!([[2.0, 1.0, 0.5], [1.0, 1.0, 0.5]])
+    );
+    assert_eq!(body["prompt_eval_count"], 5);
+    assert!(body["total_duration"].as_u64().is_some());
+    assert_eq!(recorded(&fixture, "request")[0]["truncate"], false);
+
+    let (status, body) = send(
+        &fixture,
+        post(
+            "/api/embeddings",
+            json!({"model":"all-minilm","prompt":"hello"}),
+            BEARER,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body), json!({"embedding":[5.0,1.0,0.5]}));
+
+    // /api/show names the embedding capability only
+    let (_, show) = send(&fixture, post("/api/show", json!({"model":"m"}), BEARER)).await;
+    assert_eq!(json_of(&show)["capabilities"], json!(["embedding"]));
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn embedding_errors_split_client_and_bridge_faults() {
+    let fixture = embedding_fixture().await;
+    // a text the request may not truncate: the client's fault, bridge stays healthy
+    let (status, text) = send(
+        &fixture,
+        post(
+            "/api/embed",
+            json!({"input":"too-long","truncate":false}),
+            BEARER,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    assert!(
+        json_of(&text)["error"]
+            .as_str()
+            .unwrap()
+            .contains("999 tokens")
+    );
+    assert!(fixture.state.healthy.load(Ordering::Acquire));
+    // a bridge error is a gateway error
+    let (status, _) = send(
+        &fixture,
+        post("/v1/embeddings", json!({"input":"broken"}), BEARER),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(fixture.state.healthy.load(Ordering::Acquire));
+    fixture.finish().await;
+    // malformed vectors: wrong count, ragged rows or non-numbers poison the bridge
+    for first in ["short", "ragged", "text"] {
+        let fixture = embedding_fixture().await;
+        let (status, text) = send(
+            &fixture,
+            post("/v1/embeddings", json!({"input":[first, "second"]}), BEARER),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{first}: {text}");
+        assert!(
+            text.contains("Invalid bridge embeddings"),
+            "{first}: {text}"
+        );
+        assert!(!fixture.state.healthy.load(Ordering::Acquire), "{first}");
+        fixture.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn chat_and_embedding_models_refuse_each_others_endpoints() {
+    let fixture = embedding_fixture().await;
+    for (path, body) in [
+        (
+            "/v1/chat/completions",
+            json!({"messages":[{"role":"user","content":"hi"}]}),
+        ),
+        (
+            "/v1/messages",
+            json!({"max_tokens":1,"messages":[{"role":"user","content":"hi"}]}),
+        ),
+        (
+            "/api/chat",
+            json!({"messages":[{"role":"user","content":"hi"}]}),
+        ),
+    ] {
+        let (status, text) = send(&fixture, post(path, body, BEARER)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+        assert!(text.contains("embeddings only"), "{path}: {text}");
+    }
+    assert!(recorded(&fixture, "request").is_empty());
+    fixture.finish().await;
+
+    let fixture = Fixture::new().await;
+    for path in ["/v1/embeddings", "/api/embed", "/api/embeddings"] {
+        let (status, text) = send(
+            &fixture,
+            post(path, json!({"input":"a","prompt":"a"}), BEARER),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+        assert!(text.contains("does not make embeddings"), "{path}: {text}");
+    }
+    let (_, show) = send(&fixture, post("/api/show", json!({}), BEARER)).await;
+    assert!(
+        !json_of(&show)["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("embedding"))
+    );
+    fixture.finish().await;
+}
+
+/// The request shape Claude Code 2.1 sends (captured from its traffic, values replaced):
+/// adaptive thinking shown as "omitted", `output_config.effort`, deferred tools, cached system
+/// blocks, `context_management`, `?beta=true`.
+#[tokio::test]
+async fn claude_code_shaped_requests_are_accepted_with_omitted_thinking() {
+    let fixture = Fixture::new().await;
+    let body = |content: &str, stream: bool| {
+        json!({"model":"mlxl3","max_tokens":32000,"stream":stream,
+            "thinking":{"type":"adaptive","display":"omitted"},
+            "output_config":{"effort":"high"},
+            "context_management":{"edits":[{"type":"clear_thinking_20251015","keep":"all"}]},
+            "metadata":{"user_id":"user_x"},
+            // the fake bridge reads its mode from the first (system) message
+            "system":[{"type":"text","text":content},
+                {"type":"text","text":"Rules.","cache_control":{"type":"ephemeral"}}],
+            "tools":[{"name":"Read","description":"Read a file","defer_loading":false,
+                    "input_schema":{"type":"object","properties":{"file_path":{"type":"string"}}}},
+                {"name":"WebFetch","description":"Fetch","defer_loading":true,
+                    "cache_control":{"type":"ephemeral"},
+                    "input_schema":{"type":"object","properties":{"url":{"type":"string"}}}}],
+            "messages":[{"role":"user","content":[{"type":"text","text":"hi",
+                "cache_control":{"type":"ephemeral"}}]},
+                {"role":"system","content":[{"type":"text","text":"reminder"}]}]})
+    };
+    let (status, whole) = send(
+        &fixture,
+        post("/v1/messages?beta=true", body("think", false), BEARER),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{whole}");
+    assert_eq!(
+        json_of(&whole)["content"],
+        json!([{"type":"thinking","thinking":"","signature":""},{"type":"text","text":"Answer."}]),
+        "omitted thinking keeps an empty block"
+    );
+    let (status, sse) = send(
+        &fixture,
+        post("/v1/messages?beta=true", body("think", true), BEARER),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sse}");
+    let events = anthropic_events(&sse);
+    assert_eq!(
+        events[1].1["content_block"],
+        json!({"type":"thinking","thinking":"","signature":""})
+    );
+    assert_eq!(
+        events[2].0, "content_block_stop",
+        "no thinking text is streamed"
+    );
+    assert!(!sse.contains("pondering"));
+    assert!(sse.contains("Answer."));
+    // every tool is offered, deferred or not; effort leaves the template's own reasoning
+    let (status, _) = send(
+        &fixture,
+        post("/v1/messages", body("echo-cc", false), BEARER),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let echo = recorded(&fixture, "echo");
+    let tools = &recorded(&fixture, "client_tools")[0];
+    assert_eq!(tools.as_array().map(Vec::len), Some(2), "{tools}");
+    assert_eq!(recorded(&fixture, "reasoning_effort")[0], Value::Null);
+    assert_eq!(echo[0][0]["content"], "echo-cc\n\nRules.");
+    // a later system message joins the user turn it follows
+    assert_eq!(echo[0].as_array().unwrap().len(), 2, "{}", echo[0]);
+    assert_eq!(echo[0][1]["content"], "hi\n\nreminder");
+    // structured output through output_config.format
+    let mut formatted = json!({"max_tokens":64,"output_config":{"format":{"type":"json_schema",
+        "schema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}}},
+        "messages":[{"role":"user","content":"echo-format"}]});
+    let (status, text) = send(&fixture, post("/v1/messages", formatted.clone(), BEARER)).await;
+    // the fake bridge answers plain text, which the schema check refuses
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{text}");
+    assert!(text.contains("valid JSON"), "{text}");
+    let schema = recorded(&fixture, "response_schema");
+    assert!(
+        schema.last().unwrap().as_str().unwrap().contains("\"ok\""),
+        "{schema:?}"
+    );
+    // unknown settings are still refused
+    for (key, value) in [
+        ("output_config", json!({"effort":"extreme"})),
+        ("output_config", json!({"task_budget":1})),
+        ("output_config", json!({"format":{"type":"regex"}})),
+        ("thinking", json!({"type":"adaptive","display":"loud"})),
+    ] {
+        formatted[key] = value.clone();
+        let (status, text) = send(&fixture, post("/v1/messages", formatted.clone(), BEARER)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{key}={value}: {text}");
+        assert_eq!(json_of(&text)["error"]["type"], "invalid_request_error");
+        formatted.as_object_mut().unwrap().remove(key);
+    }
     fixture.finish().await;
 }

@@ -340,6 +340,57 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
     })
 }
 
+/// An unquantized checkpoint (Hugging Face safetensors, F16/BF16/F32), for models served as
+/// they are published, such as the LFM2.5 embedding encoder. No EXL3 module is required and
+/// none is recorded: every projection loads as a dense weight.
+pub fn inspect_dense(path: &Path) -> Result<Checkpoint> {
+    let path = path
+        .canonicalize()
+        .with_context(|| format!("model directory {}", path.display()))?;
+    let config: Value = serde_json::from_reader(BufReader::new(
+        File::open(path.join("config.json")).context("missing config.json")?,
+    ))?;
+    ensure!(config.is_object(), "model config must be an object");
+    ensure!(
+        !path.join("quantization_config.json").exists(),
+        "this checkpoint is quantized; load it as EXL3"
+    );
+    let mut tensors = BTreeMap::new();
+    let mut size_bytes = 0u64;
+    for entry in fs::read_dir(&path)? {
+        // Hugging Face cache snapshots hold symlinks to blobs: follow them.
+        let file = entry?.path();
+        let metadata = fs::metadata(&file)?;
+        if !metadata.is_file() {
+            continue;
+        }
+        size_bytes = size_bytes
+            .checked_add(metadata.len())
+            .context("checkpoint size overflow")?;
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        if name.starts_with("model") && name.ends_with(".safetensors") {
+            for (name, info) in read_header(&file)? {
+                ensure!(
+                    tensors.insert(name.clone(), info).is_none(),
+                    "duplicate tensor {name}"
+                );
+            }
+        }
+    }
+    ensure!(!tensors.is_empty(), "checkpoint has no safetensors weights");
+    Ok(Checkpoint {
+        path,
+        model_type: config["model_type"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_owned(),
+        bits: None,
+        size_bytes,
+        modules: Vec::new(),
+        tensors,
+    })
+}
+
 pub fn artifact_key(path: &std::path::Path) -> Result<String> {
     use std::hash::{Hash, Hasher};
     let mut fingerprint = std::collections::hash_map::DefaultHasher::new();
@@ -359,4 +410,60 @@ pub fn artifact_key(path: &std::path::Path) -> Result<String> {
         }
     }
     Ok(format!("{:016x}", fingerprint.finish()))
+}
+
+#[cfg(test)]
+mod dense_tests {
+    use super::*;
+
+    /// A one-tensor safetensors file: `name`, F16, shape `[2]`.
+    fn safetensors(path: &Path, name: &str) {
+        let header = format!(r#"{{"{name}":{{"dtype":"F16","shape":[2],"data_offsets":[0,4]}}}}"#);
+        let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(header.as_bytes());
+        bytes.extend_from_slice(&[0, 60, 0, 60]);
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn dense_checkpoints_follow_snapshot_symlinks_and_refuse_quantized_ones() {
+        let blobs = tempfile::tempdir().unwrap();
+        let snapshot = tempfile::tempdir().unwrap();
+        safetensors(&blobs.path().join("blob-a"), "layers.0.weight");
+        fs::write(
+            blobs.path().join("blob-c"),
+            r#"{"model_type":"lfm2","architectures":["Lfm2BidirectionalModel"]}"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            blobs.path().join("blob-a"),
+            snapshot.path().join("model.safetensors"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            blobs.path().join("blob-c"),
+            snapshot.path().join("config.json"),
+        )
+        .unwrap();
+        let checkpoint = inspect_dense(snapshot.path()).unwrap();
+        assert_eq!(checkpoint.model_type, "lfm2");
+        assert!(checkpoint.modules.is_empty());
+        assert_eq!(checkpoint.bits, None);
+        assert_eq!(
+            checkpoint.tensors.keys().collect::<Vec<_>>(),
+            ["layers.0.weight"]
+        );
+        // sizes are the blobs', not the links'
+        let blob_sizes = fs::metadata(blobs.path().join("blob-a")).unwrap().len()
+            + fs::metadata(blobs.path().join("blob-c")).unwrap().len();
+        assert_eq!(checkpoint.size_bytes, blob_sizes);
+        // a quantized folder belongs to `inspect`
+        fs::write(snapshot.path().join("quantization_config.json"), "{}").unwrap();
+        assert!(inspect_dense(snapshot.path()).is_err());
+        // no weights, no config
+        let empty = tempfile::tempdir().unwrap();
+        fs::write(empty.path().join("config.json"), "{}").unwrap();
+        assert!(inspect_dense(empty.path()).is_err());
+        assert!(inspect_dense(&empty.path().join("missing")).is_err());
+    }
 }
