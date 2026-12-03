@@ -1319,6 +1319,29 @@ struct Config {
     tie_word_embeddings: bool,
 }
 
+/// Newer Qwen3.5 configs (transformers 5.x, the 0.8B/2B releases) keep
+/// `partial_rotary_factor` only inside `text_config.rope_parameters`; older ones repeat
+/// it at the `text_config` level. Copies it up when only the nested value exists.
+pub(crate) fn normalize_text_config(config: &mut serde_json::Value) {
+    let Some(text) = config
+        .get_mut("text_config")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    if text.contains_key("partial_rotary_factor") {
+        return;
+    }
+    if let Some(factor) = text
+        .get("rope_parameters")
+        .and_then(|rope| rope.get("partial_rotary_factor"))
+        .filter(|value| value.is_number())
+        .cloned()
+    {
+        text.insert("partial_rotary_factor".to_owned(), factor);
+    }
+}
+
 #[derive(Deserialize)]
 struct Rope {
     rope_theta: f32,
@@ -1607,9 +1630,10 @@ impl Qwen35Moe {
             crate::array::set_default_cache_limit(512 << 20)?;
         }
         let path = &checkpoint.path;
-        let root: RootConfig = serde_json::from_reader(File::open(path.join("config.json"))?)?;
-        let json: serde_json::Value =
+        let mut json: serde_json::Value =
             serde_json::from_reader(File::open(path.join("config.json"))?)?;
+        normalize_text_config(&mut json);
+        let root: RootConfig = serde_json::from_value(json.clone())?;
         let mtp_layout: crate::mtp::Layout = serde_json::from_value(json["text_config"].clone())?;
         let config = root.text_config;
         ensure!(
@@ -1625,8 +1649,7 @@ impl Qwen35Moe {
                 && config.head_dim > 0
                 && config.partial_rotary_factor > 0.
                 && config.partial_rotary_factor <= 1.
-                && config.num_experts >= 0
-                && !config.tie_word_embeddings,
+                && config.num_experts >= 0,
             "unsupported Qwen3.5 configuration"
         );
         ensure!(
@@ -1692,12 +1715,23 @@ impl Qwen35Moe {
             "model.language_model.embed_tokens.weight",
             Some(&[config.vocab_size, hidden]),
         )?;
+        // Small Qwen3.5 models tie the head to the embeddings. Their source checkpoints
+        // have no `lm_head`; EXL3 conversions quantize a copy as `lm_head` and keep the flag.
+        let stored_head = checkpoint.tensors.contains_key("lm_head.weight")
+            || checkpoint.tensors.contains_key("lm_head.trellis")
+            || checkpoint.modules.iter().any(|name| name == "lm_head");
+        let tied_head = (config.tie_word_embeddings && !stored_head)
+            .then(|| embeddings.try_clone())
+            .transpose()?;
         let embeddings = crate::embedding::Embedding::new(
             embeddings,
             std::env::var("MLXL3_EMBEDDINGS_PACKED").as_deref() == Ok("1"),
         )?;
         let norm = sanitized_norm(checkpoint, "model.language_model.norm.weight", &[hidden])?;
-        let head = Projection::load(checkpoint, "lm_head", hidden, config.vocab_size, false)?;
+        let head = match tied_head {
+            Some(weight) => Projection::tied("lm_head", weight)?,
+            None => Projection::load(checkpoint, "lm_head", hidden, config.vocab_size, false)?,
+        };
         let mut layers = Vec::with_capacity(config.num_hidden_layers);
         for (index, kind) in config.layer_types.iter().enumerate() {
             layers.push(match kind.as_str() {
@@ -2269,6 +2303,48 @@ impl Qwen35Moe {
             layers.push(normalized.to_f16_bits()?);
         }
         Ok((normalized, layers))
+    }
+
+    /// The final-norm hidden states `[1, T, hidden]` of every position of `tokens`, from
+    /// an empty cache, in slices of at most `slice` tokens (CONVERT-QWEN calibration capture
+    /// and teacher logits). Every layer runs its full rows; the cache is reset afterwards.
+    pub(crate) fn calibration_hidden(&mut self, tokens: &[u32], slice: usize) -> Result<Array> {
+        ensure!(slice > 0, "calibration slice must be positive");
+        self.reset();
+        let result = (|| {
+            let mut parts = Vec::with_capacity(tokens.len().div_ceil(slice));
+            for chunk in tokens.chunks(slice) {
+                ensure!(
+                    chunk.iter().all(|&token| token < self.vocab as u32),
+                    "Qwen token batch is outside vocabulary"
+                );
+                let time = i32::try_from(chunk.len())?;
+                ensure!(
+                    self.offset + time <= self.context_limit,
+                    "Qwen context is full"
+                );
+                let ids = chunk.iter().map(|&token| token as i32).collect::<Vec<_>>();
+                let mut hidden = self
+                    .embeddings
+                    .take(&Array::from_i32(&ids, &[1, time])?, 0)?;
+                for layer in &mut self.layers {
+                    hidden = layer.forward(&hidden)?;
+                }
+                let normalized = hidden.rms_norm(&self.norm, self.eps)?;
+                normalized.eval()?;
+                self.offset += time;
+                parts.push(normalized);
+            }
+            ensure!(!parts.is_empty(), "empty Qwen calibration sequence");
+            Array::concatenate(&parts.iter().collect::<Vec<_>>(), 1)
+        })();
+        self.reset();
+        result
+    }
+
+    /// Logits of `rows` `[N, hidden]` final-norm hidden states through the output head.
+    pub(crate) fn project_rows(&self, rows: &Array) -> Result<Array> {
+        self.head.forward(rows)
     }
 
     fn run_hidden_tokens_with_dflash_capture(&mut self, tokens: &[u32]) -> Result<(Array, Array)> {
@@ -3628,6 +3704,27 @@ impl GatedDelta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_partial_rotary_factor_is_copied_up_only_when_missing() {
+        let mut nested = serde_json::json!({"text_config": {
+            "rope_parameters": {"rope_theta": 1e7, "partial_rotary_factor": 0.25}}});
+        normalize_text_config(&mut nested);
+        assert_eq!(nested["text_config"]["partial_rotary_factor"], 0.25);
+        let mut both = serde_json::json!({"text_config": {"partial_rotary_factor": 0.5,
+            "rope_parameters": {"partial_rotary_factor": 0.25}}});
+        normalize_text_config(&mut both);
+        assert_eq!(both["text_config"]["partial_rotary_factor"], 0.5);
+        for mut other in [
+            serde_json::json!({"text_config": {"rope_parameters": {"rope_theta": 1e7}}}),
+            serde_json::json!({"text_config": {"rope_parameters": {"partial_rotary_factor": "x"}}}),
+            serde_json::json!({"model_type": "qwen3_5"}),
+        ] {
+            let before = other.clone();
+            normalize_text_config(&mut other);
+            assert_eq!(other, before);
+        }
+    }
 
     #[test]
     #[ignore = "physical Qwen checkpoint: capture independent MLX oracle for the direct Metal port"]

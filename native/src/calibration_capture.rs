@@ -236,6 +236,83 @@ fn source_checkpoint(dir: &std::path::Path) -> Result<crate::checkpoint::Checkpo
     })
 }
 
+/// The source architectures whose forward pass can capture calibration rows.
+#[cfg(feature = "chat")]
+enum Source {
+    /// Dense LFM2 and LFM3 text checkpoints.
+    Lfm2(Box<crate::lfm2::Lfm2>),
+    /// Dense Qwen3.5 text checkpoints (CONVERT-QWEN).
+    Qwen(Box<crate::qwen35::Qwen35Moe>),
+}
+
+/// Model types `capture-calibration` and `teacher-logits` accept.
+pub const CAPTURE_MODEL_TYPES: [&str; 3] = ["lfm2", "lfm3", "qwen3_5"];
+
+/// Batched prefill slice of the Qwen calibration pass (positions are unchanged).
+const QWEN_SLICE: usize = 512;
+
+#[cfg(feature = "chat")]
+impl Source {
+    fn load(checkpoint: &crate::checkpoint::Checkpoint) -> Result<Self> {
+        let config: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(checkpoint.path.join("config.json"))?)?;
+        match checkpoint.model_type.as_str() {
+            "lfm2" | "lfm3" => {
+                let model = crate::lfm2::Lfm2::from_config(
+                    checkpoint,
+                    serde_json::from_value(config)?,
+                    "model",
+                )?;
+                ensure!(
+                    model.supports_batched_prefill(),
+                    "calibration needs dense feed-forward layers"
+                );
+                Ok(Self::Lfm2(Box::new(model)))
+            }
+            "qwen3_5" => {
+                let text = config.get("text_config").unwrap_or(&config);
+                ensure!(
+                    text.get("num_experts")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0)
+                        == 0,
+                    "Qwen calibration supports dense checkpoints (routed experts are not captured)"
+                );
+                Ok(Self::Qwen(Box::new(
+                    crate::qwen35::Qwen35Moe::from_checkpoint(checkpoint)?,
+                )))
+            }
+            other => anyhow::bail!(
+                "calibration supports dense LFM2/LFM3/Qwen3.5 text checkpoints, not {other:?}"
+            ),
+        }
+    }
+
+    /// Final-norm hidden states of every position, `[1, T, hidden]`.
+    fn hidden(&mut self, tokens: &[u32]) -> Result<Array> {
+        match self {
+            Self::Lfm2(model) => model.calibration_hidden(tokens),
+            Self::Qwen(model) => model.calibration_hidden(tokens, QWEN_SLICE),
+        }
+    }
+
+    fn project_rows(&self, rows: &Array) -> Result<Array> {
+        match self {
+            Self::Lfm2(model) => model.project_rows(rows),
+            Self::Qwen(model) => model.project_rows(rows),
+        }
+    }
+
+    /// Whether the output head is converted as an `lm_head` module: always for Qwen
+    /// (a tied head is quantized from the embeddings), when stored for LFM.
+    fn captures_head(&self, checkpoint: &crate::checkpoint::Checkpoint) -> bool {
+        match self {
+            Self::Lfm2(_) => checkpoint.tensors.contains_key("lm_head.weight"),
+            Self::Qwen(_) => true,
+        }
+    }
+}
+
 #[cfg(feature = "chat")]
 pub struct Options {
     pub rows: usize,
@@ -270,13 +347,10 @@ pub fn run(
     let started = std::time::Instant::now();
     let checkpoint = source_checkpoint(source)?;
     ensure!(
-        matches!(checkpoint.model_type.as_str(), "lfm2" | "lfm3"),
-        "calibration capture supports dense LFM2/LFM3 text checkpoints, not {:?}",
+        CAPTURE_MODEL_TYPES.contains(&checkpoint.model_type.as_str()),
+        "calibration capture supports dense LFM2/LFM3/Qwen3.5 text checkpoints, not {:?}",
         checkpoint.model_type
     );
-    let config: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(checkpoint.path.join("config.json"))?)?;
-    let head = checkpoint.tensors.contains_key("lm_head.weight");
     let tokenizer = tokenizers::Tokenizer::from_file(checkpoint.path.join("tokenizer.json"))
         .map_err(|error| anyhow::anyhow!("loading tokenizer.json: {error}"))?;
     let text = std::fs::read_to_string(text_path)
@@ -294,12 +368,8 @@ pub fn run(
     }
     let token_sha256 = format!("{:x}", digest.finalize());
     crate::array::set_default_cache_limit(512 << 20)?;
-    let mut model =
-        crate::lfm2::Lfm2::from_config(&checkpoint, serde_json::from_value(config)?, "model")?;
-    ensure!(
-        model.supports_batched_prefill(),
-        "calibration capture needs dense feed-forward layers"
-    );
+    let mut model = Source::load(&checkpoint)?;
+    let head = model.captures_head(&checkpoint);
     let session = Session::start(options.rows)?;
     let mut seqs_run = 0usize;
     for chunk in tokens.chunks(options.seq_len) {
@@ -309,7 +379,7 @@ pub fn run(
         if chunk.len() < options.seq_len {
             break;
         }
-        let hidden = model.calibration_hidden(chunk)?;
+        let hidden = model.hidden(chunk)?;
         session.with(|collector| {
             if head {
                 collector.add("lm_head", &hidden)?;
@@ -424,8 +494,8 @@ pub fn teacher_logits(
     );
     let checkpoint = source_checkpoint(source)?;
     ensure!(
-        matches!(checkpoint.model_type.as_str(), "lfm2" | "lfm3"),
-        "teacher logits support dense LFM2/LFM3 text checkpoints, not {:?}",
+        CAPTURE_MODEL_TYPES.contains(&checkpoint.model_type.as_str()),
+        "teacher logits support dense LFM2/LFM3/Qwen3.5 text checkpoints, not {:?}",
         checkpoint.model_type
     );
     let tokenizer = tokenizers::Tokenizer::from_file(checkpoint.path.join("tokenizer.json"))
@@ -443,17 +513,10 @@ pub fn teacher_logits(
         "validation needs at least 25 tokens, the text gives {}",
         tokens.len()
     );
-    let config: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(checkpoint.path.join("config.json"))?)?;
     crate::array::set_default_cache_limit(512 << 20)?;
-    let mut model =
-        crate::lfm2::Lfm2::from_config(&checkpoint, serde_json::from_value(config)?, "model")?;
-    ensure!(
-        model.supports_batched_prefill(),
-        "teacher logits need dense feed-forward layers"
-    );
+    let mut model = Source::load(&checkpoint)?;
     let inputs = &tokens[..tokens.len() - 1];
-    let hidden = model.calibration_hidden(inputs)?;
+    let hidden = model.hidden(inputs)?;
     let width = *hidden
         .shape()
         .last()

@@ -437,3 +437,63 @@ def test_desktop_converts_only_dense_lfm2_and_lfm3(config, convertible):
     result = studio.compatibility({"tie_word_embeddings": True, **config}, 1)
     assert result["conversion_supported"] is convertible
     assert result["inference_supported"]
+
+
+QWEN_TEXT = {
+    "tie_word_embeddings": True,
+    "layer_types": ["linear_attention", "linear_attention", "linear_attention", "full_attention"],
+    "vocab_size": 248320,
+}
+
+
+@pytest.mark.parametrize(
+    "config,convertible",
+    [
+        ({"model_type": "qwen3_5", "text_config": QWEN_TEXT}, True),
+        # Untied Qwen3.5 (9B, 27B) keeps its stored head; no tie requirement.
+        (
+            {"model_type": "qwen3_5", "text_config": {**QWEN_TEXT, "tie_word_embeddings": False}},
+            True,
+        ),
+        (
+            {"model_type": "qwen3_5", "text_config": {**QWEN_TEXT, "layer_types": ["conv"]}},
+            False,
+        ),
+        ({"model_type": "qwen3_5", "text_config": {**QWEN_TEXT, "num_experts": 256}}, False),
+        ({"model_type": "qwen3_5_moe", "text_config": QWEN_TEXT}, False),
+        ({"model_type": "gemma4"}, False),
+        ({"model_type": "qwen3"}, False),
+    ],
+)
+def test_desktop_converts_dense_qwen35(config, convertible):
+    result = studio.compatibility(config, 1)
+    assert result["conversion_supported"] is convertible
+    if config["model_type"] == "qwen3_5":
+        assert result["tied_head"] is config["text_config"]["tie_word_embeddings"]
+
+
+def test_text_config_reads_multimodal_and_flat_configs():
+    assert studio.text_config({"text_config": {"vocab_size": 7}, "vocab_size": 9}) == {
+        "vocab_size": 7
+    }
+    flat = {"vocab_size": 9}
+    assert studio.text_config(flat) is flat
+    assert studio.text_config({"text_config": None, "vocab_size": 9})["vocab_size"] == 9
+
+
+def test_qwen_conversion_passes_the_qwen_family(tmp_path, fake_converter):
+    source = tmp_path / "qwen"
+    source.mkdir()
+    (source / "config.json").write_text(
+        json.dumps({"model_type": "qwen3_5", "text_config": QWEN_TEXT})
+    )
+    (source / "tokenizer.json").write_text("{}")
+    save_file(
+        {"model.language_model.layers.0.mlp.up_proj.weight": np.zeros((128, 128), np.float16)},
+        source / "model.safetensors",
+    )
+    report = studio.convert(convert_request(source, tmp_path / "out", tmp_path / "jobs"))
+    assert report["status"] == "complete"
+    convert = next(call for call in fake_converter() if call["argv"][0] == "convert-model")
+    family = convert["argv"][convert["argv"].index("--family") + 1]
+    assert family == "qwen3_5"

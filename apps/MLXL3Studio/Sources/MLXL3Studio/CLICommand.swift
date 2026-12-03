@@ -7,8 +7,13 @@ final class CLICommand: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
     private let executableOverride: URL?
+    /// Extra variables for an overridden executable (a Keychain token, never an argument).
+    private let environment: [String: String]
 
-    init(executable: URL? = nil) { executableOverride = executable }
+    init(executable: URL? = nil, environment: [String: String] = [:]) {
+        executableOverride = executable
+        self.environment = environment
+    }
 
     func cancel() {
         lock.lock()
@@ -44,7 +49,9 @@ final class CLICommand: @unchecked Sendable {
                         let pipe = Pipe()
                         process.executableURL = executable
                         if executableOverride != nil {
-                            process.environment = ProcessInfo.processInfo.environment.merging(["MLXL3_OWNER_PID": String(ProcessInfo.processInfo.processIdentifier)]) { _, owner in owner }
+                            process.environment = ProcessInfo.processInfo.environment
+                                .merging(environment) { _, extra in extra }
+                                .merging(["MLXL3_OWNER_PID": String(ProcessInfo.processInfo.processIdentifier)]) { _, owner in owner }
                         }
                         process.arguments = arguments
                         process.currentDirectoryURL = CLIResolver.workingDirectory(for: executable)

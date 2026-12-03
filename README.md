@@ -131,7 +131,7 @@ See token usage per model and per day, time to first text and decode speed, comp
 
 ### 📦 Models
 
-Browse Hugging Face from the app, read model cards, and download pinned revisions with resume, size and hash checks. **Quantization Studio** converts supported Safetensors models (dense LFM2 and LFM3) to EXL3 on your Mac with the engine's native converter, with a simple mode and an expert mode for calibration and quality checks.
+Browse Hugging Face from the app, read model cards, and download pinned revisions with resume, size and hash checks. **Quantization Studio** converts supported Safetensors models (dense LFM2, LFM3 and Qwen 3.5) to EXL3 on your Mac with the engine's native converter — no NVIDIA GPU needed — with a simple mode and an expert mode for calibration and quality checks, then publishes the result to your Hugging Face account in one click with a generated model card. See [EXL3 conversion on a Mac](docs/engine/exl3-conversion.md).
 
 ## Models
 

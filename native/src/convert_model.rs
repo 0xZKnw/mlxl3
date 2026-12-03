@@ -24,6 +24,7 @@ use std::{
 };
 
 const HAD: usize = 128;
+const QWEN_EMBEDDINGS: &str = "model.language_model.embed_tokens.weight";
 const MCG_MULTIPLIER: u32 = 0xCBAC_1FED;
 const MUL1_MULTIPLIER: u32 = 0x83DC_D12D;
 /// The files `direct._copy_model_assets` copies next to the weights.
@@ -54,6 +55,11 @@ pub enum Family {
     Lfm2Moe,
     /// `quantize_ling.py` (`bailing_hybrid`): the LFM2 rules plus routed experts.
     Ling,
+    /// Dense Qwen3.5 (`model_type: qwen3_5`, CONVERT-QWEN): the generic rules on the
+    /// language model only (the vision tower and MTP head stay as they are or are left
+    /// out), codebook marker tensors, and a tied head quantized from the embeddings
+    /// as `lm_head`, as ExLlamaV3 stores it.
+    Qwen35,
 }
 
 impl Family {
@@ -64,6 +70,7 @@ impl Family {
             "lfm3" => Self::Lfm3,
             "lfm2_moe" => Self::Lfm2Moe,
             "ling" => Self::Ling,
+            "qwen3_5" => Self::Qwen35,
             other => bail!("unknown model family {other:?}"),
         })
     }
@@ -75,11 +82,18 @@ impl Family {
             Self::Lfm3 => "lfm3",
             Self::Lfm2Moe => "lfm2_moe",
             Self::Ling => "ling",
+            Self::Qwen35 => "qwen3_5",
         }
     }
 
     /// `quantize_lfm26.patch_converter` applies: LFM projections, `w1/w3`, markers.
     fn adapter(self) -> bool {
+        matches!(self, Self::Lfm2 | Self::Lfm3 | Self::Lfm2Moe | Self::Ling)
+    }
+
+    /// Each quantized module stores its codebook marker (`.mcg` / `.mul1`), which the
+    /// engine reads to pick the codebook.
+    fn markers(self) -> bool {
         self != Self::Generic
     }
 
@@ -121,6 +135,8 @@ struct Source {
     dir: PathBuf,
     weight_map: BTreeMap<String, String>,
     shards: BTreeMap<String, BTreeMap<String, TensorInfo>>,
+    /// Names listed by [`Source::alias`], views of another stored tensor.
+    aliases: BTreeSet<String>,
 }
 
 impl Source {
@@ -180,11 +196,33 @@ impl Source {
             dir: dir.to_owned(),
             weight_map,
             shards,
+            aliases: BTreeSet::new(),
         })
     }
 
     fn tensor(&self, name: &str) -> &TensorInfo {
         &self.shards[&self.weight_map[name]][name]
+    }
+
+    /// Lists `name` as a second view of the stored tensor `target` (a tied head).
+    fn alias(&mut self, name: &str, target: &str) -> Result<()> {
+        ensure!(
+            !self.weight_map.contains_key(name),
+            "{name} is already stored in the checkpoint"
+        );
+        let shard = self
+            .weight_map
+            .get(target)
+            .with_context(|| format!("{target} is missing from the checkpoint"))?
+            .clone();
+        let info = self.shards[&shard][target].clone();
+        self.shards
+            .get_mut(&shard)
+            .context("shard disappeared")?
+            .insert(name.to_owned(), info);
+        self.weight_map.insert(name.to_owned(), shard);
+        self.aliases.insert(name.to_owned());
+        Ok(())
     }
 }
 
@@ -293,6 +331,11 @@ fn lfm_projection(key: &str) -> bool {
             ]
             .contains(&rest)
         })
+}
+
+/// Qwen3.5 converts the language model and its head; `model.visual.*` stays plain.
+fn qwen_language_key(key: &str) -> bool {
+    key == "lm_head" || key.starts_with("model.language_model.")
 }
 
 /// `_is_excluded_key`: heads such as `mtp` that the base bundle omits entirely.
@@ -622,6 +665,8 @@ fn discover(source: &Source, options: &Options) -> Result<(Vec<Module>, Vec<Stri
         }
         let linear = if options.family.adapter() {
             lfm_projection(key) || generic_linear(key)
+        } else if options.family == Family::Qwen35 {
+            qwen_language_key(key) && generic_linear(key)
         } else {
             generic_linear(key)
         };
@@ -664,6 +709,13 @@ fn discover(source: &Source, options: &Options) -> Result<(Vec<Module>, Vec<Stri
         .filter(|name| !quantized.contains(*name) && !excluded_tensor(name))
         .cloned()
         .collect();
+    // An aliased (tied) head is the embedding tensor: never stored twice.
+    if source.aliases.contains("lm_head.weight") {
+        ensure!(
+            !plain.iter().any(|name| name == "lm_head.weight"),
+            "a tied head cannot be excluded from quantization (the engine reads the embeddings)"
+        );
+    }
     plain.sort_by(|a, b| natural_cmp(a, b));
     Ok((modules, plain))
 }
@@ -721,6 +773,79 @@ fn check_lfm2(source: &Source, modules: &[Module], options: &Options) -> Result<
         modules.len() as i64 == expected,
         "Incomplete LFM conversion plan: {} linears, expected {expected}",
         modules.len()
+    );
+    Ok(())
+}
+
+/// The `text_config` of a Qwen3.5 checkpoint (or the root config of a text-only one).
+fn qwen_text_config(source_dir: &Path) -> Result<Value> {
+    let config: Value = serde_json::from_slice(&std::fs::read(source_dir.join("config.json"))?)
+        .context("invalid config.json")?;
+    ensure!(
+        config.get("model_type") == Some(&json!("qwen3_5")),
+        "Expected a dense Qwen3.5 checkpoint (model_type qwen3_5)"
+    );
+    Ok(config.get("text_config").cloned().unwrap_or(config))
+}
+
+/// Every Qwen3.5 language-model projection the engine loads, minus exclusions, must be
+/// the module set: a partial plan would leave the engine without some quantized layer.
+fn check_qwen35(source_dir: &Path, modules: &[Module], options: &Options) -> Result<()> {
+    let text = qwen_text_config(source_dir)?;
+    let number = |key: &str| {
+        text.get(key)
+            .and_then(Value::as_u64)
+            .with_context(|| format!("config.json has no valid {key}"))
+    };
+    ensure!(
+        text.get("num_experts").and_then(Value::as_u64).unwrap_or(0) == 0,
+        "Routed-expert Qwen3.5 checkpoints need the MoE converter"
+    );
+    let kinds = text
+        .get("layer_types")
+        .and_then(Value::as_array)
+        .context("config.json has no layer_types")?;
+    ensure!(
+        kinds.len() as u64 == number("num_hidden_layers")? && !kinds.is_empty(),
+        "Invalid Qwen3.5 layer configuration"
+    );
+    // `in_proj_a`/`in_proj_b` have one output per value head; they are quantized only
+    // when that count is a multiple of the 128-wide Hadamard block.
+    let gates = number("linear_num_value_heads")?.is_multiple_of(HAD as u64);
+    let mut expected = BTreeSet::from(["lm_head".to_owned()]);
+    for (layer, kind) in kinds.iter().enumerate() {
+        let prefix = format!("model.language_model.layers.{layer}.");
+        let names: &[&str] = match kind.as_str() {
+            Some("linear_attention") if gates => &[
+                "linear_attn.in_proj_qkv",
+                "linear_attn.in_proj_z",
+                "linear_attn.in_proj_a",
+                "linear_attn.in_proj_b",
+                "linear_attn.out_proj",
+            ],
+            Some("linear_attention") => &[
+                "linear_attn.in_proj_qkv",
+                "linear_attn.in_proj_z",
+                "linear_attn.out_proj",
+            ],
+            Some("full_attention") => &[
+                "self_attn.q_proj",
+                "self_attn.k_proj",
+                "self_attn.v_proj",
+                "self_attn.o_proj",
+            ],
+            _ => bail!("Unsupported Qwen3.5 layer type: {kind}"),
+        };
+        expected.extend(names.iter().map(|name| format!("{prefix}{name}")));
+        expected.extend(["gate_proj", "up_proj", "down_proj"].map(|w| format!("{prefix}mlp.{w}")));
+    }
+    expected.retain(|key| !excluded_by(key, &options.exclude));
+    let found: BTreeSet<String> = modules.iter().map(|m| m.key.clone()).collect();
+    ensure!(
+        found == expected,
+        "Incomplete Qwen3.5 plan: missing={:?}, extra={:?}",
+        expected.difference(&found).take(8).collect::<Vec<_>>(),
+        found.difference(&expected).take(8).collect::<Vec<_>>()
     );
     Ok(())
 }
@@ -962,6 +1087,14 @@ fn write_shard(path: &Path, entries: &mut [&Entry], source: &Source) -> Result<u
     Ok(8 + header.len() as u64 + offset)
 }
 
+fn codebook_name(codebook: Codebook) -> &'static str {
+    match codebook {
+        Codebook::Mcg => "mcg",
+        Codebook::Mul1 => "mul1",
+        Codebook::Default => "3inst",
+    }
+}
+
 /// `json.dumps(value, indent=2, sort_keys=True)`.
 fn python_json(value: &Value) -> Result<Vec<u8>> {
     Ok(serde_json::to_vec_pretty(value)?)
@@ -992,6 +1125,20 @@ fn calibration(path: &Path) -> Result<BTreeMap<String, TensorInfo>> {
     Ok(map)
 }
 
+/// The source checkpoint, and whether its tied Qwen3.5 head is quantized from the
+/// embeddings: then `lm_head.weight` names the embedding tensor for discovery,
+/// measurement and the plan, while the embeddings themselves stay a plain tensor.
+fn open_source(source_dir: &Path, options: &Options) -> Result<(Source, bool)> {
+    let mut source = Source::open(source_dir)?;
+    let tied = options.family == Family::Qwen35
+        && truthy(qwen_text_config(source_dir)?.get("tie_word_embeddings"))
+        && !source.weight_map.contains_key("lm_head.weight");
+    if tied {
+        source.alias("lm_head.weight", QWEN_EMBEDDINGS)?;
+    }
+    Ok((source, tied))
+}
+
 /// `convert-model`: publish the bundle at `destination` atomically.
 pub fn run(
     source_dir: &Path,
@@ -1015,7 +1162,7 @@ pub fn run(
         !destination.try_exists()?,
         "output directory already exists"
     );
-    let source = Source::open(source_dir)?;
+    let (source, tied_head) = open_source(source_dir, options)?;
     ensure!(
         options.family.moe() || !source.weight_map.keys().any(|k| k.contains(".experts.")),
         "routed experts need the lfm2_moe or ling family"
@@ -1023,6 +1170,7 @@ pub fn run(
     let (modules, plain) = discover(&source, options)?;
     match options.family {
         Family::Generic => {}
+        Family::Qwen35 => check_qwen35(source_dir, &modules, options)?,
         Family::Lfm2 | Family::Lfm3 => check_lfm2(&source, &modules, options)?,
         Family::Lfm2Moe => check_lfm2_moe(&source, &modules, options)?,
         Family::Ling => {
@@ -1150,7 +1298,7 @@ pub fn run(
                 payload: Payload::Staged(staged, (words + module.inputs) as u64 * 2),
             },
         ];
-        if options.family.adapter() {
+        if options.family.markers() {
             for (name, enabled, value) in [
                 ("mcg", mcg, MCG_MULTIPLIER),
                 ("mul1", mul1, MUL1_MULTIPLIER),
@@ -1258,7 +1406,19 @@ pub fn run(
         stage.path().join("model.safetensors.index.json"),
         python_json(&json!({"metadata": {"total_size": total_size}, "weight_map": weight_map}))?,
     )?;
-    let quantization = json!({"quant_method": "exl3", "tensor_storage": storage});
+    let quantization = if options.family == Family::Qwen35 {
+        // ExLlamaV3's summary fields, so hubs and loaders can read the format at a glance.
+        json!({
+            "quant_method": "exl3",
+            "bits": options.bits,
+            "head_bits": options.head_bits,
+            "codebook": codebook_name(options.codebook),
+            "converter": "mlxl3 convert-model",
+            "tensor_storage": storage,
+        })
+    } else {
+        json!({"quant_method": "exl3", "tensor_storage": storage})
+    };
     std::fs::write(
         stage.path().join("quantization_config.json"),
         if options.family == Family::Ling {
@@ -1275,7 +1435,7 @@ pub fn run(
     let mut copied = Vec::new();
     let license = matches!(
         options.family,
-        Family::Lfm2 | Family::Lfm3 | Family::Lfm2Moe
+        Family::Lfm2 | Family::Lfm3 | Family::Lfm2Moe | Family::Qwen35
     )
     .then_some("LICENSE");
     for name in ASSETS.iter().copied().chain(license) {
@@ -1301,6 +1461,11 @@ pub fn run(
     let report = json!({
         "schema": 1,
         "status": "complete",
+        "converter": {
+            "name": "mlxl3 convert-model",
+            "engine_version": env!("CARGO_PKG_VERSION"),
+            "commit": env!("MLXL3_BUILD_REVISION"),
+        },
         "family": options.family.name(),
         "bits": options.bits,
         "head_bits": options.head_bits,
@@ -1317,6 +1482,10 @@ pub fn run(
         "total_size": total_size,
         "assets": copied,
     });
+    let mut report = report;
+    if options.family == Family::Qwen35 {
+        report["tied_head_from_embeddings"] = json!(tied_head);
+    }
     std::fs::write(
         stage.path().join("mlxl3_convert_report.json"),
         python_json(&report)?,
@@ -1630,5 +1799,185 @@ mod tests {
         let (modules, _) = discover(&source, &lfm3).unwrap();
         assert!(check_lfm2(&source, &modules, &lfm3).is_err());
         assert_eq!(Family::parse("lfm3").unwrap().name(), "lfm3");
+    }
+
+    /// A two-layer Qwen3.5 (one Gated DeltaNet, one full attention layer) with a
+    /// vision tower and an MTP head, tied or not.
+    fn qwen_source(dir: &Path, tied: bool, value_heads: usize) -> Vec<(&'static str, Vec<usize>)> {
+        let mut tensors: Vec<(&'static str, Vec<usize>)> = vec![
+            ("model.language_model.embed_tokens.weight", vec![512, 128]),
+            ("model.language_model.norm.weight", vec![128]),
+            (
+                "model.language_model.layers.0.linear_attn.in_proj_qkv.weight",
+                vec![384, 128],
+            ),
+            (
+                "model.language_model.layers.0.linear_attn.in_proj_z.weight",
+                vec![128, 128],
+            ),
+            (
+                "model.language_model.layers.0.linear_attn.in_proj_a.weight",
+                vec![value_heads, 128],
+            ),
+            (
+                "model.language_model.layers.0.linear_attn.in_proj_b.weight",
+                vec![value_heads, 128],
+            ),
+            (
+                "model.language_model.layers.0.linear_attn.out_proj.weight",
+                vec![128, 128],
+            ),
+            (
+                "model.language_model.layers.0.linear_attn.conv1d.weight",
+                vec![512, 1, 4],
+            ),
+            (
+                "model.language_model.layers.0.linear_attn.A_log",
+                vec![value_heads],
+            ),
+            (
+                "model.language_model.layers.1.self_attn.q_proj.weight",
+                vec![256, 128],
+            ),
+            (
+                "model.language_model.layers.1.self_attn.k_proj.weight",
+                vec![128, 128],
+            ),
+            (
+                "model.language_model.layers.1.self_attn.v_proj.weight",
+                vec![128, 128],
+            ),
+            (
+                "model.language_model.layers.1.self_attn.o_proj.weight",
+                vec![128, 128],
+            ),
+            (
+                "model.language_model.layers.1.self_attn.q_norm.weight",
+                vec![64],
+            ),
+            (
+                "model.visual.blocks.0.mlp.linear_fc1.weight",
+                vec![256, 128],
+            ),
+            ("model.visual.blocks.0.attn.qkv.weight", vec![384, 128]),
+            ("mtp.layers.0.mlp.gate_proj.weight", vec![256, 128]),
+            ("mtp.fc.weight", vec![128, 256]),
+        ];
+        for layer in ["0", "1"] {
+            for (name, shape) in [
+                ("gate_proj", [256, 128]),
+                ("up_proj", [256, 128]),
+                ("down_proj", [128, 256]),
+            ] {
+                let key: &'static str =
+                    format!("model.language_model.layers.{layer}.mlp.{name}.weight").leak();
+                tensors.push((key, shape.to_vec()));
+            }
+        }
+        if !tied {
+            tensors.push(("lm_head.weight", vec![512, 128]));
+        }
+        let config = json!({
+            "model_type": "qwen3_5",
+            "tie_word_embeddings": tied,
+            "text_config": {
+                "tie_word_embeddings": tied,
+                "num_hidden_layers": 2,
+                "layer_types": ["linear_attention", "full_attention"],
+                "linear_num_value_heads": value_heads,
+            },
+        });
+        synthetic(dir, config, &tensors);
+        tensors
+    }
+
+    fn qwen_options(exclude: &[&str]) -> Options {
+        Options {
+            bits: 4.0,
+            head_bits: 6,
+            codebook: Codebook::Mcg,
+            family: Family::Qwen35,
+            shard_size_gb: 5.0,
+            sigma_reg: 0.025,
+            buf_rows: 128,
+            feedback_rows: 16,
+            scratch_bytes: 1 << 20,
+            exclude: exclude.iter().map(|p| (*p).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn qwen35_converts_the_language_model_and_a_tied_head() {
+        let dir = tempfile::tempdir().unwrap();
+        qwen_source(dir.path(), true, 16);
+        let options = qwen_options(&[]);
+        let (source, tied) = open_source(dir.path(), &options).unwrap();
+        assert!(tied);
+        let (modules, plain) = discover(&source, &options).unwrap();
+        let keys: Vec<&str> = modules.iter().map(|m| m.key.as_str()).collect();
+        // 3 GDN + 4 attention + 2x3 MLP projections, then the head (emitted last).
+        assert_eq!(modules.len(), 14);
+        assert_eq!(keys.last(), Some(&"lm_head"));
+        assert_eq!(modules.last().unwrap().candidates, [6]);
+        assert!(
+            !keys
+                .iter()
+                .any(|k| k.contains("visual") || k.starts_with("mtp"))
+        );
+        assert!(
+            !keys
+                .iter()
+                .any(|k| k.ends_with("in_proj_a") || k.ends_with("in_proj_b"))
+        );
+        check_qwen35(dir.path(), &modules, &options).unwrap();
+        // The head reads the embedding bytes; the embeddings stay one plain tensor.
+        assert_eq!(
+            source.tensor("lm_head.weight").data_offsets,
+            source.tensor(QWEN_EMBEDDINGS).data_offsets
+        );
+        assert!(plain.iter().any(|n| n == QWEN_EMBEDDINGS));
+        assert!(!plain.iter().any(|n| n == "lm_head.weight"));
+        assert!(
+            plain
+                .iter()
+                .any(|n| n == "model.visual.blocks.0.attn.qkv.weight")
+        );
+        assert!(!plain.iter().any(|n| n.starts_with("mtp.")));
+        // Exclusions are honoured by the completeness check.
+        let excluded = qwen_options(&["model.language_model.layers.1.self_attn"]);
+        let (modules, _) = discover(&source, &excluded).unwrap();
+        assert_eq!(modules.len(), 10);
+        check_qwen35(dir.path(), &modules, &excluded).unwrap();
+        // ... but a module missing from the plan is refused.
+        assert!(check_qwen35(dir.path(), &modules, &options).is_err());
+        // A tied head cannot be excluded: the engine would read a duplicated table.
+        let (source, _) = open_source(dir.path(), &qwen_options(&["lm_head"])).unwrap();
+        assert!(discover(&source, &qwen_options(&["lm_head"])).is_err());
+        assert_eq!(Family::parse("qwen3_5").unwrap(), Family::Qwen35);
+        assert!(Family::Qwen35.markers() && !Family::Qwen35.adapter());
+        assert!(!Family::Generic.markers());
+    }
+
+    #[test]
+    fn qwen35_keeps_a_stored_head_and_quantizes_wide_gates() {
+        let dir = tempfile::tempdir().unwrap();
+        qwen_source(dir.path(), false, 128);
+        let options = qwen_options(&[]);
+        let (source, tied) = open_source(dir.path(), &options).unwrap();
+        assert!(!tied && source.aliases.is_empty());
+        let (modules, plain) = discover(&source, &options).unwrap();
+        // in_proj_a/b have 128 outputs here: quantized, and expected by the check.
+        assert_eq!(modules.len(), 16);
+        check_qwen35(dir.path(), &modules, &options).unwrap();
+        assert!(!plain.iter().any(|n| n == "lm_head.weight"));
+        // Another architecture or a routed-expert config is refused.
+        let other = tempfile::tempdir().unwrap();
+        synthetic(
+            other.path(),
+            json!({"model_type": "qwen3_5_moe", "text_config": {}}),
+            &[("model.language_model.embed_tokens.weight", vec![512, 128])],
+        );
+        assert!(check_qwen35(other.path(), &modules, &options).is_err());
+        assert!(open_source(other.path(), &options).is_err());
     }
 }

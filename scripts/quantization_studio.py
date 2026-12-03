@@ -29,12 +29,15 @@ INFERENCE = {
     "gemma4",
 }
 # model_type -> `mlxl3-convert convert-model --family`; the converter captures
-# calibration with the engine's own forward pass (dense LFM2/LFM3 text models).
-CONVERSION = {"lfm2": "lfm2", "lfm3": "lfm3"}
+# calibration with the engine's own forward pass (dense LFM2/LFM3/Qwen3.5 text models).
+CONVERSION = {"lfm2": "lfm2", "lfm3": "lfm3", "qwen3_5": "qwen3_5"}
 LAYER_TYPES = {
     "lfm2": ({"conv", "full_attention"}, {"conv", "full_attention"}),
     "lfm3": ({"conv"}, {"conv", "full_attention", "sliding_attention"}),
+    "qwen3_5": ({"full_attention"}, {"linear_attention", "full_attention"}),
 }
+# Families whose converter requires tied embeddings (the LFM adapters).
+TIED_ONLY = {"lfm2", "lfm3"}
 VALIDATION_TOKENS = 257
 MAX_JSON = 8 * 1024 * 1024
 MAX_FILES = 20_000
@@ -168,8 +171,15 @@ def settings(value: dict) -> dict:
     }
 
 
+def text_config(config: dict) -> dict:
+    """The language-model fields: `text_config` of multimodal Qwen3.5 configs, else the root."""
+    text = config.get("text_config")
+    return text if isinstance(text, dict) else config
+
+
 def compatibility(config: dict, size: int, *, already_quantized: bool = False) -> dict:
     kind = config.get("model_type", "unknown")
+    text = text_config(config)
     convertible = kind in CONVERSION and not already_quantized
     reason = (
         "Native EXL3 converter available"
@@ -178,28 +188,33 @@ def compatibility(config: dict, size: int, *, already_quantized: bool = False) -
     )
     if already_quantized:
         reason = "Source is already quantized; choose original BF16/FP16 Safetensors weights"
-    if kind in CONVERSION and not config.get(
+    if kind in TIED_ONLY and not config.get(
         "tie_word_embeddings", config.get("tie_embedding", False)
     ):
         convertible, reason = False, "This LFM converter requires tied embeddings"
-    if kind in LAYER_TYPES and isinstance(config.get("layer_types"), list):
+    layers = text.get("layer_types")
+    # LFM configs without `layer_types` are left to the converter's own check; Qwen3.5
+    # needs them to know which layers are Gated DeltaNet.
+    if kind in LAYER_TYPES and (isinstance(layers, list) or kind == "qwen3_5"):
         required, allowed = LAYER_TYPES[kind]
-        if not required.issubset(config["layer_types"]) or not set(config["layer_types"]).issubset(
-            allowed
+        if (
+            not isinstance(layers, list)
+            or not required.issubset(layers)
+            or not set(layers).issubset(allowed)
         ):
             convertible, reason = (
                 False,
-                "LFM calibration requires the native hybrid conv/attention layout",
+                "Calibration requires the native hybrid layer layout of this architecture",
             )
-    if kind in CONVERSION and (config.get("num_experts") or config.get("moe_intermediate_size")):
-        convertible, reason = False, "Routed-expert LFM conversion is not available in Desktop"
+    if kind in CONVERSION and (text.get("num_experts") or text.get("moe_intermediate_size")):
+        convertible, reason = False, "Routed-expert conversion is not available in Desktop"
     return {
         "model_type": kind,
         "inference_supported": kind in INFERENCE,
         "conversion_supported": convertible,
         "reason": reason,
         "source_bytes": size,
-        "tied_head": bool(config.get("tie_word_embeddings", config.get("tie_embedding", False))),
+        "tied_head": bool(text.get("tie_word_embeddings", config.get("tie_embedding", False))),
     }
 
 
@@ -501,7 +516,7 @@ def validate_quality(
         timeout=1800,
     )
     tokens = summary.get("tokens")
-    vocabulary = read_json(source / "config.json").get("vocab_size", 0)
+    vocabulary = text_config(read_json(source / "config.json")).get("vocab_size", 0)
     if (
         not isinstance(tokens, list)
         or not 33 <= len(tokens) <= VALIDATION_TOKENS
@@ -680,7 +695,53 @@ def convert(request: dict) -> dict:
         raise
 
 
+def publish_job(request: dict) -> dict:
+    """Uploads a finished conversion and its card to the user's Hugging Face account.
+
+    The token comes from `HF_TOKEN` (Desktop passes its Keychain item that way) or the
+    `hf auth login` store; it is never part of the request, the events or the job record.
+    """
+    from mlxl3_publish import publish
+
+    folder = Path(request.get("output", "")).expanduser()
+    repo = request.get("repo")
+    private = request.get("private", True)
+    if not isinstance(repo, str) or type(private) is not bool:
+        raise ValueError("Publishing needs a repository name and a visibility")
+    quality, base_model = None, None
+    job_path = request.get("job")
+    if job_path:
+        job = read_json(Path(job_path))
+        if job.get("status") != "complete" or Path(job.get("output", "")) != folder:
+            raise ValueError("Publish a completed conversion of this folder")
+        quality = job.get("quality") if isinstance(job.get("quality"), dict) else None
+        source = job.get("source", {})
+        if isinstance(source, dict) and source.get("revision") != "local":
+            base_model = source.get("source")
+    base_model = request.get("base_model") or base_model
+
+    def progress(text: str, completed: int, total: int) -> None:
+        emit("progress", phase="publish", completed=completed, total=total, text=text)
+
+    result = publish(
+        folder,
+        repo,
+        base_model=base_model,
+        license_id=request.get("license"),
+        quality=quality,
+        private=private,
+        dry_run=bool(request.get("dry_run", False)),
+        progress=progress,
+    )
+    return result
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "publish":
+        # `mlxl3-quantize publish <folder> --repo owner/name ...` (command-line use).
+        from mlxl3_publish import main as publish_main
+
+        return publish_main(sys.argv[2:])
     threading.Thread(
         target=watch_parent,
         args=(int(os.environ.get("MLXL3_OWNER_PID", str(os.getppid()))),),
@@ -700,6 +761,8 @@ def main():
             emit("result", result=probe(request["source"]))
         elif request.get("operation") == "convert":
             emit("result", result=convert(request))
+        elif request.get("operation") == "publish":
+            emit("result", result=publish_job(request))
         else:
             raise ValueError("Unknown quantization operation")
     except BaseException as error:  # noqa: BLE001 - every failure must remain a structured event
