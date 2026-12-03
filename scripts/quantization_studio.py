@@ -925,11 +925,11 @@ def validate_quality(
     )
     tokens = summary.get("tokens")
     source_config = read_json(source / "config.json")
-    text = text_config(source_config)
+    language = text_config(source_config)
     vocabulary = (
-        text.get("unpadded_vocab_size", 0)
+        language.get("unpadded_vocab_size", 0)
         if source_config.get("model_type") == "inkling2_loop"
-        else text.get("vocab_size", 0)
+        else language.get("vocab_size", 0)
     )
     if (
         not isinstance(tokens, list)
@@ -950,14 +950,14 @@ def validate_quality(
     # Match the source teacher's dense precision. Ordinary Inkling generation
     # can requantize the head and dense weights at load time.
     student_env = None
-    if config.get("model_type") == "inkling2_loop":
+    if source_config.get("model_type") == "inkling2_loop":
         student_env = {
             **os.environ,
             "MLXL3_INKLING_HEAD_BITS": "16",
             "MLXL3_INKLING_DENSE_BITS": "16",
             "MLXL3_INKLING_EMBED_BITS": "16",
         }
-    flash = config.get("model_type") == "qwen4_exp"
+    flash = source_config.get("model_type") == "qwen4_exp"
     result = native_window(
         native,
         output,

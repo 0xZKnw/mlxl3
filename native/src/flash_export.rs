@@ -631,7 +631,7 @@ pub(super) fn run(
         options.codebook == Codebook::Mul1 && options.exclude.is_empty(),
         "Flash conversion requires MUL1 and all routed experts"
     );
-    let source = Source::open(source_dir)?;
+    let source = Source::open(source_dir, super::Family::QwenFlash)?;
     let limit = (options.shard_size_gb * 1_073_741_824.) as u64;
     ensure!(limit > 0, "invalid Flash shard limit");
     let plan = Plan::new(&source, limit, bits)?;
@@ -742,7 +742,7 @@ mod tests {
         f.write_all(text.as_bytes())?;
         f.write_all(&data)?;
         drop(f);
-        let source = Source::open(dir.path())?;
+        let source = Source::open(dir.path(), crate::convert_model::Family::QwenFlash)?;
         // Three bytes forces both an odd BF16 split and a short final read.
         let mut buf = [0; 3];
         let mut out = Vec::new();

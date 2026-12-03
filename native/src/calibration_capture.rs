@@ -662,7 +662,10 @@ pub fn teacher_logits(
     let checkpoint = source_checkpoint(source)?;
     ensure!(
         CAPTURE_MODEL_TYPES.contains(&checkpoint.model_type.as_str())
-            || matches!(checkpoint.model_type.as_str(), "inkling2_loop" | "qwen4_exp"),
+            || matches!(
+                checkpoint.model_type.as_str(),
+                "inkling2_loop" | "qwen4_exp"
+            ),
         "teacher logits support dense LFM2/LFM3/Qwen3.5, Inkling 2 Mini and Qwen3.8 Flash Next text checkpoints, not {:?}",
         checkpoint.model_type
     );
