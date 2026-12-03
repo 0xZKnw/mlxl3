@@ -25,6 +25,10 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install pytest==9.1.1 numpy==2.5.2 safetensors==0.8.0 ruff==0.16.5 crosshair-tool==0.0.101 z3-solver==5.3.3.0
       - run: scripts/check-python-tools.sh
+      - name: Check the engine environment inventory and the Windows port ledger
+        run: |
+          python scripts/env_inventory.py --check
+          python -m pytest -q tests/test_env_inventory.py tests/test_windows_ports.py
       - name: Search native capture budget contracts
         run: |
           mkdir -p build/proofs

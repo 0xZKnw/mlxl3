@@ -20,11 +20,15 @@ on:
     paths:
       - apps/MLXL3Windows/**
       - engines/exl3/**
+      # Compiled into the Windows core through #[path] (see apps/MLXL3Windows/core/src/lib.rs).
+      - native/src/structured.rs
       - .github/workflows/windows-desktop.yml
   pull_request:
     paths:
       - apps/MLXL3Windows/**
       - engines/exl3/**
+      # Compiled into the Windows core through #[path] (see apps/MLXL3Windows/core/src/lib.rs).
+      - native/src/structured.rs
       - .github/workflows/windows-desktop.yml
 
 permissions:
@@ -109,6 +113,21 @@ jobs:
       - name: EXL3 worker tests (fake backend, no GPU)
         working-directory: engines/exl3
         run: python -m unittest discover -s tests -t . -v
+      - name: Resolve the locked runtimes with the uv the app ships
+        working-directory: engines/exl3/runtime
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP/uv-lock"
+          mkdir -p "$tmp"
+          curl -fsSL "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz" -o "$tmp/uv.tar.gz"
+          echo "$UV_LINUX_SHA256  $tmp/uv.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp/uv.tar.gz" -C "$tmp"
+          uv="$tmp/uv-x86_64-unknown-linux-gnu/uv"
+          # Every pinned version must exist for its platform; CUDA must stay fully hash-checked.
+          "$uv" pip install --dry-run --require-hashes --target "$tmp/cuda" --python-version 3.12 \
+            --python-platform x86_64-pc-windows-msvc -r cuda-windows.txt
+          "$uv" pip install --dry-run --target "$tmp/rocm" --python-version 3.12 \
+            --python-platform x86_64-manylinux_2_28 --index-strategy unsafe-best-match -r rocm-wsl.txt
       - name: Install Rust tooling
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
