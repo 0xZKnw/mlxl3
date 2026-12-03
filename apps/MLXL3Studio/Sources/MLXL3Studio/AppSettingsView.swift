@@ -515,14 +515,21 @@ private struct UpdateSettingsCard: View {
                 SettingRow(
                     title: L("Soutenir MLXL3", "Support MLXL3"),
                     detail: L(
-                        "MLXL3 est gratuit et open source. Une étoile sur GitHub aide d’autres personnes à le découvrir.",
-                        "MLXL3 is free and open source. A star on GitHub helps other people find it.")
+                        "MLXL3 est gratuit et open source. Une étoile sur GitHub aide d’autres personnes à le découvrir, et chaque nouvelle version est annoncée sur Telegram.",
+                        "MLXL3 is free and open source. A star on GitHub helps other people find it, and every new release is announced on Telegram.")
                 ) {
-                    Button { NSWorkspace.shared.open(LegalNotice.repository) } label: {
-                        Label(L("Étoile sur GitHub", "Star on GitHub"), systemImage: "star")
+                    HStack(spacing: 8) {
+                        Button { NSWorkspace.shared.open(LegalNotice.repository) } label: {
+                            Label(L("Étoile sur GitHub", "Star on GitHub"), systemImage: "star")
+                        }
+                        .buttonStyle(.studio(.quiet, height: 24))
+                        .accessibilityIdentifier("settings.star")
+                        Button { NSWorkspace.shared.open(LegalNotice.telegram) } label: {
+                            Label("Telegram", systemImage: "paperplane")
+                        }
+                        .buttonStyle(.studio(.quiet, height: 24))
+                        .accessibilityIdentifier("settings.telegram")
                     }
-                    .buttonStyle(.studio(.quiet, height: 24))
-                    .accessibilityIdentifier("settings.star")
                 }
             }
         }

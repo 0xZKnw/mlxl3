@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { COPYRIGHT, LICENSE_ID, licenseUrl, REPOSITORY_URL, sourceUrl } from "../src/legal.js";
+import { COPYRIGHT, LICENSE_ID, licenseUrl, REPOSITORY_URL, sourceUrl, TELEGRAM_URL } from "../src/legal.js";
 
 const repo = "https://github.com/0xZKnw/mlxl3";
 
@@ -54,4 +54,12 @@ test("settings offer a star link that opens the repository", () => {
   assert.ok(html.includes('data-i18n="supportNotice"') && html.includes('data-i18n="starOnGitHub"'));
   const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
   assert.match(app, /\$\("open-star"\)\.onclick = \(\) => invoke\("open_url", \{ url: REPOSITORY_URL \}\)/);
+});
+
+test("settings offer the Telegram channel where releases are announced", () => {
+  assert.equal(TELEGRAM_URL, "https://t.me/mlxl3");
+  const html = readFileSync(new URL("../src/index.html", import.meta.url), "utf8");
+  assert.ok(html.includes('<button id="open-telegram" class="glass-button" data-i18n="telegramChannel">'));
+  const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
+  assert.match(app, /\$\("open-telegram"\)\.onclick = \(\) => invoke\("open_url", \{ url: TELEGRAM_URL \}\)/);
 });

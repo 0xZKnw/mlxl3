@@ -19,6 +19,7 @@
   <img alt="Platforms" src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows-1f1f1f?style=flat-square">
   <a href="LICENSE"><img alt="GPL-3.0-or-later license" src="https://img.shields.io/github/license/0xZKnw/mlxl3?style=flat-square&color=1f1f1f"></a>
   <a href="https://discord.gg/9hU46NVNnY"><img alt="Discord" src="https://img.shields.io/badge/discord-join-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
+  <a href="https://t.me/mlxl3"><img alt="Telegram" src="https://img.shields.io/badge/telegram-follow-26A5E4?style=flat-square&logo=telegram&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -26,7 +27,8 @@
   <a href="https://mlxl3.0xzknw.tech/">Website</a> ·
   <a href="docs/README.md">Documentation</a> ·
   <a href="docs/releases/desktop/README.md">Changelog</a> ·
-  <a href="https://discord.gg/9hU46NVNnY">Discord</a>
+  <a href="https://discord.gg/9hU46NVNnY">Discord</a> ·
+  <a href="https://t.me/mlxl3">Telegram</a>
 </p>
 
 <p align="center">
@@ -271,6 +273,7 @@ CPU tests and Kani proofs do not cover MLX, Metal or physical GPU behavior; GPU 
 ## Community
 
 - **Questions and help:** [Discord](https://discord.gg/9hU46NVNnY)
+- **Release announcements:** [Telegram channel](https://t.me/mlxl3)
 - **Bugs and ideas:** [open an issue](https://github.com/0xZKnw/mlxl3/issues/new/choose)
 - **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) (English and French welcome) · [Code of Conduct](CODE_OF_CONDUCT.md)
 - **What changed:** [Desktop releases](docs/releases/desktop/README.md) · [Engine releases](docs/releases/engine/README.md)

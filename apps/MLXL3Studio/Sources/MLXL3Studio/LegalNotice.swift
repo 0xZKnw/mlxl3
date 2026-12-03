@@ -7,6 +7,8 @@ enum LegalNotice {
     static let licenseIdentifier = "GPL-3.0-or-later"
     static let copyright = "Copyright © 2026 MLXL3 contributors"
     static let repository = URL(string: "https://github.com/0xZKnw/mlxl3")!
+    /// Public channel where every published release is announced.
+    static let telegram = URL(string: "https://t.me/mlxl3")!
     static let onlineLicense = URL(string: "https://github.com/0xZKnw/mlxl3/blob/main/LICENSE")!
     static let mtplxAttribution = "Powered by MTPLX · github.com/youssofal/mtplx"
 

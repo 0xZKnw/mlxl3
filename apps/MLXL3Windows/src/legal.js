@@ -1,5 +1,7 @@
 // GPL-3.0 "Appropriate Legal Notices" shown in Settings → Updates.
 export const REPOSITORY_URL = "https://github.com/0xZKnw/mlxl3";
+// Public channel where every published release is announced.
+export const TELEGRAM_URL = "https://t.me/mlxl3";
 export const LICENSE_ID = "GPL-3.0-or-later";
 export const COPYRIGHT = "Copyright © 2026 MLXL3 contributors";
 
