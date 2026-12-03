@@ -3,6 +3,7 @@
 use crate::framer::{Frame, LineFramer, MAX_LINE};
 use crate::protocol::{self, Event};
 use crate::runtime::Command;
+use crate::sync::LockExt;
 use anyhow::{Context, Result, bail, ensure};
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, Stdio};
@@ -128,7 +129,7 @@ fn pump_stderr(mut stderr: impl Read, tail: Arc<Mutex<Tail>>, mut on_line: impl 
         if n == 0 {
             break;
         }
-        tail.lock().unwrap().push(&buffer[..n]);
+        tail.locked().push(&buffer[..n]);
         framer.push(&buffer[..n], &mut frames);
         for frame in frames.drain(..) {
             if let Frame::Line(line) = frame {
@@ -195,7 +196,7 @@ impl Engine {
                             Err(error) if error.is::<protocol::IncompatibleEngine>() => {
                                 on_message(EngineMessage::Incompatible(error.to_string()));
                                 // Its model holds VRAM and nothing it sends can be used.
-                                let _ = child.lock().unwrap().kill();
+                                let _ = child.locked().kill();
                             }
                             Err(error) => {
                                 on_message(EngineMessage::Malformed(format!("{error:#}")))
@@ -219,7 +220,7 @@ impl Engine {
                     }
                     let _ = stderr_thread.join();
                     let code = wait_bounded(&child, Duration::from_secs(10));
-                    let stderr_tail = tail.lock().unwrap().text();
+                    let stderr_tail = tail.locked().text();
                     on_message(EngineMessage::Exited { code, stderr_tail });
                 })?
         };
@@ -240,7 +241,7 @@ impl Engine {
     }
 
     fn send_unchecked(&self, line: &[u8]) -> Result<()> {
-        let mut guard = self.stdin.lock().unwrap();
+        let mut guard = self.stdin.locked();
         let stdin = guard.as_mut().context("the engine input is closed")?;
         stdin
             .write_all(line)
@@ -255,10 +256,10 @@ impl Engine {
         {
             let _ = self.send_unchecked(&line);
         }
-        self.stdin.lock().unwrap().take();
+        self.stdin.locked().take();
         let code = wait_bounded(&self.child, grace);
         if code.is_none() {
-            let _ = self.child.lock().unwrap().kill();
+            let _ = self.child.locked().kill();
         }
         for thread in self.threads.drain(..) {
             let _ = thread.join();
@@ -269,8 +270,8 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.stdin.lock().unwrap().take();
-        let mut child = self.child.lock().unwrap();
+        self.stdin.locked().take();
+        let mut child = self.child.locked();
         if matches!(child.try_wait(), Ok(None)) {
             let _ = child.kill();
             let _ = child.wait();
@@ -281,7 +282,7 @@ impl Drop for Engine {
 fn wait_bounded(child: &Mutex<Child>, limit: Duration) -> Option<i32> {
     let deadline = Instant::now() + limit;
     loop {
-        if let Ok(Some(status)) = child.lock().unwrap().try_wait() {
+        if let Ok(Some(status)) = child.locked().try_wait() {
             return status.code();
         }
         if Instant::now() >= deadline {
@@ -351,19 +352,19 @@ pub fn run(
     let code = match timeout {
         Some(limit) => {
             let code = wait_bounded(&child, limit);
-            if code.is_none() && matches!(child.lock().unwrap().try_wait(), Ok(None)) {
-                let _ = child.lock().unwrap().kill();
-                let _ = child.lock().unwrap().wait();
+            if code.is_none() && matches!(child.locked().try_wait(), Ok(None)) {
+                let _ = child.locked().kill();
+                let _ = child.locked().wait();
                 let _ = (stdout_thread.join(), stderr_thread.join());
                 bail!("{} timed out after {} s", command.label, limit.as_secs());
             }
             code
         }
-        None => child.lock().unwrap().wait()?.code(),
+        None => child.locked().wait()?.code(),
     };
     let stdout_bytes = stdout_thread.join().unwrap_or_default();
     let _ = stderr_thread.join();
-    let stderr_tail = tail.lock().unwrap().text();
+    let stderr_tail = tail.locked().text();
     let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
     Ok(Finished {
         code,

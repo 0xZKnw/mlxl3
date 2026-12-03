@@ -10,6 +10,7 @@ use mlxl3_windows_core::library::{self, Library};
 use mlxl3_windows_core::protocol::{self, Message, Sampling};
 use mlxl3_windows_core::runtime::{self, Layout, Marker, WslTarget};
 use mlxl3_windows_core::supervisor::{self, Engine, EngineMessage};
+use mlxl3_windows_core::sync::LockExt;
 use mlxl3_windows_core::update::{self, Channel, ReleaseId, Update};
 use mlxl3_windows_core::{
     Backend, agent, deeplink, documents, extract, gpu, mcp, server, turn, wsl,
@@ -147,7 +148,7 @@ struct SystemInfo {
 async fn system_info(app: AppHandle, state: State<'_, AppState>) -> Reply<SystemInfo> {
     let layout = state.layout.clone();
     let version = current_release(&app);
-    let library_warning = state.library_warning.lock().unwrap().take();
+    let library_warning = state.library_warning.locked().take();
     tauri::async_runtime::spawn_blocking(move || {
         let mut nvidia = capture(tool(
             "nvidia-smi",
@@ -345,30 +346,25 @@ async fn install_runtime(
 
 #[tauri::command]
 fn list_models(state: State<'_, AppState>) -> Vec<library::ModelRecord> {
-    state.library.lock().unwrap().models.clone()
+    state.library.locked().models.clone()
 }
 
 #[tauri::command]
 fn add_model(state: State<'_, AppState>, path: String) -> Reply<library::ModelRecord> {
     reply((|| {
         let record = library::inspect(&PathBuf::from(&path))?;
-        state.library.lock().unwrap().upsert(record.clone())?;
+        state.library.locked().upsert(record.clone())?;
         Ok(record)
     })())
 }
 
 #[tauri::command]
 fn remove_model(state: State<'_, AppState>, id: String) -> Reply<()> {
-    let loaded = state
-        .engine
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|l| l.model_id.clone());
+    let loaded = state.engine.locked().as_ref().map(|l| l.model_id.clone());
     if loaded.as_deref() == Some(id.as_str()) {
         return Err("unload the model before removing it".into());
     }
-    reply(state.library.lock().unwrap().remove(&id))
+    reply(state.library.locked().remove(&id))
 }
 
 fn http() -> Curl {
@@ -568,7 +564,7 @@ fn start_download(app: &AppHandle, request: PendingDownload) -> Result<()> {
     let state = app.state::<AppState>();
     let cancelled = Arc::new(AtomicBool::new(false));
     {
-        let mut active = state.download.lock().unwrap();
+        let mut active = state.download.locked();
         ensure!(active.is_none(), "another model is already downloading");
         *active = Some(cancelled.clone());
     }
@@ -595,10 +591,10 @@ fn start_download(app: &AppHandle, request: PendingDownload) -> Result<()> {
         )
         .and_then(|path| {
             let record = library::inspect(&path)?;
-            state.library.lock().unwrap().upsert(record.clone())?;
+            state.library.locked().upsert(record.clone())?;
             Ok(record)
         });
-        *state.download.lock().unwrap() = None;
+        *state.download.locked() = None;
         match result {
             Ok(record) => {
                 let _ = app.emit(
@@ -667,7 +663,7 @@ fn hub_link_payload(url: &str) -> Value {
 fn deliver_hub_link(app: &AppHandle, url: &str) {
     let payload = hub_link_payload(url);
     let links = app.state::<Mutex<HubLinks>>();
-    let mut links = links.lock().unwrap();
+    let mut links = links.locked();
     if links.ready {
         let _ = app.emit("hub-link", payload);
     } else if links.pending.len() < PENDING_HUB_LINKS {
@@ -688,7 +684,7 @@ fn focus_main_window(app: &AppHandle) {
 /// the app, for one).
 #[tauri::command]
 fn hub_links_ready(links: State<'_, Mutex<HubLinks>>) -> Vec<Value> {
-    let mut links = links.lock().unwrap();
+    let mut links = links.locked();
     links.ready = true;
     std::mem::take(&mut links.pending)
 }
@@ -710,7 +706,7 @@ fn hub_resume(app: AppHandle, id: String) -> Reply<PendingDownload> {
 
 #[tauri::command]
 fn hub_pause(state: State<'_, AppState>) {
-    if let Some(flag) = state.download.lock().unwrap().as_ref() {
+    if let Some(flag) = state.download.locked().as_ref() {
         flag.store(true, Ordering::SeqCst);
     }
 }
@@ -738,13 +734,7 @@ fn open_model_page(repo: String) -> Reply<()> {
 
 #[tauri::command]
 fn open_release_page(state: State<'_, AppState>) -> Reply<()> {
-    let tag = state
-        .update
-        .lock()
-        .unwrap()
-        .update
-        .as_ref()
-        .map(|u| u.tag.clone());
+    let tag = state.update.locked().update.as_ref().map(|u| u.tag.clone());
     let url = match tag {
         Some(tag) => format!(
             "https://github.com/{}/releases/tag/{tag}",
@@ -760,8 +750,7 @@ fn reveal_model(state: State<'_, AppState>, id: String) -> Reply<()> {
     reply((|| {
         let path = state
             .library
-            .lock()
-            .unwrap()
+            .locked()
             .get(&id)
             .map(|r| r.path.clone())
             .context("unknown model")?;
@@ -781,20 +770,14 @@ fn reveal_model(state: State<'_, AppState>, id: String) -> Reply<()> {
 async fn delete_model(app: AppHandle, id: String) -> Reply<()> {
     off_main(app, move |state| {
         (|| {
-            let loaded = state
-                .engine
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map(|l| l.model_id.clone());
+            let loaded = state.engine.locked().as_ref().map(|l| l.model_id.clone());
             ensure!(
                 loaded.as_deref() != Some(id.as_str()),
                 "unload the model before deleting it"
             );
             let path = state
                 .library
-                .lock()
-                .unwrap()
+                .locked()
                 .get(&id)
                 .map(|r| r.path.clone())
                 .context("unknown model")?;
@@ -805,7 +788,7 @@ async fn delete_model(app: AppHandle, id: String) -> Reply<()> {
             {
                 std::fs::remove_dir_all(&folder)?;
             }
-            state.library.lock().unwrap().remove(&id)
+            state.library.locked().remove(&id)
         })()
     })
     .await
@@ -814,7 +797,7 @@ async fn delete_model(app: AppHandle, id: String) -> Reply<()> {
 fn set_update(app: &AppHandle, change: impl FnOnce(&mut UpdateStatus)) {
     let state = app.state::<AppState>();
     let snapshot = {
-        let mut status = state.update.lock().unwrap();
+        let mut status = state.update.locked();
         change(&mut status);
         status.clone()
     };
@@ -828,7 +811,7 @@ fn refresh_update(app: &AppHandle) {
         return;
     }
     let current = current_release(app);
-    let channel = *state.channel.lock().unwrap();
+    let channel = *state.channel.locked();
     let dir = state.layout.data_dir.join("updates");
     set_update(app, |s| {
         s.phase = "checking";
@@ -885,7 +868,7 @@ fn refresh_update(app: &AppHandle) {
 
 #[tauri::command]
 fn update_status(state: State<'_, AppState>) -> UpdateStatus {
-    state.update.lock().unwrap().clone()
+    state.update.locked().clone()
 }
 
 #[tauri::command]
@@ -904,7 +887,7 @@ fn set_update_channel(app: AppHandle, channel: Channel) -> Reply<()> {
             "stable"
         };
         std::fs::write(channel_file(&state.layout), name)?;
-        *state.channel.lock().unwrap() = channel;
+        *state.channel.locked() = channel;
         set_update(&app, |s| s.channel = channel);
         std::thread::spawn(move || refresh_update(&app));
         Ok(())
@@ -917,20 +900,14 @@ fn update_install(app: AppHandle) -> Reply<()> {
     reply((|| {
         let state = app.state::<AppState>();
         let installer = {
-            let status = state.update.lock().unwrap();
+            let status = state.update.locked();
             ensure!(status.phase == "ready", "the update is not ready yet");
             status
                 .installer
                 .clone()
                 .context("the update is not ready yet")?
         };
-        let found = state
-            .update
-            .lock()
-            .unwrap()
-            .update
-            .clone()
-            .context("no update")?;
+        let found = state.update.locked().update.clone().context("no update")?;
         ensure!(
             hub::sha256_file(&installer)? == found.sha256,
             "the downloaded installer changed on disk; check again"
@@ -950,7 +927,7 @@ fn with_documents<T>(
     state: &AppState,
     action: impl FnOnce(&mut documents::Library) -> Result<T>,
 ) -> Result<T> {
-    let mut guard = state.documents.lock().unwrap();
+    let mut guard = state.documents.locked();
     if guard.is_none() {
         *guard = Some(documents::Library::open(
             &state.layout.data_dir.join("documents"),
@@ -1141,13 +1118,8 @@ struct AppEngine(AppHandle);
 impl server::Engine for AppEngine {
     fn model(&self) -> Option<String> {
         let state = self.0.state::<AppState>();
-        let id = state.engine.lock().unwrap().as_ref()?.model_id.clone();
-        state
-            .library
-            .lock()
-            .unwrap()
-            .get(&id)
-            .map(|r| r.name.clone())
+        let id = state.engine.locked().as_ref()?.model_id.clone();
+        state.library.locked().get(&id).map(|r| r.name.clone())
     }
 
     fn submit(
@@ -1159,17 +1131,13 @@ impl server::Engine for AppEngine {
     ) -> Result<mpsc::Receiver<Value>> {
         let state = self.0.state::<AppState>();
         let (sender, receiver) = mpsc::channel();
-        state
-            .routes
-            .lock()
-            .unwrap()
-            .insert(request_id.to_owned(), sender);
+        state.routes.locked().insert(request_id.to_owned(), sender);
         let sent = send(
             &state,
             protocol::generate_request_with_tools(request_id, messages, sampling, tools),
         );
         if let Err(error) = sent {
-            state.routes.lock().unwrap().remove(request_id);
+            state.routes.locked().remove(request_id);
             return Err(error);
         }
         Ok(receiver)
@@ -1199,8 +1167,7 @@ fn server_status_of(state: &AppState) -> ServerStatus {
         .unwrap_or_default();
     let address = state
         .server
-        .lock()
-        .unwrap()
+        .locked()
         .as_ref()
         .map(|h| h.address.to_string());
     ServerStatus {
@@ -1220,7 +1187,7 @@ fn server_start(app: AppHandle, config: server::Config) -> Reply<ServerStatus> {
     reply((|| {
         let state = app.state::<AppState>();
         config.address()?;
-        if let Some(old) = state.server.lock().unwrap().take() {
+        if let Some(old) = state.server.locked().take() {
             old.stop();
         }
         std::fs::write(
@@ -1235,21 +1202,21 @@ fn server_start(app: AppHandle, config: server::Config) -> Reply<ServerStatus> {
                 let _ = emitter.emit("server-log", line);
             }),
         )?;
-        *state.server.lock().unwrap() = Some(handle);
+        *state.server.locked() = Some(handle);
         Ok(server_status_of(&state))
     })())
 }
 
 #[tauri::command]
 fn server_stop(state: State<'_, AppState>) -> ServerStatus {
-    if let Some(handle) = state.server.lock().unwrap().take() {
+    if let Some(handle) = state.server.locked().take() {
         handle.stop();
     }
     server_status_of(&state)
 }
 
 fn stop_engine(state: &AppState) {
-    let loaded = state.engine.lock().unwrap().take();
+    let loaded = state.engine.locked().take();
     if let Some(loaded) = loaded {
         loaded.engine.shutdown(SHUTDOWN_GRACE);
     }
@@ -1267,8 +1234,7 @@ async fn load_model(
         stop_engine(&state);
         let record = state
             .library
-            .lock()
-            .unwrap()
+            .locked()
             .get(&id)
             .cloned()
             .context("unknown model")?;
@@ -1295,7 +1261,7 @@ async fn load_model(
                 // emits the turn-level events itself.
                 if let Some(id) = event.request_id.as_deref() {
                     let state = handle.state::<AppState>();
-                    let mut routes = state.routes.lock().unwrap();
+                    let mut routes = state.routes.locked();
                     if let Some(route) = routes.get(id) {
                         let _ = route.send(event.payload.clone());
                         if event.is_terminal_for_request() {
@@ -1323,8 +1289,8 @@ async fn load_model(
             EngineMessage::Exited { code, stderr_tail } => {
                 let state = handle.state::<AppState>();
                 // Dropping the senders ends every waiting server request with "engine exited".
-                state.routes.lock().unwrap().clear();
-                let mut engine = state.engine.lock().unwrap();
+                state.routes.locked().clear();
+                let mut engine = state.engine.locked();
                 if engine.as_ref().is_some_and(|l| l.epoch == epoch) {
                     engine.take();
                 }
@@ -1334,7 +1300,7 @@ async fn load_model(
                 );
             }
         })?;
-        *state.engine.lock().unwrap() = Some(Loaded {
+        *state.engine.locked() = Some(Loaded {
             epoch,
             model_id: id,
             context,
@@ -1350,7 +1316,7 @@ async fn load_model(
 
 fn send(state: &AppState, line: Result<Vec<u8>>) -> Result<()> {
     let line = line?;
-    let engine = state.engine.lock().unwrap();
+    let engine = state.engine.locked();
     engine
         .as_ref()
         .context("no model is loaded")?
@@ -1384,7 +1350,7 @@ fn generate(
     reply((|| {
         let options = options.unwrap_or_default();
         let (epoch, context) = {
-            let engine = state.engine.lock().unwrap();
+            let engine = state.engine.locked();
             let loaded = engine.as_ref().context("no model is loaded")?;
             (loaded.epoch, loaded.context.load(Ordering::SeqCst) as usize)
         };
@@ -1392,16 +1358,15 @@ fn generate(
             if let Some(task) = &options.agent_task {
                 let tools = state
                     .agents
-                    .lock()
-                    .unwrap()
+                    .locked()
                     .get(task)
                     .cloned()
                     .context("open the Agent task first")?;
-                let offered = tools.0.lock().unwrap().tools();
+                let offered = tools.0.locked().tools();
                 (offered, Some(tools))
             } else if options.mcp {
                 // Mac: with nothing connected the turn is a plain generation.
-                let offered = state.mcp.lock().unwrap().chat_tools();
+                let offered = state.mcp.locked().chat_tools();
                 (
                     offered,
                     Some(Arc::new(mcp::SharedManager(state.mcp.clone()))),
@@ -1429,8 +1394,7 @@ fn generate(
         )?;
         state
             .turns
-            .lock()
-            .unwrap()
+            .locked()
             .insert(request_id.clone(), turn.cancel.clone());
         let handle = app.clone();
         std::thread::spawn(move || {
@@ -1445,8 +1409,7 @@ fn generate(
             handle
                 .state::<AppState>()
                 .turns
-                .lock()
-                .unwrap()
+                .locked()
                 .remove(&request_id);
         });
         Ok(())
@@ -1455,7 +1418,7 @@ fn generate(
 
 #[tauri::command]
 fn cancel(state: State<'_, AppState>, request_id: String) -> Reply<()> {
-    if let Some(flag) = state.turns.lock().unwrap().get(&request_id) {
+    if let Some(flag) = state.turns.locked().get(&request_id) {
         flag.store(true, Ordering::SeqCst);
         return Ok(());
     }
@@ -1487,7 +1450,7 @@ struct McpStatus {
 
 fn mcp_status_of(state: &AppState) -> McpStatus {
     let registry = mcp_registry(state);
-    let manager = state.mcp.lock().unwrap();
+    let manager = state.mcp.locked();
     let (configs, error) = match mcp::list_servers(&registry) {
         Ok(configs) => (configs, manager.errors.get("configuration").cloned()),
         Err(error) => (Default::default(), Some(format!("{error:#}"))),
@@ -1528,11 +1491,7 @@ async fn mcp_set_enabled(app: AppHandle, enabled: bool, refresh: bool) -> Reply<
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let registry = mcp_registry(&state);
-        state
-            .mcp
-            .lock()
-            .unwrap()
-            .set_enabled(&registry, enabled, refresh);
+        state.mcp.locked().set_enabled(&registry, enabled, refresh);
         mcp_status_of(&state)
     })
     .await
@@ -1568,7 +1527,7 @@ fn agent_dir(state: &AppState, task: &str) -> Result<PathBuf> {
 }
 
 fn agent_tools(state: &AppState, task: &str) -> Result<Arc<agent::AgentTools>> {
-    let mut agents = state.agents.lock().unwrap();
+    let mut agents = state.agents.locked();
     if let Some(tools) = agents.get(task) {
         return Ok(tools.clone());
     }
@@ -1591,7 +1550,7 @@ struct AgentInfo {
 }
 
 fn agent_info(tools: &agent::AgentTools, task: &str) -> Result<AgentInfo> {
-    let workspace = tools.0.lock().unwrap();
+    let workspace = tools.0.locked();
     let state = workspace.state();
     Ok(AgentInfo {
         task: task.to_owned(),
@@ -1627,7 +1586,7 @@ async fn agent_import(app: AppHandle, task: String) -> Reply<Option<AgentInfo>> 
         };
         let state = app.state::<AppState>();
         let tools = agent_tools(&state, &task)?;
-        tools.0.lock().unwrap().import(&folder)?;
+        tools.0.locked().import(&folder)?;
         agent_info(&tools, &task).map(Some)
     })
     .await
@@ -1644,7 +1603,7 @@ async fn agent_set_permissions(
     off_main(app, move |state| {
         (|| {
             let tools = agent_tools(state, &task)?;
-            tools.0.lock().unwrap().set_permissions(permissions)?;
+            tools.0.locked().set_permissions(permissions)?;
             agent_info(&tools, &task)
         })()
     })
@@ -1654,7 +1613,7 @@ async fn agent_set_permissions(
 #[tauri::command]
 async fn agent_changes(app: AppHandle, task: String) -> Reply<Vec<agent::Change>> {
     off_main(app, move |state| {
-        agent_tools(state, &task).and_then(|tools| tools.0.lock().unwrap().changes())
+        agent_tools(state, &task).and_then(|tools| tools.0.locked().changes())
     })
     .await
 }
@@ -1662,7 +1621,7 @@ async fn agent_changes(app: AppHandle, task: String) -> Reply<Vec<agent::Change>
 #[tauri::command]
 async fn agent_apply(app: AppHandle, task: String) -> Reply<usize> {
     off_main(app, move |state| {
-        agent_tools(state, &task).and_then(|tools| tools.0.lock().unwrap().apply())
+        agent_tools(state, &task).and_then(|tools| tools.0.locked().apply())
     })
     .await
 }
@@ -1673,7 +1632,7 @@ async fn agent_discard(app: AppHandle, task: String) -> Reply<()> {
     off_main(app, move |state| {
         (|| {
             let dir = agent_dir(state, &task)?;
-            state.agents.lock().unwrap().remove(&task);
+            state.agents.locked().remove(&task);
             if dir.exists() {
                 std::fs::remove_dir_all(dir)?;
             }
@@ -1824,13 +1783,13 @@ fn main() {
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             let state = handle.state::<AppState>();
-            if let Some(flag) = state.download.lock().unwrap().as_ref() {
+            if let Some(flag) = state.download.locked().as_ref() {
                 flag.store(true, Ordering::SeqCst);
             }
-            if let Some(handle) = state.server.lock().unwrap().take() {
+            if let Some(handle) = state.server.locked().take() {
                 handle.stop();
             }
-            for flag in state.turns.lock().unwrap().values() {
+            for flag in state.turns.locked().values() {
                 flag.store(true, Ordering::SeqCst);
             }
             stop_engine(&state);

@@ -6,6 +6,7 @@
 //! outside loopback requires an API key. Plain std networking, one request per connection.
 
 use crate::protocol::{Message, Sampling};
+use crate::sync::LockExt;
 use crate::turn;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -915,7 +916,7 @@ fn start_with(
                 let (engine, log, active, key) =
                     (engine.clone(), log.clone(), active.clone(), key.clone());
                 std::thread::spawn(move || {
-                    let api_key = key.lock().unwrap().clone();
+                    let api_key = key.locked().clone();
                     let mut guarded = DeadlineStream {
                         stream: &stream,
                         deadline: Instant::now() + request_deadline,

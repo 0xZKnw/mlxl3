@@ -4,6 +4,7 @@
 //! descriptors, the process tree is killed with `taskkill /T` (a process group on Unix), HTTP
 //! servers go through the system `curl.exe`, file locks use `std::fs::File::lock` and URL
 //! checks no longer need `hyper`. Protocol, budgets, deadlines and configuration are unchanged.
+use crate::sync::LockExt;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1021,7 +1022,7 @@ pub struct SharedManager(pub std::sync::Arc<std::sync::Mutex<Manager>>);
 
 impl crate::turn::ToolBox for SharedManager {
     fn server_of(&self, name: &str) -> String {
-        let manager = self.0.lock().unwrap();
+        let manager = self.0.locked();
         manager
             .tools
             .get(name)
@@ -1030,10 +1031,7 @@ impl crate::turn::ToolBox for SharedManager {
     }
 
     fn call(&self, name: &str, arguments: Value, cancelled: &AtomicBool) -> ToolResult {
-        self.0
-            .lock()
-            .unwrap()
-            .call_cancellable(name, arguments, cancelled)
+        self.0.locked().call_cancellable(name, arguments, cancelled)
     }
 }
 
