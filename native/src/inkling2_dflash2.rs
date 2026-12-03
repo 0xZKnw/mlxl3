@@ -316,6 +316,10 @@ pub struct Inkling2Dflash2 {
     pending: std::cell::RefCell<Vec<Array>>,
     /// S4: whether `append_context` defers its features (`MLXL3_INKLING_DFLASH2_BATCH_CONTEXT=0`: adds them at once).
     batch_context: bool,
+    /// V4: per layer, the buffer the cache's keys and values are views of (`None`: plain arrays in `caches`).
+    rings: std::cell::RefCell<Vec<Option<Ring>>>,
+    /// V4: whether contexts go to rings (`MLXL3_INKLING_DFLASH2_RING`).
+    ring: bool,
     /// S4b test variant: deferred features submitted for evaluation as they are added (`async_eval`).
     eager_features: bool,
     /// DFLASH2-2026-11-25-INK2M-F1: every request runs the trained block of `block_size` rows and reads its first
@@ -329,6 +333,102 @@ pub struct Inkling2Dflash2 {
 /// F1 setting of `MLXL3_INKLING_DFLASH2_FULL_BLOCK`: the whole trained block unless "0".
 pub(crate) fn full_block_setting(value: Option<&str>) -> bool {
     value != Some("0")
+}
+
+/// SPEED-2026-12-03-INK2M-DEC V4 setting of `MLXL3_INKLING_DFLASH2_RING`: context K/V kept in preallocated buffers
+/// written in place unless "0" (then every append and every block concatenates the whole window).
+pub(crate) fn ring_setting(value: Option<&str>) -> bool {
+    value != Some("0")
+}
+
+/// Rows a ring keeps beyond the window and the block, so most appends write in place before a compaction.
+const RING_SLACK: i32 = 256;
+
+#[cfg(test)]
+thread_local! {
+    /// V4 mutation for the parity test: a compaction keeps the surviving rows one row too early.
+    static RING_MUTATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// SPEED-2026-12-03-INK2M-DEC V4: the context keys (or values) `[1, KV, cap, D]` FP16 of one layer, live rows at
+/// `[base, base + len)` in the order the concatenations kept them; rows past them are scratch (a block's rows).
+struct Ring {
+    keys: Array,
+    values: Array,
+    base: i32,
+    len: i32,
+}
+
+impl Ring {
+    /// The live rows of `keys` / `values` (`[1, KV, S, D]`) in a new buffer with room for `reserve` more rows.
+    fn from_rows(keys: &Array, values: &Array, window: i32, reserve: i32) -> Result<Self> {
+        let shape = keys.shape();
+        ensure!(
+            shape.len() == 4 && values.shape() == shape,
+            "DFlash2 ring rows {shape:?}"
+        );
+        let len = shape[2];
+        let cap = len.max(window) + reserve + RING_SLACK;
+        let full = [shape[0], shape[1], cap, shape[3]];
+        let at = [0, 0, 0, 0];
+        Ok(Self {
+            keys: Array::zeros_dtype(&full, keys.dtype())?.slice_update(keys, &at)?,
+            values: Array::zeros_dtype(&full, values.dtype())?.slice_update(values, &at)?,
+            base: 0,
+            len,
+        })
+    }
+
+    /// The same buffer without live rows.
+    fn emptied(mut self) -> Self {
+        self.len = 0;
+        self
+    }
+
+    fn live(&self, a: &Array) -> Result<Array> {
+        a.slice(2, self.base, self.base + self.len)
+    }
+
+    /// Appends `k` / `v` (`[1, KV, rows, D]`) and keeps the last `window` rows, as the concatenation then slice
+    /// did; `reserve` rows stay free after them for a block.
+    fn append(mut self, k: &Array, v: &Array, window: i32, reserve: i32) -> Result<Self> {
+        let rows = k.shape()[2];
+        ensure!(rows >= 1 && v.shape()[2] == rows, "DFlash2 ring append");
+        if rows >= window {
+            let from = rows - window;
+            return Self::from_rows(
+                &k.slice(2, from, rows)?,
+                &v.slice(2, from, rows)?,
+                window,
+                reserve,
+            );
+        }
+        let kept = self.len.min(window - rows);
+        let cap = self.keys.shape()[2];
+        if self.base + self.len + rows + reserve > cap {
+            // compaction: the surviving rows to the front of a new buffer
+            #[cfg(test)]
+            let shift =
+                i32::from(RING_MUTATION.with(std::cell::Cell::get) && kept > 0 && self.len > kept);
+            #[cfg(not(test))]
+            let shift = 0;
+            let from = self.base + self.len - kept - shift;
+            let mut next = Self::from_rows(
+                &self.keys.slice(2, from, from + kept)?,
+                &self.values.slice(2, from, from + kept)?,
+                window,
+                reserve,
+            )?;
+            next.len = kept;
+            self = next;
+        }
+        let at = [0, 0, self.base + self.len, 0];
+        self.keys = self.keys.slice_update(k, &at)?;
+        self.values = self.values.slice_update(v, &at)?;
+        self.base += self.len - kept;
+        self.len = kept + rows;
+        Ok(self)
+    }
 }
 
 /// S4 setting of `MLXL3_INKLING_DFLASH2_BATCH_CONTEXT`: batched unless "0".
@@ -452,6 +552,8 @@ impl Inkling2Dflash2 {
             successor: codebook("candidate_selector.successor_codebook")?,
             caches: std::cell::RefCell::new(vec![Cache::default(); config.num_hidden_layers]),
             pending: std::cell::RefCell::new(Vec::new()),
+            rings: std::cell::RefCell::new((0..config.num_hidden_layers).map(|_| None).collect()),
+            ring: ring_setting(std::env::var("MLXL3_INKLING_DFLASH2_RING").ok().as_deref()),
             batch_context: batch_context_setting(
                 std::env::var("MLXL3_INKLING_DFLASH2_BATCH_CONTEXT")
                     .ok()
@@ -488,7 +590,21 @@ impl Inkling2Dflash2 {
         for cache in self.caches.get_mut() {
             *cache = Cache::default();
         }
+        for ring in self.rings.get_mut() {
+            *ring = None;
+        }
         self.pending.get_mut().clear();
+    }
+
+    /// V4 test setting: rings on or off (the caches are kept).
+    #[cfg(test)]
+    pub(crate) fn set_ring(&mut self, enabled: bool) -> Result<()> {
+        self.flush_context()?;
+        for ring in self.rings.get_mut() {
+            *ring = None;
+        }
+        self.ring = enabled;
+        Ok(())
     }
 
     /// Absolute position of the next context row (deferred rows included).
@@ -551,6 +667,9 @@ impl Inkling2Dflash2 {
             "DFlash2 context of another drafter"
         );
         *self.caches.get_mut() = saved.caches.clone();
+        for ring in self.rings.get_mut() {
+            *ring = None;
+        }
         self.pending.get_mut().clear();
         Ok(())
     }
@@ -614,7 +733,9 @@ impl Inkling2Dflash2 {
         let theta = self.config.rope_theta();
         let (kv, d) = (self.config.num_key_value_heads, self.config.head_dim);
         let rows = features.shape()[0];
-        for (layer, cache) in self.layers.iter().zip(caches.iter_mut()) {
+        let reserve = self.config.dflash_config.block_size as i32;
+        let mut rings = self.rings.borrow_mut();
+        for (layer_index, (layer, cache)) in self.layers.iter().zip(caches.iter_mut()).enumerate() {
             let k = {
                 let rows = context.shape()[0];
                 layer
@@ -634,6 +755,23 @@ impl Inkling2Dflash2 {
                 .reshape(&[rows, kv, d])?
                 .transpose(&[1, 0, 2])?
                 .reshape(&[1, kv, rows, d])?;
+            if self.ring {
+                // V4: drop the views so the buffer is updated in place
+                let (keys, values) = (cache.keys.take(), cache.values.take());
+                let ring = match (rings[layer_index].take(), keys, values) {
+                    (Some(ring), _, _) => ring,
+                    (None, Some(keys), Some(values)) => {
+                        Ring::from_rows(&keys, &values, window, reserve)?
+                    }
+                    (None, _, _) => Ring::from_rows(&k, &v, window, reserve)?.emptied(),
+                };
+                let ring = ring.append(&k, &v, window, reserve)?;
+                cache.keys = Some(ring.live(&ring.keys)?);
+                cache.values = Some(ring.live(&ring.values)?);
+                rings[layer_index] = Some(ring);
+                cache.offset += rows;
+                continue;
+            }
             let (mut keys, mut values) = match (&cache.keys, &cache.values) {
                 (Some(keys), Some(values)) => (
                     Array::concatenate(&[keys, &k], 2)?,
@@ -666,7 +804,8 @@ impl Inkling2Dflash2 {
         );
         let eps = c.rms_norm_eps;
         self.flush_context()?;
-        let caches = self.caches.borrow();
+        let mut caches = self.caches.borrow_mut();
+        let mut rings = self.rings.borrow_mut();
         let position = caches.first().map_or(0, |c| c.offset);
         let theta = c.rope_theta();
         let (heads, kv, d) = (c.num_attention_heads, c.num_key_value_heads, c.head_dim);
@@ -689,7 +828,7 @@ impl Inkling2Dflash2 {
         } else {
             None
         };
-        for (index, (layer, cache)) in self.layers.iter().zip(caches.iter()).enumerate() {
+        for (index, (layer, cache)) in self.layers.iter().zip(caches.iter_mut()).enumerate() {
             if let Some((prev, out, coefficients)) = pending.take() {
                 residual =
                     self.layers[prev]
@@ -710,14 +849,38 @@ impl Inkling2Dflash2 {
                 .heads(&layer.k.forward(&x)?, kv, Some(&layer.k_norm))?
                 .rope(d, theta, position)?;
             let v = self.heads(&layer.v.forward(&x)?, kv, None)?;
-            let (keys, values, layer_context) = match (&cache.keys, &cache.values) {
-                (Some(keys), Some(values)) => (
-                    Array::concatenate(&[keys, &k], 2)?,
-                    Array::concatenate(&[values, &v], 2)?,
-                    keys.shape()[2],
-                ),
-                _ => (k, v, 0),
-            };
+            let (keys, values, layer_context) =
+                match (rings[index].take(), &cache.keys, &cache.values) {
+                    (Some(mut ring), _, _) => {
+                        // V4: the block's rows written after the live rows, in place (the views dropped first)
+                        cache.keys = None;
+                        cache.values = None;
+                        let end = ring.base + ring.len + rows;
+                        if end > ring.keys.shape()[2] {
+                            let (keys, values) = (ring.live(&ring.keys)?, ring.live(&ring.values)?);
+                            ring = Ring::from_rows(&keys, &values, c.sliding_window, rows)?;
+                        }
+                        let end = ring.base + ring.len + rows;
+                        let at = [0, 0, ring.base + ring.len, 0];
+                        ring.keys = ring.keys.slice_update(&k, &at)?;
+                        ring.values = ring.values.slice_update(&v, &at)?;
+                        let attended = (
+                            ring.keys.slice(2, ring.base, end)?,
+                            ring.values.slice(2, ring.base, end)?,
+                            ring.len,
+                        );
+                        cache.keys = Some(ring.live(&ring.keys)?);
+                        cache.values = Some(ring.live(&ring.values)?);
+                        rings[index] = Some(ring);
+                        attended
+                    }
+                    (None, Some(keys), Some(values)) => (
+                        Array::concatenate(&[keys, &k], 2)?,
+                        Array::concatenate(&[values, &v], 2)?,
+                        keys.shape()[2],
+                    ),
+                    _ => (k, v, 0),
+                };
             ensure!(
                 layer_context == context,
                 "DFlash2 layer {index}: {layer_context} context rows, layer 0 has {context}"
@@ -2554,6 +2717,151 @@ mod tests {
             narrow_first * 100 < cases * 90,
             "the mutation (blocks of count + 1 rows) is not detected: {narrow_first} / {cases}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn ring_is_on_unless_zero() {
+        assert!(ring_setting(None));
+        assert!(ring_setting(Some("1")));
+        assert!(!ring_setting(Some("0")));
+    }
+
+    /// SPEED-2026-12-03-INK2M-DEC V4: context rings give the caches and block rows of the concatenations bit for
+    /// bit — a 1 500-row chunk, 1 200 single appends (past the 2 048-row window and through two compactions) with
+    /// a block every 7 appends, a D1 snapshot restored after 40 more appends, then a 2 500-row chunk (wider than
+    /// the window) and more blocks. Real context features (the target's taps over `MLXL3_INKLING_ROWS` text) and
+    /// real block embeddings. A compaction that keeps the rows one row early is detected.
+    #[test]
+    #[ignore = "requires an Apple GPU, MLXL3_INKLING_MODEL, MLXL3_DFLASH2_MODEL and MLXL3_INKLING_ROWS"]
+    fn ring_context_matches_concatenation() -> Result<()> {
+        let mut target = Inkling2::load(Path::new(&std::env::var("MLXL3_INKLING_MODEL")?))?;
+        let mut dflash =
+            Inkling2Dflash2::load(Path::new(&std::env::var("MLXL3_DFLASH2_MODEL")?), &target)?;
+        let h = dflash.config().hidden_size;
+        let block = dflash.config().dflash_config.block_size as i32;
+        let mask = dflash.config().dflash_config.mask_token_id;
+        let taps = dflash.taps().to_vec();
+        // real context features (the target's taps over real text) and real block embeddings
+        let rows = rows_file()?;
+        let vocab = target.unpadded_vocab() as u32;
+        let mut text = Vec::new();
+        for index in 0..rows["rows"].as_array().context("rows")?.len() {
+            text.extend(row_tokens(&rows, index, vocab)?.1);
+        }
+        ensure!(
+            text.len() >= 2200,
+            "not enough text ({} tokens)",
+            text.len()
+        );
+        let (features, _) = prefill(&mut target, &text[..2200], &taps)?;
+        features.eval()?;
+        let first = features.slice(0, 0, 1500)?;
+        // 1 200 single appends (the 700 remaining rows, then again from row 1 500): past the window at the 548th,
+        // then a compaction every 256 appends
+        let singles: Vec<Array> = (0..1200)
+            .map(|i| {
+                let r = 1500 + i % 700;
+                features.slice(0, r, r + 1)
+            })
+            .collect::<Result<_>>()?;
+        let wide = Array::concatenate(&[&features, &features.slice(0, 0, 300)?], 0)?;
+        let embeds: Vec<Array> = (0..8)
+            .map(|i| {
+                let mut ids = vec![text[100 + 37 * i]];
+                ids.extend(std::iter::repeat_n(mask, block as usize - 1));
+                let e = target.embed_tokens(&Array::from_u32(&ids, &[block])?)?;
+                e.eval()?;
+                Ok(e)
+            })
+            .collect::<Result<_>>()?;
+        let bits = |a: &Array| -> Result<Vec<u32>> {
+            Ok(a.astype(Dtype::Float32)?
+                .to_f32()?
+                .iter()
+                .map(|x| x.to_bits())
+                .collect())
+        };
+        type Trace = (Vec<Vec<u32>>, Vec<(i32, Vec<i32>, Vec<u32>, Vec<u32>)>);
+        let run = |dflash: &mut Inkling2Dflash2, ring: bool, mutate: bool| -> Result<Trace> {
+            dflash.reset();
+            dflash.set_ring(ring)?;
+            RING_MUTATION.with(|m| m.set(mutate));
+            let result = (|| -> Result<Trace> {
+                let mut hidden = Vec::new();
+                let mut blocks = embeds.iter().cycle();
+                dflash.append_context(&first)?;
+                let mut saved = None;
+                for (i, f) in singles.iter().enumerate() {
+                    dflash.append_context(f)?;
+                    if i % 7 == 6 {
+                        hidden.push(bits(
+                            &dflash.block_hidden(blocks.next().context("embeds")?)?,
+                        )?);
+                    }
+                    if i == 300 {
+                        saved = Some(dflash.context_snapshot()?);
+                    }
+                    if i == 340 {
+                        dflash.restore_context(saved.as_ref().context("snapshot")?)?;
+                    }
+                }
+                dflash.append_context(&wide)?;
+                for f in &singles[..20] {
+                    dflash.append_context(f)?;
+                    hidden.push(bits(
+                        &dflash.block_hidden(blocks.next().context("embeds")?)?,
+                    )?);
+                }
+                dflash.flush_context()?;
+                let caches = dflash
+                    .caches
+                    .borrow()
+                    .iter()
+                    .map(|c| {
+                        let keys = c.keys.as_ref().context("no keys")?;
+                        let values = c.values.as_ref().context("no values")?;
+                        Ok((c.offset, keys.shape().to_vec(), bits(keys)?, bits(values)?))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                Ok((hidden, caches))
+            })();
+            RING_MUTATION.with(|m| m.set(false));
+            result
+        };
+        let plain = run(&mut dflash, false, false)?;
+        let ring = run(&mut dflash, true, false)?;
+        ensure!(
+            plain.0.len() == ring.0.len() && !plain.0.is_empty(),
+            "block counts"
+        );
+        for (i, (a, b)) in plain.0.iter().zip(&ring.0).enumerate() {
+            ensure!(
+                a.len() == (block * h) as usize && a.iter().all(|x| f32::from_bits(*x).is_finite()),
+                "block {i}: shape or non-finite rows"
+            );
+            ensure!(a == b, "block {i}: ring rows differ from the concatenation");
+        }
+        ensure!(plain.1.len() == ring.1.len(), "layer counts");
+        for (layer, (a, b)) in plain.1.iter().zip(&ring.1).enumerate() {
+            ensure!(
+                a.1 == vec![1, 8, 2048, 128],
+                "layer {layer}: cache shape {:?}",
+                a.1
+            );
+            ensure!(
+                a == b,
+                "layer {layer}: ring cache differs from the concatenation"
+            );
+        }
+        let mutated = run(&mut dflash, true, true)?;
+        let detected = mutated.1 != plain.1 || mutated.0 != plain.0;
+        println!(
+            "V4 ring: {} blocks and {} layers identical; mutation detected: {detected}",
+            plain.0.len(),
+            plain.1.len()
+        );
+        ensure!(detected, "the early-compaction mutation was not detected");
         Ok(())
     }
 
