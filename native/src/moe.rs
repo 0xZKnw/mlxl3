@@ -696,6 +696,111 @@ pub fn finish_and_reduce(raw: &Array, output_scales: &Array, scores: &Array) -> 
         .sum(1, false)
 }
 
+/// SPEED-2026-12-03-INK2M-R: `finish_and_reduce(down.take(inverse, 0), svh.take(selected, 0), scores)` in one
+/// kernel (`_expert_fused_reduce.metal`), same arithmetic as the MLX 0.32.2 chain: the down rows are read through
+/// `inverse` and the output scales through `selected` instead of being gathered. `None` (the caller keeps the MLX
+/// chain) outside the kernel's contract: F16 down output and scales, F32 scores, width a multiple of 128.
+pub(crate) fn fused_finish_and_reduce(
+    down: &Array,
+    inverse: &Array,
+    selected: &Array,
+    svh: &Array,
+    scores: &Array,
+) -> Result<Option<Array>> {
+    fused_finish_and_reduce_with(down, inverse, selected, svh, scores, 0)
+}
+
+fn fused_finish_and_reduce_with(
+    down: &Array,
+    inverse: &Array,
+    selected: &Array,
+    svh: &Array,
+    scores: &Array,
+    mutation: u8,
+) -> Result<Option<Array>> {
+    let (Ok([sorted, width]), Ok([experts, svh_width]), Ok([rows, top_k])) = (
+        <[i32; 2]>::try_from(down.shape()),
+        <[i32; 2]>::try_from(svh.shape()),
+        <[i32; 2]>::try_from(scores.shape()),
+    ) else {
+        return Ok(None);
+    };
+    if down.dtype() != Dtype::Float16
+        || svh.dtype() != Dtype::Float16
+        || scores.dtype() != Dtype::Float32
+        || width <= 0
+        || width % 128 != 0
+        || svh_width != width
+        || !(1..=16).contains(&top_k)
+        || rows <= 0
+        || experts <= 0
+    {
+        return Ok(None);
+    }
+    let slots = rows
+        .checked_mul(top_k)
+        .context("fused reduce slot overflow")?;
+    ensure!(
+        inverse.shape() == [slots]
+            && selected.shape() == [slots]
+            && inverse.dtype() == Dtype::UInt32
+            && selected.dtype() == Dtype::UInt32
+            && sorted >= slots,
+        "invalid fused expert reduction inputs"
+    );
+    let header = format!(
+        "{}#define WIDTH {width}u\n#define TOP_K {top_k}u\n#define SCALE_BITS {}u\n#define MUTATION {mutation}\n",
+        crate::linear::LANE_HADAMARD_HEADER,
+        (1.0 / 128.0f32.sqrt()).to_bits(),
+    );
+    let threads = 8 * top_k;
+    Ok(Some(
+        array::metal_kernel(
+            &format!("mlxl3_rs_expert_fused_reduce_w{width}_k{top_k}_m{mutation}_v1"),
+            &["down", "inverse", "selected", "svh", "scores"],
+            &["out"],
+            &header,
+            include_str!("../shaders/_expert_fused_reduce.metal"),
+            &[down, inverse, selected, svh, scores],
+            &[vec![rows, width]],
+            &[Dtype::Float32],
+            [(width / 128) * threads, rows, 1],
+            [threads, 1, 1],
+        )?
+        .remove(0),
+    ))
+}
+
+/// SPEED-2026-12-03-INK2M-R: the fused reduction of the segmented (prefill) expert path runs unless
+/// `MLXL3_EXPERT_FUSED_REDUCE=0` (on by default, user decision after the bit-identity checks).
+fn expert_fused_reduce() -> bool {
+    static VALUE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    match EXPERT_FUSED_REDUCE_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => false,
+        1 => true,
+        _ => *VALUE.get_or_init(|| {
+            fused_reduce_setting(std::env::var("MLXL3_EXPERT_FUSED_REDUCE").ok().as_deref())
+        }),
+    }
+}
+
+/// `MLXL3_EXPERT_FUSED_REDUCE`: only `0` turns the fused reduction off.
+fn fused_reduce_setting(value: Option<&str>) -> bool {
+    value != Some("0")
+}
+
+static EXPERT_FUSED_REDUCE_OVERRIDE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(2);
+
+/// Test hook: force the fused expert reduction on/off (`None` = env).
+#[cfg(test)]
+pub(crate) fn set_expert_fused_reduce(value: Option<bool>) {
+    EXPERT_FUSED_REDUCE_OVERRIDE.store(
+        value.map_or(2, u8::from),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
 pub struct Exl3SwitchGlu {
     gu_trellis: Array,
     gu_suh: Array,
@@ -1378,6 +1483,12 @@ impl Exl3SwitchGlu {
             self.down_k,
             self.cb,
         )?;
+        if expert_fused_reduce()
+            && let Some(out) =
+                fused_finish_and_reduce(&down, &plan.inverse, selected, &self.down_svh, scores)?
+        {
+            return Ok(out);
+        }
         finish_and_reduce(
             &down.take(&plan.inverse, 0)?,
             &self.down_svh.take(selected, 0)?,
@@ -1455,10 +1566,650 @@ impl Exl3SwitchGlu {
     }
 }
 
+/// SPEED-2026-12-03-INK2M-L1 (bench only): variants of the segmented expert kernel of the prefill.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LabKernel {
+    /// The production kernel (`expert_segmented_qmm`).
+    Prod,
+    /// The bench source with every `LAB_*` switch off: must give the bits of `Prod`.
+    Lab0,
+    /// Weights read as FP16 from a buffer decoded beforehand with the same decode: must give the bits of `Prod`.
+    Predecoded,
+    /// Decode only at the first depth step, the fragment reused after (wrong outputs).
+    NoDecode,
+    /// Every tile reads activation rows 0..63 (wrong outputs).
+    SameLeft,
+    NoDecodeSameLeft,
+    /// Decode without `matmul2d` (sum kept alive; wrong outputs).
+    NoMma,
+}
+
+#[cfg(test)]
+impl LabKernel {
+    pub(crate) const TIMED: [Self; 6] = [
+        Self::Prod,
+        Self::Predecoded,
+        Self::NoDecode,
+        Self::SameLeft,
+        Self::NoDecodeSameLeft,
+        Self::NoMma,
+    ];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Prod => "prod",
+            Self::Lab0 => "lab0",
+            Self::Predecoded => "predecoded",
+            Self::NoDecode => "no_decode",
+            Self::SameLeft => "same_left",
+            Self::NoDecodeSameLeft => "no_decode+same_left",
+            Self::NoMma => "no_mma",
+        }
+    }
+
+    /// (predecoded, no_decode, no_mma, same_left)
+    fn flags(self) -> (u8, u8, u8, u8) {
+        match self {
+            Self::Prod | Self::Lab0 => (0, 0, 0, 0),
+            Self::Predecoded => (1, 0, 0, 0),
+            Self::NoDecode => (0, 1, 0, 0),
+            Self::SameLeft => (0, 0, 0, 1),
+            Self::NoDecodeSameLeft => (0, 1, 0, 1),
+            Self::NoMma => (0, 0, 1, 0),
+        }
+    }
+}
+
+/// The production shader with the bench switches; every replaced text must occur exactly once.
+#[cfg(test)]
+fn lab_shared_kernel_source() -> Result<String> {
+    let mut source = include_str!("../shaders/_expert_qmm_shared_tensor_kernel.metal").to_string();
+    let edits: [(&str, &str); 6] = [
+        (
+            "for (uint depth = 0u; depth < INPUT_DIMS; depth += BK) {\n    for (ushort index = 0; index < right.get_capacity(); ++index) {",
+            "float lab_sink = 0.0f;\nfor (uint depth = 0u; depth < INPUT_DIMS; depth += BK) {\n    if (!LAB_NO_DECODE || depth == 0u) for (ushort index = 0; index < right.get_capacity(); ++index) {",
+        ),
+        (
+            "        ulong merged = (ulong(words[word0]) << 32) | ulong(words[word1]);\n        uint codeword = uint(merged >> shift) & 0xffffu;\n        right[index] = half(mlxl3_decode_codeword(codeword, 0));",
+            "#if LAB_PREDECODED\n        {\n            auto lab_c = right.get_multidimensional_index(index);\n            uint lab_col = uint(lab_c[0]);\n            uint lab_row = depth + uint(lab_c[1]);\n            right[index] = predecoded[ulong((lab_row >> 4u) * TILES_N + output_tile + (lab_col >> 4u)) * 256u\n                + (lab_row & 15u) * 16u + (lab_col & 15u)];\n        }\n#else\n        ulong merged = (ulong(words[word0]) << 32) | ulong(words[word1]);\n        uint codeword = uint(merged >> shift) & 0xffffu;\n        right[index] = half(mlxl3_decode_codeword(codeword, 0));\n#endif\n        if (LAB_NO_MMA) lab_sink += float(right[index]);",
+        ),
+        (
+            "    operation.run(left, right, accumulator);",
+            "    if (!LAB_NO_MMA) operation.run(left, right, accumulator);",
+        ),
+        (
+            "        operation.run(left1, right, accumulator1);",
+            "        if (!LAB_NO_MMA) operation.run(left1, right, accumulator1);",
+        ),
+        (
+            "        activation + ulong(row_begin) * INPUT_DIMS + depth,",
+            "        activation + ulong(LAB_ROW(row_begin)) * INPUT_DIMS + depth,",
+        ),
+        (
+            "            activation + ulong(row_begin + BM) * INPUT_DIMS + depth,",
+            "            activation + ulong(LAB_ROW(row_begin + BM)) * INPUT_DIMS + depth,",
+        ),
+    ];
+    for (old, new) in edits {
+        ensure!(
+            source.matches(old).count() == 1,
+            "L1 bench: shader text not found once: {old}"
+        );
+        source = source.replacen(old, new, 1);
+    }
+    source.push_str("\nif (LAB_NO_MMA && lab_sink == 1234.5f) yhat[0] = half(lab_sink);\n");
+    Ok(source)
+}
+
+/// `expert_segmented_qmm` with the bench source and switches of `kernel` (not `Prod`).
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn lab_segmented_qmm(
+    xhat: &Array,
+    trellis: &Array,
+    plan: &RoutePlan,
+    input: i32,
+    output: i32,
+    experts: i32,
+    tile_offset: i32,
+    k: usize,
+    cb: Codebook,
+    kernel: LabKernel,
+    predecoded: Option<&Array>,
+) -> Result<Array> {
+    ensure!(
+        kernel != LabKernel::Prod
+            && xhat.shape() == [plan.padded, input]
+            && trellis.shape()[0] * 16 == input
+            && trellis.shape()[2] == (16 * k) as i32
+            && output % 32 == 0
+            && (kernel == LabKernel::Predecoded) == predecoded.is_some(),
+        "invalid L1 bench QMM"
+    );
+    let tiles_per_expert = output / 16;
+    let tiles_n = trellis.shape()[1];
+    ensure!(
+        tile_offset >= 0 && tile_offset + experts * tiles_per_expert <= tiles_n,
+        "L1 bench weight view exceeds trellis"
+    );
+    if let Some(pre) = predecoded {
+        ensure!(
+            pre.shape() == [trellis.shape()[0] * tiles_n * 256] && pre.dtype() == Dtype::Float16,
+            "L1 bench predecoded shape"
+        );
+    }
+    let (p, nd, nm, sl) = kernel.flags();
+    let inverse = codec::permutation_inverse()
+        .map(|value| value.to_string())
+        .join(",");
+    let header = format!(
+        "#include <metal_tensor>\n#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\nusing namespace metal;\nusing namespace mpp;\n{}constant ushort mlxl3_perm_inv[256] = {{{inverse}}};\n#define BM 32u\n#define BN 32u\n#define BK 16u\n#define K_BITS {k}u\n#define PACKED_U32 {}u\n#define INPUT_DIMS {input}u\n#define OUTPUT_DIMS {output}u\n#define TILES_PER_EXPERT {tiles_per_expert}u\n#define TILES_N {tiles_n}u\n#define WEIGHT_TILE_OFFSET {tile_offset}u\n#define MAX_BLOCKS {}u\n#define LAB_PREDECODED {p}\n#define LAB_NO_DECODE {nd}\n#define LAB_NO_MMA {nm}\n#define LAB_SAME_LEFT {sl}\n#define LAB_ROW(r) (LAB_SAME_LEFT ? ((r) - row_begin) : (r))\n",
+        codebook_header(cb),
+        k * 8,
+        plan.max_blocks,
+    );
+    let source = lab_shared_kernel_source()?;
+    let words = trellis.reshape(&[-1])?.view(Dtype::UInt32)?;
+    let mut names = vec!["xhat", "trellis", "block_table", "block_count"];
+    let mut inputs = vec![xhat, &words, &plan.table, &plan.count];
+    if let Some(pre) = predecoded {
+        names.push("predecoded");
+        inputs.push(pre);
+    }
+    Ok(array::metal_kernel(
+        &format!(
+            "mlxl3_rs_l1_lab_{}_{input}_{output}_{experts}_{k}_{}_o{tile_offset}_p{p}{nd}{nm}{sl}_v1",
+            kernel.name().replace('+', "_"),
+            cb as u32
+        ),
+        &names,
+        &["yhat"],
+        &header,
+        &source,
+        &inputs,
+        &[vec![plan.slots, output]],
+        &[Dtype::Float16],
+        [(output / 32) * 32, plan.max_blocks, 1],
+        [32, 1, 1],
+    )?
+    .remove(0))
+}
+
+/// Every weight of `trellis` (`[tiles_k, tiles_n, 16 k]`) decoded as the expert kernels decode it, laid out
+/// `[(tile_k * tiles_n + tile_n) * 256 + local]` (local = row-in-tile * 16 + column-in-tile).
+#[cfg(test)]
+fn lab_predecode(trellis: &Array, k: usize, cb: Codebook) -> Result<Array> {
+    let tiles = trellis.shape()[0]
+        .checked_mul(trellis.shape()[1])
+        .context("L1 predecode tiles")?;
+    let threads = tiles.checked_mul(256).context("L1 predecode size")?;
+    let inverse = codec::permutation_inverse()
+        .map(|value| value.to_string())
+        .join(",");
+    let header = format!(
+        "{}constant ushort mlxl3_perm_inv[256] = {{{inverse}}};\n#define K_BITS {k}u\n#define PACKED_U32 {}u\n#define TILES {tiles}u\n",
+        codebook_header(cb),
+        k * 8,
+    );
+    let source = r#"
+        uint gid = thread_position_in_grid.x;
+        uint t = gid >> 8u;
+        uint local = gid & 255u;
+        if (t >= TILES) return;
+        uint source = uint(mlxl3_perm_inv[local]);
+        uint position = source >> 1u;
+        int begin = int(position * 2u * K_BITS + K_BITS) - 16 + int(256u * K_BITS);
+        int end = begin + int(K_BITS) + 16;
+        uint word0 = uint(begin / 32) % PACKED_U32;
+        uint word1 = uint((end - 1) / 32) % PACKED_U32;
+        uint shift = uint(((end - 1) / 32 + 1) * 32 - end) + ((source & 1u) ? 0u : K_BITS);
+        const device uint* words = trellis + ulong(t) * PACKED_U32;
+        ulong merged = (ulong(words[word0]) << 32) | ulong(words[word1]);
+        uint codeword = uint(merged >> shift) & 0xffffu;
+        pre[ulong(t) * 256u + local] = half(mlxl3_decode_codeword(codeword, 0));
+    "#;
+    Ok(array::metal_kernel(
+        &format!("mlxl3_rs_l1_predecode_{k}_{}_{tiles}_v1", cb as u32),
+        &["trellis"],
+        &["pre"],
+        &header,
+        source,
+        &[&trellis.reshape(&[-1])?.view(Dtype::UInt32)?],
+        &[vec![threads]],
+        &[Dtype::Float16],
+        [threads, 1, 1],
+        [256, 1, 1],
+    )?
+    .remove(0))
+}
+
+/// One bench pass of `forward_segmented` (SPEED-2026-12-03-INK2M-L1).
+#[cfg(test)]
+pub(crate) struct SegmentedLabRun {
+    pub out: Array,
+    pub gate: Array,
+    pub up: Array,
+    pub down: Array,
+    /// Stage name and wall time of its `eval` (ms), when timed.
+    pub stages: Vec<(&'static str, f64)>,
+    /// Rows of every block of the route plan.
+    pub block_rows: Vec<u32>,
+}
+
+#[cfg(test)]
+impl Exl3SwitchGlu {
+    /// (input, hidden, experts, top_k, gate/up bits, down bits)
+    pub(crate) fn lab_shape(&self) -> (i32, i32, i32, i32, usize, usize) {
+        (
+            self.input,
+            self.hidden,
+            self.experts,
+            self.top_k,
+            self.k,
+            self.down_k,
+        )
+    }
+
+    /// The gate/up and down weights decoded as the expert kernels decode them (see `lab_predecode`).
+    pub(crate) fn lab_predecoded(&self) -> Result<(Array, Array)> {
+        Ok((
+            lab_predecode(&self.gu_trellis, self.k, self.cb)?,
+            lab_predecode(&self.down_trellis, self.down_k, self.cb)?,
+        ))
+    }
+
+    /// The stages of `forward_segmented` (same operations, same order), with the expert kernels of `kernel`;
+    /// each stage is evaluated on its own and timed when `timed`.
+    pub(crate) fn segmented_lab(
+        &self,
+        x: &Array,
+        selected: &Array,
+        scores: &Array,
+        kernel: LabKernel,
+        predecoded: Option<&(Array, Array)>,
+        timed: bool,
+    ) -> Result<SegmentedLabRun> {
+        let [rows, input]: [i32; 2] = x
+            .shape()
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("L1 bench input must have rank 2"))?;
+        ensure!(
+            rows >= 64
+                && input == self.input
+                && selected.shape() == [rows, self.top_k]
+                && scores.shape() == [rows, self.top_k]
+                && !matches!(self.activation, GluActivation::Gelu)
+                && self.experts != 256,
+            "L1 bench takes the segmented GLU path (not GELU, not the Q36 parallel plan)"
+        );
+        let mut stages = Vec::new();
+        let mut stage = |name: &'static str, arrays: &[&Array]| -> Result<()> {
+            let started = std::time::Instant::now();
+            Array::eval_many(arrays)?;
+            if timed {
+                stages.push((name, started.elapsed().as_secs_f64() * 1e3));
+            }
+            Ok(())
+        };
+        let slots = rows * self.top_k;
+        let flat = selected.reshape(&[slots])?;
+        let plan = route_plan(&flat, rows, self.top_k, self.experts, false)?;
+        stage(
+            "plan",
+            &[
+                &plan.experts,
+                &plan.tokens,
+                &plan.inverse,
+                &plan.table,
+                &plan.count,
+            ],
+        )?;
+        let prepared = routed_inputs(x, &self.gu_suh, &plan, self.input)?;
+        stage("inputs", &[&prepared])?;
+        let qmm = |xhat: &Array,
+                   trellis: &Array,
+                   input: i32,
+                   output: i32,
+                   offset: i32,
+                   k: usize,
+                   pre: Option<&Array>|
+         -> Result<Array> {
+            if kernel == LabKernel::Prod {
+                expert_segmented_qmm(
+                    xhat,
+                    trellis,
+                    &plan,
+                    input,
+                    output,
+                    self.experts,
+                    offset,
+                    k,
+                    self.cb,
+                )
+            } else {
+                lab_segmented_qmm(
+                    xhat,
+                    trellis,
+                    &plan,
+                    input,
+                    output,
+                    self.experts,
+                    offset,
+                    k,
+                    self.cb,
+                    kernel,
+                    pre,
+                )
+            }
+        };
+        let gate = qmm(
+            &prepared
+                .slice(0, 0, 1)?
+                .reshape(&[plan.padded, self.input])?,
+            &self.gu_trellis,
+            self.input,
+            self.hidden,
+            0,
+            self.k,
+            predecoded.map(|p| &p.0),
+        )?;
+        stage("gate", &[&gate])?;
+        let up = qmm(
+            &prepared
+                .slice(0, 1, 2)?
+                .reshape(&[plan.padded, self.input])?,
+            &self.gu_trellis,
+            self.input,
+            self.hidden,
+            self.experts * self.hidden / 16,
+            self.k,
+            predecoded.map(|p| &p.0),
+        )?;
+        stage("up", &[&up])?;
+        let sorted = plan.experts.slice(0, 0, plan.slots)?;
+        let gate_up = Array::concatenate(
+            &[
+                &gate.reshape(&[plan.slots, 1, self.hidden])?,
+                &up.reshape(&[plan.slots, 1, self.hidden])?,
+            ],
+            1,
+        )?
+        .reshape(&[plan.slots * 2, self.hidden])?;
+        let down_input = glu_down_input(
+            &gate_up,
+            &self.gu_svh,
+            &self.down_suh,
+            &sorted,
+            self.activation,
+            self.logical_hidden,
+            false,
+        )?;
+        let down_padded = Array::concatenate(
+            &[
+                &down_input,
+                &Array::zeros_dtype(&[64, self.hidden], Dtype::Float16)?,
+            ],
+            0,
+        )?;
+        stage("glue", &[&down_padded])?;
+        let down = qmm(
+            &down_padded,
+            &self.down_trellis,
+            self.hidden,
+            self.input,
+            0,
+            self.down_k,
+            predecoded.map(|p| &p.1),
+        )?;
+        stage("down", &[&down])?;
+        let fused = if expert_fused_reduce() {
+            fused_finish_and_reduce(&down, &plan.inverse, &flat, &self.down_svh, scores)?
+        } else {
+            None
+        };
+        let out = match fused {
+            Some(out) => out,
+            None => finish_and_reduce(
+                &down.take(&plan.inverse, 0)?,
+                &self.down_svh.take(&flat, 0)?,
+                scores,
+            )?,
+        };
+        stage("reduce", &[&out])?;
+        let table = plan.table.to_u32()?;
+        let count = plan.count.to_u32()?[0] as usize;
+        let max_blocks = plan.max_blocks as usize;
+        ensure!(count <= max_blocks, "L1 bench block count");
+        let block_rows = table[2 * max_blocks..2 * max_blocks + count].to_vec();
+        Ok(SegmentedLabRun {
+            out,
+            gate,
+            up,
+            down,
+            stages,
+            block_rows,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use half::f16;
+
+    /// SPEED-2026-12-03-INK2M-R: the fused expert reduction is on unless turned off (`MLXL3_EXPERT_FUSED_REDUCE=0`).
+    #[test]
+    fn fused_reduce_is_on_unless_zero() {
+        assert!(fused_reduce_setting(None));
+        assert!(!fused_reduce_setting(Some("0")));
+        assert!(fused_reduce_setting(Some("1")));
+        assert!(fused_reduce_setting(Some("")));
+        assert!(fused_reduce_setting(Some("true")));
+    }
+
+    /// SPEED-2026-12-03-INK2M-R: the fused expert reduction gives the bits of the MLX chain
+    /// `finish_and_reduce(down.take(inverse), svh.take(selected), scores)` (F32 output, same shape, finite), on
+    /// random shapes with signed zeros, subnormals and signed or zero scores, including a row whose terms are all
+    /// -0 (the sum starts from +0). The preregistered mutations (sum seeded by the first term, reversed order,
+    /// scale applied after the svh product) must all be detected; outside its contract the kernel declines.
+    #[test]
+    #[ignore = "requires an Apple GPU"]
+    fn fused_reduce_matches_mlx() -> Result<()> {
+        let mut state = 0x2026_1203_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut unit = move || (next() >> 11) as f64 / (1u64 << 53) as f64;
+        let mut values = 0usize;
+        let mut detected = [0usize; 4];
+        // per mutation: detections on the cases of the prefill regime (64 rows or more)
+        let mut detected_large = [0usize; 4];
+        let mut cases = Vec::new();
+        for &(rows, top_k, width, experts) in &[
+            (1i32, 8i32, 128i32, 4i32),
+            (3, 4, 2048, 128),
+            (5, 2, 256, 16),
+            (64, 8, 2304, 128),
+            (1024, 8, 2304, 128),
+            // other models of the segmented path (Qwen 3.5 MoE: 256 experts, width 2048; top-k 4)
+            (256, 8, 2048, 256),
+            (96, 4, 2048, 32),
+        ] {
+            let slots = rows * top_k;
+            let sorted = slots + 3;
+            let zero_row = rows - 1;
+            let mut down = Vec::with_capacity((sorted * width) as usize);
+            for _ in 0..sorted * width {
+                let u = unit();
+                let v = if u < 0.03 {
+                    0.0f32
+                } else if u < 0.06 {
+                    -0.0
+                } else if u < 0.09 {
+                    (unit() as f32 - 0.5) * 1.0e-6 // F16 subnormals
+                } else if u < 0.11 {
+                    (unit() as f32 - 0.5) * 600.0
+                } else {
+                    (unit() as f32 - 0.5) * 8.0
+                };
+                down.push(f16::from_f32(v).to_bits());
+            }
+            // inverse: a permutation of the sorted rows; the slots of `zero_row` read all-zero rows
+            let mut inverse: Vec<u32> = (0..slots as u32).collect();
+            for index in (1..inverse.len()).rev() {
+                let other = (unit() * (index + 1) as f64) as usize;
+                inverse.swap(index, other.min(index));
+            }
+            for k in 0..top_k {
+                let row = inverse[(zero_row * top_k + k) as usize] as usize;
+                down[row * width as usize..(row + 1) * width as usize].fill(0);
+            }
+            let selected: Vec<u32> = (0..slots)
+                .map(|_| ((unit() * f64::from(experts)) as u32).min(experts as u32 - 1))
+                .collect();
+            let svh: Vec<u16> = (0..experts * width)
+                .map(|_| {
+                    let u = unit();
+                    let v = if u < 0.02 {
+                        -0.0f32
+                    } else if u < 0.1 {
+                        -(0.5 + unit() as f32)
+                    } else {
+                        0.5 + unit() as f32 * 1.5
+                    };
+                    f16::from_f32(v).to_bits()
+                })
+                .collect();
+            let svh_positive: Vec<u16> = svh
+                .iter()
+                .map(|&b| f16::from_f32(f16::from_bits(b).to_f32().abs().max(0.5)).to_bits())
+                .collect();
+            let mut scores: Vec<f32> = (0..slots)
+                .map(|_| {
+                    let u = unit();
+                    if u < 0.03 {
+                        0.0
+                    } else if u < 0.06 {
+                        -0.0
+                    } else {
+                        (unit() as f32 - 0.3) * 1.5
+                    }
+                })
+                .collect();
+            for k in 0..top_k {
+                scores[(zero_row * top_k + k) as usize] = -0.0;
+            }
+            for svh_bits in [&svh, &svh_positive] {
+                let down_a = Array::from_f16_bits(&down, &[sorted, width])?;
+                let inverse_a = Array::from_u32(&inverse, &[slots])?;
+                let selected_a = Array::from_u32(&selected, &[slots])?;
+                let svh_a = Array::from_f16_bits(svh_bits, &[experts, width])?;
+                let scores_a = Array::from_f32(&scores, &[rows, top_k])?;
+                let reference = finish_and_reduce(
+                    &down_a.take(&inverse_a, 0)?,
+                    &svh_a.take(&selected_a, 0)?,
+                    &scores_a,
+                )?;
+                reference.eval()?;
+                let fused =
+                    fused_finish_and_reduce(&down_a, &inverse_a, &selected_a, &svh_a, &scores_a)?
+                        .context("fused reduction declined a supported shape")?;
+                fused.eval()?;
+                ensure!(
+                    fused.shape() == [rows, width]
+                        && reference.shape() == [rows, width]
+                        && fused.dtype() == Dtype::Float32
+                        && reference.dtype() == Dtype::Float32,
+                    "fused reduction shape/dtype {:?} {:?}",
+                    fused.shape(),
+                    fused.dtype()
+                );
+                let got = fused.to_bytes()?;
+                let want = reference.to_bytes()?;
+                ensure!(got.len() == (rows * width * 4) as usize, "value count");
+                ensure!(
+                    want.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|b| f32::from_le_bytes(*b).is_finite()),
+                    "reference has non-finite values"
+                );
+                if got != want {
+                    let first = got
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(want.as_chunks::<4>().0)
+                        .position(|(a, b)| a != b)
+                        .unwrap_or(0);
+                    anyhow::bail!(
+                        "fused reduction differs at value {first} (rows {rows}, top-k {top_k}, width {width})"
+                    );
+                }
+                // the all -0 row sums to +0
+                let zero_bits =
+                    &want[(zero_row * width * 4) as usize..((zero_row + 1) * width * 4) as usize];
+                ensure!(
+                    zero_bits
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|b| *b == [0, 0, 0, 0]),
+                    "the all -0 row is not +0 in the reference"
+                );
+                values += got.len() / 4;
+                for mutation in 1u8..=3 {
+                    let mutant = fused_finish_and_reduce_with(
+                        &down_a,
+                        &inverse_a,
+                        &selected_a,
+                        &svh_a,
+                        &scores_a,
+                        mutation,
+                    )?
+                    .context("mutant declined")?;
+                    let changed = mutant.to_bytes()? != want;
+                    if changed {
+                        detected[mutation as usize] += 1;
+                        if rows >= 64 {
+                            detected_large[mutation as usize] += 1;
+                        }
+                    }
+                    cases.push(format!("r{rows}k{top_k}w{width}m{mutation}:{changed}"));
+                }
+            }
+        }
+        // Revision after the first run (oracle-1.log: equality passed, mutations 2 and 3 undetected on small
+        // cases, where they can leave every bit unchanged: two terms summed from +0 commute): every mutation must be
+        // detected on the cases of the prefill regime (64 rows or more, both svh variants; revised again when
+        // the Qwen-like shapes were added).
+        println!("mutation cases: {}", cases.join(" "));
+        ensure!(
+            detected_large[1..] == [8, 8, 8],
+            "mutations detected on the prefill cases {:?} of 8 each (all cases {:?} of 14)",
+            &detected_large[1..],
+            &detected[1..]
+        );
+        // outside the contract: declined
+        let down = Array::from_f16_bits(&[0u16; 8 * 128], &[8, 128])?;
+        let ids = Array::from_u32(&[0u32; 8], &[8])?;
+        let svh = Array::from_f16_bits(&[0u16; 128], &[1, 128])?;
+        let f16_scores = Array::from_f32(&[0.0f32; 8], &[1, 8])?.astype(Dtype::Float16)?;
+        ensure!(fused_finish_and_reduce(&down, &ids, &ids, &svh, &f16_scores)?.is_none());
+        let narrow = Array::from_f16_bits(&[0u16; 8 * 96], &[8, 96])?;
+        let narrow_svh = Array::from_f16_bits(&[0u16; 96], &[1, 96])?;
+        let scores = Array::from_f32(&[0.0f32; 8], &[1, 8])?;
+        ensure!(fused_finish_and_reduce(&narrow, &ids, &ids, &narrow_svh, &scores)?.is_none());
+        println!(
+            "fused_reduce_matches_mlx: {values} values bit-identical, mutations detected {:?}",
+            &detected[1..]
+        );
+        Ok(())
+    }
 
     /// INVARIANT-2026-11-25-INK2M-L3-3: the expert panel runs unless turned off (`MLXL3_INKLING_EXPERT_PANEL=0`).
     #[test]

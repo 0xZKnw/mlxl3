@@ -1384,7 +1384,7 @@ pub(crate) fn with_tensor_lane_fused<T>(value: bool, run: impl FnOnce() -> T) ->
 /// MLX 0.32.2 `hadamard_transform` of 128 F16 values held in threadgroup memory by eight
 /// threads (radix 16 then radix 8, F32 butterflies, F16 between stages), as in
 /// `flash_dense_epilogue.metal`. The caller applies the final scale.
-const LANE_HADAMARD_HEADER: &str = r#"
+pub(crate) const LANE_HADAMARD_HEADER: &str = r#"
 inline void mlxl3_hadamard128_mlx(threadgroup half* buf, short i) {
     float x[16];
     #pragma clang loop unroll(full)

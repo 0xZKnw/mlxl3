@@ -9346,4 +9346,362 @@ mod tests {
         );
         Ok(())
     }
+
+    /// SPEED-2026-12-03-INK2M-L1 (diagnostic bench, not a generation measurement): the segmented expert kernel
+    /// of the prefill at the real shapes of a 1 024-token prefill with the experts of 8 chunks together. The
+    /// routes of every visit are captured from a real prefill; the expert inputs are synthetic (deterministic).
+    /// Oracles first: the bench stages give the bits of `Exl3SwitchGlu::forward`, the bench source with its
+    /// switches off and the predecoded-weight kernel give the bits of the production kernel, and the ablated
+    /// kernels differ from it. Then, per visit, one warm-up and 3 rounds of the variants in alternating order,
+    /// best time per stage. JSON to stdout and to `MLXL3_L1_OUT` when set.
+    #[test]
+    #[ignore = "requires an Apple GPU, MLXL3_INKLING_MODEL and MLXL3_INKLING_ROWS"]
+    fn prefill_expert_kernel_lab() -> Result<()> {
+        use crate::moe::LabKernel;
+        const TOKENS: usize = 1024;
+        const GROUP: usize = 8;
+        let model_dir = std::env::var("MLXL3_INKLING_MODEL")?;
+        let mut model = Inkling2::load(Path::new(&model_dir))?;
+        let vocab = model.unpadded_vocab() as u32;
+        let text: Vec<u32> = text_tokens()?.into_iter().map(|t| t % vocab).collect();
+        ensure!(text.len() >= TOKENS, "not enough tokens");
+        // routes of a real grouped prefill
+        model.reset();
+        MOE_ROUTES.with(|cell| *cell.borrow_mut() = Some(Vec::new()));
+        let spans = group_spans(0, TOKENS, GROUP);
+        ensure!(
+            spans == vec![(0, TOKENS)],
+            "one span of 8 chunks expected: {spans:?}"
+        );
+        model.forward_tokens_grouped(&text[..TOKENS])?.eval()?;
+        let captured = MOE_ROUTES
+            .with(|cell| cell.borrow_mut().take())
+            .context("no routes captured")?;
+        let visits = model.visits.clone();
+        let chunks = TOKENS / crate::INKLING_PREFILL_SLICE;
+        ensure!(
+            captured.len() == visits.len() * chunks
+                && captured
+                    .iter()
+                    .all(|(rows, ids)| *rows == crate::INKLING_PREFILL_SLICE
+                        && ids.len() == rows * 8),
+            "captured {} MoE calls, expected {} of {} rows",
+            captured.len(),
+            visits.len() * chunks,
+            crate::INKLING_PREFILL_SLICE
+        );
+        let bank = |layer: usize| -> Result<&crate::moe::Exl3SwitchGlu> {
+            match &model.layers[layer].moe.experts {
+                Experts::Quantized(bank) => Ok(bank),
+                Experts::Source(_) => anyhow::bail!("L1 bench needs the EXL3 experts"),
+            }
+        };
+        let (input, hidden, experts, top_k, k, down_k) = bank(visits[0])?.lab_shape();
+        ensure!(top_k == 8, "top-k 8 expected");
+        let rows = TOKENS as i32;
+        let x = Array::from_f32(
+            &pseudo_random(TOKENS * input as usize, 2026_1203, 1.0),
+            &[rows, input],
+        )?
+        .astype(Dtype::Float16)?;
+        let scores = Array::from_f32(&vec![0.125f32; TOKENS * 8], &[rows, 8])?;
+        x.eval()?;
+        scores.eval()?;
+        let bits = |a: &Array| a.to_bytes();
+        let finite_f16 = |a: &Array| -> Result<bool> {
+            let bytes = a.to_bytes()?;
+            Ok(bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|b| (u16::from_le_bytes(*b) & 0x7c00) != 0x7c00))
+        };
+        let names = ["plan", "inputs", "gate", "up", "glue", "down", "reduce"];
+        let variants = LabKernel::TIMED;
+        // best[variant][stage], summed over visits after the per-visit best
+        let mut sums = vec![vec![0.0f64; names.len()]; variants.len()];
+        let mut whole_sum = 0.0f64;
+        let (mut useful_rows, mut issued_rows, mut blocks) = (0u64, 0u64, 0u64);
+        let mut per_visit = Vec::new();
+        let mut oracle = serde_json::Map::new();
+        for (visit, &layer) in visits.iter().enumerate() {
+            let selected: Vec<u32> = captured[visit * chunks..(visit + 1) * chunks]
+                .iter()
+                .flat_map(|(_, ids)| ids.iter().copied())
+                .collect();
+            let selected = Array::from_u32(&selected, &[rows, 8])?;
+            selected.eval()?;
+            let glu = bank(layer)?;
+            let reference = glu.forward(&x, &selected, &scores)?;
+            reference.eval()?;
+            let pre = glu.lab_predecoded()?;
+            Array::eval_many(&[&pre.0, &pre.1])?;
+            // oracles
+            let prod = glu.segmented_lab(&x, &selected, &scores, LabKernel::Prod, None, false)?;
+            ensure!(
+                bits(&prod.out)? == bits(&reference)?,
+                "visit {visit}: bench stages differ from Exl3SwitchGlu::forward"
+            );
+            let slots = (rows * 8) as usize;
+            ensure!(
+                prod.gate.shape() == [rows * 8, hidden]
+                    && prod.up.shape() == [rows * 8, hidden]
+                    && prod.down.shape() == [rows * 8, input]
+                    && prod.out.shape() == [rows, input],
+                "visit {visit}: shapes"
+            );
+            ensure!(
+                finite_f16(&prod.gate)? && finite_f16(&prod.up)? && finite_f16(&prod.down)?,
+                "visit {visit}: non-finite production outputs"
+            );
+            let pd = glu.segmented_lab(
+                &x,
+                &selected,
+                &scores,
+                LabKernel::Predecoded,
+                Some(&pre),
+                false,
+            )?;
+            for (name, a, b) in [
+                ("gate", &pd.gate, &prod.gate),
+                ("up", &pd.up, &prod.up),
+                ("down", &pd.down, &prod.down),
+                ("out", &pd.out, &prod.out),
+            ] {
+                ensure!(
+                    bits(a)? == bits(b)?,
+                    "visit {visit}: predecoded {name} differs from the production kernel"
+                );
+            }
+            if visit == 0 {
+                let lab0 =
+                    glu.segmented_lab(&x, &selected, &scores, LabKernel::Lab0, None, false)?;
+                for (name, a, b) in [
+                    ("gate", &lab0.gate, &prod.gate),
+                    ("up", &lab0.up, &prod.up),
+                    ("down", &lab0.down, &prod.down),
+                ] {
+                    ensure!(
+                        bits(a)? == bits(b)?,
+                        "lab0 {name} differs from the production kernel"
+                    );
+                }
+                for kernel in [LabKernel::NoDecode, LabKernel::SameLeft, LabKernel::NoMma] {
+                    let run = glu.segmented_lab(&x, &selected, &scores, kernel, None, false)?;
+                    let same = bits(&run.gate)? == bits(&prod.gate)?;
+                    ensure!(
+                        !same,
+                        "{} gives the production gate bits: vacuous ablation",
+                        kernel.name()
+                    );
+                }
+                oracle.insert(
+                    "gate_values".into(),
+                    serde_json::json!(slots * hidden as usize),
+                );
+                oracle.insert(
+                    "down_values".into(),
+                    serde_json::json!(slots * input as usize),
+                );
+            }
+            let used: u64 = prod.block_rows.iter().map(|&r| u64::from(r)).sum();
+            ensure!(
+                used == slots as u64,
+                "visit {visit}: plan rows {used} != {slots}"
+            );
+            useful_rows += used;
+            issued_rows += prod
+                .block_rows
+                .iter()
+                .map(|&r| if r > 32 { 64u64 } else { 32 })
+                .sum::<u64>();
+            blocks += prod.block_rows.len() as u64;
+            drop((prod, pd));
+            // timing: warm-up, then forward / reverse / forward
+            let mut best = vec![vec![f64::INFINITY; names.len()]; variants.len()];
+            let mut whole = f64::INFINITY;
+            for round in 0..4 {
+                let order: Vec<usize> = if round % 2 == 1 {
+                    (0..variants.len()).rev().collect()
+                } else {
+                    (0..variants.len()).collect()
+                };
+                for &v in &order {
+                    let kernel = variants[v];
+                    let pre_ref = (kernel == LabKernel::Predecoded).then_some(&pre);
+                    let run = glu.segmented_lab(&x, &selected, &scores, kernel, pre_ref, true)?;
+                    ensure!(run.stages.len() == names.len(), "stage count");
+                    if round > 0 {
+                        for (s, (name, ms)) in run.stages.iter().enumerate() {
+                            ensure!(*name == names[s], "stage order");
+                            best[v][s] = best[v][s].min(*ms);
+                        }
+                    }
+                }
+                let started = Instant::now();
+                glu.forward(&x, &selected, &scores)?.eval()?;
+                if round > 0 {
+                    whole = whole.min(started.elapsed().as_secs_f64() * 1e3);
+                }
+            }
+            for v in 0..variants.len() {
+                for s in 0..names.len() {
+                    sums[v][s] += best[v][s];
+                }
+            }
+            whole_sum += whole;
+            per_visit.push(serde_json::json!({
+                "visit": visit, "layer": layer,                 "whole_ms": whole,
+                "kernels_ms": variants.iter().enumerate().map(|(v, kernel)| {
+                    (kernel.name().to_string(), serde_json::json!(best[v][2] + best[v][3] + best[v][5]))
+                }).collect::<serde_json::Map<_, _>>(),
+            }));
+            drop(pre);
+            crate::array::clear_cache()?;
+            eprintln!("L1 visit {visit} (layer {layer}) done, whole {whole:.2} ms");
+        }
+        let useful_gu = 2.0 * useful_rows as f64 * f64::from(input) * f64::from(hidden);
+        let issued_gu = 2.0 * issued_rows as f64 * f64::from(input) * f64::from(hidden);
+        let report_variants: Vec<_> = variants
+            .iter()
+            .enumerate()
+            .map(|(v, kernel)| {
+                let s = &sums[v];
+                let kernels = s[2] + s[3] + s[5];
+                // gate, up, down: same MAC count each (input x hidden per row)
+                let flops = 3.0 * useful_gu;
+                serde_json::json!({
+                    "variant": kernel.name(),
+                    "stages_ms": names.iter().zip(s).map(|(n, ms)| (n.to_string(), serde_json::json!(ms)))
+                        .collect::<serde_json::Map<_, _>>(),
+                    "kernels_ms": kernels,
+                    "stages_total_ms": s.iter().sum::<f64>(),
+                    "useful_tflops": flops / (kernels * 1e-3) / 1e12,
+                    "issued_tflops": 3.0 * issued_gu / (kernels * 1e-3) / 1e12,
+                })
+            })
+            .collect();
+        let report = serde_json::json!({
+            "trial": "SPEED-2026-12-03-INK2M-L1",
+            "status": "complete",
+            "tokens": TOKENS, "group": GROUP, "visits": visits.len(),
+            "shape": {"input": input, "hidden": hidden, "experts": experts, "top_k": top_k, "k": k, "down_k": down_k},
+            "oracles": {
+                "bench_stages_equal_forward": true, "predecoded_equal_prod": true,
+                "lab0_equal_prod": true, "ablations_differ": true, "finite": true,
+                "counts": oracle,
+            },
+            "rows": {"useful": useful_rows, "issued": issued_rows, "blocks": blocks},
+            "whole_forward_ms": whole_sum,
+            "variants": report_variants,
+            "per_visit": per_visit,
+        });
+        let text = serde_json::to_string_pretty(&report)?;
+        println!("{text}");
+        if let Ok(path) = std::env::var("MLXL3_L1_OUT") {
+            std::fs::write(path, &text)?;
+        }
+        Ok(())
+    }
+
+    /// SPEED-2026-12-03-INK2M-R: the prefill with the fused expert reduction (`MLXL3_EXPERT_FUSED_REDUCE`) leaves,
+    /// to the bit, what the MLX chain leaves (span-end logits, drafter features, every state, 4 decode steps) for
+    /// 1 024 and 1 300 tokens with the experts of 8 chunks together (and 1 300 chunk by chunk); then the wall time
+    /// of a 1 024-token prefill, off and on alternated A B B A B A A B after one warm-up each. JSON to stdout and
+    /// to `MLXL3_R_OUT` when set.
+    #[test]
+    #[ignore = "requires an Apple GPU, MLXL3_INKLING_MODEL and MLXL3_INKLING_ROWS"]
+    fn fused_reduce_prefill_bits_and_speed() -> Result<()> {
+        const STEPS: usize = 4;
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::moe::set_expert_fused_reduce(None);
+            }
+        }
+        let _restore = Restore;
+        let model_dir = std::env::var("MLXL3_INKLING_MODEL")?;
+        let mut model = Inkling2::load(Path::new(&model_dir))?;
+        let vocab = model.unpadded_vocab() as u32;
+        let text: Vec<u32> = text_tokens()?.into_iter().map(|t| t % vocab).collect();
+        let visits = model.visits.len();
+        let taps = vec![1, visits / 2, visits];
+        ensure!(text.len() >= 1300 + STEPS, "not enough tokens");
+        let mut parity = Vec::new();
+        for &(len, group) in &[(1024usize, 8usize), (1300, 8), (1300, 1)] {
+            let mut traces = Vec::new();
+            for fused in [false, true] {
+                crate::moe::set_expert_fused_reduce(Some(fused));
+                model.reset();
+                let trace = prefill_trace(&mut model, &text, 0, len, group, &taps, STEPS)?;
+                ensure!(
+                    trace.features.len() == len * taps.len() * model.hidden as usize * 4
+                        && finite_f32(&trace.features)
+                        && trace.ends.iter().all(|(_, l)| finite_f32(l))
+                        && finite_f32(&trace.steps),
+                    "trace counts / finiteness (len {len}, group {group}, fused {fused})"
+                );
+                traces.push(trace);
+            }
+            let differences = trace_differences(&traces[0], &traces[1])?;
+            parity.push(serde_json::json!({
+                "tokens": len, "group": group, "span_ends": traces[0].ends.len(),
+                "differing_bytes": {"span_end_logits": differences[0], "features": differences[1],
+                                    "state": differences[2], "decode_steps": differences[3]},
+            }));
+            ensure!(
+                differences == [0, 0, 0, 0],
+                "fused reduction changes the prefill (len {len}, group {group}): {differences:?}"
+            );
+        }
+        // speed: 1 024 tokens, one span of 8 chunks
+        const TOKENS: usize = 1024;
+        let prefill = |model: &mut Inkling2, fused: bool| -> Result<(f64, u64)> {
+            crate::moe::set_expert_fused_reduce(Some(fused));
+            model.reset();
+            let started = Instant::now();
+            let logits = model.forward_tokens_grouped(&text[..TOKENS])?;
+            logits.eval()?;
+            let ms = started.elapsed().as_secs_f64() * 1e3;
+            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+            fnv(&mut hash, &logits.to_bytes()?);
+            Ok((ms, hash))
+        };
+        prefill(&mut model, false)?;
+        prefill(&mut model, true)?;
+        let mut times = [Vec::new(), Vec::new()];
+        let mut hashes = [0u64; 2];
+        for &fused in &[false, true, true, false, true, false, false, true] {
+            let (ms, hash) = prefill(&mut model, fused)?;
+            times[usize::from(fused)].push(ms);
+            hashes[usize::from(fused)] = hash;
+        }
+        ensure!(hashes[0] == hashes[1], "logits fingerprints differ");
+        let best = |t: &Vec<f64>| t.iter().cloned().fold(f64::INFINITY, f64::min);
+        let median = |t: &Vec<f64>| {
+            let mut v = t.clone();
+            v.sort_by(|a, b| a.total_cmp(b));
+            (v[v.len() / 2 - 1] + v[v.len() / 2]) / 2.0
+        };
+        let report = serde_json::json!({
+            "trial": "SPEED-2026-12-03-INK2M-R",
+            "status": "complete",
+            "parity": parity,
+            "speed": {
+                "tokens": TOKENS, "group": 8, "order": "off on on off on off off on",
+                "off_ms": times[0], "on_ms": times[1],
+                "off_best_ms": best(&times[0]), "on_best_ms": best(&times[1]),
+                "off_median_ms": median(&times[0]), "on_median_ms": median(&times[1]),
+                "off_best_tok_s": TOKENS as f64 / (best(&times[0]) / 1e3),
+                "on_best_tok_s": TOKENS as f64 / (best(&times[1]) / 1e3),
+                "logits_fnv": format!("{:016x}", hashes[0]),
+            },
+        });
+        let text = serde_json::to_string_pretty(&report)?;
+        println!("{text}");
+        if let Ok(path) = std::env::var("MLXL3_R_OUT") {
+            std::fs::write(path, &text)?;
+        }
+        Ok(())
+    }
 }
