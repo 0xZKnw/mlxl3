@@ -21,6 +21,7 @@ pub mod runtime;
 pub mod server;
 pub mod structured;
 pub mod supervisor;
+pub mod sync;
 pub mod tool_call;
 pub mod turn;
 pub mod update;

@@ -15,6 +15,7 @@
 //! `<root>/project.json` (source, hashes, permissions).
 
 use crate::mcp::ToolResult;
+use crate::sync::LockExt;
 use crate::turn::ToolBox;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -465,7 +466,7 @@ impl Workspace {
                     if n == 0 {
                         break;
                     }
-                    let mut out = output.lock().unwrap();
+                    let mut out = output.locked();
                     let room = OUTPUT_LIMIT.saturating_sub(out.len());
                     out.extend_from_slice(&chunk[..n.min(room)]);
                     if n > room {
@@ -498,7 +499,7 @@ impl Workspace {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
-        let text = String::from_utf8_lossy(&output.lock().unwrap()).into_owned();
+        let text = String::from_utf8_lossy(&output.locked()).into_owned();
         Ok((text, status.and_then(|s| s.code())))
     }
 
@@ -710,7 +711,7 @@ impl ToolBox for AgentTools {
                 is_error: true,
             };
         }
-        let workspace = self.0.lock().unwrap();
+        let workspace = self.0.locked();
         match workspace.call(tool, &arguments, cancelled) {
             Ok(text) => {
                 let failed = tool == "run" && !text.ends_with("Exit status: 0");
