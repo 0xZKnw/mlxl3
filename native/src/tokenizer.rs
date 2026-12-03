@@ -973,6 +973,67 @@ print(json.dumps(t.apply_chat_template(json.loads(sys.argv[2]), tools=json.loads
         Ok(())
     }
 
+    /// The real MiniCPM5 template: the calls the engine writes back into the dialogue (several,
+    /// after text, with values that need CDATA and values that are JSON) render in the model's
+    /// own format, and the parser reads exactly those calls back from the rendered text.
+    #[test]
+    #[ignore = "requires MLXL3_MINICPM5_MODEL (a MiniCPM5 checkpoint folder); no GPU"]
+    fn minicpm5_template_round_trips_the_tool_loop() -> Result<()> {
+        let path = std::env::var("MLXL3_MINICPM5_MODEL").context("MLXL3_MINICPM5_MODEL")?;
+        let tokenizer = ChatTokenizer::load(Path::new(&path))?;
+        let tools = [json!({"type":"function","function":{
+            "name":"sandbox.javascript","description":"Run JavaScript",
+            "parameters":{"type":"object","properties":{"code":{"type":"string"},
+                "timeout":{"type":"integer"},"flags":{"type":"array"}},"required":["code"]}}})];
+        let calls = json!([
+            {"type":"function","function":{"name":"sandbox.javascript","arguments":{
+                "code":"if (a < b && c) {\n  return 1;\n}","timeout":30,"flags":["x", {"y": null}],
+                "label":"plain words","quoted":"\"q\"","digits":"007"}}},
+            {"type":"function","function":{"name":"read_file","arguments":{}}}
+        ]);
+        let messages = json!([
+            {"role":"user","content":"Run it."},
+            {"role":"assistant","content":"Je lance le code.","tool_calls":calls},
+            {"role":"tool","name":"sandbox.javascript","content":"1"},
+            {"role":"tool","name":"read_file","content":"a.txt"}
+        ]);
+        let rendered = tokenizer.render_values(&messages, Some(&tools))?;
+        assert!(
+            rendered.contains(crate::tool_call::MINICPM_TOOL_GUIDE),
+            "{rendered}"
+        );
+        assert!(rendered.contains("<|im_start|>user\n<tool_response>\n1\n</tool_response>\n<tool_response>\na.txt\n</tool_response><|im_end|>"), "{rendered}");
+        let start = rendered
+            .find("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+            .context("assistant turn")?;
+        let answer = &rendered[start + "<|im_start|>assistant\n<think>\n\n</think>\n\n".len()..];
+        let answer = &answer[..answer.find("<|im_end|>").context("end of turn")?];
+        assert!(answer.contains("<![CDATA[if (a < b && c)"), "{answer}");
+        let parsed = crate::tool_call::parse_answer(answer)?;
+        assert_eq!(parsed.len(), 2, "{answer}");
+        for (call, written) in parsed.iter().zip(calls.as_array().unwrap()) {
+            assert_eq!(call.name, written["function"]["name"].as_str().unwrap());
+        }
+        // "007" is written as 007, which is not JSON: it stays the string; every other value
+        // comes back as written
+        assert_eq!(parsed[0].arguments, calls[0]["function"]["arguments"]);
+        assert_eq!(parsed[1].arguments, json!({}));
+        assert_eq!(crate::tool_call::without_calls(answer), "Je lance le code.");
+        // generation prompt: thinking on by default, closed when disabled
+        let user = json!([{"role":"user","content":"Hi"}]);
+        assert!(
+            tokenizer
+                .render_values(&user, None)?
+                .ends_with("<|im_start|>assistant\n<think>\n")
+        );
+        assert!(
+            tokenizer
+                .render_values_with_thinking(&user, None, false)?
+                .ends_with("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+        );
+        Ok(())
+    }
+
     /// The real Inkling 2 template with the engine's tool loop messages: tools declared, the
     /// call rendered in its native format from parsed arguments, the result under its name.
     #[test]

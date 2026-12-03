@@ -147,6 +147,7 @@ EXL3 is a quantization format: a usable checkpoint also needs a supported archit
 | **LFM2 · LFM2.5 · LFM3** | Dense and MoE text; **LFM3-VL** for images |
 | **Gemma 4** | Text with native tool-call parsing |
 | **Ling / Bailing** | Routed experts with native tool-call parsing |
+| **MiniCPM5** | 160-expert MoE with gated attention, thinking mode and native tool-call parsing |
 | **Liquid d1** | Decision models (text, image, audio inputs) |
 | **Qwen Image** | Image generation, Turbo and Base |
 

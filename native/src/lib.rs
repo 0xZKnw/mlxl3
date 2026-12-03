@@ -161,6 +161,8 @@ pub mod memory_policy;
 #[cfg(any(feature = "mlx", test, kani))]
 pub(crate) mod metal_capabilities;
 #[cfg(feature = "mlx")]
+pub mod minicpm5;
+#[cfg(feature = "mlx")]
 pub mod moe;
 pub mod mtp;
 #[cfg(any(all(target_os = "macos", feature = "direct-metal"), test, kani))]

@@ -3140,7 +3140,7 @@ extension StudioModel {
         if let installedComparisonModels { return installedComparisonModels.filter { !decision.isDecisionModel($0) } }
         // NativeChatModel.from_checkpoint's supported text families; decision models use a separate engine.
         let families: Set<String> = ["qwen4_exp", "gemma4", "bailing_hybrid", "inkling2_loop",
-                                     "lfm3", "lfm3_vl", "lfm2", "lfm2_moe", "qwen3_5", "qwen3_5_moe"]
+                                     "lfm3", "lfm3_vl", "lfm2", "lfm2_moe", "qwen3_5", "qwen3_5_moe", "minicpm5_moe"]
         var seen = Set<String>()
         let candidates = models.filter { model in
             guard families.contains(model.modelType), model.format.uppercased() == "EXL3", !model.path.isEmpty else { return false }

@@ -252,6 +252,14 @@ pub fn topk_biased(values: &Array, bias: &Array, top_k: usize) -> Result<(Array,
     Ok((indices, scores))
 }
 
+/// Widths routed by the threadgroup-parallel kernel: one thread per expert. It makes the same
+/// float operations and the same choices (strict `>` from expert 0) as the one-thread-per-row
+/// kernel, so both give identical bits (SPEED-2026-12-03-MCPM5-ROUTER: 160 for MiniCPM5); other
+/// widths keep the serial kernel until measured.
+fn parallel_router(experts: i32) -> bool {
+    matches!(experts, 128 | 160)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn grouped_topk_biased(
     logits: &Array,
@@ -260,6 +268,28 @@ pub fn grouped_topk_biased(
     groups: usize,
     top_groups: usize,
     scale: f32,
+) -> Result<(Array, Array)> {
+    let experts = logits.shape().get(1).copied().unwrap_or(0);
+    grouped_topk_biased_kernel(
+        logits,
+        bias,
+        top_k,
+        groups,
+        top_groups,
+        scale,
+        parallel_router(experts),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn grouped_topk_biased_kernel(
+    logits: &Array,
+    bias: &Array,
+    top_k: usize,
+    groups: usize,
+    top_groups: usize,
+    scale: f32,
+    parallel: bool,
 ) -> Result<(Array, Array)> {
     let [rows, experts]: [i32; 2] = logits
         .shape()
@@ -335,7 +365,6 @@ pub fn grouped_topk_biased(
             }}
         "#
     );
-    let parallel = experts == 128;
     let source = if parallel {
         format!(
             r#"
@@ -401,7 +430,10 @@ pub fn grouped_topk_biased(
         serial_source
     };
     let mut outputs = array::metal_kernel(
-        &format!("mlxl3_rs_group_router_e{experts}_g{groups}_tg{top_groups}_k{top_k}_v2"),
+        &format!(
+            "mlxl3_rs_group_router_e{experts}_g{groups}_tg{top_groups}_k{top_k}_v2{}",
+            if parallel { "_parallel" } else { "" }
+        ),
         &["probabilities_in", "bias"],
         &["indices", "scores"],
         "",
@@ -697,6 +729,105 @@ mod tests {
                 &batch_scores[row as usize * 8..(row as usize + 1) * 8],
                 scores.to_f32()?
             );
+        }
+        Ok(())
+    }
+
+    /// SPEED-2026-12-03-MCPM5-ROUTER: the threadgroup kernel gives the serial kernel's bits for
+    /// the widths routed to it, with ties, one and many rows, one and several groups; and on
+    /// well-separated values the experts and weights of an independent CPU selection.
+    #[test]
+    #[ignore = "requires Apple GPU"]
+    fn parallel_grouped_router_matches_serial_bits() -> Result<()> {
+        assert!(parallel_router(128) && parallel_router(160));
+        assert!(!parallel_router(64) && !parallel_router(256));
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for (experts, top_k, groups, top_groups) in [
+            (160, 16, 1, 1),
+            (160, 8, 5, 2),
+            (128, 8, 8, 4),
+            (128, 16, 1, 1),
+        ] {
+            for rows in [1, 3, 256] {
+                let logits = (0..rows * experts)
+                    .map(|_| match next() % 4 {
+                        // repeated values above the random range make exact ties inside the top-k
+                        0 => 6.0,
+                        1 => -1.5,
+                        _ => (next() % 20_000) as f32 / 2_000. - 5.,
+                    })
+                    .collect::<Vec<_>>();
+                let bias = (0..experts)
+                    .map(|index| {
+                        if index % 7 == 0 {
+                            0.
+                        } else {
+                            (next() % 1000) as f32 / 4000. - 0.1
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let logits = Array::from_f32(&logits, &[rows, experts])?;
+                let bias = Array::from_f32(&bias, &[experts])?;
+                let run = |parallel| {
+                    grouped_topk_biased_kernel(
+                        &logits, &bias, top_k, groups, top_groups, 3.66, parallel,
+                    )
+                };
+                let (serial_ids, serial_scores) = run(false)?;
+                let (parallel_ids, parallel_scores) = run(true)?;
+                assert_eq!(
+                    parallel_ids.to_u32()?,
+                    serial_ids.to_u32()?,
+                    "{experts}/{top_k}/{groups}/{rows}"
+                );
+                assert_eq!(
+                    parallel_scores.to_bytes()?,
+                    serial_scores.to_bytes()?,
+                    "{experts}/{top_k}/{groups}/{rows}"
+                );
+                let (public_ids, _) =
+                    grouped_topk_biased(&logits, &bias, top_k, groups, top_groups, 3.66)?;
+                assert_eq!(public_ids.to_u32()?, serial_ids.to_u32()?);
+            }
+        }
+        // independent CPU selection on separated values: one group, 160 experts, top-16
+        let probabilities = (0..160)
+            .map(|e| ((e * 37) % 160) as f32 / 200. + 0.1)
+            .collect::<Vec<_>>();
+        let logits = probabilities
+            .iter()
+            .map(|p| (p / (1. - p)).ln())
+            .collect::<Vec<_>>();
+        let bias = (0..160)
+            .map(|e| if e % 3 == 0 { 0.2 } else { 0. })
+            .collect::<Vec<_>>();
+        let (ids, scores) = grouped_topk_biased(
+            &Array::from_f32(&logits, &[1, 160])?,
+            &Array::from_f32(&bias, &[160])?,
+            16,
+            1,
+            1,
+            3.66,
+        )?;
+        let mut order = (0..160usize).collect::<Vec<_>>();
+        order.sort_by(|&a, &b| {
+            (probabilities[b] + bias[b]).total_cmp(&(probabilities[a] + bias[a]))
+        });
+        let expected = &order[..16];
+        let ids = ids.to_u32()?;
+        assert_eq!(
+            ids.iter().map(|&i| i as usize).collect::<Vec<_>>(),
+            expected
+        );
+        let total = expected.iter().map(|&e| probabilities[e]).sum::<f32>();
+        for (&e, score) in expected.iter().zip(scores.to_f32()?) {
+            assert!((score - probabilities[e] / total * 3.66).abs() < 1e-5);
         }
         Ok(())
     }

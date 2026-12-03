@@ -17,6 +17,12 @@ const JSON_CLOSE: &str = "</tool_call>";
 /// Inkling 2: `<|message_model|>NAME<|content_invoke_tool_json|>{"name":…,"args":{…}}<|end_message|>`.
 /// The splitter removes the message structure, so the answer text holds `NAME<marker>{json}`.
 pub(crate) const INKLING_INVOKE: &str = "<|content_invoke_tool_json|>";
+/// MiniCPM5: `<function name="NAME"><param name="KEY">VALUE</param>…</function>`, one call after
+/// another, after optional text; a value holding `<`, `&` or a newline is a `<![CDATA[…]]>` block.
+const MINICPM_OPEN: &str = "<function name=\"";
+const MINICPM_CLOSE: &str = "</function>";
+/// Part of the tool guidelines the MiniCPM5 chat template writes when tools are offered.
+pub const MINICPM_TOOL_GUIDE: &str = "<function name=\"function-name\"><param name=\"param-name\">";
 
 pub fn parse(response: &str) -> Result<Vec<ToolCall>> {
     parse_answer(assistant_context(response))
@@ -37,11 +43,104 @@ pub fn parse_answer(response: &str) -> Result<Vec<ToolCall>> {
     if response.starts_with(JSON_OPEN) {
         return parse_blocks(response, JSON_OPEN, JSON_CLOSE, parse_json_calls);
     }
+    if let Some(start) = minicpm_call_start(response) {
+        return parse_minicpm_calls(&response[start..]);
+    }
     Ok(Vec::new())
+}
+
+/// Start of the first MiniCPM5 call: the marker at the start of the answer or of a line (the
+/// template writes text, a newline, then the calls), not one quoted inside a sentence.
+fn minicpm_call_start(response: &str) -> Option<usize> {
+    response
+        .match_indices(MINICPM_OPEN)
+        .map(|(index, _)| index)
+        .find(|&index| index == 0 || response[..index].ends_with('\n'))
+}
+
+/// MiniCPM5 calls from `input` (which starts with one) to the end: only whitespace between
+/// and after them; nothing runs when any call is unreadable.
+fn parse_minicpm_calls(mut input: &str) -> Result<Vec<ToolCall>> {
+    let mut calls = Vec::new();
+    while !input.trim().is_empty() {
+        input = input.trim_start();
+        let body = input
+            .strip_prefix(MINICPM_OPEN)
+            .context("ordinary text mixed with a tool call; nothing executed")?;
+        let (name, mut rest) = body
+            .split_once("\">")
+            .context("malformed function tool call")?;
+        ensure!(
+            !name.is_empty()
+                && name.len() <= 256
+                && name.chars().all(|c| tool_name_char(c) || c == ':'),
+            "invalid tool name"
+        );
+        let mut arguments = Map::new();
+        loop {
+            rest = rest.trim_start();
+            if let Some(after) = rest.strip_prefix(MINICPM_CLOSE) {
+                rest = after;
+                break;
+            }
+            ensure!(!rest.is_empty(), "unfinished tool call; nothing executed");
+            let parameter = rest
+                .strip_prefix("<param name=\"")
+                .context("malformed function parameter")?;
+            let (key, value) = parameter
+                .split_once("\">")
+                .context("malformed function parameter")?;
+            ensure!(
+                !key.is_empty() && !key.contains(['<', '>', '"']),
+                "invalid function parameter name"
+            );
+            let (value, after) = if let Some(cdata) = value.strip_prefix("<![CDATA[") {
+                let (text, after) = cdata
+                    .split_once("]]>")
+                    .context("unfinished CDATA parameter value")?;
+                let after = after
+                    .trim_start()
+                    .strip_prefix("</param>")
+                    .context("unfinished function parameter")?;
+                (text, after)
+            } else {
+                value
+                    .split_once("</param>")
+                    .context("unfinished function parameter")?
+            };
+            ensure!(value.len() <= 65_536, "tool payload too large");
+            ensure!(
+                arguments.insert(key.into(), minicpm_value(value)).is_none(),
+                "duplicate function parameter"
+            );
+            rest = after;
+        }
+        calls.push(ToolCall {
+            name: name.into(),
+            arguments: Value::Object(arguments),
+        });
+        input = rest;
+    }
+    ensure!(!calls.is_empty(), "tool marker contained no calls");
+    Ok(calls)
+}
+
+/// The template writes a string value as it is and any other value as JSON, so JSON that is
+/// not a string is that value; everything else is the string, unchanged.
+fn minicpm_value(raw: &str) -> Value {
+    match serde_json::from_str::<Value>(raw.trim()) {
+        Ok(value) if !value.is_string() => value,
+        _ => Value::String(raw.into()),
+    }
 }
 
 pub fn without_calls(response: &str) -> String {
     let mut text = assistant_context(response).trim().to_owned();
+    if let Some(start) = minicpm_call_start(&text)
+        && parse_minicpm_calls(&text[start..]).is_ok()
+    {
+        text.truncate(start);
+    }
     for (open, close) in [
         (PYTHON_OPEN, PYTHON_CLOSE),
         (GEMMA_OPEN, GEMMA_CLOSE),
@@ -580,6 +679,12 @@ pub struct StreamFilter {
     passthrough: bool,
     /// Inkling 2 format: a call may follow the model's text; from it on, nothing is shown.
     inkling: bool,
+    /// MiniCPM5 format: the same, from a `<function name="` that starts a line.
+    minicpm: bool,
+    /// Whether the held text starts a line (nothing shown yet, or the shown text ended one).
+    line_start: bool,
+    /// Whether text other than whitespace was shown: whitespace before a first call is not.
+    shown_text: bool,
 }
 
 impl Default for StreamFilter {
@@ -596,6 +701,66 @@ impl StreamFilter {
             inside: false,
             passthrough: false,
             inkling: false,
+            minicpm: false,
+            line_start: true,
+            shown_text: false,
+        }
+    }
+
+    /// Filter for prompts that offer tools in the MiniCPM5 format (`MINICPM_TOOL_GUIDE`).
+    pub fn minicpm() -> Self {
+        Self {
+            minicpm: true,
+            ..Self::new()
+        }
+    }
+
+    /// MiniCPM5: show the text up to a call marker that starts a line, holding back a trailing
+    /// part of the marker until the next text tells whether a call starts there.
+    fn feed_minicpm(&mut self, visible: &mut Vec<String>) {
+        if self.inside {
+            self.buffer.clear();
+            return;
+        }
+        if !self.shown_text && self.buffer.trim().is_empty() {
+            return;
+        }
+        let mut from = 0;
+        while let Some(found) = self.buffer[from..].find(MINICPM_OPEN) {
+            let position = from + found;
+            if (position == 0 && self.line_start) || self.buffer[..position].ends_with('\n') {
+                let shown = self.buffer[..position].to_owned();
+                if self.shown_text || !shown.trim().is_empty() {
+                    visible.push(shown);
+                }
+                self.buffer.clear();
+                self.inside = true;
+                return;
+            }
+            from = position + 1;
+        }
+        let partial = (1..MINICPM_OPEN.len())
+            .rev()
+            .find(|&length| {
+                self.buffer.ends_with(&MINICPM_OPEN[..length]) && {
+                    let start = self.buffer.len() - length;
+                    (start == 0 && self.line_start) || self.buffer[..start].ends_with('\n')
+                }
+            })
+            .unwrap_or(0);
+        // a newline may still be followed by a call
+        let held = self.buffer.len() - partial;
+        let held = if partial == 0 && self.buffer.ends_with('\n') {
+            held - 1
+        } else {
+            held
+        };
+        // leading whitespace waits: it is dropped if a call follows
+        if held > 0 && (self.shown_text || !self.buffer[..held].trim().is_empty()) {
+            let shown: String = self.buffer.drain(..held).collect();
+            self.line_start = shown.ends_with('\n');
+            self.shown_text |= !shown.trim().is_empty();
+            visible.push(shown);
         }
     }
 
@@ -640,6 +805,10 @@ impl StreamFilter {
         let mut visible = Vec::new();
         if self.inkling {
             self.feed_inkling(&mut visible);
+            return visible;
+        }
+        if self.minicpm {
+            self.feed_minicpm(&mut visible);
             return visible;
         }
         loop {
@@ -1116,6 +1285,127 @@ mod tests {
         assert_eq!(offered_name("javascript", &[]), None);
         // A nested name keeps its own dots.
         assert_eq!(offered_name("b.c", &["a.b.c", "x"]), Some("a.b.c"));
+    }
+
+    #[test]
+    fn minicpm_calls_parse_after_text_with_cdata_and_json_values() -> Result<()> {
+        let answer = "Je lance le code.\n<function name=\"sandbox.javascript\"><param name=\"code\"><![CDATA[if (a < b) {\n  return \"x\";\n}]]></param><param name=\"timeout\">30</param><param name=\"flags\">[\"x\", {\"y\": null}]</param><param name=\"label\">plain words</param><param name=\"zip\">007</param><param name=\"quoted\">\"q\"</param></function>\n<function name=\"read_file\"></function>\n";
+        let calls = parse_answer(answer)?;
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].name, "sandbox.javascript");
+        assert_eq!(
+            calls[0].arguments,
+            serde_json::json!({"code":"if (a < b) {\n  return \"x\";\n}","timeout":30,
+                "flags":["x",{"y":null}],"label":"plain words","zip":"007","quoted":"\"q\""})
+        );
+        assert_eq!(
+            calls[1],
+            ToolCall {
+                name: "read_file".into(),
+                arguments: serde_json::json!({})
+            }
+        );
+        assert_eq!(without_calls(answer), "Je lance le code.");
+        // a call alone, and after a thinking block
+        assert_eq!(parse("<think>\nplan\n</think>\n\n<function name=\"a.b\"><param name=\"k\">v</param></function>")?[0].arguments, serde_json::json!({"k":"v"}));
+        // the marker quoted inside a sentence is text, not a call
+        let prose = "Write <function name=\"x\"></function> to call x.";
+        assert!(parse_answer(prose)?.is_empty());
+        assert_eq!(without_calls(prose), prose);
+        Ok(())
+    }
+
+    #[test]
+    fn minicpm_unreadable_calls_run_nothing() {
+        for (input, error) in [
+            (
+                "<function name=\"x\"><param name=\"a\">1</param>",
+                "unfinished tool call",
+            ),
+            (
+                "<function name=\"x\"><param name=\"a\">1</function>",
+                "unfinished function parameter",
+            ),
+            (
+                "<function name=\"x\"><param name=\"a\"><![CDATA[1</param></function>",
+                "unfinished CDATA",
+            ),
+            (
+                "<function name=\"x\"></function>\ntrailing words",
+                "ordinary text mixed",
+            ),
+            (
+                "<function name=\"x\"><param name=\"a\">1</param><param name=\"a\">2</param></function>",
+                "duplicate",
+            ),
+            ("<function name=\"\"></function>", "invalid tool name"),
+            ("<function name=\"a b\"></function>", "invalid tool name"),
+            (
+                "<function name=\"x\"><param name=\"\">1</param></function>",
+                "invalid function parameter name",
+            ),
+            (
+                "<function name=\"x\">stray</function>",
+                "malformed function parameter",
+            ),
+            ("<function name=\"x\"", "malformed function tool call"),
+        ] {
+            let message = parse_answer(input).unwrap_err().to_string();
+            assert!(message.contains(error), "{input}: {message}");
+        }
+        let huge = format!(
+            "<function name=\"x\"><param name=\"a\">{}</param></function>",
+            "a".repeat(70_000)
+        );
+        assert!(
+            parse_answer(&huge)
+                .unwrap_err()
+                .to_string()
+                .contains("too large")
+        );
+    }
+
+    #[test]
+    fn minicpm_filter_hides_calls_at_every_chunk_boundary() {
+        for (input, shown) in [
+            (
+                "Je lance.\n<function name=\"x\"><param name=\"a\">1</param></function>",
+                "Je lance.\n",
+            ),
+            ("<function name=\"x\"></function>", ""),
+            ("\n\n<function name=\"x\"></function>", ""),
+            ("\n \n", "\n \n"),
+            ("\nHi\n<function name=\"x\"></function>", "\nHi\n"),
+            (
+                "Write <function name=\"x\"> inline.\nDone.",
+                "Write <function name=\"x\"> inline.\nDone.",
+            ),
+            ("Two lines\nand a tail\n", "Two lines\nand a tail\n"),
+            ("text\n<funct", "text\n<funct"),
+        ] {
+            let boundaries: Vec<usize> = input
+                .char_indices()
+                .map(|(index, _)| index)
+                .chain([input.len()])
+                .collect();
+            for &split in &boundaries {
+                let mut filter = StreamFilter::minicpm();
+                let mut visible = filter.feed(&input[..split]).concat();
+                visible += &filter.feed(&input[split..]).concat();
+                visible += &filter.finish().concat();
+                assert_eq!(visible, shown, "{input:?} split at {split}");
+            }
+            let mut filter = StreamFilter::minicpm();
+            let mut visible = String::new();
+            for character in input.chars() {
+                visible += &filter.feed(&character.to_string()).concat();
+            }
+            visible += &filter.finish().concat();
+            assert_eq!(visible, shown, "{input:?} one character at a time");
+        }
+        let mut filter = StreamFilter::minicpm();
+        filter.feed("ok\n<function name=\"x");
+        assert!(filter.is_preparing_tool());
     }
 
     #[test]

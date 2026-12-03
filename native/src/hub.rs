@@ -319,6 +319,7 @@ fn model_type_supported(model_type: Option<&str>) -> bool {
                 | "gemma4"
                 | "bailing_hybrid"
                 | "inkling2_loop"
+                | "minicpm5_moe"
         )
     )
 }
@@ -368,10 +369,24 @@ fn model_preview(config: &Value) -> ModelPreview {
             .checked_mul(2)?;
         Some((kv, recurrence.checked_add(conv)?.checked_mul(linear)?))
     };
-    let cache = if matches!(model_type.as_deref(), Some("qwen3_5" | "qwen3_5_moe")) {
-        qwen_cache()
-    } else {
-        None
+    // MiniCPM5: every layer is full attention with an F16 K/V cache and no recurrent state.
+    let dense_cache = || -> Option<(u64, u64)> {
+        let heads = text["num_key_value_heads"].as_u64()?;
+        let dimension = match text["head_dim"].as_u64() {
+            Some(dimension) => dimension,
+            None => text["hidden_size"]
+                .as_u64()?
+                .checked_div(text["num_attention_heads"].as_u64()?)?,
+        };
+        Some((
+            kv_bytes_per_token(text["num_hidden_layers"].as_u64()?, heads, dimension)?,
+            0,
+        ))
+    };
+    let cache = match model_type.as_deref() {
+        Some("qwen3_5" | "qwen3_5_moe") => qwen_cache(),
+        Some("minicpm5_moe") => dense_cache(),
+        _ => None,
     };
     ModelPreview {
         model_type,
@@ -2086,6 +2101,31 @@ mod tests {
         assert_eq!(preview.recurrent_bytes, Some(2624));
         assert_eq!(kv_bytes_per_token(4, 2, 128), Some(4096));
         assert_eq!(kv_bytes_per_token(u64::MAX, 2, 128), None);
+    }
+
+    #[test]
+    fn preview_supports_minicpm5_with_its_dense_kv_cache() {
+        let release = serde_json::json!({"model_type":"minicpm5_moe","max_position_embeddings":524288,"num_hidden_layers":28,"num_key_value_heads":2,"head_dim":128,"hidden_size":2048,"num_attention_heads":32});
+        let preview = model_preview(&release);
+        assert!(preview.architecture_supported);
+        assert_eq!(preview.maximum_context, Some(524288));
+        // 28 layers x 2 KV heads x 128 x (K + V) x 2 bytes
+        assert_eq!(preview.kv_bytes_per_token, Some(28 * 2 * 128 * 4));
+        assert_eq!(preview.recurrent_bytes, Some(0));
+        let mut implied = release.clone();
+        implied.as_object_mut().unwrap().remove("head_dim");
+        assert_eq!(
+            model_preview(&implied).kv_bytes_per_token,
+            Some(28 * 2 * 64 * 4)
+        );
+        let mut broken = release;
+        broken["num_key_value_heads"] = serde_json::json!(null);
+        let preview = model_preview(&broken);
+        assert!(preview.architecture_supported);
+        assert_eq!(preview.kv_bytes_per_token, None);
+        assert!(
+            !model_preview(&serde_json::json!({"model_type":"minicpm5"})).architecture_supported
+        );
     }
 
     #[test]

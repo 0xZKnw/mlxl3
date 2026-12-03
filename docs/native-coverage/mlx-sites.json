@@ -3173,7 +3173,7 @@
     "Array::sdpa": 1
   },
   "native/src/lib.rs": {
-    "mlx": 42
+    "mlx": 43
   },
   "native/src/linear.rs": {
     ".add": 11,
@@ -3476,7 +3476,7 @@
     ".to_f32": 15,
     ".to_u32": 3,
     ".transpose": 23,
-    ".try_clone": 9,
+    ".try_clone": 10,
     "Array::concatenate": 1,
     "Array::from_f16_bits": 42,
     "Array::from_f32": 11,
@@ -3551,6 +3551,35 @@
   },
   "native/src/memory_policy.rs": {
     ".sum": 1
+  },
+  "native/src/minicpm5.rs": {
+    ".add": 3,
+    ".astype": 15,
+    ".dtype": 4,
+    ".eval": 18,
+    ".exp": 2,
+    ".matmul": 3,
+    ".mul": 1,
+    ".reshape": 9,
+    ".rms_norm": 4,
+    ".rope": 2,
+    ".run": 2,
+    ".shape": 16,
+    ".sigmoid": 1,
+    ".slice": 5,
+    ".slice_update": 4,
+    ".swiglu": 1,
+    ".take": 5,
+    ".to_bytes": 2,
+    ".to_f16_bits": 4,
+    ".to_f32": 6,
+    ".transpose": 6,
+    "Array::from_i32": 2,
+    "Array::sdpa": 1,
+    "Array::zeros_dtype": 2,
+    "config MLXL3_MINICPM5_DUMP": 1,
+    "config MLXL3_MINICPM5_MODEL": 1,
+    "config MLXL3_MINICPM5_ROWS": 1
   },
   "native/src/moe.rs": {
     ".add": 3,
@@ -4159,20 +4188,21 @@
     ".eval": 2,
     ".reshape": 2,
     ".scalar_mul": 1,
-    ".shape": 14,
+    ".shape": 15,
     ".sigmoid": 1,
     ".slice": 2,
     ".sum": 1,
+    ".to_bytes": 2,
     ".to_f16_bits": 5,
-    ".to_f32": 7,
-    ".to_u32": 13,
+    ".to_f32": 8,
+    ".to_u32": 18,
     "Array::from_f16_bits": 10,
-    "Array::from_f32": 7,
+    "Array::from_f32": 11,
     "Array::zeros_dtype": 1,
     "array::metal_kernel": 4,
     "mlxl3_rank_row": 1,
     "shader ../shaders/router_topk.h": 1,
-    "shader mlxl3_rs_group_router_e{experts}_g{groups}_tg{top_groups}_k{top_k}_v2": 1,
+    "shader mlxl3_rs_group_router_e{experts}_g{groups}_tg{top_groups}_k{top_k}_v2{}": 1,
     "shader mlxl3_rs_router_e256_k8_simd_n{}": 1,
     "shader mlxl3_rs_router_e{experts}_k{top_k}_n{}_f32{}_v4": 1,
     "shader mlxl3_rs_topk_biased_e{experts}_k{top_k}_v3": 1
@@ -4490,11 +4520,12 @@
     ".start": 2,
     "config MLXL3_FLASH_MODEL": 1,
     "config MLXL3_INKLING_MODEL": 4,
+    "config MLXL3_MINICPM5_MODEL": 2,
     "config MLXL3_TEST_PYTHON": 2,
     "config MLXL3_TOKENIZER_MODEL": 2
   },
   "native/src/tool_call.rs": {
-    ".finish": 5,
+    ".finish": 7,
     ".log": 1
   },
   "native/src/topk_readback.rs": {

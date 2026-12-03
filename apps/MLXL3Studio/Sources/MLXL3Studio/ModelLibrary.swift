@@ -127,6 +127,10 @@ final class ModelLibrary: ObservableObject {
       .init(id: "Inkling", models: [
         .init(id: "0xzknw/Inkling-2-Mini-EXL3-3.33bpw", title: "Inkling 2 Mini", parameters: "26B · A3.4B · Loop", quantization: "3.33 bpw · DFlash2 · Vision", symbol: "repeat", revision: "deac6c50ece340a4096a0e26f86664ed50cf0274", preferredVariant: ""),
       ]),
+      // OpenBMB MiniCPM5: 160-expert MoE, experts EXL3 4/5 bits, attention, shared expert and head 8 bits.
+      .init(id: "MiniCPM", models: [
+        .init(id: "0xzknw/MiniCPM5-15B-A2.5B-EXL3-4.55bpw", title: "MiniCPM5", parameters: "15B · A2.5B", quantization: "4.55 bpw", symbol: "cpu", revision: "abdd8e725185ac63e04c74388adab657aa088679", preferredVariant: ""),
+      ]),
     ]
     /// Liquid d1 decision models: they load in the Decision mode, not in Chat.
     static let decisionModels: [RecommendedHubModel] = [

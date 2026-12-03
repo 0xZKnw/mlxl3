@@ -65,6 +65,17 @@ enum SamplingPresets {
               temperature: 1.0, topK: 0),
     ]
 
+    // MiniCPM5 model card: general thinking (also its generation_config.json), non-thinking,
+    // and creative writing with thinking.
+    private static let miniCPM5: [SamplingPreset] = [
+        .init(id: "thinking", french: "Réflexion · général", english: "Thinking · general",
+              temperature: 1.0, topK: 0, topP: 0.95),
+        .init(id: "instruct", french: "Instruct · sans réflexion", english: "Instruct · non-thinking",
+              temperature: 0.7, topK: 20, topP: 0.8, presencePenalty: 1.5),
+        .init(id: "creative", french: "Réflexion · écriture créative", english: "Thinking · creative writing",
+              temperature: 0.7, topK: 0, topP: 0.95, repetitionPenalty: 1.05),
+    ]
+
     /// Every catalog repository, including the alternative quantizations.
     static let byRepository: [String: [SamplingPreset]] = [
         "0xzknw/LFM3-1.7B-Heretic-NX-EXL3-8bpw": lfm3Heretic,
@@ -79,6 +90,7 @@ enum SamplingPresets {
         "turboderp/Qwen3.8-27B-exl3": qwen38,
         "turboderp/Qwen3.8-Flash-Next-exl3": qwen38,
         "0xzknw/Inkling-2-Mini-EXL3-3.33bpw": inkling2,
+        "0xzknw/MiniCPM5-15B-A2.5B-EXL3-4.55bpw": miniCPM5,
     ]
 
     /// The catalog repository a local model was downloaded from. The engine
