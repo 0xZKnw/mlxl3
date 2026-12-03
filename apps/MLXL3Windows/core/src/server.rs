@@ -15,11 +15,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const MAX_BODY: usize = 16 * 1024 * 1024;
 pub const MAX_HEAD: usize = 32 * 1024;
 pub const MAX_CONNECTIONS: usize = 16;
+/// SEC-2026-12-03-SLOWLORIS: the whole request (head and body) must arrive within this time.
+/// A per-read timeout alone let clients trickle one byte at a time and hold all
+/// [`MAX_CONNECTIONS`] slots without a key, since the key is checked after the request is read.
+pub const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
+/// A client that stops reading a response frees its slot after this long without progress.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest silence accepted from the engine while a request is queued or generating.
 pub const EVENT_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -365,9 +371,7 @@ pub fn read_request(stream: &mut impl Read) -> Result<Request, (u16, String)> {
     let mut head = Vec::new();
     loop {
         let mut line = Vec::new();
-        let n = reader
-            .read_until(b'\n', &mut line)
-            .map_err(|e| (400, e.to_string()))?;
+        let n = reader.read_until(b'\n', &mut line).map_err(read_error)?;
         if n == 0 {
             return Err((400, "incomplete request".into()));
         }
@@ -415,8 +419,48 @@ pub fn read_request(stream: &mut impl Read) -> Result<Request, (u16, String)> {
     request.body = vec![0; length];
     reader
         .read_exact(&mut request.body)
-        .map_err(|_| (400, "incomplete request body".to_string()))?;
+        .map_err(|error| match read_error(error) {
+            (408, message) => (408, message),
+            _ => (400, "incomplete request body".to_string()),
+        })?;
     Ok(request)
+}
+
+/// A read failure as the status to answer with: a timeout is 408, anything else 400.
+fn read_error(error: std::io::Error) -> (u16, String) {
+    match error.kind() {
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => {
+            (408, "the request did not arrive in time".into())
+        }
+        _ => (400, error.to_string()),
+    }
+}
+
+/// A connection whose reads share one deadline (see [`REQUEST_DEADLINE`]); writes pass through.
+struct DeadlineStream<'a> {
+    stream: &'a TcpStream,
+    deadline: Instant,
+}
+
+impl Read for DeadlineStream<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(remaining))?;
+        Read::read(&mut self.stream, buffer)
+    }
+}
+
+impl Write for DeadlineStream<'_> {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        Write::write(&mut self.stream, buffer)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Write::flush(&mut self.stream)
+    }
 }
 
 fn reason(status: u16) -> &'static str {
@@ -830,6 +874,15 @@ pub fn start(
     engine: Arc<dyn Engine>,
     log: Arc<dyn Fn(String) + Send + Sync>,
 ) -> Result<Handle> {
+    start_with(config, engine, log, REQUEST_DEADLINE)
+}
+
+fn start_with(
+    config: &Config,
+    engine: Arc<dyn Engine>,
+    log: Arc<dyn Fn(String) + Send + Sync>,
+    request_deadline: Duration,
+) -> Result<Handle> {
     let address = config.address()?;
     let listener =
         TcpListener::bind(address).with_context(|| format!("cannot listen on {address}"))?;
@@ -852,7 +905,8 @@ pub fn start(
                     Err(_) => continue,
                 };
                 let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+                let _ = stream.set_read_timeout(Some(request_deadline));
+                let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
                 if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                     active.fetch_sub(1, Ordering::SeqCst);
                     let _ = write_json(&mut stream, 503, &error_body("too many connections"));
@@ -862,7 +916,11 @@ pub fn start(
                     (engine.clone(), log.clone(), active.clone(), key.clone());
                 std::thread::spawn(move || {
                     let api_key = key.lock().unwrap().clone();
-                    let (status, path) = serve_connection(&mut stream, engine.as_ref(), &api_key);
+                    let mut guarded = DeadlineStream {
+                        stream: &stream,
+                        deadline: Instant::now() + request_deadline,
+                    };
+                    let (status, path) = serve_connection(&mut guarded, engine.as_ref(), &api_key);
                     log(format!("{} {status} {path}", peer.ip()));
                     let _ = stream.shutdown(std::net::Shutdown::Both);
                     active.fetch_sub(1, Ordering::SeqCst);
@@ -1426,6 +1484,60 @@ mod tests {
             .address()
             .is_ok()
         );
+    }
+
+    /// SEC-2026-12-03-SLOWLORIS: clients that trickle their headers forever must not keep
+    /// the server from answering a real request once the request deadline has passed.
+    #[test]
+    fn trickling_clients_cannot_hold_every_connection_slot() {
+        let deadline = Duration::from_millis(400);
+        let handle = start_with(
+            &Config {
+                port: 0,
+                ..Config::default()
+            },
+            Fake::new(),
+            Arc::new(|_| {}),
+            deadline,
+        )
+        .unwrap();
+        let address = handle.address;
+        let stop = Arc::new(AtomicBool::new(false));
+        let tricklers: Vec<_> = (0..MAX_CONNECTIONS)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    let mut stream = TcpStream::connect(address).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let _ = stream.write_all(b"POST /v1/chat/completions HTTP/1.1\r\n");
+                    // One header line every 50 ms: each read is quick, the request never ends.
+                    while !stop.load(Ordering::SeqCst) {
+                        if stream.write_all(b"X-Slow: 1\r\n").is_err() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    let mut response = String::new();
+                    let _ = stream.read_to_string(&mut response);
+                    response
+                })
+            })
+            .collect();
+        std::thread::sleep(deadline * 3);
+        let response =
+            local_request(address, post(&body("m", json!({})), None).as_bytes()).unwrap();
+        stop.store(true, Ordering::SeqCst);
+        let answers: Vec<String> = tricklers.into_iter().map(|t| t.join().unwrap()).collect();
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        for answer in answers {
+            assert!(
+                answer.is_empty() || answer.starts_with("HTTP/1.1 408"),
+                "{answer}"
+            );
+        }
+        handle.stop();
     }
 
     #[test]
