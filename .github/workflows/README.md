@@ -5,6 +5,7 @@
 - `windows-desktop.yml`: Windows core/UI checks and the NSIS installer, attached to Desktop releases.
 - `quantization.yml`: conversion and quantization contracts.
 - `discord-release.yml`: release-related notifications.
+- `telegram-release.yml`: posts each published release to the [t.me/mlxl3](https://t.me/mlxl3) channel (needs the `TELEGRAM_BOT_TOKEN` secret).
 - `homebrew-tap.yml`: on each stable release, starts the version bump of the [Homebrew tap](https://github.com/0xZKnw/homebrew-mlxl3) (needs the `HOMEBREW_TAP_TOKEN` secret; otherwise the tap's three-hourly check picks the release up).
 
 Check each file for its exact triggers, environments, versions, and jobs. Hosted checks do not replace numerical validation on a physical GPU.

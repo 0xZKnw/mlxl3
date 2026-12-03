@@ -96,6 +96,7 @@ formatted=(
     scripts/profile_native_ar.py
     scripts/replay_flash_cache53.py
     scripts/summarize_flash_profile.py
+    scripts/telegram_release.py
     src/mlxl3_quantizer/capture.py
     src/mlxl3_quantizer/feedback.py
     src/mlxl3_quantizer/native.py
@@ -117,6 +118,7 @@ formatted=(
     tests/test_decode_microbenchmarks.py
     tests/test_dflash2_check.py
     tests/test_discord_release.py
+    tests/test_telegram_release.py
     tests/test_engine_builder.py
     tests/test_experimental_draft_head.py
     tests/test_flash_benchmark.py
