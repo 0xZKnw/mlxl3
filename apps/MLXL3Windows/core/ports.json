@@ -1,0 +1,23 @@
+{
+  "about": "Windows core files ported from the Mac engine. `reviewed_blob` is the git blob id (git hash-object) of the native source the Windows port was last reviewed against. When the native file changes, tests/test_windows_ports.py fails until someone reads the native diff (git diff <reviewed_blob> <new blob>), ports what applies to Windows and records the new blob and what was left out.",
+  "ports": [
+    {
+      "windows": "apps/MLXL3Windows/core/src/mcp.rs",
+      "native": "native/src/mcp.rs",
+      "reviewed_blob": "b2357efe003748c27b865399d838a5d062d86d17",
+      "not_ported": "Mac sandbox networking through the host (Agent mode Internet, e70102228). Windows keeps a 12 s per-call deadline and a curl.exe HTTP transport."
+    },
+    {
+      "windows": "apps/MLXL3Windows/core/src/tool_call.rs",
+      "native": "native/src/tool_call.rs",
+      "reviewed_blob": "beef014e4da9e9ec1d8afac18d67080159b54f96",
+      "not_ported": "Inkling 2 and MiniCPM5 call formats (Mac MLX models with no EXL3 path in the app), OpenAI client tools of the native HTTP server (a9a8e1d3c), reasoning-level template probe."
+    },
+    {
+      "windows": "apps/MLXL3Windows/core/src/hub.rs",
+      "native": "native/src/hub.rs",
+      "reviewed_blob": "07d2be6aeec6586b0aaed9b971bd90f4283c1277",
+      "not_ported": "The Mac catalog itself (MLX models, MTP heads, DFlash/DSpark drafters, d1, MiniCPM5); Windows lists EXL3 repositories. Download staging, pinning and file-name checks are the shared part."
+    }
+  ]
+}
