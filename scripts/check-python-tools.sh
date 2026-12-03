@@ -90,6 +90,7 @@ formatted=(
     scripts/discord_release.py
     scripts/experimental-draft-head.py
     scripts/kani_ci.py
+    scripts/mlxl3_publish.py
     scripts/native_json_process.py
     scripts/package_engine.py
     scripts/profile_flash.py
@@ -110,6 +111,7 @@ formatted=(
     tests/physical_native_converter_host.py
     tests/physical_native_feedback.py
     tests/physical_qwen_bridge.py
+    tests/physical_qwen35_quality.py
     tests/test_build_manifest.py
     tests/test_cold_schedule_diagnostic.py
     tests/test_compare_native.py
@@ -119,6 +121,7 @@ formatted=(
     tests/test_dflash2_check.py
     tests/test_discord_release.py
     tests/test_telegram_release.py
+    tests/test_mlxl3_publish.py
     tests/test_engine_builder.py
     tests/test_experimental_draft_head.py
     tests/test_flash_benchmark.py
