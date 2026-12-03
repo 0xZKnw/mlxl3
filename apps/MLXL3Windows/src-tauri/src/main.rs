@@ -11,7 +11,9 @@ use mlxl3_windows_core::protocol::{self, Message, Sampling};
 use mlxl3_windows_core::runtime::{self, Layout, Marker, WslTarget};
 use mlxl3_windows_core::supervisor::{self, Engine, EngineMessage};
 use mlxl3_windows_core::update::{self, Channel, ReleaseId, Update};
-use mlxl3_windows_core::{Backend, agent, documents, extract, gpu, mcp, server, turn, wsl};
+use mlxl3_windows_core::{
+    Backend, agent, deeplink, documents, extract, gpu, mcp, server, turn, wsl,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -21,6 +23,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri_plugin_deep_link::DeepLinkExt;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
@@ -635,6 +638,59 @@ async fn hub_download(
     .await
     .map_err(|e| e.to_string())
     .and_then(reply)
+}
+
+/// `mlxl3://models/download?repo=…` links (Hugging Face "Use this model → MLXL3"), held until
+/// the page listens for them. The page only opens the repository: nothing downloads here.
+#[derive(Default)]
+struct HubLinks {
+    ready: bool,
+    pending: Vec<Value>,
+}
+
+/// At most this many links wait for the page; more are dropped (each would open a page anyway).
+const PENDING_HUB_LINKS: usize = 4;
+
+fn hub_link_payload(url: &str) -> Value {
+    match deeplink::parse(url) {
+        Ok(link) => json!({"repo": link.repo, "revision": link.revision}),
+        Err(error) => {
+            let name = match &error {
+                deeplink::LinkError::InvalidParameter(name) => Some(name.clone()),
+                _ => None,
+            };
+            json!({"error": error.key(), "name": name})
+        }
+    }
+}
+
+fn deliver_hub_link(app: &AppHandle, url: &str) {
+    let payload = hub_link_payload(url);
+    let links = app.state::<Mutex<HubLinks>>();
+    let mut links = links.lock().unwrap();
+    if links.ready {
+        let _ = app.emit("hub-link", payload);
+    } else if links.pending.len() < PENDING_HUB_LINKS {
+        links.pending.push(payload);
+    }
+    drop(links);
+    focus_main_window(app);
+}
+
+fn focus_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// The page listens from now on; returns the links that arrived before (the one that started
+/// the app, for one).
+#[tauri::command]
+fn hub_links_ready(links: State<'_, Mutex<HubLinks>>) -> Vec<Value> {
+    let mut links = links.lock().unwrap();
+    links.ready = true;
+    std::mem::take(&mut links.pending)
 }
 
 #[tauri::command]
@@ -1643,6 +1699,12 @@ fn layout(app: &AppHandle) -> Result<Layout> {
 
 fn main() {
     let app = tauri::Builder::default()
+        // First: a second launch (Windows starts one for each clicked mlxl3:// link) hands its
+        // arguments to this instance, whose deep-link handler below receives the URL.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            focus_main_window(app)
+        }))
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
@@ -1680,6 +1742,19 @@ fn main() {
                 mcp: Arc::new(Mutex::new(mcp::Manager::disabled())),
                 agents: Mutex::new(HashMap::new()),
             });
+            app.manage(Mutex::new(HubLinks::default()));
+            let handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                for url in event.urls() {
+                    deliver_hub_link(&handle, url.as_str());
+                }
+            });
+            // The link that started the app.
+            if let Ok(Some(urls)) = app.deep_link().get_current() {
+                for url in urls {
+                    deliver_hub_link(app.handle(), url.as_str());
+                }
+            }
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 std::thread::sleep(UPDATE_FIRST_CHECK);
@@ -1702,6 +1777,7 @@ fn main() {
             hub_details,
             hub_download,
             hub_pending,
+            hub_links_ready,
             hub_resume,
             hub_pause,
             hub_discard,
@@ -1764,7 +1840,44 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::browser_argument;
+    use super::{browser_argument, hub_link_payload};
+    use serde_json::json;
+
+    /// The deep-link plugin hands over a parsed `Url`: its serialization must reach the core
+    /// parser unchanged for good links and still refused for bad ones.
+    #[test]
+    fn hub_links_survive_the_plugin_url_type() {
+        let payload = |text: &str| hub_link_payload(tauri::Url::parse(text).unwrap().as_str());
+        assert_eq!(
+            payload("mlxl3://models/download?repo=turboderp/Qwen3.8-27B-exl3&revision=4.0bpw"),
+            json!({"repo": "turboderp/Qwen3.8-27B-exl3", "revision": "4.0bpw"})
+        );
+        assert_eq!(
+            payload("MLXL3://models/download?repo=a%2Fb"),
+            json!({"repo": "a/b", "revision": null})
+        );
+        for (text, error) in [
+            (
+                "mlxl3://models/download?repo=..%2F..%2Fetc/passwd",
+                "linkInvalidRepo",
+            ),
+            ("mlxl3://models/download?repo=a/b c", "linkInvalidRepo"),
+            ("mlxl3://models/download?repo=a/b#frag", "linkUnsupported"),
+            ("mlxl3://evil.example/download?repo=a/b", "linkUnsupported"),
+            ("mlxl3://user@models/download?repo=a/b", "linkUnsupported"),
+            ("mlxl3://models/download", "linkMissingRepo"),
+            (
+                "mlxl3://models/download?repo=a/b&revision=refs/pr/1",
+                "linkInvalidRevision",
+            ),
+        ] {
+            assert_eq!(payload(text)["error"], error, "{text}");
+        }
+        assert_eq!(
+            payload("mlxl3://models/download?repo=a/b&url=https://x.example"),
+            json!({"error": "linkParameter", "name": "url"})
+        );
+    }
 
     #[test]
     fn links_reach_explorer_as_one_plain_url() {

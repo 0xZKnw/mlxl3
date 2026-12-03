@@ -1,6 +1,7 @@
 // MLXL3 Desktop for Windows: the Mac 2.0.3 layout on top of the Tauri shell commands.
 import { applyAppearance, DEFAULT_APPEARANCE, idleSeconds, IDLE_DELAYS, normalizeAppearance, normalizeHex } from "./appearance.js";
 import { paint as paintAurora } from "./aurora.js";
+import { linkError, linkRefusal } from "./hub-link.js";
 import { pickLanguage, translator } from "./i18n.js";
 import { SoftAurora } from "./soft-aurora.js";
 import { icon, monogram } from "./icons.js";
@@ -47,7 +48,7 @@ let busy = false;
 let updateStatus = null;
 let download = null; // { id, name, repo, done, total }
 let pending = [];
-let hub = { query: "", results: [], limit: HUB_PAGE, searching: false, error: null, seq: 0, detail: null, variantId: null, loading: false };
+let hub = { query: "", results: [], limit: HUB_PAGE, searching: false, error: null, seq: 0, detail: null, variantId: null, loading: false, linkedRepo: null };
 let modelsTab = "library";
 let inspectorOpen = false;
 let appearance = normalizeAppearance(null);
@@ -1034,11 +1035,38 @@ function renderDetail() {
   $("detail-download").disabled = !variant || Boolean(download) || hub.loading;
   const notes = [];
   if (/flash-next/i.test(detail.id)) notes.push(escapeHtml(t("flashNote")));
+  if (hub.linkedRepo === detail.id) notes.push(escapeHtml(t("linkNotice")));
   if (!detail.variants.length) notes.push(`<span class="warn">${escapeHtml(t("noVariant"))}</span>`);
   if (detail.gated) notes.push(`<span class="warn">${escapeHtml(t("gated"))}</span>`);
   $("detail-notes").innerHTML = notes.join("");
   $("detail-notes").hidden = !notes.length;
   $("detail-readme").innerHTML = codeCards(renderMarkdown(stripFrontMatter(detail.readme) || t("noReadme")));
+}
+
+// mlxl3://models/download?repo=… (Hugging Face "Use this model → MLXL3"): opens the repository's
+// page in Models. Never downloads: the user still checks the variant and clicks Download.
+async function openHubLink(link) {
+  hub.linkedRepo = null;
+  hub.detail = null;
+  showPage("models");
+  const refused = linkError(link, t);
+  if (refused) return refuseHubLink(refused);
+  await openDetail(link.repo, link.revision ?? null);
+  // Null when openDetail failed (it already shows the Hub error); the Hub may correct the case.
+  if (hub.detail?.id?.toLowerCase() !== link.repo.toLowerCase()) return;
+  const notExl3 = linkRefusal(link.repo, hub.detail.variants.length, t);
+  if (notExl3) return refuseHubLink(notExl3);
+  hub.linkedRepo = hub.detail.id;
+  renderDetail();
+}
+
+function refuseHubLink(text) {
+  hub.detail = null;
+  hub.linkedRepo = null;
+  showModelsTab("hub");
+  hub.error = text;
+  renderHub();
+  toast(text);
 }
 
 async function startDownload() {
@@ -2215,7 +2243,7 @@ function wire() {
       openDetail(row.dataset.repo);
     }
   };
-  $("detail-back").onclick = () => { hub.detail = null; showModelsTab("hub"); renderHub(); };
+  $("detail-back").onclick = () => { hub.detail = null; hub.linkedRepo = null; showModelsTab("hub"); renderHub(); };
   $("detail-hub").onclick = () => hub.detail && invoke("open_model_page", { repo: hub.detail.id }).catch(fail);
   $("detail-revision").onchange = () => openDetail(hub.detail.id, $("detail-revision").value);
   $("detail-quant").onchange = () => {
@@ -2430,6 +2458,7 @@ async function subscribe() {
     if (hub.detail) renderDetail();
   });
   await listen("update-state", ({ payload }) => { updateStatus = payload; renderUpdate(); });
+  await listen("hub-link", ({ payload }) => openHubLink(payload).catch(fail));
   await listen("server-log", ({ payload }) => {
     const el = $("server-log");
     el.textContent = (el.textContent + String(payload) + "\n").slice(-16000);
@@ -2461,6 +2490,8 @@ async function main() {
   renderUpdate();
   await refreshModels().catch(fail);
   await refreshPending();
+  // Links that arrived before the page listened (the one that started the app, for one).
+  for (const link of await invoke("hub_links_ready").catch(() => [])) await openHubLink(link).catch(fail);
   await refreshSystem().catch(fail);
   const preferred = prefs.backend || (system?.recommendation?.backend ?? "cuda");
   if (["cuda", "rocm_wsl"].includes(preferred)) $("backend").value = preferred;

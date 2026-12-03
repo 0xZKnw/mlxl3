@@ -136,12 +136,14 @@ private struct LabGenerationRow: View {
 private struct LabGenerationDetails: View {
     let sample: LabSample
     @Environment(\.locale) private var locale
+    @State private var benchmarkCard: BenchmarkCard?
 
     var body: some View {
         let stats = sample.stats
         let tokens = [stats.promptTokens, stats.generatedTokens].map { $0.formatted(.number.locale(locale)) }.joined(separator: " / ")
         let on = L("Activé", "On"), off = L("Désactivé", "Off")
         // Two columns: what was measured on the left, how the model was set up on the right.
+        VStack(alignment: .leading, spacing: 12) {
         HStack(alignment: .top, spacing: 28) {
             VStack(alignment: .leading, spacing: 7) {
                 caption(L("Mesures", "Measurements"))
@@ -176,6 +178,15 @@ private struct LabGenerationDetails: View {
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
+            Button { benchmarkCard = BenchmarkCard.generation(sample) } label: {
+                Label(L("Carte de benchmark", "Benchmark card"), systemImage: "photo.on.rectangle")
+            }
+            .buttonStyle(.studio(.secondary, height: 26))
+            .help(L("Créer une image à partager avec les mesures de cette génération.",
+                    "Make a shareable image of this generation’s measurements."))
+            .accessibilityIdentifier("lab.generation.card")
+        }
+        .sheet(item: $benchmarkCard) { BenchmarkCardSheet(card: $0) }
     }
 
     private func caption(_ text: String) -> some View {

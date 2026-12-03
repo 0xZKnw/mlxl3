@@ -478,6 +478,12 @@ private struct HubBrowserView: View {
                     ModelAdviceView(sizeBytes: variant.sizeBytes, preview: variant.preview)
                 }
             }
+            if let linked = library.linkedRepo, linked == detail.id {
+                StudioNotice(text: L(
+                    "Ouvert depuis un lien MLXL3 (Hugging Face). Vérifiez la variante et sa taille : rien n’est téléchargé avant votre clic sur Télécharger.",
+                    "Opened from an MLXL3 link (Hugging Face). Check the variant and its size: nothing downloads until you click Download."))
+                    .accessibilityIdentifier("hub.linkNotice")
+            }
             if detail.variants.isEmpty {
                 StudioNotice(kind: .warning, text: L(
                     "Pas de checkpoint EXL3 complet identifié ici. Essayez une branche BPW. Les poids ambigus partageant un même descripteur ne sont pas mélangés.",

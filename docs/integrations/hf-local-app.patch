@@ -1,0 +1,145 @@
+diff --git a/packages/tasks/src/local-apps.spec.ts b/packages/tasks/src/local-apps.spec.ts
+index 1be148f..7b9659a 100644
+--- a/packages/tasks/src/local-apps.spec.ts
++++ b/packages/tasks/src/local-apps.spec.ts
+@@ -398,6 +398,73 @@ curl -X POST "http://localhost:8000/v1/chat/completions" \\
+ 		expect(displayOnModelPage(model)).toBe(false);
+ 	});
+ 
++	it("mlxl3 shown for EXL3 models", async () => {
++		const tagged: ModelData = {
++			id: "turboderp/Qwen3.8-27B-exl3",
++			tags: ["exl3", "base_model:quantized:Qwen/Qwen3.8-27B"],
++			inference: "",
++		};
++		const configured: ModelData = {
++			id: "someone/Model-EXL3-4.0bpw",
++			tags: ["safetensors"],
++			config: { quantization_config: { quant_method: "exl3" } },
++			inference: "",
++		};
++		const library: ModelData = {
++			id: "someone/Model-exl3",
++			tags: ["safetensors"],
++			library_name: "exllamav3",
++			inference: "",
++		};
++		for (const key of ["mlxl3", "mlxl3-cli"] as const) {
++			expect(LOCAL_APPS[key].displayOnModelPage(tagged)).toBe(true);
++			expect(LOCAL_APPS[key].displayOnModelPage(configured)).toBe(true);
++			expect(LOCAL_APPS[key].displayOnModelPage(library)).toBe(true);
++		}
++	});
++
++	it("mlxl3 not shown for other quantizations", async () => {
++		const models: ModelData[] = [
++			{
++				id: "bartowski/Llama-3.2-3B-Instruct-GGUF",
++				tags: ["gguf"],
++				gguf: { total: 1, context_length: 4096 },
++				inference: "",
++			},
++			{ id: "mlx-community/Qwen3-4B-4bit", tags: ["mlx"], inference: "" },
++			{
++				id: "TheBloke/Llama-2-7B-GPTQ",
++				tags: ["gptq"],
++				config: { quantization_config: { quant_method: "gptq" } },
++				inference: "",
++			},
++			{ id: "turboderp/Llama-3.1-8B-Instruct-exl2", tags: ["exl2"], inference: "" },
++		];
++		for (const model of models) {
++			expect(LOCAL_APPS.mlxl3.displayOnModelPage(model)).toBe(false);
++			expect(LOCAL_APPS["mlxl3-cli"].displayOnModelPage(model)).toBe(false);
++		}
++	});
++
++	it("mlxl3 deeplink opens the repository in MLXL3 Desktop", async () => {
++		const model: ModelData = { id: "turboderp/Qwen3.8-27B-exl3", tags: ["exl3"], inference: "" };
++		const url = LOCAL_APPS.mlxl3.deeplink(model);
++
++		expect(url.href).toBe("mlxl3://models/download?repo=turboderp/Qwen3.8-27B-exl3");
++		expect(url.searchParams.get("repo")).toBe("turboderp/Qwen3.8-27B-exl3");
++	});
++
++	it("mlxl3 cli snippet", async () => {
++		const model: ModelData = { id: "turboderp/Qwen3.8-27B-exl3", tags: ["exl3"], inference: "" };
++		const snippet = LOCAL_APPS["mlxl3-cli"].snippet(model);
++
++		expect(snippet[0].setup).toContain("brew install 0xzknw/mlxl3/mlxl3");
++		expect(snippet[0].content).toBe("mlxl3 hub details turboderp/Qwen3.8-27B-exl3");
++		expect(snippet[1].content).toContain(
++			"mlxl3 hub download turboderp/Qwen3.8-27B-exl3 --revision <commit> --folder <variant>",
++		);
++	});
++
+ 	it("links as a function", async () => {
+ 		const model: ModelData = {
+ 			id: "bartowski/Llama-3.2-3B-Instruct-GGUF",
+diff --git a/packages/tasks/src/local-apps.ts b/packages/tasks/src/local-apps.ts
+index 0fce7ee..0abae98 100644
+--- a/packages/tasks/src/local-apps.ts
++++ b/packages/tasks/src/local-apps.ts
+@@ -83,6 +83,18 @@ function isMarlinModel(model: ModelData): boolean {
+ 	return model.config?.quantization_config?.quant_method === "marlin";
+ }
+ 
++/**
++ * EXL3 (ExLlamaV3) checkpoints: the Hub tags them `exl3`; many also declare
++ * `quantization_config.quant_method: "exl3"` in config.json or `library_name: exllamav3`.
++ */
++function isExl3Model(model: ModelData): boolean {
++	return (
++		model.tags.includes("exl3") ||
++		model.library_name === "exllamav3" ||
++		model.config?.quantization_config?.quant_method === "exl3"
++	);
++}
++
+ function isTransformersModel(model: ModelData): boolean {
+ 	return model.tags.includes("transformers");
+ }
+@@ -546,6 +558,21 @@ const snippetOpenClaw = (model: ModelData, filepath?: string): LocalAppSnippet[]
+ 	];
+ };
+ 
++const snippetMlxl3 = (model: ModelData): LocalAppSnippet[] => [
++	{
++		title: "List the EXL3 variants of this repository",
++		setup: "# Install the MLXL3 engine (Apple silicon):\nbrew install 0xzknw/mlxl3/mlxl3",
++		content: `mlxl3 hub details ${model.id}`,
++	},
++	{
++		title: "Download a variant",
++		content: [
++			"# Use the commit and a variant id printed by `mlxl3 hub details`:",
++			`mlxl3 hub download ${model.id} --revision <commit> --folder <variant>`,
++		].join("\n"),
++	},
++];
++
+ const snippetDockerModelRunner = (model: ModelData, filepath?: string): string => {
+ 	// Only add quant tag for GGUF models, not safetensors
+ 	const quantTag = isLlamaCppGgufModel(model) ? getQuantTag(filepath) : "";
+@@ -654,6 +681,21 @@ export const LOCAL_APPS = {
+ 		displayOnModelPage: (model) => model.pipeline_tag === "text-generation" && isMlxModel(model),
+ 		snippet: snippetMlxLm,
+ 	},
++	mlxl3: {
++		prettyLabel: "MLXL3",
++		docsUrl: "https://github.com/0xZKnw/mlxl3",
++		mainTask: "text-generation",
++		displayOnModelPage: isExl3Model,
++		deeplink: (model) => new URL(`mlxl3://models/download?repo=${model.id}`),
++	},
++	"mlxl3-cli": {
++		prettyLabel: "MLXL3 CLI",
++		docsUrl: "https://github.com/0xZKnw/mlxl3",
++		mainTask: "text-generation",
++		macOSOnly: true,
++		displayOnModelPage: isExl3Model,
++		snippet: snippetMlxl3,
++	},
+ 	tgi: {
+ 		prettyLabel: "TGI",
+ 		docsUrl: "https://huggingface.co/docs/text-generation-inference/",

@@ -499,6 +499,30 @@ final class StudioModel: ObservableObject {
         }
     }
 
+    /// Set when a `mlxl3://` link arrives during a Lab comparison: Models opens once it ends.
+    private var hubLinkWaitsForLab = false
+
+    /// `mlxl3://models/download?repo=…`: opens that repository in Models → Hugging Face, ready
+    /// for the user to click Download. A refused link explains why on the same page.
+    func handleOpenURL(_ url: URL) {
+        guard !isPreview, url.scheme?.lowercased() == HubDeepLink.scheme else { return }
+        switch HubDeepLink.parse(url) {
+        case .success(let link): modelLibrary.openFromLink(link)
+        case .failure(let failure): modelLibrary.refuseLink(failure.message)
+        }
+        modelManagerShowsHub = true
+        // Pages drawn above Models would hide it; none of them holds unsaved work.
+        showAppSettings = false
+        showMCPManager = false
+        showWorkspace = false
+        if !imageGeneration.running { showImages = false }
+        if labComparison.isRunning {
+            hubLinkWaitsForLab = true
+        } else {
+            openModelManager()
+        }
+    }
+
     /// Shows a recommended model's Hugging Face details, ready to download.
     func openRecommendedModel(_ model: RecommendedHubModel) {
         modelLibrary.open(model.id, revision: model.revision, preferredVariant: model.preferredVariant)
@@ -3116,6 +3140,10 @@ extension StudioModel {
             guard !Task.isCancelled else { return }
             objectWillChange.send()
             modeTransition = nil
+            if hubLinkWaitsForLab {
+                hubLinkWaitsForLab = false
+                openModelManager()
+            }
             if let next = comparisonDestination {
                 comparisonDestination = nil
                 selectMode(next)
