@@ -22,6 +22,8 @@ struct WorkspaceSnapshot: Codable, Sendable {
     var drafts: [ConversationDraft]? = nil
     var topP: Double? = nil
     var presencePenalty: Double? = nil
+    /// What the user asked the app to remember across conversations (see `Memories`).
+    var memories: [MemoryEntry]? = nil
 
     init(
         selectedConversationID: UUID?,
@@ -65,6 +67,8 @@ struct ConversationSnapshot: Codable, Sendable {
     /// Agent: the user's folder the task works in directly (canonical path); nil: its own copy.
     var agentFolder: String? = nil
     var contextSummary: ConversationSummary? = nil
+    /// The memories this conversation was started with (see `Memories`); nil: none.
+    var memoryIDs: [UUID]? = nil
 }
 
 /// The model's own summary of the oldest turns of a conversation (written by the engine

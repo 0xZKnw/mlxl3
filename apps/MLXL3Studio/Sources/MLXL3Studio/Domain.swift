@@ -705,6 +705,9 @@ struct Conversation: Identifiable {
     /// The engine's summary of the oldest turns, once they filled the context: the model is
     /// then sent this summary and the messages from `firstKept`, the older ones no longer.
     var contextSummary: ConversationSummary?
+    /// The memories that existed when the first message was sent; nil before it, and for
+    /// conversations started before memories existed. Only these reach its system prompt.
+    var memoryIDs: [UUID]?
     var updatedAt: Date?
     private var messageSnapshots: ConversationMessageSnapshots
     var messageChanges: AnyPublisher<Void, Never> { messageSnapshots.changed.eraseToAnyPublisher() }
@@ -739,7 +742,8 @@ struct Conversation: Identifiable {
             agent: agent ? true : nil,
             updatedAt: updatedAt,
             agentFolder: agent ? agentFolder : nil,
-            contextSummary: contextSummary
+            contextSummary: contextSummary,
+            memoryIDs: memoryIDs
         )
     }
 
@@ -759,6 +763,7 @@ struct Conversation: Identifiable {
         contextSummary = snapshot.contextSummary.flatMap { summary in
             messages.contains { $0.id == summary.firstKept && $0.role == .user } ? summary : nil
         }
+        memoryIDs = snapshot.memoryIDs
         updatedAt = snapshot.updatedAt
     }
 }

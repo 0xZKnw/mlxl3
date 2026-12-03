@@ -287,6 +287,9 @@ final class StudioModel: ObservableObject {
     @Published private(set) var language: AppLanguage = .fr
     @Published private(set) var modelIdleUnloadDelay = ModelIdleUnloadDelay.defaultValue
     @Published private(set) var memorySaverEnabled = false
+    /// Memories reach the system prompt only while this is on (Settings › Conversations).
+    @Published private(set) var memoriesEnabled = false
+    @Published private(set) var memories: [MemoryEntry] = []
     @Published private(set) var memorySaverSupported = false
 
     let updateManager: UpdateManager
@@ -400,6 +403,7 @@ final class StudioModel: ObservableObject {
         self.loadModelOnStartup = StartupModelPreference.load(from: preferences)
         self.modelIdleUnloadDelay = ModelIdleUnloadDelay.load(from: preferences)
         self.memorySaverEnabled = preferences.bool(forKey: "studio.memorySaverEnabled")
+        self.memoriesEnabled = preferences.bool(forKey: Memories.preferenceKey)
         // DECISION-2026-11-22-INK2M-DSPARK-OFF: plain decoding unless the user turns DSpark on
         self.dsparkEnabled = (preferences.object(forKey: "studio.inklingDFlash2Enabled") as? Bool) ?? false
         self.language = AppLanguage(rawValue: preferences.string(forKey: "studio.language") ?? "fr") ?? .fr
@@ -757,6 +761,61 @@ final class StudioModel: ObservableObject {
         guard !isGenerating && !isTuningMTP else { return }
         memorySaverEnabled = enabled
         preferences.set(enabled, forKey: "studio.memorySaverEnabled")
+    }
+
+    // MARK: Memories
+
+    func setMemoriesEnabled(_ enabled: Bool) {
+        memoriesEnabled = enabled
+        preferences.set(enabled, forKey: Memories.preferenceKey)
+    }
+
+    /// Adds a memory; returns why it was refused, or nil once saved.
+    @discardableResult
+    func addMemory(_ text: String) -> String? {
+        guard let text = Memories.normalized(text) else { return Self.memoryTextError(text) }
+        var updated = memories
+        updated.append(MemoryEntry(text: text))
+        return commitMemories(updated)
+    }
+
+    /// Replaces a memory's text; every conversation that uses it gets the new text.
+    @discardableResult
+    func updateMemory(_ id: UUID, text: String) -> String? {
+        guard let index = memories.firstIndex(where: { $0.id == id }) else { return nil }
+        guard let text = Memories.normalized(text) else { return Self.memoryTextError(text) }
+        var updated = memories
+        updated[index].text = text
+        return commitMemories(updated)
+    }
+
+    /// Deletes a memory; it leaves every conversation's prompt, older ones included.
+    func deleteMemory(_ id: UUID) {
+        _ = commitMemories(memories.filter { $0.id != id })
+    }
+
+    func clearMemories() {
+        _ = commitMemories([])
+    }
+
+    private func commitMemories(_ updated: [MemoryEntry]) -> String? {
+        guard updated.count <= Memories.maxEntries else {
+            return L("Limite de \(Memories.maxEntries) souvenirs atteinte.", "Limit of \(Memories.maxEntries) memories reached.")
+        }
+        guard Memories.valid(updated) else {
+            return L("Les souvenirs dépasseraient \(Memories.maxTotalCharacters) caractères au total.",
+                     "Memories would exceed \(Memories.maxTotalCharacters) characters in total.")
+        }
+        memories = updated
+        schedulePersistence()
+        return nil
+    }
+
+    private static func memoryTextError(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? L("Le souvenir est vide.", "The memory is empty.")
+            : L("Un souvenir fait au plus \(Memories.maxEntryCharacters) caractères.",
+                "A memory is at most \(Memories.maxEntryCharacters) characters.")
     }
 
     /// The reasoning selector shows only when both the model and the engine support it.
@@ -1614,6 +1673,10 @@ final class StudioModel: ObservableObject {
         if conversations[conversationIndex].messages.isEmpty {
             conversations[conversationIndex].title = title(for: trimmed.isEmpty ? attachments.first?.fileName ?? text : text)
         }
+        // The conversation keeps the memories it starts with, so later ones never change its prompt cache.
+        if conversations[conversationIndex].memoryIDs == nil, conversations[conversationIndex].messages.isEmpty {
+            conversations[conversationIndex].memoryIDs = memories.map(\.id)
+        }
         let user = ChatMessage(id: userID, role: .user, content: text, attachments: attachments)
         user.sources = sources
         lastSubmittedMessageID = user.id
@@ -1646,7 +1709,8 @@ final class StudioModel: ObservableObject {
         engineState = .generating
 
         var messages: [PromptMessage] = []
-        let system = [systemPrompt, currentProject?.instructions ?? "", sources.isEmpty ? "" : DocumentSearch.instruction,
+        let memoryBlock = memoriesEnabled ? Memories.block(memories, ids: conversations[conversationIndex].memoryIDs ?? []) : ""
+        let system = [systemPrompt, memoryBlock, currentProject?.instructions ?? "", sources.isEmpty ? "" : DocumentSearch.instruction,
             selectedMode == .agent ? AgentSandbox.instructions(for: agentPermissions, direct: agentFolder != nil) : ""]
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
         if !system.isEmpty {
@@ -2486,10 +2550,14 @@ final class StudioModel: ObservableObject {
             merged.profiles = profiles + (snapshot.profiles ?? []).filter { !knownProfiles.contains($0.id) }
             let knownDocuments = Set(documents.map(\.id))
             merged.documents = documents + (snapshot.documents ?? []).filter { !knownDocuments.contains($0.id) }
+            let knownMemories = Set(memories.map(\.id))
+            // Imported memories follow the current ones, as many as the limits allow.
+            merged.memories = Memories.restored(memories + (snapshot.memories ?? []).filter { !knownMemories.contains($0.id) })
             try ConversationStore.validate(merged)
             projects = merged.projects ?? []
             profiles = merged.profiles ?? []
             documents = merged.documents ?? []
+            memories = merged.memories ?? []
             conversations.insert(contentsOf: adopted(newConversations.map(Conversation.init(snapshot:))), at: 0)
             for saved in newDrafts {
                 drafts[saved.conversationID] = saved.text
@@ -2939,6 +3007,7 @@ final class StudioModel: ObservableObject {
         profiles = snapshot.profiles ?? []
         documents = snapshot.documents ?? []
         responseSchema = snapshot.responseSchema ?? ""
+        memories = Memories.restored(snapshot.memories)
         let saved = snapshot.drafts ?? []
         drafts = Dictionary(uniqueKeysWithValues: saved.map { ($0.conversationID, $0.text) })
         attachmentDrafts = Dictionary(uniqueKeysWithValues: saved.map { ($0.conversationID, $0.attachments) })
@@ -2979,6 +3048,7 @@ final class StudioModel: ObservableObject {
         snapshot.presencePenalty = presencePenalty
         snapshot.labSamples = labSamples
         snapshot.labUsage = labUsage
+        snapshot.memories = memories
         var savedDrafts: [ConversationDraft] = []
         var bytes = 0
         var omitted = false
@@ -3601,6 +3671,8 @@ extension StudioModel {
         branch.agent = original.agent
         branch.projectID = original.projectID
         branch.parentConversationID = original.id
+        // Same memories as the original, so the branch keeps its prompt (and the engine's cache).
+        branch.memoryIDs = original.memoryIDs
         branch.messages = original.messages.prefix(index + (includeMessage ? 1 : 0)).compactMap { ChatMessage(snapshot: $0.snapshot) }
         // The branch keeps the summary only while it still holds the message it starts at.
         branch.contextSummary = original.contextSummary.flatMap { summary in

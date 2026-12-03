@@ -8,6 +8,9 @@ struct MessageActionsView: View {
             if message.role == .user {
                 action(L("Modifier dans une nouvelle branche", "Edit in a new branch"), "pencil") { studio.editMessage(message.id) }
                     .disabled(studio.isGenerating || message.isStreaming)
+                if studio.memoriesEnabled, !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    RememberMessageButton(text: message.content)
+                }
             } else {
                 action(L("Régénérer dans une nouvelle branche", "Regenerate in a new branch"), "arrow.clockwise") { studio.regenerate(message.id) }
                     .disabled(!studio.engineState.isReady || message.isStreaming)
