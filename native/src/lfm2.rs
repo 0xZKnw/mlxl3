@@ -216,6 +216,8 @@ fn load_embeddings(
     })
 }
 
+// One per projection, built once at load; the LoRA slot of `Exl3Linear` tipped it over the lint.
+#[allow(clippy::large_enum_variant)]
 enum ProjectionWeights {
     Exl3(Exl3Linear),
     Affine(crate::affine::AffineLinear),

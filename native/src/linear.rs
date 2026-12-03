@@ -440,6 +440,8 @@ pub struct Exl3Linear {
     lane_indices: Option<Array>,
     head_lane_indices: Option<Array>,
     lfm3_prefill: [bool; 2],
+    /// Runtime LoRA delta ([`crate::lora`]); `None` keeps the quantized path unchanged.
+    lora: Option<crate::lora::Delta>,
 }
 
 impl Exl3Linear {
@@ -571,6 +573,14 @@ impl Exl3Linear {
                 linear.simdgroups = 2;
             }
         }
+        if let Some(factors) = crate::lora::factors_for(
+            checkpoint,
+            prefix,
+            usize::try_from(linear.rows)?,
+            usize::try_from(linear.cols)?,
+        )? {
+            linear.lora = Some(crate::lora::Delta::new(&factors)?);
+        }
         Ok(linear)
     }
 
@@ -635,6 +645,7 @@ impl Exl3Linear {
             lane_indices: lane_order_indices(rows, cols, k, cb, false)?,
             head_lane_indices: q36_head_lane_indices(rows, cols, k, cb)?,
             lfm3_prefill: [false; 2],
+            lora: None,
         })
     }
 
@@ -728,7 +739,17 @@ impl Exl3Linear {
         Ok(Some(value.astype(x.dtype())?.reshape(&shape)?))
     }
 
+    /// `forward_base`, plus the installed LoRA delta `(x·A)·B` when this projection has one.
     pub fn forward(&self, x: &Array) -> Result<Array> {
+        let output = self.forward_base(x)?;
+        match &self.lora {
+            Some(delta) => delta.apply(x, output),
+            None => Ok(output),
+        }
+    }
+
+    /// The quantized projection alone.
+    fn forward_base(&self, x: &Array) -> Result<Array> {
         let elements = x
             .shape()
             .iter()
@@ -756,7 +777,7 @@ impl Exl3Linear {
             }
             let matrix = x.reshape(&[matrix_rows, self.rows])?;
             let rows = (0..matrix_rows)
-                .map(|row| self.forward(&matrix.slice(0, row, row + 1)?))
+                .map(|row| self.forward_base(&matrix.slice(0, row, row + 1)?))
                 .collect::<Result<Vec<_>>>()?;
             let mut shape = x.shape().to_vec();
             *shape.last_mut().context("empty EXL3 input shape")? = self.cols;
@@ -781,7 +802,7 @@ impl Exl3Linear {
             let matrix = x.reshape(&[matrix_rows, self.rows])?;
             let mut batches = Vec::new();
             for start in (0..matrix_rows).step_by(23) {
-                batches.push(self.forward(&matrix.slice(
+                batches.push(self.forward_base(&matrix.slice(
                     0,
                     start,
                     start.saturating_add(23).min(matrix_rows),
@@ -838,7 +859,7 @@ impl Exl3Linear {
             }
             let matrix = x.reshape(&[matrix_rows, self.rows])?;
             let rows = (0..matrix_rows)
-                .map(|row| self.forward(&matrix.slice(0, row, row + 1)?))
+                .map(|row| self.forward_base(&matrix.slice(0, row, row + 1)?))
                 .collect::<Result<Vec<_>>>()?;
             let mut shape = x.shape().to_vec();
             *shape.last_mut().context("empty EXL3 batch shape")? = self.cols;
@@ -2329,6 +2350,8 @@ pub struct Exl3Group {
     simdgroups: i32,
     lane_indices: Option<Array>,
     lfm3_prefill: bool,
+    /// Each member's runtime LoRA delta, in `widths` order.
+    loras: Vec<Option<crate::lora::Delta>>,
 }
 
 impl Exl3Group {
@@ -2381,7 +2404,7 @@ impl Exl3Group {
             array.eval()?;
         }
         let lfm3_prefill = linears.iter().all(|v| v.lfm3_prefill[1]);
-        let biases = linears.into_iter().map(|l| l.bias).collect();
+        let (biases, loras) = linears.into_iter().map(|l| (l.bias, l.lora)).unzip();
         let lane_indices =
             if widths.as_slice() == [10240, 6144] || widths.as_slice() == [17408, 17408] {
                 lane_order_indices(rows, cols, k, cb, true)?
@@ -2403,6 +2426,7 @@ impl Exl3Group {
             simdgroups,
             lane_indices,
             lfm3_prefill,
+            loras,
         })
     }
 
@@ -2411,7 +2435,24 @@ impl Exl3Group {
         self.lane_indices.is_some() && lane_order_enabled()
     }
 
+    /// `forward_base`, plus each member's LoRA delta when it has one.
     pub fn forward(&self, x: &Array) -> Result<Vec<Array>> {
+        let outputs = self.forward_base(x)?;
+        if self.loras.iter().all(Option::is_none) {
+            return Ok(outputs);
+        }
+        outputs
+            .into_iter()
+            .zip(&self.loras)
+            .map(|(output, lora)| match lora {
+                Some(delta) => delta.apply(x, output),
+                None => Ok(output),
+            })
+            .collect()
+    }
+
+    /// The grouped quantized projections alone.
+    fn forward_base(&self, x: &Array) -> Result<Vec<Array>> {
         let elements = x
             .shape()
             .iter()
@@ -2502,7 +2543,7 @@ impl Exl3Group {
             let matrix = x.reshape(&[matrix_rows, self.rows])?;
             let mut batches: Vec<Vec<Array>> = self.widths.iter().map(|_| Vec::new()).collect();
             for start in (0..matrix_rows).step_by(23) {
-                for (batch, value) in batches.iter_mut().zip(self.forward(&matrix.slice(
+                for (batch, value) in batches.iter_mut().zip(self.forward_base(&matrix.slice(
                     0,
                     start,
                     start.saturating_add(23).min(matrix_rows),

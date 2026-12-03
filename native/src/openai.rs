@@ -315,9 +315,17 @@ async fn serve_resident(
     result
 }
 
+/// How `serve` launches its resident bridge: the registry and the runtime LoRA adapter
+/// (`--lora` folder and `--lora-scale`) it forwards.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BridgeLaunch<'a> {
+    pub registry: Option<&'a Path>,
+    pub lora: Option<(&'a Path, f32)>,
+}
+
 #[cfg_attr(not(all(feature = "mlx", feature = "chat")), allow(dead_code))]
 pub async fn serve(
-    registry: Option<&Path>,
+    launch: BridgeLaunch<'_>,
     model: &str,
     host: &str,
     port: u16,
@@ -331,8 +339,15 @@ pub async fn serve(
     let shutdown = shutdown_signal()?;
     let executable = std::env::current_exe()?;
     let mut command = Command::new(executable);
-    if let Some(registry) = registry {
+    if let Some(registry) = launch.registry {
         command.arg("--registry").arg(registry);
+    }
+    if let Some((adapter, scale)) = launch.lora {
+        command
+            .arg("--lora")
+            .arg(adapter)
+            .arg("--lora-scale")
+            .arg(scale.to_string());
     }
     let child = command
         .arg("bridge")
