@@ -207,6 +207,8 @@ final class StudioModel: ObservableObject {
     private(set) var engineAgentLoop = false
     /// The running engine announces `live_prompt_cache_supported` for the loaded model.
     private(set) var engineLivePromptCache = false
+    /// The running engine announces `agent_status_supported` (AGENT-2026-12-03-STATUS-LINE).
+    private(set) var engineAgentStatus = false
     private var engineFlashDFlashLivePromptCache = false
     private var engineCanYieldAgentTurn = false
     private var activeEngineAcknowledged = false
@@ -1788,7 +1790,8 @@ final class StudioModel: ObservableObject {
                     reasoningBudget: reasoningBudget,
                     toolRounds: selectedMode == .agent
                         ? (engineAgentLoop ? Self.agentLoopToolRounds : Self.agentToolRounds) : nil,
-                    livePromptCache: selectedMode == .agent && (engineLivePromptCache || flashLiveCache) ? true : nil
+                    livePromptCache: selectedMode == .agent && (engineLivePromptCache || flashLiveCache) ? true : nil,
+                    agentStatus: selectedMode == .agent && engineAgentStatus ? true : nil
                 )
             )
         } catch {
@@ -2749,6 +2752,7 @@ final class StudioModel: ObservableObject {
             engineLongToolCalls = longCalls
             engineAgentLoop = event.agentLoopSupported == true
             engineLivePromptCache = event.livePromptCacheSupported == true
+            engineAgentStatus = event.agentStatusSupported == true
             engineFlashDFlashLivePromptCache = event.flashDFlashLivePromptCacheSupported == true
             workspaceFeaturesAvailable = event.workspaceFeatures == true
             imagesSupported = event.imagesSupported == true

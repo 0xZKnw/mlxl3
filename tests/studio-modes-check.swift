@@ -1021,6 +1021,13 @@ extension StudioModel {
     check(
       limitedRequest["live_prompt_cache"] == nil,
       "An older engine is not sent the live prompt cache")
+    // AGENT-2026-12-03-STATUS-LINE: only an Agent turn on an engine that announces it.
+    check(
+      loopRequest["agent_status"] as? Bool == true,
+      "An Agent turn asks an engine that announces it for the status line: \(loopRequest["agent_status"] ?? "nil")")
+    check(
+      limitedRequest["agent_status"] == nil,
+      "An older engine is not sent the status line")
     looping.selectMode(.chat)
     try await wait { !looping.mcpUpdating && looping.engineState.isReady }
     let chatBefore = looping.currentConversation?.messages.count ?? 0
@@ -1040,8 +1047,9 @@ extension StudioModel {
         with: Data(looping.currentConversation!.messages.last!.content.utf8)) as! [String: Any]
     check(
       chatRequest["max_tokens"] as? Int == -1 && chatRequest["tool_rounds"] == nil
-        && chatRequest["reasoning_budget"] == nil && chatRequest["live_prompt_cache"] == nil,
-      "Chat keeps its request without Agent budgets or the live prompt cache")
+        && chatRequest["reasoning_budget"] == nil && chatRequest["live_prompt_cache"] == nil
+        && chatRequest["agent_status"] == nil,
+      "Chat keeps its request without Agent budgets, the live prompt cache or the status line")
     // Deliver the same engine completion again after it has already closed the request.
     let completedStats = try JSONEncoder().encode(looping.currentConversation!.messages.last!.stats!)
     let replay: [String: Any] = ["type": "complete", "request_id": chatRequest["request_id"] as! String,

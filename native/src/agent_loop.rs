@@ -124,6 +124,15 @@ pub fn repeated_call_note(count: usize) -> String {
     )
 }
 
+/// AGENT-2026-12-03-STATUS-LINE (after Freehand's meter, arXiv:2612.02442): where the turn
+/// stands, without advice, appended once to the last result of a step. `step` counts the steps
+/// that ran tools, from 1; `used` is the context the next step starts from. The percentage is
+/// rounded down (a context limit of 0 counts as 1).
+pub fn status_line(step: usize, rounds: usize, used: usize, limit: usize) -> String {
+    let percent = used.saturating_mul(100) / limit.max(1);
+    format!("[Status: step {step} of {rounds} · context {used} of {limit} tokens ({percent}%)]")
+}
+
 /// Counts consecutive calls that have the same tool, arguments and result.
 #[derive(Default)]
 pub struct RepeatGuard {
@@ -879,6 +888,28 @@ mod tests {
         assert_eq!(guard.observe("other", &json!({"code":"1"}), "b", true), 1);
         assert_eq!(guard.observe("other", &json!({"code":"1"}), "b", true), 2);
         assert!(repeated_call_note(5).contains("5 times in a row"));
+    }
+
+    #[test]
+    fn status_line_states_step_and_context_without_advice() {
+        assert_eq!(
+            status_line(3, 256, 12_345, 32_768),
+            "[Status: step 3 of 256 · context 12345 of 32768 tokens (37%)]"
+        );
+        // bounds: empty, exactly full, just below a percent, beyond the limit, limit 0
+        assert!(status_line(1, 5, 0, 32_768).ends_with("(0%)]"));
+        assert!(status_line(1, 5, 32_768, 32_768).ends_with("(100%)]"));
+        assert!(status_line(1, 5, 327, 32_768).ends_with("(0%)]"));
+        assert!(status_line(1, 5, 328, 32_768).ends_with("(1%)]"));
+        assert!(status_line(1, 5, 40_000, 32_768).ends_with("(122%)]"));
+        assert!(status_line(1, 5, 7, 0).ends_with("context 7 of 0 tokens (700%)]"));
+        assert!(status_line(1, 5, usize::MAX, 1).contains(&format!("({}%)", usize::MAX)));
+        // one line, no instruction to the model
+        let line = status_line(9, 9, 1, 2);
+        assert!(!line.contains('\n'));
+        for advice in ["answer", "should", "must", "now", "stop"] {
+            assert!(!line.to_lowercase().contains(advice), "{advice}");
+        }
     }
 
     #[test]
