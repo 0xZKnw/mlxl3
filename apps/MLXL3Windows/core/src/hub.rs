@@ -477,15 +477,15 @@ fn descriptor_label(name: &str) -> Option<Option<String>> {
     (!label.is_empty()).then(|| Some(label.to_owned()))
 }
 
-/// A relative repository path with no empty, `.` or `..` component and no Windows-special character.
+/// A relative repository path Windows can store as named: no empty, `.` or `..` component,
+/// no reserved device name or trailing dot/space, no Windows-special or control character.
 pub fn safe_file(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 400
         && !name.starts_with('/')
-        && !name.contains(['\\', ':', '*', '?', '"', '<', '>', '|', '\0'])
-        && name
-            .split('/')
-            .all(|p| !p.is_empty() && p != "." && p != "..")
+        && !name.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
+        && !name.chars().any(char::is_control)
+        && name.split('/').all(crate::agent::windows_safe_segment)
 }
 
 fn parent(name: &str) -> &str {
@@ -1259,8 +1259,26 @@ pub(crate) mod tests {
             assert!(!valid_repo(bad), "{bad}");
         }
         assert!(safe_file("4bpw/model.safetensors"));
-        for bad in ["", "/etc/x", "a//b", "a/./b", "..", "a\\b", "c:x", "a/b?"] {
-            assert!(!safe_file(bad), "{bad}");
+        assert!(safe_file("4.5bpw/model-00001-of-00002.safetensors"));
+        assert!(safe_file("com10/config.json"));
+        for bad in [
+            "",
+            "/etc/x",
+            "a//b",
+            "a/./b",
+            "..",
+            "a\\b",
+            "c:x",
+            "a/b?",
+            "nul/model.safetensors",
+            "CON.safetensors",
+            "lpt¹/config.json",
+            "aux .json",
+            "4bpw./model.safetensors",
+            "4bpw /config.json",
+            "a\u{1b}b/config.json",
+        ] {
+            assert!(!safe_file(bad), "{bad:?}");
         }
         assert_eq!(encode("a b/é#"), "a%20b/%C3%A9%23");
         assert_eq!(repo_url("a/b").unwrap(), "https://huggingface.co/a/b");
