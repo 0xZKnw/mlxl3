@@ -33882,3 +33882,15 @@ Préenregistrement avant prototype ou mesure. Base `43deef5f`, worktree indépen
     - aucun mutant côté app sur les 3 nouveaux contrôles ;
     - aucun essai GPU depuis l'app elle-même (le chemin du pont avec `agent_status` est celui de l'A/B) ;
     - Windows non concerné : moteur ExLlamaV3 séparé, `apps/MLXL3Windows` non touché.
+- Révision 2026-12-03 — **publication** (demande utilisateur : « et fais une nouvelle release, mais fais pas de tests, tu les a deja fais »).
+  - PR [#262](https://github.com/0xZKnw/mlxl3/pull/262) fusionnée par rebase sur `main` (`b1808294d`) sans attendre sa CI, encore en cours, à la demande de l'utilisateur. Dernier run `Windows Desktop` de `main` (release 2.5.2, `f2783fcdd`) : succès. Cette PR ne touche aucun fichier Windows.
+  - Versions : `6ba3fbc85` « Set engine 2.0.47 and Desktop 2.5.3 (build 102) ».
+  - Build sur arbre propre (worktree `rel253`) : `MLXL3_ENGINE_RELEASE_TAG=engine-v2.0.47 scripts/build-macos-dmg.sh`, MLX 0.32.2.
+  - Releases :
+    - [engine-v2.0.47](https://github.com/0xZKnw/mlxl3/releases/tag/engine-v2.0.47) (`--latest=false`) : `MLXL3-Engine-v2.0.47-arm64.tar.gz`, 69 663 989 octets, SHA-256 `eac559c1…`, binaire `mlxl3` `2cc9e429…` ;
+    - [v2.5.3](https://github.com/0xZKnw/mlxl3/releases/tag/v2.5.3) (latest) : DMG 98 784 495 octets, `c9cc3703…`, même binaire.
+  - Contrôles d'intégrité seulement :
+    - `codesign --verify` (moteur et app) et `hdiutil verify` OK ;
+    - `build-info` : commit `6ba3fbc85`, sans modification suivie ;
+    - empreintes des fichiers téléversés égales aux locales.
+  - **Aucun test ni smoke test sur les artefacts publiés** (demande utilisateur). Installeur Windows construit par la CI depuis le tag : non vérifié au moment de l'écriture. App installée de l'utilisateur non remplacée.

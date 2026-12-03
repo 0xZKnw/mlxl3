@@ -57,7 +57,15 @@ Details: `opti.md`, entry `AGENT-2026-12-03-STATUS-LINE`; evidence in `docs/meas
 
 ## Artifacts
 
-To be completed after the build.
+- Source: [`6ba3fbc85`](https://github.com/0xZKnw/mlxl3/commit/6ba3fbc850321fd4d935fc5bd2975587b80f3e92) (tag `engine-v2.0.47`).
+- `MLXL3-Engine-v2.0.47-arm64.tar.gz`: 69,663,989 bytes, SHA-256 `eac559c1b5e59b9ebee68850b87bb9cc9514e18b5867643bdcf3a4eba6514677`.
+- `MLXL3-Engine-v2.0.47-arm64.tar.gz.sha256`: 100 bytes.
+- Extracted into a fresh folder:
+  - `mlxl3` passes `codesign --verify --strict`; 16,246,912 bytes, SHA-256 `2cc9e429f56a9cc52bbc76fbdadb8acb5a3131920aacdc7a5db18da4016f3cb1`.
+  - `runtime-info`: 2.0.47, commit `6ba3fbc85032`, bridge protocol 1, MLX and chat enabled.
+  - The binary is identical to the runtime bundled in Desktop 2.5.3.
+- No smoke test was run on the published binary (see above).
+- CI: when this was written, the GitHub runs of `main` for this source had not finished; no CI result is claimed here.
 
 ## Acknowledgements
 
