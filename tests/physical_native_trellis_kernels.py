@@ -1,7 +1,8 @@
 """Bitwise parity and timing of the conversion trellis kernels (physical Metal test).
 
-Runs the real `quantize-tiles` command with MLXL3_QUANT_KERNEL=reference, then
-the candidate kernel, in successive processes, on the same deterministic tiles.
+Runs the real `quantize-tiles` command with a baseline MLXL3_QUANT_KERNEL
+(`reference` by default), then the candidate kernel, in successive processes, on
+the same deterministic tiles.
 """
 
 import argparse
@@ -16,7 +17,6 @@ from pathlib import Path
 import numpy as np
 
 FILES = ("decoded.f32", "states.u16", "packed.u16")
-CANDIDATE = "ported"
 
 
 def tiles(count, seed):
@@ -68,7 +68,12 @@ def main():
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--k", default="2,3,4,5,6,7,8")
     parser.add_argument("--codebooks", default="0,1,2")
+    parser.add_argument("--baseline", default="reference")
+    parser.add_argument("--candidate", default="ported")
     args = parser.parse_args()
+    baseline, candidate = args.baseline, args.candidate
+    if baseline == candidate:
+        parser.error("baseline and candidate must differ")
     engine = args.engine.resolve(strict=True)
     args.work.mkdir(parents=True, exist_ok=False)
     report = {
@@ -77,6 +82,8 @@ def main():
         "parity": False,
         "tiles": args.tiles,
         "repeats": args.repeats,
+        "baseline": baseline,
+        "candidate": candidate,
         "engine_sha256": hashlib.sha256(engine.read_bytes()).hexdigest(),
         "variants": [],
     }
@@ -89,16 +96,15 @@ def main():
                 entry = {
                     "k": k,
                     "codebook": cb,
-                    "seconds": {"reference": [], CANDIDATE: []},
+                    "seconds": {baseline: [], candidate: []},
                     "different": {},
                     "words": {},
+                    "retried_tiles": {},
                 }
                 report["variants"].append(entry)
                 hashes = {}
                 for repeat in range(args.repeats):
-                    order = (
-                        ("reference", CANDIDATE) if repeat % 2 == 0 else (CANDIDATE, "reference")
-                    )
+                    order = (baseline, candidate) if repeat % 2 == 0 else (candidate, baseline)
                     for kernel in order:
                         output = args.work / f"k{k}-cb{cb}-{kernel}-{repeat}"
                         entry["seconds"][kernel].append(run(engine, kernel, source, output, k, cb))
@@ -108,12 +114,15 @@ def main():
                         ]
                         if hashes.setdefault(kernel, digest) != digest:
                             raise RuntimeError(f"{kernel} K{k} cb{cb} is not repeatable")
+                        retried = json.loads((output / "report.json").read_text())["retried_tiles"]
+                        if entry["retried_tiles"].setdefault(kernel, retried) != retried:
+                            raise RuntimeError(f"{kernel} K{k} cb{cb} retried tiles changed")
                         if repeat:
                             for name in FILES:
                                 (output / name).unlink()
                 for name, width in zip(FILES, ("<u4", "<u2", "<u2")):
-                    a = np.fromfile(args.work / f"k{k}-cb{cb}-reference-0" / name, dtype=width)
-                    b = np.fromfile(args.work / f"k{k}-cb{cb}-{CANDIDATE}-0" / name, dtype=width)
+                    a = np.fromfile(args.work / f"k{k}-cb{cb}-{baseline}-0" / name, dtype=width)
+                    b = np.fromfile(args.work / f"k{k}-cb{cb}-{candidate}-0" / name, dtype=width)
                     expected = args.tiles * (16 * k if name == "packed.u16" else 256)
                     if a.size != expected or b.size != expected:
                         raise RuntimeError(f"{name} K{k} cb{cb} has an unexpected size")

@@ -158,9 +158,17 @@ fn run_tiles_with(
         }
     }
     let result = (|| -> anyhow::Result<serde_json::Value> {
-        let (decoded, states) = match worker {
-            Some(worker) => worker.quantize(&tiles, scratch, &cancelled)?,
-            None => crate::gpu::quantize::quantize_tiles(&tiles, k, cb, scratch, &cancelled)?,
+        let (decoded, states, retried) = match worker {
+            Some(worker) => {
+                let (decoded, states) = worker.quantize(&tiles, scratch, &cancelled)?;
+                (decoded, states, None)
+            }
+            None => {
+                let (decoded, states, retried) = crate::gpu::quantize::quantize_tiles_counted(
+                    &tiles, k, cb, scratch, &cancelled,
+                )?;
+                (decoded, states, Some(retried))
+            }
         };
         let packed = crate::codec::pack(&states, k as usize)?;
         for (name, data) in [
@@ -185,7 +193,7 @@ fn run_tiles_with(
             out.sync_all()?;
         }
         ensure!(!cancelled.load(Ordering::Relaxed), "conversion cancelled");
-        let report = serde_json::json!({"schema":1,"status":"complete", "tiles":values / 256,"values":values,"k":k,"codebook":codebook,"launch_tiles":launch_tiles,"max_scratch_bytes":scratch});
+        let report = serde_json::json!({"schema":1,"status":"complete", "tiles":values / 256,"values":values,"k":k,"codebook":codebook,"launch_tiles":launch_tiles,"max_scratch_bytes":scratch,"retried_tiles":retried});
         std::fs::write(
             stage.path().join("report.json"),
             serde_json::to_vec(&report)?,

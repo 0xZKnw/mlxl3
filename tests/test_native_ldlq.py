@@ -344,6 +344,38 @@ def test_service_flag_selects_one_process_per_matrix_or_fails_closed(resident, e
     assert ldlq._SERVICE is None
 
 
+def test_packed_trellis_shaders_are_current_and_keep_the_ported_arithmetic():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import generate_packed_trellis_shaders as packed
+
+    for k, (width, bits) in packed.LAYOUT.items():
+        text = packed.packed(k)
+        assert (ROOT / f"native/shaders/quantize_tiles_packed_k{k}.metal").read_text() == text
+        ported = (ROOT / f"native/shaders/quantize_tiles_k{k}.metal").read_text()
+        # Same searches: every candidate update and cost store of the ported kernel survives.
+        for line in ported.splitlines():
+            if "select(pred" in line or "= min(best" in line or "half2(best" in line:
+                assert line in text
+        assert text.count("MLXL3_QUANT_DECODE(") == ported.count("MLXL3_QUANT_DECODE(")
+        assert "uchar(128)" not in text and "ushort(best_pred)" not in text
+        assert f"#define PACK_BITS {bits}u" in text and "tile_flags[tile]" in text
+        assert text.count("if (pass == 1u || ri < 128u)") == 1
+        assert text.count("saturated = true") == 1
+
+
+def test_packed_trellis_generator_rejects_an_unexpected_ported_kernel(monkeypatch, tmp_path):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import generate_packed_trellis_shaders as packed
+
+    source = (ROOT / "native/shaders/quantize_tiles_k2.metal").read_text()
+    (tmp_path / "quantize_tiles_k2.metal").write_text(
+        source.replace("fresh == 128u", "fresh == 129u")
+    )
+    monkeypatch.setattr(packed, "SHADERS", tmp_path)
+    with pytest.raises(RuntimeError, match="traceback read"):
+        packed.packed(2)
+
+
 def test_engine_trellis_shaders_match_the_maintained_mlx_kernels():
     pytest.importorskip("mlx.core")
     sys.path.insert(0, str(ROOT / "scripts"))

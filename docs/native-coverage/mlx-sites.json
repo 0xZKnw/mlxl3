@@ -1319,6 +1319,18 @@
     "mlxl3_quantize_codeword": 2,
     "mlxl3_quantize_tiles": 1
   },
+  "native/shaders/quantize_tiles_packed_k2.metal": {
+    "mlxl3_quantize_codeword": 2,
+    "mlxl3_quantize_tiles": 1
+  },
+  "native/shaders/quantize_tiles_packed_k3.metal": {
+    "mlxl3_quantize_codeword": 2,
+    "mlxl3_quantize_tiles": 1
+  },
+  "native/shaders/quantize_tiles_packed_k4.metal": {
+    "mlxl3_quantize_codeword": 2,
+    "mlxl3_quantize_tiles": 1
+  },
   "native/shaders/qwen_gdn.metal": {
     "mlxl3_gdn_conv_silu": 1,
     "mlxl3_gdn_input": 1
@@ -2527,6 +2539,9 @@
     "shader ../../shaders/quantize_tiles_k6.metal": 1,
     "shader ../../shaders/quantize_tiles_k7.metal": 1,
     "shader ../../shaders/quantize_tiles_k8.metal": 1,
+    "shader ../../shaders/quantize_tiles_packed_k2.metal": 1,
+    "shader ../../shaders/quantize_tiles_packed_k3.metal": 1,
+    "shader ../../shaders/quantize_tiles_packed_k4.metal": 1,
     "shader mlxl3_quantize_tiles": 1
   },
   "native/src/gpu/qwen.rs": {

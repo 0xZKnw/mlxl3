@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "status": "complete",
+  "parity": true,
+  "tiles": 200,
+  "repeats": 1,
+  "baseline": "ported",
+  "candidate": "packed",
+  "engine_sha256": "8d16f49d93a9c5275373763a8bc44200f9e27a606893f9d0155e69dd198313a6",
+  "variants": [
+    {
+      "k": 4,
+      "codebook": 0,
+      "seconds": {
+        "ported": [
+          0.12621441599912941
+        ],
+        "packed": [
+          0.1488953749940265
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 51200,
+        "states.u16": 51200,
+        "packed.u16": 12800
+      },
+      "retried_tiles": {
+        "ported": 0,
+        "packed": 3
+      },
+      "median": {
+        "ported": 0.12621441599912941,
+        "packed": 0.1488953749940265
+      }
+    },
+    {
+      "k": 4,
+      "codebook": 1,
+      "seconds": {
+        "ported": [
+          0.12595087502268143
+        ],
+        "packed": [
+          0.16401583299739286
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 51200,
+        "states.u16": 51200,
+        "packed.u16": 12800
+      },
+      "retried_tiles": {
+        "ported": 0,
+        "packed": 3
+      },
+      "median": {
+        "ported": 0.12595087502268143,
+        "packed": 0.16401583299739286
+      }
+    }
+  ]
+}
