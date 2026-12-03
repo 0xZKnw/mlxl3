@@ -44,14 +44,20 @@ Requires **Apple Silicon and macOS 26.2+**. Download the DMG below, check for up
 - **Quality and correctness of the engine.** On 1,020 positions, MLXL3 measures KL 0.01125 against the original model in FP32; ExLlamaV3 measures 0.01128 on the same checkpoint. Tool calls were exercised end to end through the engine's server. Details: engine 2.0.45 notes and `opti.md` (`ENGINE-2026-12-03-MCPM5`).
 - **App.**
   - The catalogue and preset tests now include MiniCPM5: values checked against an independent table, matching of downloaded folder names, family order.
-  - The full `scripts/check-desktop.sh` suite was run on the source of this release (result below).
+  - The full `scripts/check-desktop.sh` suite passes on the source of this release: `--skip-preferences` in 628 s and `--preferences-only` in 200 s. The first full run caught two stale test expectations (eleven recommended models, the MiniCPM5 repository in the fake Hub), fixed in test-only commits after the build commit; the shipped app is unchanged.
+  - Python suite: 3,065 passed, 130 skipped.
+  - CI of pull request [#257](https://github.com/0xZKnw/mlxl3/pull/257): the same five jobs fail as on `main` before this change (`native (macos-26)` dead-code lint of the suspended engine, Kani shard 3/12 and its summary, `test_kani_ci`, a Lab rendering check in `desktop-and-protocol`); every other job passes, including Linux, MLX packaging, SDK 27 and Desktop preferences.
 - **Not verified in the app:**
   - A long conversation with MiniCPM5 and an MCP tool, driven by hand in the built app.
   - **Prompt cache.** MiniCPM5 has no prompt cache yet, so each turn prefills the whole conversation again; long chats get slower to start.
 
 ## Source and download
 
-To be completed at publication.
+- Source: [`38830badd`](https://github.com/0xZKnw/mlxl3/commit/38830badd441a47e28fa33628913cab56b9454db) (tag `v2.5.1`).
+- `MLXL3-Desktop-v2.5.1-b100-Apple-Silicon.dmg`: 99,728,416 bytes, SHA-256 `0361a277cac5ea28b94c4f8a64bfa57142540a7ca79fd54919a7241431cc3837`.
+- `MLXL3-Desktop-v2.5.1-b100-Apple-Silicon.dmg.sha256`: 110 bytes.
+- Checks on the DMG and app: `hdiutil verify` valid; `codesign --verify --deep --strict` passes; version 2.5.1, build 100; `build-info.json` names commit `38830badd`, no tracked changes, engine 2.0.45, macOS 27.2 SDK.
+- Bundled engine: `runtime-info` 2.0.45, commit `38830badd441`, bridge protocol 1, MLX and chat enabled, SHA-256 `d63d91c280453981b82f05cd37f9e8c8893b60fcb8a3ee386b8aae2d6fa59986`, identical to the binary in the engine 2.0.45 archive.
 
 ## Acknowledgements
 

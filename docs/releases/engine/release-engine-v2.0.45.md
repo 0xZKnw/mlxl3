@@ -76,7 +76,12 @@ Details: `opti.md`, entries `QUANT-2026-12-03-MCPM5-EXL3`, `ENGINE-2026-12-03-MC
 
 ## Artifacts
 
-To be completed at publication.
+- Source: [`38830badd`](https://github.com/0xZKnw/mlxl3/commit/38830badd441a47e28fa33628913cab56b9454db) (tag `engine-v2.0.45`).
+- `MLXL3-Engine-v2.0.45-arm64.tar.gz`: 69,980,869 bytes, SHA-256 `e5501000a9b387b7f483bbbd82d72e2bdce54653a3db3493a2d081cf52167ff0`.
+- `MLXL3-Engine-v2.0.45-arm64.tar.gz.sha256`: 100 bytes.
+- Extracted into a fresh folder: `mlxl3` passes `codesign --verify --strict`, 17,143,584 bytes, SHA-256 `d63d91c280453981b82f05cd37f9e8c8893b60fcb8a3ee386b8aae2d6fa59986`. `runtime-info`: 2.0.45, commit `38830badd441`, bridge protocol 1, MLX and chat enabled. The binary is identical to the runtime bundled in Desktop 2.5.1.
+- CI of pull request [#257](https://github.com/0xZKnw/mlxl3/pull/257): the same five jobs fail as on `main` before this change (`native (macos-26)` dead-code lint of the suspended direct-Metal engine, Kani shard 3/12 and its summary, `test_kani_ci`, a Lab rendering check); every other job passes. The source tag is the build commit; the three later commits on `main` only touch tests and documentation.
+- Smoke test of the extracted binary: `mlxl3 run` on the MiniCPM5 checkpoint (French question, thinking on) answers correctly at 45.7 tok/s decode (cold start, first run after the build).
 
 ## Acknowledgements
 
