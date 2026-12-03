@@ -1882,6 +1882,23 @@
     "shader ../shaders/packed_embedding.metal": 1,
     "shader mlxl3_packed_embedding": 1
   },
+  "native/src/env_overrides.rs": {
+    "config MLXL3_A": 1,
+    "config MLXL3_AGENT_HOME": 1,
+    "config MLXL3_ALPHA": 3,
+    "config MLXL3_B": 1,
+    "config MLXL3_CONVERSATIONS_PATH": 1,
+    "config MLXL3_EXECUTABLE": 1,
+    "config MLXL3_HOME": 1,
+    "config MLXL3_MODELS_DIR": 1,
+    "config MLXL3_NATIVE_QWEN_PROFILE": 2,
+    "config MLXL3_OK": 2,
+    "config MLXL3_OWNER_PID": 2,
+    "config MLXL3_V31": 1,
+    "config MLXL3_V32": 1,
+    "config MLXL3_ZETA": 2,
+    "shader mlxl3_lower": 1
+  },
   "native/src/flash_cache_profile.rs": {
     ".pow": 1,
     ".take": 1,
@@ -3786,9 +3803,12 @@
   },
   "native/src/openai_tests.rs": {
     ".apply": 5,
-    ".finish": 41,
+    ".finish": 42,
     ".take": 7,
     "config MLXL3_API_SIGNAL_FIXTURE": 1
+  },
+  "native/src/parser_fuzz_tests.rs": {
+    ".finish": 2
   },
   "native/src/quantize.rs": {
     ".run": 1,
@@ -4533,6 +4553,7 @@
     "config MLXL3_FLASH_MODEL": 1,
     "config MLXL3_INKLING_MODEL": 4,
     "config MLXL3_MINICPM5_MODEL": 2,
+    "config MLXL3_TEMPLATE_DIRS": 2,
     "config MLXL3_TEST_PYTHON": 2,
     "config MLXL3_TOKENIZER_MODEL": 2
   },
