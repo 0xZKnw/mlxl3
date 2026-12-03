@@ -89,7 +89,16 @@ def native_window(
     score_first=0,
     score_last=None,
     env=None,
+    response_timeout=None,
 ):
+    """Score the window within timeout seconds, optionally bounding each complete JSON row."""
+    if response_timeout is not None and (
+        not math.isfinite(response_timeout)
+        or response_timeout <= 0
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ValueError("native response and total timeouts must be positive and finite")
     if (
         teacher.ndim != 2
         or teacher.shape[0] != len(tokens)
@@ -112,11 +121,19 @@ def native_window(
     matches = 0
     with stderr.open("w") as errors, JsonProcess(command, stderr=errors, env=env) as process:
         for index, token in enumerate(tokens):
-            values = native_logits(process.receive(deadline), token, teacher.shape[1])
+            row_deadline = (
+                deadline
+                if response_timeout is None
+                else min(deadline, time.monotonic() + response_timeout)
+            )
+            values = native_logits(process.receive(row_deadline), token, teacher.shape[1])
             if score_first <= index <= score_last:
                 total += losses(values, teacher[index], labels[index])
                 matches += int(np.argmax(values) == np.argmax(teacher[index]))
-        if process.process.wait(timeout=min(5, timeout)) != 0:
+        remaining_time = timeout if response_timeout is None else deadline - time.monotonic()
+        if remaining_time <= 0:
+            raise TimeoutError("native process exceeded its total validation time")
+        if process.process.wait(timeout=min(5, remaining_time)) != 0:
             raise RuntimeError("native forward exited with an error")
         remaining = bytes(process.buffer) + (process.process.stdout.read() or b"")
         if remaining.strip():

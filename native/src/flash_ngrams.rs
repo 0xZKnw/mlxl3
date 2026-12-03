@@ -1,4 +1,5 @@
 //! Flash PLE compressed row cache shared by the native and reference loaders.
+pub(crate) use crate::convert_qwen_flash::PlainNgrams;
 use crate::{
     checkpoint::{Checkpoint, TensorInfo},
     codec::{self, Codebook},
@@ -19,8 +20,12 @@ struct NgramsWeights {
     multipliers: [u64; 3],
     bias: Vec<f16>,
 }
+enum Storage {
+    Packed(NgramsWeights),
+    Dense(PlainNgrams),
+}
 pub(crate) struct Ngrams {
-    weights: NgramsWeights,
+    weights: Storage,
     cache: BTreeMap<u64, [u16; 41]>,
     queue: VecDeque<u64>,
     pub(crate) previous: [u32; 2],
@@ -28,6 +33,15 @@ pub(crate) struct Ngrams {
 }
 impl Ngrams {
     pub(crate) fn load(c: &Checkpoint, p: &str) -> Result<Self> {
+        if c.tensors.contains_key(&format!("{p}.shard_0.weight")) {
+            return Ok(Self {
+                weights: Storage::Dense(PlainNgrams::load(c, p, EOS, 8, 2560)?),
+                cache: BTreeMap::new(),
+                queue: VecDeque::new(),
+                previous: [EOS; 2],
+                read_bytes: 0,
+            });
+        }
         let integers = |name: &str, n: usize| -> Result<Vec<u64>> {
             let tensor = c
                 .tensors
@@ -96,13 +110,13 @@ impl Ngrams {
             shards.push(tensor.clone());
         }
         Ok(Self {
-            weights: NgramsWeights {
+            weights: Storage::Packed(NgramsWeights {
                 shards,
                 sizes,
                 offsets,
                 multipliers,
                 bias,
-            },
+            }),
             cache: BTreeMap::new(),
             queue: VecDeque::new(),
             previous: [EOS; 2],
@@ -114,19 +128,29 @@ impl Ngrams {
     }
     pub(crate) fn read(&mut self, token: u32) -> Result<Vec<u16>> {
         ensure!(token < 248320, "token outside Flash vocabulary");
+        let weights = match &mut self.weights {
+            Storage::Dense(rows) => {
+                rows.previous = self.previous;
+                let output = rows.read(token)?;
+                self.previous = rows.previous;
+                self.read_bytes += (output.len() * 2) as u64;
+                return Ok(output);
+            }
+            Storage::Packed(weights) => weights,
+        };
         let history = flash_support::segment_tokens(token, self.previous, EOS);
         let mut output = Vec::with_capacity(2560);
         for head in 0..16 {
             let row = flash_support::ngram_row(
                 history,
-                self.weights.multipliers,
+                weights.multipliers,
                 2 + head / 8,
-                self.weights.offsets[head],
-                self.weights.sizes[head],
+                weights.offsets[head],
+                weights.sizes[head],
             )
             .context("invalid PLE row")?;
             if !self.cache.contains_key(&row) {
-                let shard = &self.weights.shards[(row / 2500012) as usize];
+                let shard = &weights.shards[(row / 2500012) as usize];
                 let (file, base) = shard.source()?;
                 let offset = flash_support::row_offset(base, row % 2500012, 2500012, 82)
                     .context("PLE offset overflow")?;
@@ -151,7 +175,7 @@ impl Ngrams {
                     flash_support::ple_codeword(words, i).context("PLE component outside row")?;
                 let value = f16::from_f32(
                     codec::decode_codeword(state, Codebook::Mul1).to_f32() * scale
-                        + self.weights.bias[head * 160 + i].to_f32(),
+                        + weights.bias[head * 160 + i].to_f32(),
                 );
                 ensure!(value.is_finite(), "nonfinite PLE embedding");
                 output.push(value.to_bits());
@@ -174,21 +198,27 @@ mod tests {
             &c,
             "model.language_model.layers.1.ple.ple_embedding.ngram_embedding",
         )?;
+        let Storage::Packed(weights) = &mut rows.weights else {
+            anyhow::bail!("expected compressed PLE")
+        };
         let previous = rows.previous;
         let history = flash_support::segment_tokens(42, previous, EOS);
         let row = flash_support::ngram_row(
             history,
-            rows.weights.multipliers,
+            weights.multipliers,
             3,
-            rows.weights.offsets[15],
-            rows.weights.sizes[15],
+            weights.offsets[15],
+            weights.sizes[15],
         )
         .context("missing row")?;
         let shard = (row / 2500012) as usize;
-        let old = rows.weights.shards[shard].data_offsets;
-        rows.weights.shards[shard].data_offsets = [u64::MAX; 2];
+        let old = weights.shards[shard].data_offsets;
+        weights.shards[shard].data_offsets = [u64::MAX; 2];
         ensure!(rows.read(42).is_err() && rows.previous == previous && rows.read_bytes == 15 * 82);
-        rows.weights.shards[shard].data_offsets = old;
+        let Storage::Packed(weights) = &mut rows.weights else {
+            unreachable!()
+        };
+        weights.shards[shard].data_offsets = old;
         let expected = rows.read(42)?;
         ensure!(expected.len() == 2560 && rows.previous == [42, EOS] && rows.read_bytes == 16 * 82);
         rows.previous = previous;

@@ -244,6 +244,11 @@ def test_required_obligations_preserve_baseline_and_complete_partitions():
         ]
     )
     added = {
+        "convert_qwen_flash::flash_uniform_budgets_are_exact_and_match_packed_tiles",
+        "convert_qwen_flash::flash_mtp_declarations_agree_on_supported_depth",
+        "convert_qwen_flash::flash_source_expert_slice_is_a_complete_projection",
+        "flash_calibration::proofs::flash_capture_slots_use_the_correct_byte_range",
+        "flash_calibration::proofs::flash_mtp_rows_only_pair_within_the_same_sequence",
         "inkling2_vision_slot::vision_slot_preserves_checkpoint_and_releases_only_when_requested",
         "agent_loop::reasoning_cut_reserves_answer_tokens",
         "agent_turn::queued_guidance_never_overrides_stop_or_starts_a_tool",

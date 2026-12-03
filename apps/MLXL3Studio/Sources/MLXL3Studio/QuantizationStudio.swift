@@ -131,7 +131,10 @@ final class QuantizationModel: ObservableObject {
     }
   }
 
-  func convert(to destination: URL, prepare: @escaping @MainActor () async -> Void) {
+  func convert(
+    to destination: URL, flashBits: Double = 4, flashRows: Int = 128,
+    prepare: @escaping @MainActor () async -> Void
+  ) {
     guard !inspecting, !converting, let source, source.conversionSupported, let worker else {
       return
     }
@@ -168,10 +171,17 @@ final class QuantizationModel: ObservableObject {
         var sourceValue =
           try JSONSerialization.jsonObject(with: encoder.encode(source)) as! [String: Any]
         sourceValue["modules"] = []
+        var jobSettings = settings
+        if source.modelType == "qwen4_exp" {
+          jobSettings.bits = flashBits
+          jobSettings.rows = flashRows
+          jobSettings.excluded = []
+          jobSettings.keepHead = true
+        }
         let request: [String: Any] = [
           "operation": "convert", "engine": engine,
           "source": sourceValue,
-          "settings": try JSONSerialization.jsonObject(with: encoder.encode(settings)),
+          "settings": try JSONSerialization.jsonObject(with: encoder.encode(jobSettings)),
           "output": destination.path, "jobs": root.path,
         ]
         let runner = CLICommand(executable: worker)
@@ -322,6 +332,8 @@ struct QuantizationStudioView: View {
   @ObservedObject var quantizer: QuantizationModel
   @State private var expert = false
   @State private var preset = 4.0
+  @State private var flashBits = 4.0
+  @State private var flashRows = 128
   @State private var exclusions = ""
   @State private var validate = false
   @State private var tokenInput = ""
@@ -381,7 +393,7 @@ struct QuantizationStudioView: View {
             Text(
               source.headerChecked
                 ? L("En-têtes vérifiés", "Headers verified")
-                : L(
+                : !source.conversionSupported ? L("Métadonnées uniquement", "Metadata only") : L(
                   "En-têtes vérifiés après téléchargement, avant conversion",
                   "Headers checked after download, before conversion")
             ).font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet)
@@ -402,7 +414,9 @@ struct QuantizationStudioView: View {
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
               }
               Group {
-                if !expert {
+                if !expert && source.modelType == "qwen4_exp" {
+                  flashProfile
+                } else if !expert {
                   SettingRow(
                     title: L("Objectif", "Target"),
                     detail: L(
@@ -483,8 +497,8 @@ struct QuantizationStudioView: View {
         }
         Text(
           L(
-            "Le moteur natif convertit les LFM2, LFM3 et Qwen 3.5 denses et les experts d’Inkling 2 Mini. Pour Inkling, choisis le checkpoint ModelOpt d’origine. Les autres architectures, dont LFM2-MoE, Ling, Qwen MoE et Gemma 4, peuvent être lisibles par le moteur sans être convertibles ici. Les poids source restent inchangés ; la conversion utilise un nouveau dossier et décharge le modèle en cours.",
-            "The native engine converts dense LFM2, LFM3 and Qwen 3.5 models and the experts of Inkling 2 Mini. For Inkling, choose the original ModelOpt checkpoint. Other architectures, including LFM2-MoE, Ling, Qwen MoE and Gemma 4, may run in the engine without being convertible here. Source weights remain unchanged; conversion uses a new output folder and unloads the active model."
+            "Le moteur natif convertit les LFM2, LFM3 et Qwen 3.5 denses, les experts d’Inkling 2 Mini et ceux de Qwen3.8 Flash Next. Pour Inkling, choisis le checkpoint ModelOpt d’origine. Les autres architectures, dont LFM2-MoE, Ling, Qwen MoE et Gemma 4, peuvent être lisibles par le moteur sans être convertibles ici. Les poids source restent inchangés ; la conversion utilise un nouveau dossier et décharge le modèle en cours.",
+            "The native engine converts dense LFM2, LFM3 and Qwen 3.5 models, the experts of Inkling 2 Mini and those of Qwen3.8 Flash Next. For Inkling, choose the original ModelOpt checkpoint. Other architectures, including LFM2-MoE, Ling, Qwen MoE and Gemma 4, may run in the engine without being convertible here. Source weights remain unchanged; conversion uses a new output folder and unloads the active model."
           )
         ).font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet).fixedSize(horizontal: false, vertical: true)
       }.padding(.horizontal, 32).padding(.top, 40).padding(.bottom, 36)
@@ -578,18 +592,35 @@ struct QuantizationStudioView: View {
     }
   }
 
+  private var flashProfile: some View {
+    SettingRow(
+      title: L("Précision des experts", "Expert precision"),
+      detail: L("Les autres poids conservent leur précision source.", "Other weights keep their source precision.")
+    ) {
+      Picker("EXL3 MUL1", selection: $flashBits) {
+        Text("2 bits").tag(2.0)
+        Text("4 bits").tag(4.0)
+        Text("6 bits").tag(6.0)
+      }.pickerStyle(.segmented).labelsHidden().fixedSize()
+    }
+  }
+
   private func expertSettings(_ source: QuantizationSource) -> some View {
     VStack(alignment: .leading, spacing: 12) {
-      HStack {
-        hint(
-          "BPW",
-          L(
-            "Bits moyens par poids des projections quantifiées, entre 2 et 8. Moins de bits réduit la taille et peut diminuer la qualité. Les tenseurs FP16 sont en plus.",
-            "Average bits per quantized projection weight, from 2 to 8. Fewer bits reduces size and can reduce quality. Plain FP16 tensors are additional."
-          ))
-        Slider(value: $quantizer.settings.bits, in: 2...8, step: 0.1).tint(studio.accentColor)
-          .accessibilityLabel("BPW")
-        Text(String(format: "%.1f", quantizer.settings.bits)).font(StudioFonts.ui(12.5, weight: .medium)).monospacedDigit().frame(width: 32)
+      if source.modelType == "qwen4_exp" {
+        flashProfile
+      } else {
+        HStack {
+          hint(
+            "BPW",
+            L(
+              "Bits moyens par poids des projections quantifiées, entre 2 et 8. Moins de bits réduit la taille et peut diminuer la qualité. Les tenseurs FP16 sont en plus.",
+              "Average bits per quantized projection weight, from 2 to 8. Fewer bits reduces size and can reduce quality. Plain FP16 tensors are additional."
+            ))
+          Slider(value: $quantizer.settings.bits, in: 2...8, step: 0.1).tint(studio.accentColor)
+            .accessibilityLabel("BPW")
+          Text(String(format: "%.1f", quantizer.settings.bits)).font(StudioFonts.ui(12.5, weight: .medium)).monospacedDigit().frame(width: 32)
+        }
       }
       HStack {
         hint(
@@ -598,8 +629,8 @@ struct QuantizationStudioView: View {
             "Nombre d’activations capturées par projection pour guider LDLQ. Plus de lignes utilise davantage de temps, de mémoire et de disque.",
             "Activation rows captured per projection for LDLQ. More rows use more time, memory and disk."
           ))
-        Stepper(
-          "\(quantizer.settings.rows)", value: $quantizer.settings.rows, in: 32...8192, step: 32)
+        let rows = source.modelType == "qwen4_exp" ? $flashRows : $quantizer.settings.rows
+        Stepper("\(rows.wrappedValue)", value: rows, in: 32...8192, step: 32)
         Spacer(minLength: 12)
         hint(
           L("Contexte", "Sequence"),
@@ -635,7 +666,7 @@ struct QuantizationStudioView: View {
           "Seuls les experts routés sont quantifiés. La tête de vocabulaire, les routeurs et les autres poids conservent leur précision source.",
           "Only routed experts are quantized. The vocabulary head, routers and other weights retain their source precision."
         )).font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.secondary)
-      } else {
+      } else if source.modelType != "qwen4_exp" {
         projectionSettings(source)
       }
       HStack {
@@ -646,8 +677,8 @@ struct QuantizationStudioView: View {
         hint(
           "",
           L(
-            "Compare les prédictions de la source et du modèle EXL3 sur un texte distinct de la calibration, jusqu’à 256 tokens.",
-            "Compare predictions from the source and EXL3 models on text held out from calibration, up to 256 tokens."
+            "Compare BF16 et EXL3 sur un texte séparé, 256 tokens maximum, un seul modèle GPU à la fois. Flash Next lit les projections à la demande.",
+            "Compare BF16 and EXL3 on separate text, up to 256 tokens, one GPU model at a time. Flash Next reads projections on demand."
           ))
         if validate {
           Button(
@@ -735,12 +766,13 @@ struct QuantizationStudioView: View {
     }
     guard !validate || !expert || !quantizer.settings.validation.isEmpty else { return }
     let panel = NSSavePanel()
-    panel.nameFieldStringValue = "Model-EXL3-\(String(format: "%.1f", quantizer.settings.bits))bpw"
+    let bits = quantizer.source?.modelType == "qwen4_exp" ? flashBits : quantizer.settings.bits
+    panel.nameFieldStringValue = "Model-EXL3-\(String(format: "%.1f", bits))bpw"
     panel.canCreateDirectories = true
     panel.message = L(
       "Nouveau dossier de sortie. Les fichiers existants ne seront pas écrasés.",
       "New output folder. Existing files will not be overwritten.")
     guard panel.runModal() == .OK, let output = panel.url else { return }
-    quantizer.convert(to: output) { await studio.prepareForQuantization() }
+    quantizer.convert(to: output, flashBits: flashBits, flashRows: expert ? flashRows : 128) { await studio.prepareForQuantization() }
   }
 }

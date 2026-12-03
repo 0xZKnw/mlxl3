@@ -24,6 +24,9 @@ use std::{
     sync::atomic::{self, AtomicBool},
 };
 
+#[path = "flash_export.rs"]
+mod flash_export;
+
 const HAD: usize = 128;
 const QWEN_EMBEDDINGS: &str = "model.language_model.embed_tokens.weight";
 const MCG_MULTIPLIER: u32 = 0xCBAC_1FED;
@@ -44,6 +47,8 @@ const ASSETS: [&str; 10] = [
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Family {
+    /// Original Qwen3.8-Flash-Next BF16 experts, in SSD-readable 2-bit MUL1 records.
+    QwenFlash,
     /// `ponyexl3.cli.convert` as is.
     Generic,
     /// The dense LFM2 adapter: conv/feed-forward projections, `w1/w3` siblings,
@@ -68,6 +73,7 @@ pub enum Family {
 impl Family {
     pub fn parse(name: &str) -> Result<Self> {
         Ok(match name {
+            "qwen4_exp" => Self::QwenFlash,
             "generic" => Self::Generic,
             "lfm2" => Self::Lfm2,
             "lfm3" => Self::Lfm3,
@@ -81,6 +87,7 @@ impl Family {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::QwenFlash => "qwen4_exp",
             Self::Generic => "generic",
             Self::Lfm2 => "lfm2",
             Self::Lfm3 => "lfm3",
@@ -1362,6 +1369,9 @@ pub fn run(
         !destination.try_exists()?,
         "output directory already exists"
     );
+    if options.family == Family::QwenFlash {
+        return flash_export::run(source_dir, destination, calibration_path, options);
+    }
     let (source, tied_head) = open_source(source_dir, options)?;
     ensure!(
         options.family.moe() || !source.weight_map.keys().any(|k| k.contains(".experts.")),
@@ -1369,7 +1379,7 @@ pub fn run(
     );
     let (modules, plain) = discover(&source, options)?;
     match options.family {
-        Family::Generic | Family::Inkling => {}
+        Family::Generic | Family::Inkling | Family::QwenFlash => {}
         Family::Qwen35 => check_qwen35(source_dir, &modules, options)?,
         Family::Lfm2 | Family::Lfm3 => check_lfm2(&source, &modules, options)?,
         Family::Lfm2Moe => check_lfm2_moe(&source, &modules, options)?,

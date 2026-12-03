@@ -30,9 +30,15 @@ INFERENCE = {
     "gemma4",
 }
 # model_type -> `mlxl3-convert convert-model --family`; the converter captures
-# calibration with the engine's own forward pass (dense LFM2/LFM3/Qwen3.5 text models
-# and the routed experts of Inkling 2 Mini).
-CONVERSION = {"lfm2": "lfm2", "lfm3": "lfm3", "qwen3_5": "qwen3_5", "inkling2_loop": "inkling2_loop"}
+# calibration with the engine's own forward pass (dense LFM2/LFM3/Qwen3.5 text models,
+# the routed experts of Inkling 2 Mini and of Qwen3.8 Flash Next).
+CONVERSION = {
+    "lfm2": "lfm2",
+    "lfm3": "lfm3",
+    "qwen3_5": "qwen3_5",
+    "inkling2_loop": "inkling2_loop",
+    "qwen4_exp": "qwen4_exp",
+}
 LAYER_TYPES = {
     "lfm2": ({"conv", "full_attention"}, {"conv", "full_attention"}),
     "lfm3": ({"conv"}, {"conv", "full_attention", "sliding_attention"}),
@@ -41,6 +47,10 @@ LAYER_TYPES = {
 # Families whose converter requires tied embeddings (the LFM adapters).
 TIED_ONLY = {"lfm2", "lfm3"}
 VALIDATION_TOKENS = 257
+# Streaming a large Flash checkpoint can take minutes to load or produce one token.
+# Each complete row renews the 15-minute response budget, with a four-hour total cap.
+FLASH_RESPONSE_SECONDS = 15 * 60
+FLASH_VALIDATION_SECONDS = 4 * 60 * 60
 MAX_JSON = 8 * 1024 * 1024
 MAX_FILES = 20_000
 # Files copied by the native Inkling adapter alongside the exported shards.
@@ -60,23 +70,62 @@ INKLING_ASSETS = {
     "processor_config.json",
     "special_tokens_map.json",
 }
+# Files copied by the native Flash exporter alongside the packed shards.
+FLASH_ASSETS = {
+    "config.json",
+    "configuration.json",
+    "generation_config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "vocab.json",
+    "merges.txt",
+    "chat_template.jinja",
+    "preprocessor_config.json",
+    "video_preprocessor_config.json",
+    "LICENSE",
+    "LICENSE.txt",
+    "processor_config.json",
+    "special_tokens_map.json",
+    "added_tokens.json",
+}
 _JOB_RECORD: Path | None = None
 _JOB_LOCK = threading.Lock()
 _CHILD: subprocess.Popen | None = None
+_FLASH_CAPTURE: tempfile.TemporaryDirectory | None = None
+
+
+def stop_child(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
+        return
+    if _FLASH_CAPTURE is not None:
+        # The Flash exporter handles SIGTERM and removes its private output stage.
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+    process.kill()
+    process.wait()
 
 
 def watch_parent(parent: int) -> None:
     while os.getppid() == parent:
         time.sleep(0.2)
     child = _CHILD
-    if child is not None and child.poll() is None:
-        child.kill()
+    if child is not None:
+        stop_child(child)
     with _JOB_LOCK:
         if _JOB_RECORD is not None:
             try:
                 state = read_json(_JOB_RECORD)
                 if state.get("status") == "running":
                     state.update(status="interrupted", error="Desktop process exited")
+                    if _FLASH_CAPTURE is not None:
+                        try:
+                            _FLASH_CAPTURE.cleanup()
+                        except OSError as cleanup_error:
+                            state["calibration_cleanup_error"] = str(cleanup_error)
                     temporary = _JOB_RECORD.with_suffix(".json.tmp")
                     temporary.write_text(json.dumps(state, indent=2) + "\n")
                     temporary.replace(_JOB_RECORD)
@@ -275,6 +324,65 @@ def require_inkling_space(
             )
 
 
+def flash_geometry(text: dict) -> dict:
+    if not isinstance(text, dict) or text.get("model_type") != "qwen4_exp_text":
+        raise ValueError("Missing Flash Next text configuration")
+    fields = (
+        "num_hidden_layers",
+        "num_experts",
+        "num_experts_per_tok",
+        "hidden_size",
+        "moe_intermediate_size",
+    )
+    if any(type(text.get(key)) is not int or text[key] <= 0 for key in (*fields, "vocab_size")):
+        raise ValueError("Invalid Flash Next layer, expert or projection dimensions")
+    layers, experts, top_k, hidden, inner = (text[key] for key in fields)
+    mtp_config = text.get("mtp", {})
+    if not isinstance(mtp_config, dict):
+        raise TypeError("Invalid Flash Next MTP configuration")
+    mtp = text.get("mtp_num_hidden_layers", mtp_config.get("num_hidden_layers", 0))
+    kinds = text.get("layer_types")
+    nested = mtp_config.get("num_hidden_layers", mtp)
+    if (
+        type(mtp) is not int
+        or mtp not in (0, 1)
+        or type(nested) is not int
+        or nested != mtp
+        or top_k > experts
+        or hidden % 128
+        or inner % 128
+        or not isinstance(kinds, list)
+        or len(kinds) != layers
+        or any(k not in ("linear_attention", "full_attention") for k in kinds)
+    ):
+        raise ValueError("Unsupported Flash Next routing, MTP or layer layout")
+    return {
+        "expert_instances": (layers + mtp) * experts,
+        "expert_hidden": hidden,
+        "expert_inner": inner,
+        "target_layers": layers,
+        "mtp_layers": mtp,
+        "expert_count": experts,
+    }
+
+
+def flash_storage(
+    instances: int, hidden: int, inner: int, rows: int, bits: int
+) -> tuple[int, int, int]:
+    """Byte counts for BF16 source experts, SSD expert records and F16 routed capture.
+
+    pre: instances > 0 and hidden > 0 and inner > 0 and rows > 0
+    pre: hidden % 128 == 0 and inner % 128 == 0
+    pre: bits in (2, 4, 6)
+    post: 0 < __return__[1] < __return__[0]
+    post: __return__[2] == 2 * instances * rows * (2 * hidden + inner)
+    """
+    source = instances * 6 * hidden * inner
+    packed = instances * (3 * hidden * inner * bits // 8 + 6 * (hidden + inner) + 12)
+    capture = instances * rows * (4 * hidden + 2 * inner)
+    return source, packed, capture
+
+
 def compatibility(config: dict, size: int, *, already_quantized: bool = False) -> dict:
     kind = config.get("model_type", "unknown")
     text = text_config(config)
@@ -283,6 +391,12 @@ def compatibility(config: dict, size: int, *, already_quantized: bool = False) -
         or config.get("quantization")
         or (config.get("quantization_config") and not inkling_packed_source(config))
     )
+    if kind == "qwen4_exp":
+        flash_text = config.get("text_config")
+        already_quantized |= bool(config.get("mlxl3_text_runtime")) or (
+            isinstance(flash_text, dict)
+            and bool(flash_text.get("quantization_config") or flash_text.get("quantization"))
+        )
     convertible = kind in CONVERSION and not already_quantized
     reason = (
         "Native EXL3 converter available"
@@ -318,11 +432,21 @@ def compatibility(config: dict, size: int, *, already_quantized: bool = False) -
             )
     if (
         kind in CONVERSION
-        and kind != "inkling2_loop"
+        and kind not in ("inkling2_loop", "qwen4_exp")
         and (text.get("num_experts") or text.get("moe_intermediate_size"))
     ):
         convertible, reason = False, "Routed-expert conversion is not available in Desktop"
+    flash = {}
+    if kind == "qwen4_exp" and not already_quantized:
+        try:
+            flash = flash_geometry(config.get("text_config"))
+            reason = (
+                "Native 2-, 4- and 6-bit EXL3 experts (MUL1); other weights retain source precision"
+            )
+        except (TypeError, ValueError) as error:
+            convertible, reason = False, str(error)
     return {
+        **flash,
         "model_type": kind,
         "inference_supported": kind in INFERENCE,
         "conversion_supported": convertible,
@@ -330,6 +454,36 @@ def compatibility(config: dict, size: int, *, already_quantized: bool = False) -
         "source_bytes": size,
         "tied_head": bool(text.get("tie_word_embeddings", config.get("tie_embedding", False))),
     }
+
+
+def flash_shapes(layout: dict, vocab: int) -> dict:
+    experts, hidden, inner = (layout[k] for k in ("expert_count", "expert_hidden", "expert_inner"))
+    shapes = {
+        key: [vocab, hidden]
+        for key in ("lm_head.weight", "model.language_model.embed_tokens.weight")
+    }
+    for layer in range(layout["target_layers"] + layout["mtp_layers"]):
+        prefix = (
+            f"model.language_model.layers.{layer}"
+            if layer < layout["target_layers"]
+            else "mtp.layers.0"
+        )
+        shapes.update(
+            {
+                prefix + ".mlp.experts.gate_up_proj": [experts, 2 * inner, hidden],
+                prefix + ".mlp.experts.down_proj": [experts, hidden, inner],
+                prefix + ".mlp.gate.weight": [experts, hidden],
+            }
+        )
+    return shapes
+
+
+def flash_tensor_key(key: str) -> bool:
+    return (
+        ".mlp.experts." in key
+        or key.endswith(".mlp.gate.weight")
+        or key in {"lm_head.weight", "model.language_model.embed_tokens.weight"}
+    )
 
 
 def inspect_local(folder: Path) -> dict:
@@ -357,7 +511,11 @@ def inspect_local(folder: Path) -> dict:
             "Choose a complete model folder containing config.json and Safetensors weights"
         )
     tensors, owners, total, parameters = {}, {}, 0, 0
+    flash_types = {}
     identity = {"config": hashlib.sha256(config_path.read_bytes()).hexdigest(), "files": {}}
+    marked_flash = config.get("model_type") == "qwen4_exp" and bool(
+        config.get("mlxl3_text_runtime")
+    )
     for name in (
         "tokenizer.json",
         "tokenizer_config.json",
@@ -367,7 +525,7 @@ def inspect_local(folder: Path) -> dict:
         asset = folder / name
         if asset.is_symlink():
             raise ValueError("Linked model metadata refused")
-        if asset.is_file():
+        if asset.is_file() and not marked_flash:
             with asset.open("rb") as handle:
                 identity[name] = hashlib.file_digest(handle, "sha256").hexdigest()
     for file in files:
@@ -378,7 +536,9 @@ def inspect_local(folder: Path) -> dict:
         identity["files"][file.name] = [stat.st_size, stat.st_mtime_ns]
         # The official Inkling release ships this auxiliary checkpoint outside
         # the language model's shard index. Its tensor names can overlap.
-        if config.get("model_type") == "inkling2_loop" and file.name == "mtp.safetensors":
+        if marked_flash or (
+            config.get("model_type") == "inkling2_loop" and file.name == "mtp.safetensors"
+        ):
             continue
         with safe_open(file, framework="numpy") as handle:
             for key in handle.keys():  # noqa: SIM118
@@ -395,6 +555,8 @@ def inspect_local(folder: Path) -> dict:
                     and item.get_dtype() not in {"BF16", "F16", "F32"}
                 ):
                     raise ValueError("Weights are not unquantized BF16/FP16/FP32")
+                if config.get("model_type") == "qwen4_exp" and flash_tensor_key(key):
+                    flash_types[key] = item.get_dtype()
                 count = math.prod(shape)
                 if count > 2**48:
                     raise ValueError("Unreasonable tensor shape")
@@ -406,6 +568,20 @@ def inspect_local(folder: Path) -> dict:
                     if width is None:
                         raise ValueError(f"Unsupported non-expert tensor dtype for {key}")
                     protected += count * width
+    if marked_flash:
+        # A published-size EXL3 index has over 300,000 records. The marker alone
+        # excludes this source from conversion; no tensor inventory was verified.
+        return {
+            **compatibility(config, total, already_quantized=True),
+            "source": str(folder),
+            "revision": "local",
+            "parameters": 0,
+            "fingerprint": hashlib.sha256(
+                json.dumps(identity, sort_keys=True).encode()
+            ).hexdigest(),
+            "modules": [],
+            "header_checked": False,
+        }
     index_path = folder / "model.safetensors.index.json"
     if index_path.exists():
         if index_path.is_symlink():
@@ -442,6 +618,27 @@ def inspect_local(folder: Path) -> dict:
             result.update(
                 conversion_supported=False, reason="Incomplete Inkling expert banks or scales"
             )
+    if result["conversion_supported"] and result["model_type"] == "qwen4_exp":
+        if len(files) > 1 and not index_path.is_file():
+            result.update(
+                conversion_supported=False, reason="Multiple Flash Next shards require an index"
+            )
+        elif result["target_layers"] > len(tensors) // 2:
+            result.update(
+                conversion_supported=False, reason="Flash Next layers missing from checkpoint"
+            )
+        else:
+            expected = flash_shapes(result, config["text_config"]["vocab_size"])
+            if set(flash_types) != set(expected) or any(
+                tensors[k] != v or flash_types[k] != "BF16" for k, v in expected.items()
+            ):
+                result.update(
+                    conversion_supported=False,
+                    reason="Flash Next requires complete original BF16 expert banks, routers, embedding and head",
+                )
+        result["asset_bytes"] = sum(
+            (folder / name).stat().st_size for name in FLASH_ASSETS if (folder / name).is_file()
+        )
     if not (folder / "tokenizer.json").is_file():
         result.update(
             conversion_supported=False,
@@ -467,9 +664,20 @@ def probe(source: str) -> dict:
         return inspect_local(Path(source).expanduser().parent)
     if Path(source).expanduser().is_dir():
         return inspect_local(Path(source).expanduser())
+    repo, revision = hub_reference(source)
+    return probe_hub(repo, revision)[0]
+
+
+def selected_file(name: str) -> bool:
+    return "/" not in name and (
+        name.endswith((".safetensors", ".json", ".model", ".txt", ".jinja", ".md"))
+        or name.startswith(("LICENSE", "NOTICE"))
+    )
+
+
+def probe_hub(repo: str, revision: str) -> tuple[dict, dict]:
     from huggingface_hub import HfApi, hf_hub_download
 
-    repo, revision = hub_reference(source)
     info = HfApi().model_info(repo, revision=revision, files_metadata=True)
     if not info.sha or not re.fullmatch(r"[0-9a-f]{40}", info.sha):
         raise ValueError("Hugging Face returned no immutable source revision")
@@ -490,6 +698,48 @@ def probe(source: str) -> dict:
             conversion_supported=False,
             reason="A complete Safetensors checkpoint with tokenizer.json is required",
         )
+    if result["conversion_supported"] and result["model_type"] == "qwen4_exp":
+        selected = {f.rfilename: f.size for f in files if selected_file(f.rfilename)}
+        weight_names = {f.rfilename for f in weights}
+        index_name = "model.safetensors.index.json"
+        dtypes = getattr(info.safetensors, "parameters", None)
+        if len(selected) > MAX_FILES or any(
+            type(size) is not int or size < 0 for size in selected.values()
+        ):
+            result.update(
+                conversion_supported=False, reason="Missing Flash Next download file sizes"
+            )
+        elif isinstance(dtypes, dict) and dtypes and not dtypes.get("BF16"):
+            result.update(
+                conversion_supported=False, reason="Flash Next requires the original BF16 banks"
+            )
+        elif len(weights) > 1 and index_name not in selected:
+            result.update(
+                conversion_supported=False, reason="Multiple Flash Next shards require an index"
+            )
+        elif index_name in selected:
+            weights_index = read_json(
+                Path(hf_hub_download(repo, index_name, revision=info.sha))
+            ).get("weight_map")
+            valid = (
+                isinstance(weights_index, dict)
+                and 2 * result["target_layers"] <= len(weights_index) <= 200_000
+                and all(isinstance(name, str) for name in weights_index.values())
+                and set(weights_index.values()) == weight_names
+            )
+            if valid:
+                keys = {k for k in weights_index if flash_tensor_key(k)}
+                valid = keys == flash_shapes(result, config["text_config"]["vocab_size"]).keys()
+            if not valid:
+                result.update(
+                    conversion_supported=False,
+                    reason="Incomplete Flash Next expert banks, routers or shard index",
+                )
+        if result["conversion_supported"]:
+            result["download_bytes"] = sum(selected.values())
+            result["asset_bytes"] = sum(
+                size for name, size in selected.items() if name in FLASH_ASSETS
+            )
     result.update(
         source=repo,
         revision=info.sha,
@@ -498,7 +748,7 @@ def probe(source: str) -> dict:
         modules=[],
         header_checked=False,
     )
-    return result
+    return result, config
 
 
 def download(source: dict, cache: Path, destination: Path, options: dict) -> Path:
@@ -509,15 +759,7 @@ def download(source: dict, cache: Path, destination: Path, options: dict) -> Pat
     repo, revision = source["source"], source["revision"]
     api = HfApi()
     files = api.model_info(repo, revision=revision, files_metadata=True).siblings or []
-    selected = [
-        entry
-        for entry in files
-        if "/" not in (name := entry.rfilename)
-        and (
-            name.endswith((".safetensors", ".json", ".model", ".txt", ".jinja", ".md"))
-            or name.startswith(("LICENSE", "NOTICE"))
-        )
-    ]
+    selected = [entry for entry in files if selected_file(entry.rfilename)]
     if not selected or len(selected) > MAX_FILES:
         raise ValueError("Invalid source file list")
     if any(type(f.size) is not int or f.size < 0 for f in selected):
@@ -633,9 +875,7 @@ def run_child(command: list[str], work: Path, name: str, timeout: float | None =
                         break
             code = process.wait()
         except BaseException:
-            if process.poll() is None:
-                process.kill()
-                process.wait()
+            stop_child(process)
             raise
         finally:
             if timer is not None:
@@ -647,7 +887,8 @@ def run_child(command: list[str], work: Path, name: str, timeout: float | None =
     if code != 0:
         tail = log_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-3:]
         raise ValueError(f"{name} failed with status {code}: " + " | ".join(tail)[:2000])
-    text = stdout_path.read_bytes()
+    with stdout_path.open("rb") as handle:
+        text = handle.read(MAX_JSON + 1)
     if len(text) > MAX_JSON:
         raise ValueError(f"{name} output exceeds 8 MiB")
     try:
@@ -716,6 +957,7 @@ def validate_quality(
             "MLXL3_INKLING_DENSE_BITS": "16",
             "MLXL3_INKLING_EMBED_BITS": "16",
         }
+    flash = config.get("model_type") == "qwen4_exp"
     result = native_window(
         native,
         output,
@@ -723,8 +965,9 @@ def validate_quality(
         tokens[1:],
         teacher,
         work / "native-validation.log",
-        120,
+        FLASH_VALIDATION_SECONDS if flash else 120,
         env=student_env,
+        response_timeout=FLASH_RESPONSE_SECONDS if flash else None,
     )
     metrics = {
         "tokens": result["tokens"],
@@ -744,14 +987,60 @@ def validate_quality(
     return metrics
 
 
-def convert(request: dict) -> dict:
-    global _JOB_RECORD
+def require_flash_space(
+    source: dict,
+    config: dict,
+    rows: int,
+    jobs: Path,
+    destination: Path,
+    *,
+    downloading: bool,
+    bits: int,
+    validation: bool = False,
+) -> None:
+    layout = flash_geometry(config.get("text_config"))
+    n = layout["expert_instances"]
+    original, packed, capture = flash_storage(
+        n, layout["expert_hidden"], layout["expert_inner"], rows, bits
+    )
+    if source["source_bytes"] < original:
+        raise ValueError("Flash Next source size is inconsistent with its expert banks")
+    # The converter writes the final shards in a sibling temporary directory and renames it.
+    # Include room for shard headers, manifests, tokenizer assets and validation outputs.
+    output_bytes = (
+        source["source_bytes"] - original + packed + source["asset_bytes"] + n * 8192 + (64 << 20)
+    )
+    # Teacher logits are written after the calibration file has been removed.
+    teacher = (VALIDATION_TOKENS - 1) * config["text_config"]["vocab_size"] * 4 if validation else 0
+    jobs_bytes = max(capture + n * 1024, teacher) + (64 << 20)
+    if downloading:
+        jobs_bytes += source["download_bytes"]
+    if jobs.stat().st_dev == destination.stat().st_dev:
+        if shutil.disk_usage(jobs).free < jobs_bytes + output_bytes:
+            raise ValueError(
+                "Insufficient disk space for the Flash Next source, routed calibration and output"
+            )
+    elif (
+        shutil.disk_usage(jobs).free < jobs_bytes
+        or shutil.disk_usage(destination).free < output_bytes
+    ):
+        raise ValueError("Insufficient disk space on the Flash Next jobs or destination volume")
 
-    options = settings(request.get("settings", {}))
+
+def convert(request: dict) -> dict:
+    global _JOB_RECORD, _FLASH_CAPTURE
+
+    expected = request["source"]
+    flash = expected.get("model_type") == "qwen4_exp"
+    defaults = {"bits": 4, "rows": 128, "keep_head": True} if flash else {}
+    options = settings({**defaults, **request.get("settings", {})})
+    if flash and (options["bits"] not in (2, 4, 6) or options["excluded"]):
+        raise ValueError("Flash Next requires all routed experts at 2, 4 or 6 bits with MUL1")
+    if flash and not options["keep_head"]:
+        raise ValueError("Flash Next preserves the original BF16 head")
     native = Path(request.get("engine", ""))
     if options["validation"] and (not native.is_file() or not os.access(native, os.X_OK)):
         raise ValueError("Native MLXL3 engine is required for KL/perplexity validation")
-    expected = request["source"]
     if expected.get("model_type") not in CONVERSION:
         raise ValueError("This architecture has no EXL3 converter in Desktop")
     tool = converter()
@@ -761,7 +1050,32 @@ def convert(request: dict) -> dict:
     inkling = expected["model_type"] == "inkling2_loop"
     if inkling and options["excluded"]:
         raise ValueError("Individual expert exclusions are incompatible with Inkling expert banks")
-    if not inkling:
+    jobs = Path(request["jobs"])
+    jobs.mkdir(parents=True, exist_ok=True)
+    if flash:
+        if expected["revision"] != "local":
+            repo, _ = hub_reference(expected["source"])
+            revision = expected["revision"]
+            if not re.fullmatch(r"[0-9a-f]{40}", revision):
+                raise ValueError("Flash Next download requires an immutable source revision")
+            info, config = probe_hub(repo, revision)
+            if (
+                info["model_type"] != "qwen4_exp"
+                or not info["conversion_supported"]
+                or info["revision"] != revision
+            ):
+                raise ValueError(f"Unusable Flash Next source: {info['reason']}")
+            require_flash_space(
+                info,
+                config,
+                options["rows"],
+                jobs,
+                destination.parent,
+                downloading=True,
+                bits=int(options["bits"]),
+                validation=bool(options["validation"]),
+            )
+    elif not inkling:
         physical_memory = (
             os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
             if sys.platform != "darwin"
@@ -775,8 +1089,6 @@ def convert(request: dict) -> dict:
             expected["source_bytes"], 64 * 1024 * 1024
         ):
             raise ValueError("Insufficient free disk space for conversion and calibration")
-    jobs = Path(request["jobs"])
-    jobs.mkdir(parents=True, exist_ok=True)
     job = Path(tempfile.mkdtemp(prefix="conversion-", dir=jobs))
     report = {
         "status": "running",
@@ -803,6 +1115,17 @@ def convert(request: dict) -> dict:
             raise ValueError(actual["reason"])
         if expected["revision"] == "local" and actual["fingerprint"] != expected["fingerprint"]:
             raise ValueError("Source changed after inspection; inspect again")
+        if flash:
+            require_flash_space(
+                actual,
+                read_json(source / "config.json"),
+                options["rows"],
+                jobs,
+                destination.parent,
+                downloading=False,
+                bits=int(options["bits"]),
+                validation=bool(options["validation"]),
+            )
         if destination.resolve().is_relative_to(
             source.resolve()
         ) or source.resolve().is_relative_to(destination.resolve()):
@@ -811,7 +1134,7 @@ def convert(request: dict) -> dict:
             if not any(key == prefix or key.startswith(prefix + ".") for key in actual["modules"]):
                 raise ValueError(f"Exclusion matches no source module: {prefix}")
         exclusions = list(options["excluded"])
-        if not inkling and options["keep_head"] and "lm_head" in actual["modules"]:
+        if not (inkling or flash) and options["keep_head"] and "lm_head" in actual["modules"]:
             exclusions.append("lm_head")
         calibration_text = Path(options["calibration"] or default_calibration())
         if not calibration_text.is_file():
@@ -831,10 +1154,13 @@ def convert(request: dict) -> dict:
             total=0,
             text="Capturing calibration; source weights stay unchanged",
         )
-        # Native Inkling capture writes a NamedTempFile beside its output. Isolate
-        # both files so an interrupted child cannot leave a reservoir in the job.
+        # Native Inkling and Flash captures write a NamedTempFile beside their output.
+        # Isolate both files so an interrupted child cannot leave a reservoir in the job.
         if inkling:
             capture_dir = tempfile.TemporaryDirectory(dir=work, prefix="inkling-calibration-")
+        elif flash:
+            _FLASH_CAPTURE = tempfile.TemporaryDirectory(dir=work, prefix="flash-calibration-")
+            capture_dir = _FLASH_CAPTURE
         calibration = (Path(capture_dir.name) if capture_dir else work) / "calibration.safetensors"
         report["calibration"] = run_child(
             [
@@ -868,7 +1194,7 @@ def convert(request: dict) -> dict:
             "--family",
             CONVERSION[actual["model_type"]],
             "--codebook",
-            "mcg",
+            "mul1" if flash else "mcg",
         ]
         for prefix in exclusions:
             command += ["--exclude", prefix]
@@ -878,6 +1204,7 @@ def convert(request: dict) -> dict:
         if capture_dir:
             capture_dir.cleanup()
             capture_dir = None
+            _FLASH_CAPTURE = None
         else:
             calibration.unlink()
         checkpoint = run_child(
@@ -888,6 +1215,7 @@ def convert(request: dict) -> dict:
             checkpoint.get("model_type") != actual["model_type"]
             or type(count) is not int
             or count < 1
+            or (flash and count != 3 * actual["expert_instances"])
         ):
             raise ValueError("Converted checkpoint does not match the source architecture")
         if inspect_local(source)["fingerprint"] != actual["fingerprint"]:
@@ -915,6 +1243,7 @@ def convert(request: dict) -> dict:
                 capture_dir.cleanup()
             except OSError as cleanup_error:
                 report["calibration_cleanup_error"] = str(cleanup_error)
+        _FLASH_CAPTURE = None
         save()
         raise
 
