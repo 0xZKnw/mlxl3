@@ -19,6 +19,9 @@ pub mod mcp;
 pub mod protocol;
 pub mod runtime;
 pub mod server;
+/// The Mac engine's own file, compiled here unchanged so a fix lands on both platforms at once
+/// (it was a copy). `native/src/structured.rs` must keep building with this crate's dependencies.
+#[path = "../../../../native/src/structured.rs"]
 pub mod structured;
 pub mod supervisor;
 pub mod sync;
