@@ -89,7 +89,15 @@ Details: `opti.md`, entries `SPEED-2026-12-03-MCPM5-MEM-P0`, `SPEED-2026-12-03-M
 
 ## Artifacts
 
-To be completed after the build.
+- Source: [`f2783fcdd`](https://github.com/0xZKnw/mlxl3/commit/f2783fcdd73a27534d9b215b4dd82e43ab54320f) (tag `engine-v2.0.46`).
+- `MLXL3-Engine-v2.0.46-arm64.tar.gz`: 69,661,957 bytes, SHA-256 `376f60923ed6323a2b480a23fe27c92cac874ad4282505543180b656b7fe4a32`.
+- `MLXL3-Engine-v2.0.46-arm64.tar.gz.sha256`: 100 bytes.
+- Extracted into a fresh folder:
+  - `mlxl3` passes `codesign --verify --strict`; 16,246,752 bytes, SHA-256 `565cb33ce56b38054eaf177c80f0e7b8fe8aabb2bc27062967d9b2692c0ff3f6`.
+  - `runtime-info`: 2.0.46, commit `f2783fcdd73a`, bridge protocol 1, MLX and chat enabled.
+  - The binary is identical to the runtime bundled in Desktop 2.5.2.
+- Smoke test of the extracted binary, through the bridge, on the MiniCPM5 checkpoint (8,072-token second turn, greedy): prefill 0.92 s with the prompt cache against 13.08 s without it, same token hash, footprint 10.19 GB. The Desktop check suite was running on the same machine at the time.
+- CI: when this was written, the GitHub runs of the merge commits on `main` were still queued; no CI result is claimed here.
 
 ## Acknowledgements
 

@@ -41,6 +41,9 @@ Requires **Apple Silicon and macOS 26.2+**. Download the DMG below, check for up
 
 ## Verification and limits
 
+- **App suites on the source of this release:**
+  - `scripts/check-desktop.sh --skip-preferences` passes in 674 s, and `--preferences-only` in 208 s.
+  - Python suite: 3,076 passed, 130 skipped.
 - **Engine:** see the engine 2.0.46 notes. The prompt cache and the sampler are identical to the bit to the previous path in their tests; the engine suite passes (`mlx,chat`).
 - **Windows, on macOS:**
   - Core: `cargo test` 125 + 9 passed.
@@ -54,7 +57,14 @@ Requires **Apple Silicon and macOS 26.2+**. Download the DMG below, check for up
 
 ## Source and download
 
-To be completed after the build.
+- Source: [`f2783fcdd`](https://github.com/0xZKnw/mlxl3/commit/f2783fcdd73a27534d9b215b4dd82e43ab54320f) (tag `v2.5.2`).
+- `MLXL3-Desktop-v2.5.2-b101-Apple-Silicon.dmg`: 98,964,784 bytes, SHA-256 `19cc099b91eeb4762adb764dcf24f5b2307f3fd3d7ef2d678812ee615a4f9611`.
+- `MLXL3-Desktop-v2.5.2-b101-Apple-Silicon.dmg.sha256`: 110 bytes.
+- Checks on the DMG and app:
+  - `hdiutil verify` reports it valid, and `codesign --verify --deep --strict` passes.
+  - Version 2.5.2, build 101.
+  - `build-info.json` names commit `f2783fcdd`, with no tracked changes, engine 2.0.46 and the macOS 27.2 SDK.
+- Bundled engine: `runtime-info` 2.0.46, commit `f2783fcdd73a`, SHA-256 `565cb33ce56b38054eaf177c80f0e7b8fe8aabb2bc27062967d9b2692c0ff3f6`. It is identical to the binary in the engine 2.0.46 archive.
 
 ## Acknowledgements
 
