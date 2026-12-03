@@ -64,6 +64,10 @@ if len(sys.argv) > 1 and sys.argv[1] == 'hub':
                          # the real config has no max_position_embeddings (model_max_length only)
                          'preview': {'model_type': 'inkling2_loop',
                                      'architecture_supported': True, 'maximum_context': None}}]
+        elif query.startswith('0xzknw/MiniCPM5-') and query.endswith('bpw'):
+            variants = [{'id': '', 'label': 'Root', 'size_bytes': 128,
+                         'preview': {'model_type': 'minicpm5_moe',
+                                     'architecture_supported': True, 'maximum_context': 524288}}]
         elif query == 'fixture/multi-exl3':
             variants = [{'id': bits, 'label': bits, 'size_bytes': 128,
                          'preview': {'model_type': 'lfm3_vl' if 'VL' in query else 'lfm3', 'architecture_supported': True,
