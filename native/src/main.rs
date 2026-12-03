@@ -4035,6 +4035,8 @@ enum CacheState {
     /// DSPARK-2026-11-24-INK2M-MAYA2-D1: the same with DSpark, the drafter's context included. Only the
     /// DSpark prefill resumes it (its chunks differ from the plain prefill's).
     InklingDspark(mlxl3_native::inkling2_draft::DsparkPrefix),
+    /// SPEED-2026-12-03-MCPM5-PC: MiniCPM5 goes back to a position of its live K/V cache.
+    MiniCpm5(mlxl3_native::minicpm5::MiniCpm5Prefix),
 }
 
 #[cfg(all(feature = "mlx", feature = "chat"))]
@@ -4044,6 +4046,8 @@ impl CacheState {
             Self::Qwen(state) => state.retained_bytes(),
             Self::Inkling(prefix) => prefix.retained_bytes(),
             Self::InklingDspark(prefix) => prefix.retained_bytes(),
+            // the rows stay in the live cache: the prefix itself retains nothing
+            Self::MiniCpm5(_) => Ok(0),
         }
     }
 }
@@ -4052,6 +4056,12 @@ impl CacheState {
 #[cfg(all(feature = "mlx", feature = "chat"))]
 fn inkling_prompt_cache() -> bool {
     std::env::var("MLXL3_INKLING_PROMPT_CACHE").as_deref() != Ok("0")
+}
+
+/// SPEED-2026-12-03-MCPM5-PC: the MiniCPM5 prompt cache, on unless `MLXL3_MINICPM5_PROMPT_CACHE=0`.
+#[cfg(all(feature = "mlx", feature = "chat"))]
+fn minicpm5_prompt_cache() -> bool {
+    std::env::var("MLXL3_MINICPM5_PROMPT_CACHE").as_deref() != Ok("0")
 }
 
 #[cfg(all(
@@ -4103,6 +4113,26 @@ impl PromptCache {
                 warm: false,
             };
             return saved.within_budget();
+        }
+        if let NativeChatModel::MiniCpm5(target) = model {
+            if !minicpm5_prompt_cache() || dflash.is_some() || prompt_cache_budget()? == 0 {
+                return Ok(None);
+            }
+            anyhow::ensure!(
+                usize::try_from(target.position()).ok() == Some(tokens.len()),
+                "prefix cache position differs from its token history"
+            );
+            return Self {
+                conversation: conversation.to_owned(),
+                tokens: tokens.to_vec(),
+                state: CacheState::MiniCpm5(target.prefix_snapshot()),
+                logits: logits.compact_for_cache()?,
+                draft: None,
+                mtp: None,
+                tail: None,
+                warm: false,
+            }
+            .within_budget();
         }
         let NativeChatModel::Qwen(target) = model else {
             return Ok(None);
@@ -4477,6 +4507,31 @@ fn prefill_round(
                 if let Some(draft) = draft {
                     mlxl3_native::inkling2_draft::BlockDrafter::reset(draft.as_mut());
                 }
+                cached = saved_tokens.len();
+                logits = Some(saved_logits);
+                if checkpoint_offset == cached {
+                    *cache = PromptCache::capture(
+                        conversation,
+                        &tokens[..cached],
+                        model,
+                        logits.as_ref().unwrap(),
+                        None,
+                    )?;
+                }
+            }
+            None
+        }
+        // SPEED-2026-12-03-MCPM5-PC: the same for MiniCPM5, whose rows stay in its live cache
+        Some(PromptCache {
+            tokens: saved_tokens,
+            state: CacheState::MiniCpm5(prefix),
+            logits: saved_logits,
+            ..
+        }) => {
+            if let NativeChatModel::MiniCpm5(target) = &mut *model
+                && minicpm5_prompt_cache()
+                && target.resume_prefix(&prefix)?
+            {
                 cached = saved_tokens.len();
                 logits = Some(saved_logits);
                 if checkpoint_offset == cached {
@@ -7397,9 +7452,16 @@ fn release_bridge_idle_state(
 ) -> Result<()> {
     // Both prefill paths reset or restore their separate PromptCache on the next
     // request. The final decode state is not a continuation checkpoint, except for
-    // Inkling 2 with a saved prefix (SPEED-2026-11-23-INK2M-MAYA PC): its full visits
+    // Inkling 2 and MiniCPM5 with a saved prefix (SPEED-2026-11-23-INK2M-MAYA PC,
+    // SPEED-2026-12-03-MCPM5-PC): their full-attention rows
     // resume from the rows the live state still holds.
-    if !(keep_inkling && !memory_saver && matches!(model, NativeChatModel::Inkling(..))) {
+    if !(keep_inkling
+        && !memory_saver
+        && matches!(
+            model,
+            NativeChatModel::Inkling(..) | NativeChatModel::MiniCpm5(_)
+        ))
+    {
         model.reset();
     }
     if memory_saver && let NativeChatModel::Inkling(target, ..) = model {
@@ -8109,7 +8171,9 @@ fn native_bridge(
                 let keep_inkling = matches!(
                     &prompt_cache,
                     Some(PromptCache {
-                        state: CacheState::Inkling(_) | CacheState::InklingDspark(_),
+                        state: CacheState::Inkling(_)
+                            | CacheState::InklingDspark(_)
+                            | CacheState::MiniCpm5(_),
                         ..
                     })
                 );
