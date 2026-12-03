@@ -26,6 +26,29 @@ test("markdown structure", () => {
   assert.equal(renderMarkdown("use `a*b*c` and *it*"), "<p>use <code>a*b*c</code> and <em>it</em></p>");
 });
 
+test("emphasis never rewrites a link target", () => {
+  // A `*` is legal in a URL; it used to become <em> inside data-url and open a wrong page.
+  assert.equal(
+    renderMarkdown("see [doc](https://example.com/a*b*c) and [x](https://ex.com/**y**)"),
+    '<p>see <a href="#" class="link" data-url="https://example.com/a*b*c">doc</a> and <a href="#" class="link" data-url="https://ex.com/**y**">x</a></p>',
+  );
+  // Emphasis still spans links and applies to labels.
+  assert.equal(renderMarkdown("*see [x](https://a.b/c)*"), '<p><em>see <a href="#" class="link" data-url="https://a.b/c">x</a></em></p>');
+  assert.equal(
+    renderMarkdown("**[a*b*](https://q.r/s*t*)**"),
+    '<p><strong><a href="#" class="link" data-url="https://q.r/s*t*">a<em>b</em></a></strong></p>',
+  );
+  // Placeholder delimiters typed in the text cannot pull a link into another place.
+  assert.equal(
+    renderMarkdown("x \uE0000\uE001 y [l](https://a.b)"),
+    '<p>x &#57344;0&#57345; y <a href="#" class="link" data-url="https://a.b">l</a></p>',
+  );
+  const sources = [{ id: "k", label: "K" }];
+  assert.equal(renderMarkdown("*[m](mlxl3-source://k)*", sources), '<p><em><button class="cite" data-source="k" title="K">1</button></em></p>');
+  assert.equal(renderMarkdown("[m*n*](mlxl3-source://zz)", sources), "<p>m<em>n</em></p>");
+  assert.equal(renderMarkdown("[f](file:///C:/x*y*)"), "<p>[f](file:///C:/x<em>y</em>)</p>");
+});
+
 test("thinking blocks", () => {
   assert.deepEqual(splitThinking("plain"), { thinking: null, answer: "plain", open: false });
   assert.deepEqual(splitThinking("<think>r"), { thinking: "r", answer: "", open: true });
