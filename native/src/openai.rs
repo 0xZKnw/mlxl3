@@ -14,7 +14,7 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     task::Poll,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -26,6 +26,10 @@ use tokio::{
     time::{Instant, timeout, timeout_at},
 };
 
+#[path = "openai_anthropic.rs"]
+mod anthropic;
+#[path = "openai_ollama.rs"]
+mod ollama;
 #[path = "openai_io.rs"]
 mod transport;
 
@@ -51,6 +55,9 @@ struct Limits {
     generation: Duration,
     send: Duration,
     drain: Duration,
+    /// SERVER-2026-12-03-QUEUE: how long a request waits for the bridge, and how many may wait.
+    queue: Duration,
+    queue_depth: usize,
 }
 
 impl Default for Limits {
@@ -65,6 +72,40 @@ impl Default for Limits {
             generation: Duration::from_secs(1800),
             send: Duration::from_secs(10),
             drain: Duration::from_secs(10),
+            queue: Duration::from_secs(600),
+            queue_depth: 16,
+        }
+    }
+}
+
+/// SERVER-2026-12-03-SPECULATION: speculative decoding the server asks the bridge for on every
+/// generation, as Desktop does (`mlxl3 serve --mtp-head`, `--dflash-draft`). Proposals are always
+/// verified by the target model. Inkling 2 uses its DFlash2 drafter by default without either.
+#[derive(Clone, Debug, Default)]
+pub struct Speculation {
+    pub mtp_head: Option<String>,
+    pub mtp_depth: usize,
+    pub dflash_draft: Option<String>,
+    pub dflash_mode: usize,
+}
+
+impl Speculation {
+    /// Adds the configured drafter to a bridge `generate` request. A DFlash2 drafter on a target
+    /// whose DFlash2 path is greedy-only (Flash Next) is used only for greedy requests.
+    fn apply(&self, request: &mut Value, bridge_info: &Value) {
+        if let Some(head) = &self.mtp_head {
+            request["mtp"] = json!(true);
+            request["mtp_head_path"] = json!(head);
+            request["mtp_depth"] = json!(self.mtp_depth.max(1));
+        } else if let Some(draft) = &self.dflash_draft {
+            let greedy = request["temperature"].as_f64() == Some(0.0)
+                && request["repetition_penalty"].as_f64() == Some(1.0)
+                && request["presence_penalty"].as_f64() == Some(0.0);
+            if greedy || bridge_info["dflash_sampling_supported"] == true {
+                request["dflash2"] = json!(true);
+                request["dflash_draft_path"] = json!(draft);
+                request["dflash_mode"] = json!(self.dflash_mode.max(1));
+            }
         }
     }
 }
@@ -76,8 +117,11 @@ struct State {
     bridge: Mutex<Bridge>,
     child: Arc<Mutex<Child>>,
     admission: Arc<Semaphore>,
+    /// Requests waiting for the bridge.
+    waiting: AtomicUsize,
     healthy: AtomicBool,
     limits: Limits,
+    speculation: Speculation,
 }
 
 impl State {
@@ -159,12 +203,14 @@ async fn cleanup_child(child: &Mutex<Child>, wait: Duration) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)] // one call site per front end; each value is distinct
 async fn serve_resident(
     child: Arc<Mutex<Child>>,
     listener: TcpListener,
     model: &str,
     api_key: &str,
     limits: Limits,
+    speculation: Speculation,
     startup_timeout: Duration,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<()> {
@@ -216,8 +262,10 @@ async fn serve_resident(
             bridge: Mutex::new(Bridge { stdin, stdout }),
             child: child.clone(),
             admission: Arc::new(Semaphore::new(1)),
+            waiting: AtomicUsize::new(0),
             healthy: AtomicBool::new(true),
             limits,
+            speculation,
         });
         let service = make_service_fn(move |_| {
             let state = state.clone();
@@ -275,6 +323,7 @@ pub async fn serve(
     port: u16,
     api_key: &str,
     context_length: i32,
+    speculation: Speculation,
 ) -> Result<()> {
     let addr = listen_addr(host, port, api_key)?;
     let listener = TcpListener::bind(addr).context("cannot bind OpenAI API")?;
@@ -302,6 +351,7 @@ pub async fn serve(
         model,
         api_key,
         Limits::default(),
+        speculation,
         Duration::from_secs(180),
         shutdown,
     )
@@ -357,6 +407,9 @@ fn bridge_capabilities(ready: &Value) -> Value {
         "dflash_supported",
         "memory_saver_supported",
         "images_supported",
+        "dflash_sampling_supported",
+        "embeddings_supported",
+        "chat_supported",
     ] {
         if let Some(value) = ready[key].as_bool() {
             public.insert(key.into(), json!(value));
@@ -372,7 +425,12 @@ fn bridge_capabilities(ready: &Value) -> Value {
             .collect();
         public.insert(REASONING_EFFORT_TEMPLATE_LEVELS.into(), json!(levels));
     }
-    for key in ["bridge_protocol", "model_context_limit"] {
+    for key in [
+        "bridge_protocol",
+        "model_context_limit",
+        "context_limit",
+        "embedding_dimensions",
+    ] {
         if let Some(value) = ready[key].as_u64().filter(|n| *n <= i32::MAX as u64) {
             public.insert(key.into(), json!(value));
         }
@@ -398,11 +456,16 @@ fn api_capabilities(state: &State) -> Value {
         "api":{"chat_completions":true,"stream":true,"stream_usage":true,"text_only":!images,
             "sampling":{"temperature":true,"top_k":true,"repetition_penalty":true,
                 "top_p":true,"frequency_penalty":false,"presence_penalty":true},
-            "stop_sequences":false,"tool_calls":true,"tool_choice":["auto","none"],"json_schema":true,"validated_json":true,"constrained_decoding":false,
+            "stop_sequences":true,"tool_calls":true,"tool_choice":["auto","none"],"json_schema":true,"validated_json":true,"constrained_decoding":false,
             "response_formats":["text","json_object","json_schema"],"images":images,
-            "seed":false,"logit_bias":false,"multiple_choices":false,"mtp":false,"dflash":false,
+            "seed":true,"logit_bias":false,"multiple_choices":false,
+            "mtp":state.speculation.mtp_head.is_some(),
+            "dflash":state.speculation.dflash_draft.is_some(),
             "chat_template_kwargs":["preserve_thinking"],
-            "reasoning_effort":cfg!(feature = "chat")},
+            "reasoning_effort":cfg!(feature = "chat"),
+            "anthropic_messages":true,"ollama":true,"queue_depth":state.limits.queue_depth,
+            "embeddings":state.bridge_info["embeddings_supported"] == true,
+            "chat":state.bridge_info["chat_supported"] != false},
         "bridge":state.bridge_info})
 }
 
@@ -480,13 +543,134 @@ async fn handle(request: Request<Body>, state: Arc<State>) -> Result<Response<Bo
     Ok(response)
 }
 
+/// The API a path belongs to: it decides the shape of error bodies.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Flavor {
+    OpenAi,
+    Anthropic,
+    Ollama,
+}
+
+impl Flavor {
+    fn of(path: &str) -> Self {
+        if path == "/v1/messages" || path.starts_with("/v1/messages/") {
+            Self::Anthropic
+        } else if path == "/" || path.starts_with("/api/") {
+            Self::Ollama
+        } else {
+            Self::OpenAi
+        }
+    }
+
+    fn error(self, status: StatusCode, message: impl Into<String>) -> Response<Body> {
+        let message = message.into();
+        match self {
+            Self::OpenAi => error(status, message),
+            Self::Anthropic => json_response(
+                status,
+                anthropic::error_body(status, bounded_error(&message)),
+            ),
+            Self::Ollama => json_response(status, json!({"error":bounded_error(&message)})),
+        }
+    }
+}
+
+/// Every path this server answers, for CORS preflights.
+const ROUTES: &[&str] = &[
+    "/",
+    "/health",
+    "/ready",
+    "/v1/models",
+    "/v1/capabilities",
+    "/v1/chat/completions",
+    "/v1/messages",
+    "/api/version",
+    "/api/tags",
+    "/api/ps",
+    "/api/show",
+    "/api/chat",
+    "/api/generate",
+    "/v1/embeddings",
+    "/api/embed",
+    "/api/embeddings",
+];
+
+/// Request headers a browser client may send.
+const ALLOWED_HEADERS: &[&str] = &[
+    "authorization",
+    "content-type",
+    "x-api-key",
+    "anthropic-version",
+    "anthropic-beta",
+    "anthropic-dangerous-direct-browser-access",
+];
+
+/// Equal byte strings, compared in a time that does not depend on the first different byte.
+fn same_secret(given: &[u8], expected: &[u8]) -> bool {
+    given.len() == expected.len()
+        && given
+            .iter()
+            .zip(expected)
+            .fold(0u8, |different, (a, b)| different | (a ^ b))
+            == 0
+}
+
+/// SEC-2026-12-01-KEY: the session key, as `Authorization: Bearer <key>` (OpenAI, Ollama) or
+/// `x-api-key: <key>` (Anthropic). Each header at most once; every one sent must match.
+fn authorized(state: &State, headers: &hyper::HeaderMap) -> bool {
+    if state.api_key.is_empty() {
+        return true;
+    }
+    let bearer: Vec<_> = headers.get_all("authorization").iter().collect();
+    let keys: Vec<_> = headers.get_all("x-api-key").iter().collect();
+    if bearer.len() > 1 || keys.len() > 1 || (bearer.is_empty() && keys.is_empty()) {
+        return false;
+    }
+    let expected = state.api_key.as_bytes();
+    bearer.iter().all(|value| {
+        value
+            .as_bytes()
+            .strip_prefix(b"Bearer ")
+            .is_some_and(|given| same_secret(given, expected))
+    }) && keys
+        .iter()
+        .all(|value| same_secret(value.as_bytes(), expected))
+}
+
+/// Leaves the waiting count when a queued request is admitted, refused or dropped.
+struct Waiting<'a>(&'a AtomicUsize);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// SERVER-2026-12-03-QUEUE: the bridge serves one generation at a time. A request waits its
+/// turn (first come, first served) for up to `limits.queue`, behind at most `limits.queue_depth`
+/// others; beyond that it gets 429. A client that disconnects while waiting leaves the queue.
+async fn admit(state: &Arc<State>) -> Option<OwnedSemaphorePermit> {
+    if let Ok(permit) = state.admission.clone().try_acquire_owned() {
+        return Some(permit);
+    }
+    let ahead = state.waiting.fetch_add(1, Ordering::AcqRel);
+    let _waiting = Waiting(&state.waiting);
+    if ahead >= state.limits.queue_depth {
+        return None;
+    }
+    timeout(state.limits.queue, state.admission.clone().acquire_owned())
+        .await
+        .ok()?
+        .ok()
+}
+
 async fn handle_inner(request: Request<Body>, state: Arc<State>) -> Response<Body> {
-    let path = request.uri().path();
-    if request.method() == hyper::Method::OPTIONS {
-        if !matches!(
-            path,
-            "/health" | "/ready" | "/v1/models" | "/v1/capabilities" | "/v1/chat/completions"
-        ) {
+    let path = request.uri().path().to_owned();
+    let path = path.as_str();
+    let flavor = Flavor::of(path);
+    let method = request.method().clone();
+    if method == hyper::Method::OPTIONS {
+        if !ROUTES.contains(&path) {
             return error(StatusCode::NOT_FOUND, "Unsupported endpoint");
         }
         if request
@@ -499,10 +683,7 @@ async fn handle_inner(request: Request<Body>, state: Arc<State>) -> Response<Bod
                 .is_some_and(|value| {
                     value.to_str().map_or(true, |headers| {
                         headers.split(',').any(|name| {
-                            !matches!(
-                                name.trim().to_ascii_lowercase().as_str(),
-                                "authorization" | "content-type"
-                            )
+                            !ALLOWED_HEADERS.contains(&name.trim().to_ascii_lowercase().as_str())
                         })
                     })
                 })
@@ -512,14 +693,23 @@ async fn handle_inner(request: Request<Body>, state: Arc<State>) -> Response<Bod
         return Response::builder()
             .status(StatusCode::NO_CONTENT)
             .header("access-control-allow-methods", "GET, POST, OPTIONS")
-            .header(
-                "access-control-allow-headers",
-                "authorization, content-type",
-            )
+            .header("access-control-allow-headers", ALLOWED_HEADERS.join(", "))
             .body(Body::empty())
             .expect("valid preflight response");
     }
-    if request.method() == hyper::Method::GET && matches!(path, "/health" | "/ready") {
+    // Ollama clients probe the root before anything else.
+    if (method == hyper::Method::GET || method == hyper::Method::HEAD) && path == "/" {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/plain; charset=utf-8")
+            .body(if method == hyper::Method::HEAD {
+                Body::empty()
+            } else {
+                Body::from("MLXL3 is running")
+            })
+            .expect("valid root response");
+    }
+    if method == hyper::Method::GET && matches!(path, "/health" | "/ready") {
         let healthy = state.bridge_alive().await;
         let busy = state.admission.available_permits() == 0;
         let ready = healthy && !busy;
@@ -533,59 +723,499 @@ async fn handle_inner(request: Request<Body>, state: Arc<State>) -> Response<Bod
             json!({"status":if path == "/health" {"ok"} else if ready {"ready"} else {"unavailable"}, "ready":ready,"busy":busy,"bridge_healthy":healthy}),
         );
     }
-    if !state.api_key.is_empty() && request.headers().get_all("authorization").iter().count() != 1 {
-        return error(StatusCode::UNAUTHORIZED, "Invalid API key");
+    if !authorized(&state, request.headers()) {
+        return flavor.error(StatusCode::UNAUTHORIZED, "Invalid API key");
     }
-    // SEC-2026-12-01-KEY: compared in a time that does not depend on the first wrong byte
-    if !state.api_key.is_empty()
-        && !request.headers().get("authorization").is_some_and(|given| {
-            let expected = format!("Bearer {}", state.api_key);
-            given.len() == expected.len()
-                && given
-                    .as_bytes()
-                    .iter()
-                    .zip(expected.as_bytes())
-                    .fold(0u8, |different, (a, b)| different | (a ^ b))
-                    == 0
-        })
-    {
-        return error(StatusCode::UNAUTHORIZED, "Invalid API key");
+    if method == hyper::Method::GET {
+        let running = state.admission.available_permits() == 0;
+        let model = |id: &str| json!({"id":id,"object":"model","owned_by":"mlxl3","created":0});
+        return match path {
+            "/v1/capabilities" => json_response(StatusCode::OK, api_capabilities(&state)),
+            "/v1/models" => json_response(
+                StatusCode::OK,
+                json!({"object":"list","data":[model(&state.model)]}),
+            ),
+            _ if path.strip_prefix("/v1/models/") == Some(state.model.as_str()) => {
+                json_response(StatusCode::OK, model(&state.model))
+            }
+            "/api/version" => json_response(
+                StatusCode::OK,
+                json!({"version":ollama::API_VERSION,"mlxl3":state.bridge_info["runtime_version"]}),
+            ),
+            "/api/tags" => json_response(
+                StatusCode::OK,
+                ollama::model_list(&state.model, &state.bridge_info, false),
+            ),
+            "/api/ps" => json_response(
+                StatusCode::OK,
+                ollama::model_list(&state.model, &state.bridge_info, running),
+            ),
+            _ => flavor.error(StatusCode::NOT_FOUND, "Unsupported endpoint"),
+        };
     }
-    if request.method() == hyper::Method::GET && path == "/v1/capabilities" {
-        return json_response(StatusCode::OK, api_capabilities(&state));
+    let endpoint = match (method == hyper::Method::POST, path) {
+        (true, "/v1/chat/completions") => Endpoint::Chat,
+        (true, "/v1/messages") => Endpoint::Messages,
+        (true, "/api/chat") => Endpoint::Ollama(ollama::Endpoint::Chat),
+        (true, "/api/generate") => Endpoint::Ollama(ollama::Endpoint::Generate),
+        (true, "/api/show") => Endpoint::Show,
+        (true, "/v1/embeddings") => Endpoint::Embeddings(EmbeddingApi::OpenAi),
+        (true, "/api/embed") => Endpoint::Embeddings(EmbeddingApi::Ollama),
+        (true, "/api/embeddings") => Endpoint::Embeddings(EmbeddingApi::OllamaLegacy),
+        _ => return flavor.error(StatusCode::NOT_FOUND, "Unsupported endpoint"),
+    };
+    // SERVER-2026-12-03-EMBED: an encoder makes embeddings only, a chat model text only.
+    let embeddings = state.bridge_info["embeddings_supported"] == true;
+    match endpoint {
+        Endpoint::Embeddings(_) if !embeddings => {
+            return flavor.error(
+                StatusCode::BAD_REQUEST,
+                "This model does not make embeddings; serve an embedding model (for example LFM2.5-Embedding) for this endpoint",
+            );
+        }
+        Endpoint::Chat | Endpoint::Messages | Endpoint::Ollama(_)
+            if state.bridge_info["chat_supported"] == false =>
+        {
+            return flavor.error(
+                StatusCode::BAD_REQUEST,
+                "This model makes embeddings only; use /v1/embeddings or /api/embed",
+            );
+        }
+        _ => {}
     }
-    if request.method() == hyper::Method::GET && path == "/v1/models" {
-        return json_response(
-            StatusCode::OK,
-            json!({"object":"list","data":[{"id":state.model,"object":"model","owned_by":"mlxl3"}]}),
-        );
-    }
-    if request.method() != hyper::Method::POST || path != "/v1/chat/completions" {
-        return error(StatusCode::NOT_FOUND, "Unsupported endpoint");
+    if endpoint == Endpoint::Show {
+        // Read only to check it is JSON; there is one model whatever it names.
+        return match read_body(request, &state, flavor).await {
+            Ok(_) => json_response(
+                StatusCode::OK,
+                ollama::show(&state.model, &state.bridge_info),
+            ),
+            Err(response) => *response,
+        };
     }
     if !state.bridge_alive().await {
-        return error(
+        return flavor.error(
             StatusCode::SERVICE_UNAVAILABLE,
             "MLXL3 bridge is unavailable",
         );
     }
-    let permit = match state.admission.clone().try_acquire_owned() {
-        Ok(permit) => permit,
-        Err(_) => {
-            let mut response = error(StatusCode::TOO_MANY_REQUESTS, "MLXL3 is busy; retry later");
-            response
-                .headers_mut()
-                .insert("retry-after", hyper::header::HeaderValue::from_static("1"));
-            return response;
-        }
+    let Some(permit) = admit(&state).await else {
+        let mut response =
+            flavor.error(StatusCode::TOO_MANY_REQUESTS, "MLXL3 is busy; retry later");
+        response
+            .headers_mut()
+            .insert("retry-after", hyper::header::HeaderValue::from_static("1"));
+        return response;
     };
-    if request.body().size_hint().lower() > state.limits.body_bytes as u64 {
-        let mut response = error(StatusCode::PAYLOAD_TOO_LARGE, "Request body exceeds 16 MiB");
+    let input = match read_body(request, &state, flavor).await {
+        Ok(input) => input,
+        Err(response) => return *response,
+    };
+    let created = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    if let Endpoint::Embeddings(api) = endpoint {
+        return embeddings_response(state, permit, api, &input, flavor).await;
+    }
+    let serial = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+    let (chat, wire) = match endpoint {
+        Endpoint::Chat => (
+            Ok(input.clone()),
+            Wire::OpenAi {
+                include_usage: input["stream_options"]["include_usage"]
+                    .as_bool()
+                    .unwrap_or(false),
+            },
+        ),
+        Endpoint::Messages => (
+            anthropic::translate(&input, &state.model),
+            Wire::Anthropic(anthropic::Stream::new(anthropic::omits_thinking(&input))),
+        ),
+        Endpoint::Ollama(kind) => (
+            match kind {
+                ollama::Endpoint::Chat => ollama::translate_chat(&input, &state.model),
+                ollama::Endpoint::Generate => {
+                    match ollama::translate_generate(&input, &state.model) {
+                        Ok(Some(chat)) => Ok(chat),
+                        Ok(None) => {
+                            let ctx = Ctx::new(&state, String::new(), created);
+                            return json_response(StatusCode::OK, ollama::loaded(&ctx));
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+            },
+            Wire::Ollama(ollama::Stream { endpoint: kind }),
+        ),
+        Endpoint::Show | Endpoint::Embeddings(_) => unreachable!("answered above"),
+    };
+    let chat = match chat {
+        Ok(chat) => chat,
+        Err(err) => return flavor.error(StatusCode::BAD_REQUEST, err),
+    };
+    if !state.bridge_info["images_supported"]
+        .as_bool()
+        .unwrap_or(false)
+        && chat["messages"].as_array().is_some_and(|messages| {
+            messages.iter().any(|m| {
+                m["content"]
+                    .as_array()
+                    .is_some_and(|parts| parts.iter().any(|p| p["type"] == "image_url"))
+            })
+        })
+    {
+        return flavor.error(
+            StatusCode::BAD_REQUEST,
+            "This model does not support images",
+        );
+    }
+    let mut request = match bridge_request(&chat, &state.model) {
+        Ok(request) => request,
+        Err(err) => return flavor.error(StatusCode::BAD_REQUEST, err),
+    };
+    if let Err(err) = template_reasoning_effort(&request, &state.bridge_info) {
+        return flavor.error(StatusCode::BAD_REQUEST, err);
+    }
+    state.speculation.apply(&mut request, &state.bridge_info);
+    let id = match &wire {
+        Wire::OpenAi { .. } | Wire::Ollama(_) => {
+            format!("chatcmpl-{}-{serial}", std::process::id())
+        }
+        Wire::Anthropic(_) => format!("msg_{}_{serial}", std::process::id()),
+    };
+    let ctx = Ctx::new(&state, id, created);
+    if chat["stream"].as_bool().unwrap_or(false) {
+        let content_type = wire.content_type();
+        let (sender, body) = Body::channel();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let mut sink = Some(Sink { sender, wire });
+            let result = generate(&state, request, &ctx, &mut sink, &mut None).await;
+            if let Some(Sink {
+                mut sender,
+                mut wire,
+            }) = sink
+            {
+                let tail = match &result {
+                    Ok(output) => wire.finish(&ctx, output),
+                    Err(err) => wire.failure(bounded_error(err)),
+                };
+                let _ = send_bytes(&mut sender, tail.as_bytes(), state.limits.send).await;
+            }
+        });
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", content_type)
+            .header("cache-control", "no-cache")
+            .body(body)
+            .expect("valid stream response");
+    }
+    let (reply, receiver) = oneshot::channel();
+    let worker_state = state.clone();
+    let worker_ctx = ctx.clone();
+    tokio::spawn(async move {
+        let mut reply = Some(reply);
+        let result = generate(&worker_state, request, &worker_ctx, &mut None, &mut reply).await;
+        if let Some(reply) = reply {
+            let _ = reply.send(result.map(|output| (output, permit)));
+        }
+    });
+    match receiver.await {
+        Ok(Ok((output, permit))) => {
+            completion_response(wire.complete(&ctx, &output), permit, state.limits.send)
+        }
+        Ok(Err(err)) => flavor.error(StatusCode::BAD_GATEWAY, err),
+        Err(_) => flavor.error(StatusCode::BAD_GATEWAY, "MLXL3 generation worker stopped"),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Endpoint {
+    Chat,
+    Messages,
+    Ollama(ollama::Endpoint),
+    Show,
+    Embeddings(EmbeddingApi),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum EmbeddingApi {
+    /// `POST /v1/embeddings`
+    OpenAi,
+    /// `POST /api/embed`
+    Ollama,
+    /// `POST /api/embeddings`, Ollama's older single-prompt form
+    OllamaLegacy,
+}
+
+/// Most texts one embedding request may carry.
+const MAX_EMBEDDING_INPUTS: usize = 2048;
+
+/// The texts and the `truncate` choice of an embedding request, checked.
+fn embedding_inputs(
+    api: EmbeddingApi,
+    input: &Value,
+    dimensions: Option<u64>,
+) -> Result<(Vec<String>, bool), String> {
+    let object = input.as_object().ok_or("request must be an object")?;
+    let known: &[&str] = match api {
+        EmbeddingApi::OpenAi => &["model", "input", "encoding_format", "dimensions", "user"],
+        EmbeddingApi::Ollama => &[
+            "model",
+            "input",
+            "truncate",
+            "options",
+            "keep_alive",
+            "dimensions",
+        ],
+        EmbeddingApi::OllamaLegacy => &["model", "prompt", "options", "keep_alive"],
+    };
+    if let Some(key) = object.keys().find(|key| !known.contains(&key.as_str())) {
+        return Err(format!("{key} is not supported by MLXL3"));
+    }
+    if object.get("dimensions").is_some_and(|asked| {
+        !asked.is_null() && (asked.as_u64().is_none() || asked.as_u64() != dimensions)
+    }) {
+        return Err(format!(
+            "dimensions must be {} for this model",
+            dimensions.map_or("its own size".into(), |d| d.to_string())
+        ));
+    }
+    let field = if api == EmbeddingApi::OllamaLegacy {
+        "prompt"
+    } else {
+        "input"
+    };
+    let texts: Vec<String> = match object.get(field) {
+        Some(Value::String(text)) => vec![text.clone()],
+        Some(Value::Array(items)) if items.iter().all(Value::is_string) => items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_owned))
+            .collect(),
+        Some(Value::Array(_)) => {
+            return Err(format!(
+                "{field} must be text; token arrays are not supported by MLXL3"
+            ));
+        }
+        _ => return Err(format!("{field} must be a string or an array of strings")),
+    };
+    if texts.is_empty() || texts.len() > MAX_EMBEDDING_INPUTS {
+        return Err(format!(
+            "{field} must hold 1 to {MAX_EMBEDDING_INPUTS} texts"
+        ));
+    }
+    if texts.iter().any(String::is_empty) && api == EmbeddingApi::OpenAi {
+        return Err("input texts must not be empty".into());
+    }
+    let truncate = match object.get("truncate") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(truncate)) => *truncate,
+        Some(_) => return Err("truncate must be a boolean".into()),
+    };
+    if api == EmbeddingApi::OpenAi
+        && object
+            .get("encoding_format")
+            .is_some_and(|format| !format.is_null() && format != "float" && format != "base64")
+    {
+        return Err("encoding_format must be \"float\" or \"base64\"".into());
+    }
+    Ok((texts, truncate))
+}
+
+/// Little-endian f32 bytes in base64, as OpenAI's `encoding_format: "base64"`.
+fn base64_floats(vector: &[f32]) -> String {
+    use base64::Engine as _;
+    let bytes: Vec<u8> = vector
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// Why an embedding failed: the request itself (400) or the bridge (502).
+#[derive(Debug)]
+enum EmbedError {
+    Request(String),
+    Bridge(String),
+}
+
+impl From<&str> for EmbedError {
+    fn from(message: &str) -> Self {
+        Self::Bridge(message.into())
+    }
+}
+
+impl From<String> for EmbedError {
+    fn from(message: String) -> Self {
+        Self::Bridge(message)
+    }
+}
+
+type EmbedReply = oneshot::Sender<Result<(Vec<Vec<f32>>, u64), EmbedError>>;
+
+/// One `embed` round trip with the bridge: unit vectors in input order and the tokens read.
+async fn embed(
+    state: &State,
+    request: Value,
+    reply: &mut Option<EmbedReply>,
+) -> Result<(Vec<Vec<f32>>, u64), EmbedError> {
+    let mut bridge = state.bridge.lock().await;
+    if reply.as_ref().is_some_and(EmbedReply::is_closed) {
+        return Err("HTTP client disconnected".into());
+    }
+    let deadline = Instant::now() + state.limits.generation;
+    let written = timeout(state.limits.write, async {
+        bridge
+            .stdin
+            .write_all(format!("{request}\n").as_bytes())
+            .await?;
+        bridge.stdin.flush().await
+    })
+    .await;
+    if !matches!(written, Ok(Ok(()))) {
+        state.invalidate().await;
+        return Err("MLXL3 bridge write failed or timed out".into());
+    }
+    let expected = request["input"].as_array().map_or(0, Vec::len);
+    let mut line = Vec::new();
+    loop {
+        let event_deadline = (Instant::now() + state.limits.event).min(deadline);
+        let closed = async {
+            match reply.as_mut() {
+                Some(reply) => reply.closed().await,
+                None => std::future::pending().await,
+            }
+        };
+        let event = tokio::select! {
+            _ = closed => {
+                cancel_and_drain(state, &mut bridge, &request["request_id"], &mut line).await;
+                return Err("HTTP client disconnected".into());
+            }
+            event = timeout_at(event_deadline, read_event(&mut bridge.stdout, &mut line, state.limits.event_bytes)) => event,
+        };
+        let event = match event {
+            Ok(Ok(event)) => event,
+            Ok(Err(err)) => {
+                state.invalidate().await;
+                return Err(err.into());
+            }
+            Err(_) => {
+                cancel_and_drain(state, &mut bridge, &request["request_id"], &mut line).await;
+                return Err("MLXL3 embedding timed out".into());
+            }
+        };
+        if event["request_id"] != request["request_id"] {
+            continue;
+        }
+        match event["type"].as_str() {
+            Some("embeddings") => {
+                let vectors: Option<Vec<Vec<f32>>> = event["data"].as_array().and_then(|rows| {
+                    rows.iter()
+                        .map(|row| {
+                            row.as_array()?
+                                .iter()
+                                .map(|value| value.as_f64().map(|value| value as f32))
+                                .collect::<Option<Vec<f32>>>()
+                                .filter(|row| !row.is_empty() && row.iter().all(|v| v.is_finite()))
+                        })
+                        .collect()
+                });
+                let tokens = event["prompt_tokens"].as_u64();
+                return match (vectors, tokens) {
+                    (Some(vectors), Some(tokens))
+                        if vectors.len() == expected
+                            && vectors.iter().all(|row| row.len() == vectors[0].len()) =>
+                    {
+                        Ok((vectors, tokens))
+                    }
+                    _ => {
+                        state.invalidate().await;
+                        Err("Invalid bridge embeddings".into())
+                    }
+                };
+            }
+            Some("error") => {
+                let message =
+                    bounded_error(event["message"].as_str().unwrap_or("embedding failed"));
+                return Err(if event["invalid_request"] == true {
+                    EmbedError::Request(message.into())
+                } else {
+                    EmbedError::Bridge(message.into())
+                });
+            }
+            Some("cancelled") => return Err("embedding cancelled".into()),
+            _ => {}
+        }
+    }
+}
+
+/// `/v1/embeddings`, `/api/embed` and `/api/embeddings`.
+async fn embeddings_response(
+    state: Arc<State>,
+    permit: OwnedSemaphorePermit,
+    api: EmbeddingApi,
+    input: &Value,
+    flavor: Flavor,
+) -> Response<Body> {
+    let dimensions = state.bridge_info["embedding_dimensions"].as_u64();
+    let (texts, truncate) = match embedding_inputs(api, input, dimensions) {
+        Ok(inputs) => inputs,
+        Err(err) => return flavor.error(StatusCode::BAD_REQUEST, err),
+    };
+    let base64 = input["encoding_format"] == "base64";
+    let started = Instant::now();
+    let request = json!({"type":"embed",
+        "request_id":NEXT_REQUEST.fetch_add(1, Ordering::Relaxed).to_string(),
+        "input":texts,"truncate":truncate});
+    let (reply, receiver) = oneshot::channel();
+    let worker = state.clone();
+    tokio::spawn(async move {
+        let _permit = permit;
+        let mut reply = Some(reply);
+        let result = embed(&worker, request, &mut reply).await;
+        if let Some(reply) = reply {
+            let _ = reply.send(result);
+        }
+    });
+    let (vectors, tokens) = match receiver.await {
+        Ok(Ok(result)) => result,
+        Ok(Err(EmbedError::Request(err))) => return flavor.error(StatusCode::BAD_REQUEST, err),
+        Ok(Err(EmbedError::Bridge(err))) => return flavor.error(StatusCode::BAD_GATEWAY, err),
+        Err(_) => return flavor.error(StatusCode::BAD_GATEWAY, "MLXL3 embedding worker stopped"),
+    };
+    let value = match api {
+        EmbeddingApi::OpenAi => json!({"object":"list","model":state.model,
+            "data":vectors.iter().enumerate().map(|(index, vector)| json!({"object":"embedding",
+                "index":index,"embedding":if base64 { json!(base64_floats(vector)) } else { json!(vector) }}))
+                .collect::<Vec<_>>(),
+            "usage":{"prompt_tokens":tokens,"total_tokens":tokens}}),
+        EmbeddingApi::Ollama => json!({"model":state.model,"embeddings":vectors,
+            "total_duration":started.elapsed().as_nanos() as u64,"load_duration":0,
+            "prompt_eval_count":tokens}),
+        EmbeddingApi::OllamaLegacy => json!({"embedding":vectors[0]}),
+    };
+    json_response(StatusCode::OK, value)
+}
+
+/// The request body as JSON, within the size and time limits.
+async fn read_body(
+    request: Request<Body>,
+    state: &State,
+    flavor: Flavor,
+) -> Result<Value, Box<Response<Body>>> {
+    let close = |mut response: Response<Body>| {
         response.headers_mut().insert(
             "connection",
             hyper::header::HeaderValue::from_static("close"),
         );
-        return response;
+        Box::new(response)
+    };
+    if request.body().size_hint().lower() > state.limits.body_bytes as u64 {
+        return Err(close(flavor.error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Request body exceeds 16 MiB",
+        )));
     }
     let mut incoming = request.into_body();
     let body = timeout(state.limits.body, async {
@@ -610,137 +1240,156 @@ async fn handle_inner(request: Request<Body>, state: Arc<State>) -> Response<Bod
                 Ok(Err(error)) => error,
                 _ => (StatusCode::REQUEST_TIMEOUT, "Request body timed out".into()),
             };
-            let mut response = error(status, message);
-            response.headers_mut().insert(
-                "connection",
-                hyper::header::HeaderValue::from_static("close"),
-            );
-            return response;
+            return Err(close(flavor.error(status, message)));
         }
     };
-    let input: Value = match serde_json::from_slice(&bytes) {
-        Ok(input) => input,
-        Err(err) => return error(StatusCode::BAD_REQUEST, err.to_string()),
-    };
-    if !state.bridge_info["images_supported"]
-        .as_bool()
-        .unwrap_or(false)
-        && input["messages"].as_array().is_some_and(|messages| {
-            messages.iter().any(|m| {
-                m["content"]
-                    .as_array()
-                    .is_some_and(|parts| parts.iter().any(|p| p["type"] == "image_url"))
-            })
-        })
-    {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "This model does not support images",
-        );
-    }
-    let request = match bridge_request(&input, &state.model) {
-        Ok(request) => request,
-        Err(err) => return error(StatusCode::BAD_REQUEST, err),
-    };
-    if let Err(err) = template_reasoning_effort(&request, &state.bridge_info) {
-        return error(StatusCode::BAD_REQUEST, err);
-    }
-    let id = format!(
-        "chatcmpl-{}-{}",
-        std::process::id(),
-        NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)
-    );
-    let created = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    if input["stream"].as_bool().unwrap_or(false) {
-        let include_usage = input["stream_options"]["include_usage"]
-            .as_bool()
-            .unwrap_or(false);
-        let (sender, body) = Body::channel();
-        tokio::spawn(async move {
-            let _permit = permit;
-            let mut sender = Some(sender);
-            let result = generate(&state, request, &id, created, &mut sender, &mut None).await;
-            if let Some(mut sender) = sender {
-                let final_value = match result {
-                    Ok(output) => {
-                        let value = json!({"id":id,"object":"chat.completion.chunk","created":created,"model":state.model,
-                            "choices":[{"index":0,"delta":{},"finish_reason":output.finish_reason()}]});
-                        if send_sse(&mut sender, value, state.limits.send)
-                            .await
-                            .is_err()
-                        {
-                            return;
-                        }
-                        if include_usage {
-                            Some(
-                                json!({"id":id,"object":"chat.completion.chunk","created":created,"model":state.model,"choices":[],"usage":usage(&output.stats)}),
-                            )
-                        } else {
-                            None
-                        }
-                    }
-                    Err(err) => {
-                        let _ = send_sse(
-                            &mut sender,
-                            json!({"error":{"message":bounded_error(&err),"type":"server_error"}}),
-                            state.limits.send,
-                        )
-                        .await;
-                        return;
-                    }
-                };
-                if let Some(value) = final_value
-                    && send_sse(&mut sender, value, state.limits.send)
-                        .await
-                        .is_err()
-                {
-                    return;
-                }
-                let _ = timeout(
-                    state.limits.send,
-                    sender.send_data(Bytes::from("data: [DONE]\n\n")),
-                )
-                .await;
-            }
-        });
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header("content-type", "text/event-stream")
-            .header("cache-control", "no-cache")
-            .body(body)
-            .expect("valid stream response");
-    }
-    let (reply, receiver) = oneshot::channel();
-    let worker_state = state.clone();
-    let worker_id = id.clone();
-    tokio::spawn(async move {
-        let mut reply = Some(reply);
-        let result = generate(
-            &worker_state,
-            request,
-            &worker_id,
+    serde_json::from_slice(&bytes)
+        .map_err(|err| Box::new(flavor.error(StatusCode::BAD_REQUEST, err.to_string())))
+}
+
+/// What every encoding of a reply needs to name it.
+#[derive(Clone)]
+struct Ctx {
+    id: String,
+    created: u64,
+    model: String,
+    started: Instant,
+}
+
+impl Ctx {
+    fn new(state: &State, id: String, created: u64) -> Self {
+        Self {
+            id,
             created,
-            &mut None,
-            &mut reply,
-        )
-        .await;
-        if let Some(reply) = reply {
-            let _ = reply.send(result.map(|output| (output, permit)));
+            model: state.model.clone(),
+            started: Instant::now(),
         }
-    });
-    match receiver.await {
-        Ok(Ok((output, permit))) => completion_response(
-            json!({"id":id,"object":"chat.completion","created":created,"model":state.model,
-            "choices":[{"index":0,"message":output.message(),
-                "finish_reason":output.finish_reason()}],"usage":usage(&output.stats)}),
-            permit,
-            state.limits.send,
-        ),
-        Ok(Err(err)) => error(StatusCode::BAD_GATEWAY, err),
-        Err(_) => error(StatusCode::BAD_GATEWAY, "MLXL3 generation worker stopped"),
+    }
+}
+
+/// SERVER-2026-12-03-WIRE: how one API writes a reply, streamed or whole.
+enum Wire {
+    OpenAi { include_usage: bool },
+    Anthropic(anthropic::Stream),
+    Ollama(ollama::Stream),
+}
+
+impl Wire {
+    fn content_type(&self) -> &'static str {
+        match self {
+            Self::OpenAi { .. } | Self::Anthropic(_) => "text/event-stream",
+            Self::Ollama(_) => "application/x-ndjson",
+        }
+    }
+
+    fn openai_chunk(ctx: &Ctx, delta: Value, finish: Value) -> String {
+        format!(
+            "data: {}\n\n",
+            json!({"id":ctx.id,"object":"chat.completion.chunk","created":ctx.created,"model":ctx.model,
+            "choices":[{"index":0,"delta":delta,"finish_reason":finish}]})
+        )
+    }
+
+    fn start(&mut self, ctx: &Ctx) -> String {
+        match self {
+            Self::OpenAi { .. } => {
+                Self::openai_chunk(ctx, json!({"role":"assistant"}), Value::Null)
+            }
+            Self::Anthropic(stream) => stream.start(ctx),
+            Self::Ollama(_) => String::new(),
+        }
+    }
+
+    fn delta(&mut self, ctx: &Ctx, text: &str, thinking: bool) -> String {
+        match self {
+            Self::OpenAi { .. } => {
+                let delta = if thinking {
+                    json!({"reasoning_content":text})
+                } else {
+                    json!({"content":text})
+                };
+                Self::openai_chunk(ctx, delta, Value::Null)
+            }
+            Self::Anthropic(stream) => stream.delta(text, thinking),
+            Self::Ollama(stream) => stream.delta(ctx, text, thinking),
+        }
+    }
+
+    fn tool_calls(&mut self, ctx: &Ctx, calls: &[Value]) -> String {
+        match self {
+            Self::OpenAi { .. } => {
+                // Each call whole, in one chunk: clients join `tool_calls` deltas by index.
+                let calls: Vec<_> = calls
+                    .iter()
+                    .enumerate()
+                    .map(|(index, call)| {
+                        let mut call = call.clone();
+                        call["index"] = json!(index);
+                        call
+                    })
+                    .collect();
+                Self::openai_chunk(ctx, json!({"tool_calls":calls}), Value::Null)
+            }
+            Self::Anthropic(stream) => stream.tool_calls(calls),
+            Self::Ollama(stream) => stream.tool_calls(ctx, calls),
+        }
+    }
+
+    fn finish(&mut self, ctx: &Ctx, output: &Output) -> String {
+        match self {
+            Self::OpenAi { include_usage } => {
+                let mut out = Self::openai_chunk(ctx, json!({}), json!(output.finish_reason()));
+                if *include_usage {
+                    out += &format!(
+                        "data: {}\n\n",
+                        json!({"id":ctx.id,"object":"chat.completion.chunk","created":ctx.created,
+                        "model":ctx.model,"choices":[],"usage":usage(&output.stats)})
+                    );
+                }
+                out + "data: [DONE]\n\n"
+            }
+            Self::Anthropic(stream) => stream.finish(output),
+            Self::Ollama(stream) => stream.finish(ctx, output),
+        }
+    }
+
+    fn failure(&mut self, message: &str) -> String {
+        match self {
+            Self::OpenAi { .. } => format!(
+                "data: {}\n\n",
+                json!({"error":{"message":message,"type":"server_error"}})
+            ),
+            Self::Anthropic(stream) => stream.failure(message),
+            Self::Ollama(stream) => stream.failure(message),
+        }
+    }
+
+    /// The whole, non-streamed reply.
+    fn complete(&self, ctx: &Ctx, output: &Output) -> Value {
+        match self {
+            Self::OpenAi { .. } => {
+                json!({"id":ctx.id,"object":"chat.completion","created":ctx.created,
+                "model":ctx.model,"choices":[{"index":0,"message":output.message(),
+                "finish_reason":output.finish_reason()}],"usage":usage(&output.stats)})
+            }
+            Self::Anthropic(stream) => anthropic::message(ctx, output, stream.omit_thinking),
+            Self::Ollama(stream) => ollama::reply(ctx, stream.endpoint, output),
+        }
+    }
+}
+
+/// A streamed reply under way: its body and its encoding.
+struct Sink {
+    sender: hyper::body::Sender,
+    wire: Wire,
+}
+
+impl Sink {
+    async fn send(&mut self, bytes: String, wait: Duration) -> Result<(), String> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        send_bytes(&mut self.sender, bytes.as_bytes(), wait).await
     }
 }
 
@@ -773,12 +1422,41 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
                 | "parallel_tool_calls"
                 | "chat_template_kwargs"
                 | "reasoning_effort"
+                | "user"
+                | "metadata"
+                | "store"
+                | "service_tier"
+                | "safety_identifier"
+                | "prompt_cache_key"
+                | "logprobs"
+                | "top_logprobs"
+                | "modalities"
         ) {
             return Err(format!("{key} is not supported by MLXL3"));
         }
     }
-    if input["model"].as_str() != Some(model) {
-        return Err("Model does not match this session".into());
+    // SERVER-2026-12-03-LENIENT: one model is served, whatever name the client knows it by
+    // (clients often send a fixed name); replies carry the served model's id.
+    if input
+        .get("model")
+        .is_some_and(|value| !value.is_null() && !value.is_string())
+    {
+        return Err("model must be a string".into());
+    }
+    let _ = model;
+    // Fields that describe the caller or ask for something off by default: accepted only when
+    // they change nothing in the answer.
+    if input
+        .get("logprobs")
+        .is_some_and(|value| !value.is_null() && value != false)
+        || input
+            .get("top_logprobs")
+            .is_some_and(|value| !value.is_null() && value != 0)
+        || input
+            .get("modalities")
+            .is_some_and(|value| !value.is_null() && value != &json!(["text"]))
+    {
+        return Err("logprobs and non-text modalities are not supported by MLXL3".into());
     }
     if input.get("stream").is_some_and(|value| !value.is_boolean())
         || input
@@ -796,12 +1474,18 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
         return Err("Invalid streaming options".into());
     }
     let client_tools = client_tools(input)?;
-    if input
-        .get("stop")
-        .is_some_and(|stop| !stop.is_null() && stop != &json!([]))
-    {
-        return Err("Stop sequences are not supported by MLXL3".into());
-    }
+    // SERVER-2026-12-03-STOP: a string or an array of strings.
+    let stops: Vec<String> = match input.get("stop") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::String(stop)) => vec![stop.clone()],
+        Some(Value::Array(stops)) => stops
+            .iter()
+            .map(|stop| stop.as_str().map(str::to_owned))
+            .collect::<Option<_>>()
+            .ok_or("stop must be a string or an array of strings")?,
+        Some(_) => return Err("stop must be a string or an array of strings".into()),
+    };
+    mlxl3_native::stop_sequences::validate(&stops)?;
     if input
         .get("frequency_penalty")
         .is_some_and(|value| !value.is_null() && value.as_f64() != Some(0.0))
@@ -831,12 +1515,24 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
         }
         _ => return Err("Unsupported response_format".into()),
     };
-    if input.get("seed").is_some_and(|value| !value.is_null())
-        || input
-            .get("logit_bias")
-            .is_some_and(|value| !value.is_null())
+    if input
+        .get("logit_bias")
+        .is_some_and(|value| !value.is_null() && value != &json!({}))
     {
         return Err("Requested output constraint is not supported by MLXL3".into());
+    }
+    // SERVER-2026-12-03-SEED: an integer; negative values keep their two's-complement bits.
+    let seed = match input.get("seed") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .or_else(|| value.as_i64().map(|seed| seed as u64))
+                .ok_or("seed must be an integer")?,
+        ),
+    };
+    if response_schema.is_some() && !stops.is_empty() {
+        return Err("response_format and stop must be used separately".into());
     }
     let raw_messages = input["messages"]
         .as_array()
@@ -980,6 +1676,12 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
     if let Some(level) = reasoning_effort {
         // Absent stays absent: the bridge then renders with the template's own default.
         request["reasoning_effort"] = json!(level);
+    }
+    if !stops.is_empty() {
+        request["stop"] = json!(stops);
+    }
+    if let Some(seed) = seed {
+        request["seed"] = json!(seed);
     }
     if let Some(tools) = client_tools {
         request["client_tools"] = Value::Array(tools);
@@ -1169,6 +1871,8 @@ struct Output {
     reason: mlxl3_native::GenerationStopReason,
     /// OpenAI `tool_calls` (ids, `arguments` as JSON text); not empty: the turn ended on them.
     tool_calls: Vec<Value>,
+    /// The stop sequence the answer was cut at.
+    stop_sequence: Option<String>,
 }
 
 impl Output {
@@ -1237,6 +1941,10 @@ fn bridge_tool_calls(
 struct TokenUsage {
     prompt: u64,
     completion: u64,
+    /// Prompt tokens the bridge's prompt cache already held (at most `prompt`).
+    cached: u64,
+    prefill_seconds: f64,
+    decode_seconds: f64,
 }
 
 impl TokenUsage {
@@ -1244,15 +1952,35 @@ impl TokenUsage {
         if prompt == 0 || maximum.is_some_and(|maximum| completion > maximum) {
             return None;
         }
-        Some(Self { prompt, completion })
+        Some(Self {
+            prompt,
+            completion,
+            cached: 0,
+            prefill_seconds: 0.0,
+            decode_seconds: 0.0,
+        })
     }
 
     fn parse(stats: &Value, maximum: Option<u64>) -> Option<Self> {
-        Self::new(
+        let mut usage = Self::new(
             stats["prompt_tokens"].as_u64()?,
             stats["generated_tokens"].as_u64()?,
             maximum,
-        )
+        )?;
+        // Optional timings and cache counts: absent or invalid values stay 0.
+        usage.cached = stats["cached_prompt_tokens"]
+            .as_u64()
+            .unwrap_or(0)
+            .min(usage.prompt);
+        let seconds = |key: &str| {
+            stats[key]
+                .as_f64()
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .unwrap_or(0.0)
+        };
+        usage.prefill_seconds = seconds("prefill_seconds");
+        usage.decode_seconds = seconds("decode_seconds");
+        Some(usage)
     }
 }
 
@@ -1277,14 +2005,6 @@ async fn send_bytes(
     Ok(())
 }
 
-async fn send_sse(
-    sender: &mut hyper::body::Sender,
-    value: Value,
-    wait: Duration,
-) -> Result<(), String> {
-    send_bytes(sender, format!("data: {value}\n\n").as_bytes(), wait).await
-}
-
 fn completion_response(
     value: Value,
     permit: OwnedSemaphorePermit,
@@ -1307,8 +2027,8 @@ fn completion_response(
         .expect("valid completion response")
 }
 
-async fn response_closed(sender: &mut Option<hyper::body::Sender>, reply: &mut Option<Reply>) {
-    if let Some(sender) = sender {
+async fn response_closed(sender: &mut Option<Sink>, reply: &mut Option<Reply>) {
+    if let Some(Sink { sender, .. }) = sender {
         // Hyper0.14 registers the close waker in poll_ready, even when writable.
         std::future::poll_fn(|cx| match sender.poll_ready(cx) {
             Poll::Ready(Err(_)) => Poll::Ready(()),
@@ -1394,9 +2114,8 @@ async fn cancel_and_drain(
 async fn generate(
     state: &State,
     mut request: Value,
-    id: &str,
-    created: u64,
-    sender: &mut Option<hyper::body::Sender>,
+    ctx: &Ctx,
+    sink: &mut Option<Sink>,
     reply: &mut Option<Reply>,
 ) -> Result<Output, String> {
     let schema = request["response_schema"]
@@ -1409,19 +2128,26 @@ async fn generate(
         .as_object_mut()
         .and_then(|request| request.remove("parallel_tool_calls"))
         != Some(json!(false));
+    // SERVER-2026-12-03-STOP: the bridge ends the round on a stop sequence; the answer shown
+    // here stops before it. A tail that could still become one is held back meanwhile.
+    let stops: Vec<String> = request["stop"]
+        .as_array()
+        .map(|stops| {
+            stops
+                .iter()
+                .filter_map(|stop| stop.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let tool_id = ctx.id.strip_prefix("msg_").unwrap_or(&ctx.id).to_owned();
     // The resident bridge serves one generation at a time.
     let mut bridge = state.bridge.lock().await;
     if reply.as_ref().is_some_and(Reply::is_closed) {
         return Err("HTTP client disconnected".into());
     }
-    if let Some(sender) = sender.as_mut() {
-        send_sse(
-            sender,
-            json!({"id":id,"object":"chat.completion.chunk","created":created,"model":state.model,
-            "choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}),
-            state.limits.send,
-        )
-        .await?;
+    if let Some(sink) = sink.as_mut() {
+        let start = sink.wire.start(ctx);
+        sink.send(start, state.limits.send).await?;
     }
     let deadline = Instant::now() + state.limits.generation;
     let written = timeout(state.limits.write, async {
@@ -1438,6 +2164,9 @@ async fn generate(
     }
     let mut answer = String::new();
     let mut thinking = String::new();
+    // Bytes of `answer` already sent; after a stop sequence, `answer` ends there.
+    let mut shown = 0usize;
+    let mut stop_sequence: Option<String> = None;
     let mut line = Vec::new();
     loop {
         if Instant::now() >= deadline {
@@ -1446,7 +2175,7 @@ async fn generate(
         }
         let event_deadline = (Instant::now() + state.limits.event).min(deadline);
         let event = tokio::select! {
-            _ = response_closed(sender, reply) => {
+            _ = response_closed(sink, reply) => {
                 cancel_and_drain(state, &mut bridge, &request["request_id"], &mut line).await;
                 return Err("HTTP client disconnected".into());
             }
@@ -1482,26 +2211,48 @@ async fn generate(
                     return Err("MLXL3 response exceeds 16 MiB".into());
                 }
                 let is_thinking = event["phase"] == "thinking";
-                if is_thinking {
+                // What this delta lets the client see now.
+                let visible = if is_thinking {
                     thinking.push_str(text);
+                    text.to_owned()
+                } else if stop_sequence.is_some() {
+                    // Past a stop sequence: the bridge is ending the round.
+                    String::new()
                 } else {
                     answer.push_str(text);
-                }
-                if let Some(sender) = sender.as_mut().filter(|_| schema.is_none()) {
-                    let delta = if is_thinking {
-                        json!({"reasoning_content":text})
-                    } else {
-                        json!({"content":text})
-                    };
-                    if let Err(err) = send_sse(sender, json!({"id":id,"object":"chat.completion.chunk","created":created,
-                        "model":state.model,"choices":[{"index":0,"delta":delta,"finish_reason":null}]}), state.limits.send).await {
-                        cancel_and_drain(state, &mut bridge, &request["request_id"], &mut line).await;
+                    let until =
+                        match mlxl3_native::stop_sequences::earliest(&answer[shown..], &stops) {
+                            Some((at, index)) => {
+                                stop_sequence = Some(stops[index].clone());
+                                answer.truncate(shown + at);
+                                answer.len()
+                            }
+                            None => {
+                                shown
+                                    + mlxl3_native::stop_sequences::safe_len(
+                                        &answer[shown..],
+                                        &stops,
+                                    )
+                            }
+                        };
+                    let visible = answer[shown..until].to_owned();
+                    shown = until;
+                    visible
+                };
+                if let Some(sink) = sink.as_mut().filter(|_| schema.is_none())
+                    && !visible.is_empty()
+                {
+                    let bytes = sink.wire.delta(ctx, &visible, is_thinking);
+                    if let Err(err) = sink.send(bytes, state.limits.send).await {
+                        cancel_and_drain(state, &mut bridge, &request["request_id"], &mut line)
+                            .await;
                         return Err(err);
                     }
                 }
             }
             Some("complete") => {
-                let Some((reason, tool_calls)) = bridge_tool_calls(&event, id, parallel) else {
+                let Some((reason, tool_calls)) = bridge_tool_calls(&event, &tool_id, parallel)
+                else {
                     state.invalidate().await;
                     return Err("Missing or invalid bridge stop_reason".into());
                 };
@@ -1511,38 +2262,38 @@ async fn generate(
                     state.invalidate().await;
                     return Err("Missing or invalid bridge token usage".into());
                 };
+                // A held-back tail that never became a stop sequence is part of the answer.
+                let rest = answer[shown..].to_owned();
                 if let Some(schema) = &schema {
                     answer = schema
                         .validate(&answer)
                         .map_err(|error| error.to_string())?;
                     thinking.clear();
-                    if let Some(sender) = sender.as_mut() {
-                        send_sse(sender, json!({"id":id,"object":"chat.completion.chunk","created":created,
-                            "model":state.model,"choices":[{"index":0,"delta":{"content":answer},"finish_reason":null}]}), state.limits.send)
-                            .await.map_err(|error| error.to_string())?;
+                    if let Some(sink) = sink.as_mut() {
+                        let bytes = sink.wire.delta(ctx, &answer, false);
+                        sink.send(bytes, state.limits.send).await?;
                     }
+                } else if let Some(sink) = sink.as_mut()
+                    && !rest.is_empty()
+                {
+                    let bytes = sink.wire.delta(ctx, &rest, false);
+                    sink.send(bytes, state.limits.send).await?;
                 }
-                if let Some(sender) = sender.as_mut().filter(|_| !tool_calls.is_empty()) {
-                    // Each call whole, in one chunk: clients join `tool_calls` deltas by index.
-                    let calls: Vec<_> = tool_calls
-                        .iter()
-                        .enumerate()
-                        .map(|(index, call)| {
-                            let mut call = call.clone();
-                            call["index"] = json!(index);
-                            call
-                        })
-                        .collect();
-                    send_sse(sender, json!({"id":id,"object":"chat.completion.chunk","created":created,
-                        "model":state.model,"choices":[{"index":0,"delta":{"tool_calls":calls},"finish_reason":null}]}), state.limits.send)
-                        .await?;
+                if let Some(sink) = sink.as_mut().filter(|_| !tool_calls.is_empty()) {
+                    let bytes = sink.wire.tool_calls(ctx, &tool_calls);
+                    sink.send(bytes, state.limits.send).await?;
                 }
                 return Ok(Output {
                     answer,
                     thinking,
                     stats,
-                    reason,
+                    reason: if stop_sequence.is_some() {
+                        mlxl3_native::GenerationStopReason::Eos
+                    } else {
+                        reason
+                    },
                     tool_calls,
+                    stop_sequence,
                 });
             }
             Some("error") => {
@@ -1650,11 +2401,12 @@ mod proofs {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bridge, Limits, State, bridge_capabilities, bridge_request, handle,
+        Bridge, Limits, Speculation, State, bridge_capabilities, bridge_request, handle,
         template_reasoning_effort,
     };
     use hyper::{Body, Request, StatusCode, body::to_bytes};
     use serde_json::json;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::{Arc, atomic::AtomicBool};
     use tokio::{
         io::BufReader,
@@ -1793,6 +2545,8 @@ for line in sys.stdin:
                     }),
                     child: Arc::new(Mutex::new(child)),
                     admission: Arc::new(Semaphore::new(1)),
+                    waiting: AtomicUsize::new(0),
+                    speculation: Speculation::default(),
                     healthy: AtomicBool::new(true),
                     limits: Limits::default(),
                 });
@@ -1969,6 +2723,8 @@ for line in sys.stdin:
             }),
             child: Arc::new(Mutex::new(child)),
             admission: Arc::new(Semaphore::new(1)),
+            waiting: AtomicUsize::new(0),
+            speculation: Speculation::default(),
             healthy: AtomicBool::new(true),
             limits: Limits::default(),
         });
@@ -2004,7 +2760,7 @@ for line in sys.stdin:
         );
         assert_eq!(
             preflight.headers()["access-control-allow-headers"],
-            "authorization, content-type"
+            "authorization, content-type, x-api-key, anthropic-version, anthropic-beta, anthropic-dangerous-direct-browser-access"
         );
         let unauthorized = handle(
             Request::builder()
@@ -2066,6 +2822,8 @@ for line in sys.stdin:
             }),
             child: Arc::new(Mutex::new(child)),
             admission: Arc::new(Semaphore::new(1)),
+            waiting: AtomicUsize::new(0),
+            speculation: Speculation::default(),
             healthy: AtomicBool::new(true),
             limits: Limits::default(),
         });
@@ -2430,6 +3188,8 @@ for line in sys.stdin:
             }),
             child: Arc::new(Mutex::new(child)),
             admission: Arc::new(Semaphore::new(1)),
+            waiting: AtomicUsize::new(0),
+            speculation: Speculation::default(),
             healthy: AtomicBool::new(true),
             limits: Limits::default(),
         });
@@ -2613,6 +3373,8 @@ for line in sys.stdin:
             }),
             child: Arc::new(Mutex::new(child)),
             admission: Arc::new(Semaphore::new(1)),
+            waiting: AtomicUsize::new(0),
+            speculation: Speculation::default(),
             healthy: AtomicBool::new(true),
             limits: Limits::default(),
         });
@@ -2781,6 +3543,8 @@ for line in sys.stdin:
             }),
             child: Arc::new(Mutex::new(child)),
             admission: Arc::new(Semaphore::new(1)),
+            waiting: AtomicUsize::new(0),
+            speculation: Speculation::default(),
             healthy: AtomicBool::new(true),
             limits: Limits::default(),
         });

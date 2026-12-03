@@ -1,0 +1,137 @@
+{
+ "checks": {
+  "anthropic_whole": true,
+  "anthropic_stream": true,
+  "anthropic_tool_use": true,
+  "anthropic_tool_followup": true,
+  "ollama_chat": true,
+  "anthropic_stop": true,
+  "openai_stop_stream": true,
+  "seed_same": true,
+  "seed_differs": true
+ },
+ "replies": {
+  "anthropic_whole": {
+   "content": [
+    {
+     "text": "The capital of France is Paris.",
+     "type": "text"
+    }
+   ],
+   "id": "msg_51651_1",
+   "model": "qwen3.6-35b-a3b",
+   "role": "assistant",
+   "stop_reason": "end_turn",
+   "stop_sequence": null,
+   "type": "message",
+   "usage": {
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "input_tokens": 30,
+    "output_tokens": 7
+   }
+  },
+  "anthropic_stream_text": "1 2 3 4 5",
+  "anthropic_tool_call": {
+   "content": [
+    {
+     "signature": "",
+     "thinking": "The user wants to know the weather in Lyon.\nI need to use the `get_weather` tool.\nThe required parameter is `city`, which should be \"Lyon\".\n\n1.  Identify the tool: `get_weather`.\n2.  Identify the parameter: `city` = \"Lyon\".\n3.  Construct the tool call.\n4.  Execute the tool call.\n5.  Return the result to the user.\n\nTool call: `get_weather(city=\"Lyon\")`\n",
+     "type": "thinking"
+    },
+    {
+     "id": "toolu_51651_5_0",
+     "input": {
+      "city": "Lyon"
+     },
+     "name": "get_weather",
+     "type": "tool_use"
+    }
+   ],
+   "id": "msg_51651_5",
+   "model": "qwen3.6-35b-a3b",
+   "role": "assistant",
+   "stop_reason": "tool_use",
+   "stop_sequence": null,
+   "type": "message",
+   "usage": {
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "input_tokens": 263,
+    "output_tokens": 136
+   }
+  },
+  "anthropic_tool_followup": {
+   "content": [
+    {
+     "signature": "",
+     "thinking": "The user asked for the weather in Lyon.\nI called the `get_weather` tool with the city \"Lyon\".\nThe tool returned \"Sunny, 21 degrees C\".\nI should now provide this information to the user.\n",
+     "type": "thinking"
+    },
+    {
+     "text": "\nThe weather in Lyon is currently sunny with a temperature of 21 degrees Celsius.",
+     "type": "text"
+    }
+   ],
+   "id": "msg_51651_7",
+   "model": "qwen3.6-35b-a3b",
+   "role": "assistant",
+   "stop_reason": "end_turn",
+   "stop_sequence": null,
+   "type": "message",
+   "usage": {
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "input_tokens": 423,
+    "output_tokens": 70
+   }
+  },
+  "ollama_chat": {
+   "created_at": "2026-12-03T00:20:01Z",
+   "done": true,
+   "done_reason": "stop",
+   "eval_count": 1,
+   "eval_duration": 20366708,
+   "load_duration": 0,
+   "message": {
+    "content": "Bonjour",
+    "role": "assistant"
+   },
+   "model": "qwen3.6-35b-a3b",
+   "prompt_eval_count": 20,
+   "prompt_eval_duration": 309786542,
+   "total_duration": 338755750
+  },
+  "anthropic_stop": {
+   "content": [
+    {
+     "text": "1 2 3 4 ",
+     "type": "text"
+    }
+   ],
+   "id": "msg_51651_11",
+   "model": "qwen3.6-35b-a3b",
+   "role": "assistant",
+   "stop_reason": "stop_sequence",
+   "stop_sequence": "5",
+   "type": "message",
+   "usage": {
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "input_tokens": 29,
+    "output_tokens": 9
+   }
+  },
+  "openai_stop_stream": "1 2 3 4 ",
+  "seed": {
+   "42a": "Sir Fluffington the Third, a regal British Shorthair with a velvet coat and an aristocratic disdain for cardboard boxes.",
+   "42b": "Sir Fluffington the Third, a regal British Shorthair with a velvet coat and an aristocratic disdain for cardboard boxes.",
+   "others": [
+    "Barnaby is a majestic tabby who struts with the arrogant confidence of a king despite his small, feathety toy.",
+    "Nutmeg is a ginger cat who possesses an unusual obsession for perfectly aligned paper clips.",
+    "Name: Sir Fluffington\n\nDescription: Sir Fluffington is an impeccably groomed Persian cat who acts as the dignified but utterly lazy ruler of his living room throne."
+   ]
+  }
+ },
+ "ok": true
+}

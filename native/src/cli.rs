@@ -257,7 +257,9 @@ pub(crate) enum Command {
         #[arg(long, conflicts_with = "api_key")]
         api_key_stdin: bool,
     },
-    /// Serve an EXL3 model through an OpenAI-compatible HTTP API.
+    /// Serve an EXL3 model over HTTP: the OpenAI Chat Completions, Anthropic Messages and Ollama
+    /// APIs. An embedding model (LFM2.5-Embedding) is served behind `/v1/embeddings` and
+    /// `/api/embed` instead.
     Serve {
         model: String,
         #[arg(long, default_value = "127.0.0.1")]
@@ -271,6 +273,20 @@ pub(crate) enum Command {
         api_key_stdin: bool,
         #[arg(long, default_value_t = 0)]
         context_length: i32,
+        /// Speculative decoding with this MTP head folder (Qwen 3.5/3.6/3.8; for Flash Next, the
+        /// model folder itself). Proposals are verified by the target model.
+        #[arg(long, conflicts_with = "dflash_draft")]
+        mtp_head: Option<PathBuf>,
+        /// MTP proposals per step (1 to 3; Flash Next: 1).
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=3))]
+        mtp_depth: u8,
+        /// Speculative decoding with this DFlash2 draft folder (`mlxl3 dflash-draft --target`).
+        /// Inkling 2 uses its installed DFlash2 drafter by default without it.
+        #[arg(long)]
+        dflash_draft: Option<PathBuf>,
+        /// DFlash2 mode (1 to 3).
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=3))]
+        dflash_mode: u8,
     },
     /// Browse EXL3 repositories on Hugging Face.
     Hub {

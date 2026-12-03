@@ -2137,6 +2137,10 @@ fn run(cli: Cli) -> Result<()> {
             api_key,
             api_key_stdin,
             context_length,
+            mtp_head,
+            mtp_depth,
+            dflash_draft,
+            dflash_mode,
         } => {
             let api_key = if api_key_stdin {
                 read_server_key(io::stdin().lock())?
@@ -2158,6 +2162,12 @@ fn run(cli: Cli) -> Result<()> {
                     port,
                     &api_key,
                     context_length,
+                    openai::Speculation {
+                        mtp_head: mtp_head.map(|path| path.display().to_string()),
+                        mtp_depth: usize::from(mtp_depth),
+                        dflash_draft: dflash_draft.map(|path| path.display().to_string()),
+                        dflash_mode: usize::from(dflash_mode),
+                    },
                 ))?;
             }
             #[cfg(not(all(
@@ -2166,6 +2176,7 @@ fn run(cli: Cli) -> Result<()> {
             )))]
             {
                 let _ = (model, host, port, api_key, context_length);
+                let _ = (mtp_head, mtp_depth, dflash_draft, dflash_mode);
                 bail!("the OpenAI API requires chat and an inference backend");
             }
         }
@@ -2997,6 +3008,15 @@ struct BridgeRequest {
     /// they replace MCP, and the turn ends on the first step that calls them.
     #[serde(default)]
     client_tools: Option<Vec<Value>>,
+    /// SERVER-2026-12-03-STOP: visible answer text that ends the round like an end token
+    /// (`stop_sequences::validate`); the HTTP server cuts the answer before the match.
+    #[serde(default)]
+    #[cfg_attr(not(feature = "mlx"), allow(dead_code))]
+    stop: Vec<String>,
+    /// SERVER-2026-12-03-SEED: the sampler's random state for this request
+    /// (`sampling::seeded_state`); omitted = the bridge's running state.
+    #[serde(default)]
+    seed: Option<u64>,
 }
 
 #[cfg(all(
@@ -3445,6 +3465,44 @@ thread_local! {
     /// `preserve_thinking` of the request being served; `None` = the default (`true`).
     static PRESERVE_THINKING_REQUESTED: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
+    /// SERVER-2026-12-03-STOP: stop sequences of the request being served.
+    static STOP_REQUESTED: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Sets the stop sequences for one request; dropping it clears them.
+#[cfg(all(
+    feature = "chat",
+    any(feature = "mlx", all(target_os = "macos", feature = "direct-metal"))
+))]
+struct StopRequest;
+
+#[cfg(all(
+    feature = "chat",
+    any(feature = "mlx", all(target_os = "macos", feature = "direct-metal"))
+))]
+impl StopRequest {
+    fn set(stops: Vec<String>) -> Result<Self> {
+        mlxl3_native::stop_sequences::validate(&stops).map_err(anyhow::Error::msg)?;
+        STOP_REQUESTED.with(|cell| *cell.borrow_mut() = stops);
+        Ok(Self)
+    }
+
+    /// A watch over this request's stop sequences; None without any.
+    fn watch() -> Option<mlxl3_native::stop_sequences::StopWatch> {
+        STOP_REQUESTED
+            .with(|cell| mlxl3_native::stop_sequences::StopWatch::new(cell.borrow().clone()))
+    }
+}
+
+#[cfg(all(
+    feature = "chat",
+    any(feature = "mlx", all(target_os = "macos", feature = "direct-metal"))
+))]
+impl Drop for StopRequest {
+    fn drop(&mut self) {
+        STOP_REQUESTED.with(|cell| cell.borrow_mut().clear());
+    }
 }
 
 #[cfg(all(
@@ -6119,6 +6177,10 @@ fn bridge_generate_round(
     #[cfg(not(feature = "mlx"))]
     let mut mtp_pending = std::collections::VecDeque::new();
     let mut eos_observed = false;
+    // SERVER-2026-12-03-STOP: the visible answer reached a stop sequence; the round ends as at
+    // an end token (state kept), and the server cuts the text before the match.
+    let mut stop_watch = StopRequest::watch();
+    let mut stop_observed = false;
     // AGENT-2026-11-26-LIVE-CACHE: the end token the round stopped on (never delivered)
     #[cfg(feature = "mlx")]
     let mut end_token = None;
@@ -6187,6 +6249,11 @@ fn bridge_generate_round(
                     if !text.is_empty() {
                         first_visible_text.get_or_insert_with(|| started.elapsed().as_secs_f64());
                     }
+                    if fragment.channel != Channel::Thinking
+                        && let Some(watch) = &mut stop_watch
+                    {
+                        stop_observed |= watch.feed(&text);
+                    }
                     bridge_emit_delta(
                         request_id,
                         if fragment.channel == Channel::Thinking {
@@ -6204,9 +6271,15 @@ fn bridge_generate_round(
             if let (Some(stray), Some(marker)) = (&mut stray, control) {
                 for text in stray.control(marker) {
                     first_visible_text.get_or_insert_with(|| started.elapsed().as_secs_f64());
+                    if let Some(watch) = &mut stop_watch {
+                        stop_observed |= watch.feed(&text);
+                    }
                     bridge_emit_delta(request_id, "answer", &text, buffer_output, &mut answer)?;
                 }
             }
+        }
+        if stop_observed {
+            break;
         }
         if let (Some(limit), Some(marker)) = (reasoning_limit, splitter.thinking_close()) {
             thinking_tokens += 1;
@@ -6753,7 +6826,7 @@ fn bridge_generate_round(
     Ok(RoundOutput {
         tool_text,
         stop_reason: mlxl3_native::GenerationStopReason::from_round(
-            eos_observed,
+            eos_observed || stop_observed,
             tokens.len() + generated.len() >= context_limit,
         ),
         raw: complete,
@@ -7286,6 +7359,130 @@ fn release_bridge_idle_state(
     Ok(())
 }
 
+/// SERVER-2026-12-03-EMBED: the bridge of a retrieval encoder. It answers `embed` requests
+/// (`{"input":[text…],"truncate":bool}`) with one unit vector per text, in order, and nothing
+/// else. Texts longer than the encoder's limit are cut (special tokens kept) unless `truncate`
+/// is false, which makes them an error.
+#[cfg(all(feature = "mlx", feature = "chat"))]
+fn embedding_bridge(path: &std::path::Path, name: &str, requested: i32) -> Result<()> {
+    emit_event(json!({"type":"loading", "model":name}))?;
+    let started = Instant::now();
+    let checkpoint =
+        checkpoint::inspect_dense(path).context("cannot read the embedding checkpoint")?;
+    let mut model = mlxl3_native::lfm2::Lfm2::from_checkpoint(&checkpoint)
+        .context("cannot load the embedding model")?;
+    let mut tokenizer = tokenizers::Tokenizer::from_file(path.join("tokenizer.json"))
+        .map_err(|error| anyhow::anyhow!("cannot load the tokenizer: {error}"))?;
+    // Sentence Transformers' own limit, else the model's.
+    let trained: Option<usize> = std::fs::read(path.join("sentence_bert_config.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|config| config["max_seq_length"].as_u64())
+        .and_then(|limit| usize::try_from(limit).ok());
+    let model_limit = usize::try_from(model.context_limit())?;
+    anyhow::ensure!(
+        requested >= 0 && requested as usize <= model_limit,
+        "context length must be between 1 and {model_limit}, or 0 for automatic"
+    );
+    let limit = if requested > 0 {
+        requested as usize
+    } else {
+        trained.unwrap_or(model_limit).min(model_limit)
+    };
+    tokenizer
+        .with_truncation(None)
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    tokenizer.with_padding(None);
+    emit_event(json!({
+        "type":"ready", "model":name, "embeddings_supported":true, "chat_supported":false,
+        "embedding_dimensions":model.hidden_size(), "context_limit":limit,
+        "model_context_limit":model_limit, "images_supported":false,
+        "runtime_version":env!("CARGO_PKG_VERSION"), "bridge_protocol":1,
+        "mlx_version":env!("MLXL3_MLX_VERSION"),
+        "load_seconds":started.elapsed().as_secs_f64(),
+        "resident_gb":checkpoint.size_bytes as f64 / 1e9,
+    }))?;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(signal_hook::consts::SIGUSR1, Arc::clone(&cancelled))?;
+    for line in io::stdin().lock().lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let request: Value = match serde_json::from_str(&line) {
+            Ok(request) => request,
+            Err(error) => {
+                emit_event(
+                    json!({"type":"error","request_id":"","message":format!("invalid bridge request: {error}")}),
+                )?;
+                continue;
+            }
+        };
+        let id = request["request_id"].clone();
+        match request["type"].as_str() {
+            Some("shutdown") => break,
+            Some("ping") => emit_event(json!({"type":"pong","request_id":id,
+                "memory":mlxl3_native::array::memory_stats(false)?}))?,
+            Some("embed") => {
+                cancelled.store(false, Ordering::Relaxed);
+                // Tokenize every text first: a text the request may not truncate is the
+                // client's error (400), found before any GPU work.
+                let truncate = request["truncate"].as_bool().unwrap_or(true);
+                let mut too_long = None;
+                let tokenized = (|| -> Result<Vec<Vec<u32>>> {
+                    let texts = request["input"]
+                        .as_array()
+                        .context("input must be an array of texts")?;
+                    let mut batch = Vec::with_capacity(texts.len());
+                    for (index, text) in texts.iter().enumerate() {
+                        let text = text.as_str().context("input must be an array of texts")?;
+                        let encoding = tokenizer
+                            .encode(text, true)
+                            .map_err(|error| anyhow::anyhow!("tokenization failed: {error}"))?;
+                        let mut ids = encoding.get_ids().to_vec();
+                        if ids.len() > limit {
+                            if !truncate {
+                                too_long = Some(format!(
+                                    "input {index} has {} tokens; this model reads at most {limit}",
+                                    ids.len()
+                                ));
+                                anyhow::bail!("input too long");
+                            }
+                            // The special tokens are a prefix (`<|startoftext|>`): keep the start.
+                            ids.truncate(limit);
+                        }
+                        batch.push(ids);
+                    }
+                    Ok(batch)
+                })();
+                let result = tokenized.and_then(|batch| {
+                    let mut vectors = Vec::with_capacity(batch.len());
+                    for ids in &batch {
+                        if cancelled.load(Ordering::Relaxed) {
+                            return Ok(None);
+                        }
+                        vectors.push(mlxl3_native::text_embedding::unit(model.encode(ids)?)?);
+                    }
+                    Ok(Some((vectors, batch.iter().map(Vec::len).sum::<usize>())))
+                });
+                mlxl3_native::array::clear_cache()?;
+                match (result, too_long) {
+                    (_, Some(message)) => emit_event(json!({"type":"error","request_id":id,
+                        "message":message,"invalid_request":true}))?,
+                    (Ok(Some((vectors, tokens))), None) => emit_event(json!({"type":"embeddings",
+                        "request_id":id,"data":vectors,"prompt_tokens":tokens}))?,
+                    (Ok(None), None) => emit_event(json!({"type":"cancelled","request_id":id}))?,
+                    (Err(error), None) => emit_event(json!({"type":"error","request_id":id,
+                        "message":format!("{error:#}")}))?,
+                }
+            }
+            _ => emit_event(json!({"type":"error","request_id":id,
+                "message":"this model makes embeddings only"}))?,
+        }
+    }
+    Ok(())
+}
+
 #[cfg(all(feature = "mlx", feature = "chat"))]
 fn native_bridge(
     registry_path: Option<&std::path::Path>,
@@ -7298,6 +7495,9 @@ fn native_bridge(
         .map(Ok)
         .unwrap_or_else(registry::default_path)?;
     let path = resolve_model_path(Some(&registry_path), name)?;
+    if mlxl3_native::lfm2::Lfm2::is_encoder(&path)? {
+        return embedding_bridge(&path, name, requested);
+    }
     let checkpoint = checkpoint::inspect(&path)?;
     emit_event(json!({"type":"loading", "model":name}))?;
     let started = Instant::now();
@@ -7810,6 +8010,10 @@ fn native_bridge(
                     let _live_cache = LiveCacheRequest::set(request.live_prompt_cache);
                     let _reasoning = ReasoningRequest::set(request.reasoning_effort.clone())?;
                     let _preserve = PreserveThinkingRequest::set(request.preserve_thinking);
+                    let _stop = StopRequest::set(request.stop)?;
+                    if let Some(seed) = request.seed {
+                        random = mlxl3_native::sampling::seeded_state(seed);
+                    }
                     bridge_generate(
                         &mut model,
                         &tokenizer,

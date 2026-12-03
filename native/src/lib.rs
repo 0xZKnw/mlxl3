@@ -197,8 +197,10 @@ pub mod ssd_moe;
 pub(crate) mod ssd_prefetch;
 #[cfg(any(all(target_os = "macos", feature = "direct-metal"), test, kani))]
 pub(crate) mod ssd_reads;
+pub mod stop_sequences;
 pub mod streaming;
 pub mod structured;
+pub mod text_embedding;
 #[cfg(feature = "chat")]
 pub mod tokenizer;
 pub mod tool_call;

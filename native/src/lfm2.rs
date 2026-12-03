@@ -56,6 +56,36 @@ pub(crate) struct Config {
     sliding_window: Option<i32>,
     #[serde(default)]
     use_sandwich_norm: bool,
+    #[serde(default)]
+    architectures: Vec<String>,
+}
+
+/// SERVER-2026-12-03-EMBED: an LFM2 retrieval encoder (`Lfm2BidirectionalModel`, e.g.
+/// LFM2.5-Embedding): every attention query sees the whole sequence and the short convolutions
+/// are centred instead of causal. It makes embeddings, not text.
+pub const ENCODER_ARCHITECTURE: &str = "Lfm2BidirectionalModel";
+
+impl Config {
+    fn encoder(&self) -> bool {
+        self.architectures
+            .iter()
+            .any(|name| name == ENCODER_ARCHITECTURE)
+    }
+}
+
+/// `root.rest`, or `rest` for a checkpoint whose tensors have no root (a bare `Lfm2Model`).
+fn rooted(root: &str, rest: &str) -> String {
+    if root.is_empty() {
+        rest.to_owned()
+    } else {
+        format!("{root}.{rest}")
+    }
+}
+
+/// Zero rows a centred convolution of `length` taps adds before and after the sequence, as
+/// PyTorch `conv1d(padding = length / 2)` cut to the input length does.
+fn centred_padding(length: i32) -> (i32, i32) {
+    (length / 2, length - 1 - length / 2)
 }
 
 fn default_rope_theta() -> f32 {
@@ -936,6 +966,8 @@ struct ShortConv {
     dim: i32,
     length: i32,
     lfm3: bool,
+    /// SERVER-2026-12-03-EMBED: the encoder's non-causal convolution, over one whole sequence.
+    centred: bool,
 }
 
 impl ShortConv {
@@ -984,6 +1016,7 @@ impl ShortConv {
             dim,
             length,
             lfm3: config.model_type == "lfm3",
+            centred: config.encoder(),
         })
     }
 
@@ -994,6 +1027,31 @@ impl ShortConv {
             .context("LFM2 convolution input must have time")?;
         ensure!(time > 0, "empty LFM2 convolution input");
         let bcx = self.input.forward(x)?;
+        if self.centred {
+            ensure!(
+                self.state.is_none(),
+                "a centred convolution reads one whole sequence"
+            );
+            let b = bcx.slice(2, 0, self.dim)?;
+            let c = bcx.slice(2, self.dim, 2 * self.dim)?;
+            let bx = b.mul(&bcx.slice(2, 2 * self.dim, 3 * self.dim)?)?;
+            let (before, after) = centred_padding(self.length);
+            let mut parts = Vec::new();
+            let leading = Array::zeros_dtype(&[1, before, self.dim], bx.dtype())?;
+            let trailing = Array::zeros_dtype(&[1, after, self.dim], bx.dtype())?;
+            if before > 0 {
+                parts.push(&leading);
+            }
+            parts.push(&bx);
+            if after > 0 {
+                parts.push(&trailing);
+            }
+            let mut conv = Array::concatenate(&parts, 1)?.conv1d(&self.weight, self.dim)?;
+            if let Some(bias) = &self.bias {
+                conv = conv.add(bias)?;
+            }
+            return self.output.forward(&c.mul(&conv)?);
+        }
         let state = match &self.state {
             Some(state) => state.try_clone()?,
             None => Array::zeros_dtype(&[1, self.length - 1, self.dim], bcx.dtype())?,
@@ -1208,7 +1266,7 @@ impl Layer {
         theta: f32,
         root: &str,
     ) -> Result<Self> {
-        let prefix = format!("{root}.layers.{index}");
+        let prefix = rooted(root, &format!("layers.{index}"));
         let dim = config.hidden_size;
         let sandwich = config.model_type == "lfm3" && config.use_sandwich_norm;
         Ok(Self {
@@ -1514,6 +1572,8 @@ pub struct Lfm2 {
     moe_exact_prefill: bool,
     eps: f32,
     offset: i32,
+    /// SERVER-2026-12-03-EMBED: a bidirectional retrieval encoder (`ENCODER_ARCHITECTURE`).
+    encoder: bool,
 }
 
 impl Lfm2 {
@@ -1525,7 +1585,66 @@ impl Lfm2 {
     pub fn from_checkpoint(checkpoint: &Checkpoint) -> Result<Self> {
         let config: Config =
             serde_json::from_reader(File::open(checkpoint.path.join("config.json"))?)?;
-        Self::from_config(checkpoint, config, "model")
+        // A bare `Lfm2Model` (the retrieval encoders) stores its tensors without `model.`.
+        let root = if config.encoder()
+            && !checkpoint.tensors.contains_key("model.embed_tokens.weight")
+            && !checkpoint
+                .modules
+                .iter()
+                .any(|name| name.starts_with("model."))
+        {
+            ""
+        } else {
+            "model"
+        };
+        Self::from_config(checkpoint, config, root)
+    }
+
+    /// Whether the checkpoint at `path` is an LFM2 retrieval encoder.
+    pub fn is_encoder(path: &Path) -> Result<bool> {
+        let config: serde_json::Value =
+            serde_json::from_reader(File::open(path.join("config.json"))?)?;
+        Ok(config["architectures"]
+            .as_array()
+            .is_some_and(|names| names.iter().any(|name| name == ENCODER_ARCHITECTURE)))
+    }
+
+    /// SERVER-2026-12-03-EMBED: the embedding of one tokenized text (its special tokens
+    /// included): the final normed hidden state of the first token (CLS pooling), not
+    /// normalized. One whole sequence from an empty state; no cache survives.
+    pub fn encode(&mut self, tokens: &[u32]) -> Result<Vec<f32>> {
+        ensure!(
+            self.encoder,
+            "this LFM2 checkpoint is not a retrieval encoder"
+        );
+        ensure!(!tokens.is_empty(), "nothing to encode");
+        ensure!(
+            tokens.iter().all(|&token| token < self.vocab_size as u32),
+            "LFM2 token is outside vocabulary"
+        );
+        let time = i32::try_from(tokens.len()).context("text is too long to encode")?;
+        ensure!(time <= self.context_limit, "text exceeds the context");
+        self.reset();
+        let result = (|| -> Result<Vec<f32>> {
+            // Every query sees every key: `set` attention with the whole sequence as state.
+            let set = SetMask {
+                state: time,
+                mask: Array::zeros(&[1, 1])?,
+            };
+            let mut hidden = self.embed_tokens(tokens)?;
+            for layer in &mut self.layers {
+                hidden = layer.forward(&hidden, 0, Some(&set))?;
+            }
+            let first = hidden.slice(1, 0, 1)?.rms_norm(&self.norm, self.eps)?;
+            first.astype(Dtype::Float32)?.to_f32()
+        })();
+        self.reset();
+        result.context("LFM2 encoder pass failed")
+    }
+
+    /// Width of the embeddings `encode` returns.
+    pub fn hidden_size(&self) -> usize {
+        self.norm.shape().first().copied().unwrap_or(0).max(0) as usize
     }
 
     pub(crate) fn from_config(checkpoint: &Checkpoint, config: Config, root: &str) -> Result<Self> {
@@ -1684,7 +1803,7 @@ impl Lfm2 {
             "invalid LFM2 attention index"
         );
         let dim = config.hidden_size;
-        let embedding_name = format!("{root}.embed_tokens.weight");
+        let embedding_name = rooted(root, "embed_tokens.weight");
         let embedding_info = checkpoint
             .tensors
             .get(&embedding_name)
@@ -1692,7 +1811,7 @@ impl Lfm2 {
             .clone();
         let norm = half_weight(
             checkpoint,
-            &format!("{root}.embedding_norm.weight"),
+            &rooted(root, "embedding_norm.weight"),
             Some(&[dim]),
         )?;
         let head = if checkpoint.modules.iter().any(|name| name == "lm_head")
@@ -1746,6 +1865,7 @@ impl Lfm2 {
             moe_exact_prefill,
             eps: config.norm_eps,
             offset: 0,
+            encoder: config.encoder(),
         })
     }
 

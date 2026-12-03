@@ -134,22 +134,39 @@ Build with `mlx,chat`, then serve a registered model or supported model path:
 ```
 
 The API provides text `/v1/chat/completions`, including streaming, `/v1/models`
-and `/v1/capabilities`. Capabilities separate HTTP-adapter support from public
-bridge metadata. Function tools (`tools`, `tool_choice` `auto`/`none`,
+and `/v1/capabilities`, Anthropic `/v1/messages` (translated to the same bridge
+request, answered as Anthropic JSON or SSE) and the Ollama `/api/chat`,
+`/api/generate`, `/api/tags`, `/api/ps`, `/api/show` and `/api/version` (NDJSON).
+`x-api-key` is accepted like a bearer key. Capabilities separate HTTP-adapter
+support from public bridge metadata. Function tools (`tools`, `tool_choice` `auto`/`none`,
 `parallel_tool_calls`) are offered to the chat template; the first step that
 calls them ends the turn with OpenAI `tool_calls` and `finish_reason:
 tool_calls`, and the engine never runs them (the client sends `tool` results
-back). Forced tool choices, stop sequences, constrained JSON Schema, images,
-MTP/DFlash through HTTP and unsupported sampling options are explicitly rejected;
-MCP tools in the app are separate from these client tools. `reasoning_effort` is
+back). Forced tool choices and unsupported sampling options are explicitly
+rejected; MCP tools in the app are separate from these client tools.
+
+Stop sequences are watched by the bridge on the visible answer and end the round
+like an end token, so the prompt cache stays valid; the server holds back any tail
+that could still become a stop sequence and cuts the answer before the first match.
+`seed` resets the bridge's sampler state (SplitMix64) for that request.
+`serve --mtp-head DIR [--mtp-depth N]` or `--dflash-draft DIR [--dflash-mode N]`
+adds speculation to every generation; DFlash2 is added only to greedy requests
+unless the bridge reports `dflash_sampling_supported`.
+
+An `Lfm2BidirectionalModel` checkpoint (LFM2.5-Embedding-350M) is served by an
+embedding bridge instead: non-causal attention, centred short convolutions, the
+final norm on the first (CLS) token, unit vectors, at most `max_seq_length` (512)
+tokens per text. It answers `/v1/embeddings`, `/api/embed` and `/api/embeddings`
+and refuses chat endpoints; a chat model refuses the embedding endpoints. `reasoning_effort` is
 passed to the chat template; `/v1/capabilities` lists under
 `bridge.reasoning_effort_template_levels` the levels the loaded template does not
 reject.
 
 `/health` returns HTTP200 while the server is alive and reports `ready`, `busy`
 and `bridge_healthy`. `/ready` returns503 when the bridge is busy, dead or
-invalidated. A single generation is admitted before reading its body; another
-receives429 with `Retry-After: 1`. EOS maps to `finish_reason: stop`; output and
+invalidated. One generation runs at a time; others wait in arrival order (at most
+16 waiting, 600 s each) before their body is read, and further requests receive
+429 with `Retry-After: 1`. EOS maps to `finish_reason: stop`; output and
 context limits map to `length`. Malformed terminal reasons or token counts are
 errors rather than successful completions.
 

@@ -595,6 +595,15 @@ pub enum Distribution {
     },
 }
 
+/// SERVER-2026-12-03-SEED: the random state a request's `seed` starts from. SplitMix64 spreads
+/// neighbouring seeds apart; the state is never zero (xorshift would stay at zero).
+pub fn seeded_state(seed: u64) -> u64 {
+    let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (z ^ (z >> 31)) | 1
+}
+
 fn xorshift(random: &mut u64) -> u64 {
     *random ^= *random << 13;
     *random ^= *random >> 7;
@@ -982,6 +991,27 @@ impl Distribution {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seeded_state_is_reproducible_nonzero_and_spreads_seeds() {
+        // SplitMix64 reference values (seed 0 → 0xe220a8397b1dcdaf), with the low bit set.
+        assert_eq!(seeded_state(0), 0xe220_a839_7b1d_cdaf);
+        assert_eq!(seeded_state(42), seeded_state(42));
+        let states: std::collections::HashSet<u64> = (0..4096).map(seeded_state).collect();
+        assert_eq!(states.len(), 4096);
+        assert!(states.iter().all(|&state| state & 1 == 1));
+        for edge in [u64::MAX, u64::MAX - 0x9e37_79b9_7f4a_7c15, 1 << 63] {
+            assert_ne!(seeded_state(edge), 0);
+        }
+        // the same seed draws the same tokens
+        let law = weighted(&[(1, 1.), (2, 1.), (3, 1.), (4, 1.)]);
+        let draws = |seed| {
+            let mut random = seeded_state(seed);
+            (0..32).map(|_| law.sample(&mut random)).collect::<Vec<_>>()
+        };
+        assert_eq!(draws(7), draws(7));
+        assert_ne!(draws(7), draws(8));
+    }
 
     fn weighted(pairs: &[(u32, f64)]) -> Distribution {
         Distribution::Weighted {
