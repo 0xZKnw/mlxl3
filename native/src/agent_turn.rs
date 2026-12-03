@@ -89,6 +89,9 @@ pub struct Turn<'a> {
     /// The tools belong to the client (the OpenAI HTTP API): the first step that calls them
     /// ends the turn with its calls, which the engine never runs.
     pub client_tools: bool,
+    /// AGENT-2026-12-03-STATUS-LINE: each step's last tool result ends with
+    /// `agent_loop::status_line` (never for client tools or JSON output).
+    pub status_line: bool,
 }
 
 /// How the turn ended, for the bridge's `complete` event.
@@ -298,6 +301,23 @@ pub fn run_turn(
     })
 }
 
+/// AGENT-2026-12-03-STATUS-LINE: appends the status line to the message the model reads last
+/// (the step's last tool result, or the note on an unreadable call). Written once: the
+/// messages before it, and this one in later steps, never change, so the prompt cache holds.
+/// `used` is the loop's own estimate of the next prompt (no extra template rendering).
+fn append_status(dialogue: &mut [Value], step: usize, rounds: usize, used: usize, limit: usize) {
+    if let Some(content) = dialogue
+        .last_mut()
+        .and_then(|message| message.get_mut("content"))
+    {
+        let text = content.as_str().unwrap_or_default().to_owned();
+        *content = json!(format!(
+            "{text}\n\n{}",
+            agent_loop::status_line(step, rounds, used, limit)
+        ));
+    }
+}
+
 fn run_steps(
     host: &mut dyn Host,
     dialogue: &mut Vec<Value>,
@@ -318,6 +338,7 @@ fn run_steps(
     } else {
         turn.tool_rounds
     };
+    let status_line = turn.status_line && schema.is_none() && !turn.client_tools;
     // AGENT-2026-11-23-BOUCLE: the round that answers without tools; identical calls that keep
     // returning the same result bring it forward (B5).
     let mut last_round = tool_rounds;
@@ -621,6 +642,15 @@ fn run_steps(
             }
             dialogue.push(written);
             dialogue.push(json!({"role":"user", "content":note}));
+            if status_line {
+                append_status(
+                    dialogue,
+                    round + 1,
+                    tool_rounds,
+                    prompt_estimate.unwrap_or(output.context_used),
+                    context_limit,
+                );
+            }
             round += 1;
             continue;
         }
@@ -757,6 +787,15 @@ fn run_steps(
                 "{text}\n\n{}",
                 tool_call::round_limit_note(tool_rounds)
             ));
+        }
+        if status_line {
+            append_status(
+                dialogue,
+                round + 1,
+                tool_rounds,
+                prompt_estimate.unwrap_or(output.context_used),
+                context_limit,
+            );
         }
         round += 1;
     }
@@ -1149,6 +1188,7 @@ mod tests {
             original_length: 2,
             origins: &[],
             client_tools: false,
+            status_line: false,
         }
     }
 
@@ -1636,6 +1676,156 @@ mod tests {
             format!("ran 2\n\n{}", tool_call::round_limit_note(2))
         );
         assert_eq!((end.stop_reason, end.rounds), ("tool_round_limit", 2));
+        Ok(())
+    }
+
+    fn with_status(settings: Turn<'static>) -> Turn<'static> {
+        Turn {
+            status_line: true,
+            ..settings
+        }
+    }
+
+    /// The loop's estimate of the next prompt after step `index` (0-based) of `host`: the
+    /// step's context (one token per byte) plus each result of that step and 32 per result.
+    fn estimate(host: &ScriptHost, index: usize, raw: &str, results: &[&str]) -> usize {
+        bytes(&host.requests[index].dialogue)
+            + raw.len()
+            + results.iter().map(|text| text.len() + 32).sum::<usize>()
+    }
+
+    /// AGENT-2026-12-03-STATUS-LINE: each step's last result ends with the status line, once.
+    #[test]
+    fn the_status_line_ends_each_step_and_never_changes_afterwards() -> Result<()> {
+        let mut host = ScriptHost::new(vec![call("1"), call("2"), answer("Done.")]);
+        let end = run_turn(
+            &mut host,
+            dialogue(),
+            &tools(),
+            &with_status(turn(1_000_000, 8)),
+        )?;
+        assert_eq!(end.assistant, "Done.");
+        let first = estimate(&host, 0, &call("1").raw, &["ran 1"]);
+        let second = estimate(&host, 1, &call("2").raw, &["ran 2"]);
+        assert_eq!(
+            host.requests[1].dialogue.last().unwrap()["content"],
+            format!("ran 1\n\n[Status: step 1 of 8 · context {first} of 1000000 tokens (0%)]")
+        );
+        assert_eq!(
+            host.requests[2].dialogue.last().unwrap()["content"],
+            format!("ran 2\n\n[Status: step 2 of 8 · context {second} of 1000000 tokens (0%)]")
+        );
+        // what the model already read is never rewritten: each request extends the previous
+        for pair in host.requests.windows(2) {
+            let (before, after) = (&pair[0].dialogue, &pair[1].dialogue);
+            assert_eq!(
+                serde_json::to_string(&after[..before.len()])?,
+                serde_json::to_string(before)?
+            );
+        }
+        // the interface shows the results without it; the stored turn keeps what the model read
+        let shown: Vec<&str> = host
+            .events
+            .iter()
+            .filter(|event| event["type"] == "tool_result")
+            .map(|event| event["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(shown, ["ran 1", "ran 2"]);
+        let history: Vec<Value> = serde_json::from_str(end.turn_context.as_deref().unwrap())?;
+        let stored: Vec<&str> = history
+            .iter()
+            .filter(|message| message["role"] == "tool")
+            .map(|message| message["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(stored.len(), 2);
+        assert!(
+            stored
+                .iter()
+                .all(|text| text.matches("[Status:").count() == 1)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_status_line_goes_on_the_last_result_after_the_notes() -> Result<()> {
+        let text = format!(
+            "<tool_call>{}</tool_call>\n<tool_call>{}</tool_call>",
+            json!({"name":"javascript", "arguments":{"code":"a"}}),
+            json!({"name":"javascript", "arguments":{"code":"b"}})
+        );
+        let mut host = ScriptHost::new(vec![
+            written(&text, GenerationStopReason::Eos),
+            answer("Done."),
+        ]);
+        run_turn(
+            &mut host,
+            dialogue(),
+            &tools(),
+            &with_status(turn(1_000_000, 1)),
+        )?;
+        let used = estimate(&host, 0, &text, &["ran a", "ran b"]);
+        let read = &host.requests[1].dialogue;
+        assert_eq!(
+            read[read.len() - 2]["content"],
+            "ran a",
+            "only the last result"
+        );
+        assert_eq!(
+            read[read.len() - 1]["content"],
+            format!(
+                "ran b\n\n{}\n\n{}",
+                tool_call::round_limit_note(1),
+                agent_loop::status_line(1, 1, used, 1_000_000)
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_unreadable_call_note_ends_with_the_status_line() -> Result<()> {
+        let mut broken = call("x");
+        broken.tool_text = "<tool_call>{\"name\":".into();
+        broken.context_used = Some(1_234);
+        let mut host = ScriptHost::new(vec![broken, answer("Sorry.")]);
+        run_turn(
+            &mut host,
+            dialogue(),
+            &tools(),
+            &with_status(turn(4_096, 8)),
+        )?;
+        let note = host.requests[1].dialogue[3]["content"].as_str().unwrap();
+        assert!(note.starts_with("Your tool call could not be read"));
+        assert!(note.ends_with("\n\n[Status: step 1 of 8 · context 1234 of 4096 tokens (30%)]"));
+        assert_eq!(note.matches("[Status:").count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn the_status_line_is_off_by_default_and_for_client_tools() -> Result<()> {
+        let never = |host: &ScriptHost| {
+            host.requests.iter().all(|request| {
+                !serde_json::to_string(&request.dialogue)
+                    .unwrap()
+                    .contains("[Status:")
+            })
+        };
+        let mut host = ScriptHost::new(vec![call("1"), call("2"), answer("Done.")]);
+        let end = run_turn(&mut host, dialogue(), &tools(), &turn(1_000_000, 8))?;
+        assert_eq!(host.requests.len(), 3);
+        assert!(never(&host));
+        assert!(!end.turn_context.unwrap().contains("[Status:"));
+        // client tools: the client sends the results back, the engine never edits them
+        let mut client = ScriptHost::new(vec![answer("Done.")]);
+        let mut messages = dialogue();
+        messages.push(json!({"role":"assistant", "content":"", "tool_calls":[
+            {"type":"function", "function":{"name":"bash", "arguments":{"command":"ls"}}}]}));
+        messages.push(json!({"role":"tool", "name":"bash", "content":"a.rs"}));
+        let settings = Turn {
+            original_length: messages.len(),
+            ..with_status(client_turn(5))
+        };
+        run_turn(&mut client, messages, &client_tools(), &settings)?;
+        assert!(never(&client));
         Ok(())
     }
 

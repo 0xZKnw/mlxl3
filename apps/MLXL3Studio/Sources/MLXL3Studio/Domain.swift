@@ -219,6 +219,9 @@ struct BridgeEvent: Decodable {
     var livePromptCacheSupported: Bool? = nil
     /// The loaded Flash Next model can resume both states when DFlash2 is requested.
     var flashDFlashLivePromptCacheSupported: Bool? = nil
+    /// Engines that end each Agent step's last tool result with a status line on request
+    /// (`agent_status`, AGENT-2026-12-03-STATUS-LINE).
+    var agentStatusSupported: Bool? = nil
     var agentYieldSupported: Bool? = nil
     /// `tool_start`: the call's arguments, shown with the tool (the code of a JS call).
     var arguments: ToolArguments? = nil
@@ -293,6 +296,7 @@ struct BridgeEvent: Decodable {
         case agentLoopSupported = "agent_loop_supported"
         case livePromptCacheSupported = "live_prompt_cache_supported"
         case flashDFlashLivePromptCacheSupported = "flash_dflash_live_prompt_cache_supported"
+        case agentStatusSupported = "agent_status_supported"
         case agentYieldSupported = "agent_yield_supported"
         case arguments
         case bridgeProtocol = "bridge_protocol"
@@ -427,6 +431,9 @@ struct GenerationRequest: Encodable {
     /// Agent turns on an engine that announces it: the model's own output stays in the prompt
     /// as it wrote it (reasoning included) and is not read again. Omitted (nil) otherwise.
     var livePromptCache: Bool? = nil
+    /// Agent turns on an engine that announces it: each step's last tool result ends with the
+    /// step and context use, without advice (AGENT-2026-12-03-STATUS-LINE). Omitted otherwise.
+    var agentStatus: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
         case type, messages, temperature
@@ -452,6 +459,7 @@ struct GenerationRequest: Encodable {
         case reasoningBudget = "reasoning_budget"
         case toolRounds = "tool_rounds"
         case livePromptCache = "live_prompt_cache"
+        case agentStatus = "agent_status"
     }
 }
 

@@ -3069,6 +3069,10 @@ struct BridgeRequest {
     /// (`sampling::seeded_state`); omitted = the bridge's running state.
     #[serde(default)]
     seed: Option<u64>,
+    /// AGENT-2026-12-03-STATUS-LINE: each step's last tool result ends with the turn's step and
+    /// context use (`agent_loop::status_line`); omitted = off.
+    #[serde(default)]
+    agent_status: bool,
 }
 
 #[cfg(all(
@@ -3876,6 +3880,32 @@ fn bridge_tool_rounds_are_optional_and_bounded() -> Result<()> {
             "{invalid}"
         );
     }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "mlx", feature = "chat"))]
+#[test]
+fn bridge_agent_status_is_opt_in() -> Result<()> {
+    // AGENT-2026-12-03-STATUS-LINE: older apps and other clients never get the status line
+    let legacy: BridgeRequest = serde_json::from_value(json!({"type":"generate"}))?;
+    assert!(!legacy.agent_status);
+    let agent: BridgeRequest =
+        serde_json::from_value(json!({"type":"generate", "agent_status":true}))?;
+    assert!(agent.agent_status);
+    for invalid in [json!("true"), json!(1), json!(null)] {
+        assert!(
+            serde_json::from_value::<BridgeRequest>(
+                json!({"type":"generate", "agent_status":invalid})
+            )
+            .is_err(),
+            "{invalid}"
+        );
+    }
+    // a field this engine does not know (a newer app) is ignored, not an error
+    let newer: BridgeRequest = serde_json::from_value(
+        json!({"type":"generate", "agent_status":true, "a_later_field":{"x":1}}),
+    )?;
+    assert!(newer.agent_status);
     Ok(())
 }
 
@@ -7027,6 +7057,7 @@ fn bridge_generate(
     tool_rounds: usize,
     reasoning_budget: Option<usize>,
     client_tools: Option<Vec<Value>>,
+    status_line: bool,
 ) -> Result<()> {
     let schema = response_schema
         .map(mlxl3_native::structured::Schema::parse)
@@ -7155,6 +7186,7 @@ fn bridge_generate(
             keep_raw,
             persist_raw,
             client_tools: client_turn,
+            status_line,
         },
     )?;
     let mut stats = host.summary.context("missing generation statistics")?;
@@ -7730,6 +7762,8 @@ fn native_bridge(
     let agent_yield = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGUSR2, Arc::clone(&agent_yield))?;
     ready["agent_yield_supported"] = json!(true);
+    // AGENT-2026-12-03-STATUS-LINE: the request field `agent_status` is understood.
+    ready["agent_status_supported"] = json!(true);
     emit_event(ready)?;
     let cancelled = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGUSR1, Arc::clone(&cancelled))?;
@@ -8164,6 +8198,7 @@ fn native_bridge(
                         mlxl3_native::tool_call::tool_rounds(request.tool_rounds)?,
                         mlxl3_native::agent_loop::reasoning_budget(request.reasoning_budget)?,
                         request.client_tools,
+                        request.agent_status,
                     )
                 })();
                 // Runs after the whole turn (including tools), not between decode

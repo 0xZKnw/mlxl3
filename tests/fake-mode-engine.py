@@ -119,6 +119,9 @@ elif command == "bridge":
         cache_capability = {"live_prompt_cache_supported": model == "flash-agent-cache-eligible"}
     else:
         cache_capability = {"live_prompt_cache_supported": True} if agent_loop else {}
+    # AGENT-2026-12-03-STATUS-LINE: newer engines announce the status line
+    if agent_loop:
+        cache_capability["agent_status_supported"] = True
     flash_cache = {}
     if model.startswith("flash-live-"):
         flash_cache.update(dflash_supported=True, dflash_configure_supported=True)
