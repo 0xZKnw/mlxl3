@@ -435,6 +435,22 @@ impl Attention {
         self.values = None;
         self.kv_buffer = None;
     }
+
+    /// Keeps the first `rows` cached rows of the in-place buffer; later appends overwrite the rest.
+    fn rewind(&mut self, rows: i32) -> Result<()> {
+        ensure!(
+            rows > 0 && rows <= self.cached(),
+            "MiniCPM5 rewind outside the cache"
+        );
+        let (keys, values) = self
+            .kv_buffer
+            .as_ref()
+            .context("missing attention buffer")?;
+        let (keys, values) = (keys.slice(2, 0, rows)?, values.slice(2, 0, rows)?);
+        self.keys = Some(keys);
+        self.values = Some(values);
+        Ok(())
+    }
 }
 
 struct Layer {
@@ -508,6 +524,22 @@ pub struct MiniCpm5 {
     context_limit: i32,
     eps: f32,
     offset: i32,
+    /// Bumped by every `reset`: a `MiniCpm5Prefix` of an older epoch no longer matches the cache.
+    epoch: u64,
+}
+
+/// A position of the live K/V cache to come back to (SPEED-2026-12-03-MCPM5-PC). It holds no
+/// array: rows before `offset` stay untouched while the same cache goes on, because every later
+/// call only writes at positions from its own start onwards.
+pub struct MiniCpm5Prefix {
+    epoch: u64,
+    offset: i32,
+}
+
+impl MiniCpm5Prefix {
+    pub fn offset(&self) -> i32 {
+        self.offset
+    }
 }
 
 impl MiniCpm5 {
@@ -517,6 +549,10 @@ impl MiniCpm5 {
     }
 
     pub fn from_checkpoint(checkpoint: &Checkpoint) -> Result<Self> {
+        // Without a limit MLX keeps every freed buffer up to its memory limit: the K/V buffers
+        // that grow every 256 positions and the prefill intermediates pile up (16k tokens: 18.4
+        // GB peak footprint instead of 10.7, SPEED-2026-12-03-MCPM5-MEM-P0).
+        crate::array::set_default_cache_limit(512 << 20)?;
         let config: Config =
             serde_json::from_reader(File::open(checkpoint.path.join("config.json"))?)?;
         config.validate()?;
@@ -557,6 +593,7 @@ impl MiniCpm5 {
             context_limit: config.max_position_embeddings,
             eps: config.rms_norm_eps,
             offset: 0,
+            epoch: 0,
         })
     }
 
@@ -669,9 +706,36 @@ impl MiniCpm5 {
 
     pub fn reset(&mut self) {
         self.offset = 0;
+        self.epoch = self.epoch.wrapping_add(1);
         for layer in &mut self.layers {
             layer.attention.reset();
         }
+    }
+
+    /// The current position of this cache, to resume with `resume_prefix`.
+    pub fn prefix_snapshot(&self) -> MiniCpm5Prefix {
+        MiniCpm5Prefix {
+            epoch: self.epoch,
+            offset: self.offset,
+        }
+    }
+
+    /// Goes back to `prefix` when this cache still holds its rows (same epoch, no reset since,
+    /// at least as many rows); `false` leaves the cache unchanged.
+    pub fn resume_prefix(&mut self, prefix: &MiniCpm5Prefix) -> Result<bool> {
+        if prefix.epoch != self.epoch || prefix.offset <= 0 || prefix.offset > self.offset {
+            return Ok(false);
+        }
+        let result = self
+            .layers
+            .iter_mut()
+            .try_for_each(|layer| layer.attention.rewind(prefix.offset));
+        if let Err(error) = result {
+            self.reset();
+            return Err(error.context("MiniCPM5 prefix resume failed; its cache was reset"));
+        }
+        self.offset = prefix.offset;
+        Ok(true)
     }
 }
 
@@ -812,6 +876,86 @@ mod tests {
         assert!(model.prefill_serial(&[u32::MAX]).is_err());
         assert_eq!(model.position(), 0);
         assert!(model.forward_tokens(&[]).is_err());
+        Ok(())
+    }
+
+    fn state_bytes(model: &MiniCpm5) -> Result<Vec<Vec<u8>>> {
+        model
+            .state_arrays()
+            .iter()
+            .map(|(_, value)| value.to_bytes())
+            .collect()
+    }
+
+    /// Prefill in 256-token chunks from `start`, as the engine's prefill does; last logits.
+    fn prefill_chunks(model: &mut MiniCpm5, tokens: &[u32], start: usize) -> Result<Array> {
+        let mut logits = None;
+        let mut position = start;
+        while position < tokens.len() {
+            let end = (position / 256 + 1) * 256;
+            let end = end.min(tokens.len());
+            logits = Some(model.forward_tokens(&tokens[position..end])?);
+            position = end;
+        }
+        logits.context("no prefill")
+    }
+
+    /// SPEED-2026-12-03-MCPM5-PC: a prompt resumed from a saved boundary of the live cache, after
+    /// the previous turn went on past it (rest of its prompt, decoded tokens), gives the same
+    /// logits and K/V bits as the cold prefill of the whole new prompt.
+    #[test]
+    #[ignore = "requires the local MiniCPM5 EXL3 checkpoint and Apple GPU"]
+    fn resumed_prefix_matches_cold_prefill_bits() -> Result<()> {
+        let mut model = local_model()?;
+        let next: Vec<u32> = (0..700u32).map(|i| 1000 + i * 37 % 50000).collect();
+        let previous = &next[..600];
+        model.reset();
+        let cold = prefill_chunks(&mut model, &next, 0)?.to_f16_bits()?;
+        let cold_state = state_bytes(&model)?;
+
+        // first turn: the boundary is the last multiple of 256 of its prompt
+        model.reset();
+        prefill_chunks(&mut model, &previous[..512], 0)?;
+        let prefix = model.prefix_snapshot();
+        assert_eq!(prefix.offset(), 512);
+        prefill_chunks(&mut model, previous, 512)?;
+        for token in [7u32, 8, 9, 10, 11] {
+            model.forward(token)?;
+        }
+        assert!(model.resume_prefix(&prefix)?);
+        assert_eq!(model.position(), 512);
+        let resumed = prefill_chunks(&mut model, &next, 512)?.to_f16_bits()?;
+        assert_eq!(resumed, cold, "resumed logits differ from the cold prefill");
+        assert_eq!(state_bytes(&model)?, cold_state, "resumed K/V differ");
+
+        // stale rows (mutation: no rewind of the K/V views) are caught by the same oracle
+        model.reset();
+        prefill_chunks(&mut model, previous, 0)?;
+        let stale = model.prefix_snapshot();
+        let stale_prefix = MiniCpm5Prefix {
+            epoch: stale.epoch,
+            offset: 512,
+        };
+        model.offset = stale_prefix.offset;
+        let wrong = prefill_chunks(&mut model, &next, 512)?.to_f16_bits()?;
+        assert_ne!(wrong, cold, "the oracle misses stale rows");
+
+        // a prefix of an older epoch, or beyond the cache, is refused and changes nothing
+        model.reset();
+        prefill_chunks(&mut model, &next[..300], 0)?;
+        let position = model.position();
+        assert!(!model.resume_prefix(&prefix)?);
+        let beyond = MiniCpm5Prefix {
+            epoch: model.epoch,
+            offset: position + 1,
+        };
+        assert!(!model.resume_prefix(&beyond)?);
+        assert_eq!(model.position(), position);
+        let empty = MiniCpm5Prefix {
+            epoch: model.epoch,
+            offset: 0,
+        };
+        assert!(!model.resume_prefix(&empty)?);
         Ok(())
     }
 
@@ -969,6 +1113,198 @@ mod tests {
 
     /// Decode time per component of one MoE layer (diagnostic; each part evaluated alone, so the
     /// sum exceeds a pipelined step).
+    /// Decode step time after a synthetic prefill of each context in `MLXL3_MINICPM5_CONTEXTS`
+    /// (default `0,2048,8192,16384`), split into host graph construction and the rest.
+    #[test]
+    #[ignore = "requires the local MiniCPM5 EXL3 checkpoint and Apple GPU"]
+    fn profile_decode_by_context() -> Result<()> {
+        let contexts = std::env::var("MLXL3_MINICPM5_CONTEXTS")
+            .unwrap_or_else(|_| "0,2048,8192,16384".into())
+            .split(',')
+            .map(|value| value.trim().parse::<usize>())
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut model = local_model()?;
+        for context in contexts {
+            model.reset();
+            let prompt = (0..context)
+                .map(|index| 1000 + (index * 7919 % 60000) as u32)
+                .collect::<Vec<_>>();
+            for chunk in prompt.chunks(256) {
+                model.forward_tokens(chunk)?;
+            }
+            for token in [1000u32, 1001, 1002, 1003] {
+                model.forward(token)?;
+            }
+            let (mut build, mut total) = (0f64, 0f64);
+            let steps = 32;
+            for step in 0..steps {
+                let started = std::time::Instant::now();
+                let hidden = model.run_hidden(&[3000 + step as u32])?;
+                let logits = model.head.forward(&hidden)?;
+                build += started.elapsed().as_secs_f64();
+                logits.eval()?;
+                total += started.elapsed().as_secs_f64();
+            }
+            eprintln!(
+                "context {context}: step {:.3} ms ({:.1} tok/s), host graph build {:.3} ms",
+                total * 1000. / steps as f64,
+                steps as f64 / total,
+                build * 1000. / steps as f64
+            );
+        }
+        Ok(())
+    }
+
+    /// Writes `MLXL3_MINICPM5_ROW_COUNT` (default 64) decode rows of log probabilities as raw
+    /// little-endian f32 to `MLXL3_MINICPM5_ROWS_OUT`, drawing each next token at T = 1, top-p 0.95
+    /// (the Desktop thinking preset), for sampler timing on real rows.
+    #[test]
+    #[ignore = "requires the local MiniCPM5 EXL3 checkpoint and Apple GPU"]
+    fn dump_sampled_log_prob_rows() -> Result<()> {
+        let out = std::env::var("MLXL3_MINICPM5_ROWS_OUT").context("MLXL3_MINICPM5_ROWS_OUT")?;
+        let count = std::env::var("MLXL3_MINICPM5_ROW_COUNT")
+            .ok()
+            .map(|value| value.parse::<usize>())
+            .transpose()?
+            .unwrap_or(64);
+        let mut model = local_model()?;
+        let sampler = crate::sampling::Sampler::new(1.0, 0, 0.95, 1.0, 0.0)?;
+        let history = crate::sampling::History::default();
+        let mut random = crate::sampling::seeded_state(5);
+        // MLXL3_MINICPM5_PROMPT_IDS: the token ids of a rendered chat prompt (comma separated)
+        let prompt = std::env::var("MLXL3_MINICPM5_PROMPT_IDS")
+            .context("MLXL3_MINICPM5_PROMPT_IDS")?
+            .split(',')
+            .map(|id| id.trim().parse::<u32>())
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut logits = model.forward_tokens(&prompt)?;
+        let mut bytes = Vec::new();
+        for _ in 0..count {
+            let row = logits.log_probs()?.to_f32()?;
+            bytes.extend(row.iter().flat_map(|v| v.to_le_bytes()));
+            let token = sampler
+                .distribution(row, &history, &[])?
+                .sample(&mut random);
+            logits = model.forward(token)?;
+        }
+        std::fs::write(out, bytes)?;
+        Ok(())
+    }
+
+    /// GPU time of each decode component chained over every layer with one evaluation at the
+    /// end, so per-call synchronisation does not inflate it.
+    #[test]
+    #[ignore = "requires the local MiniCPM5 EXL3 checkpoint and Apple GPU"]
+    fn profile_decode_chains() -> Result<()> {
+        let mut model = local_model()?;
+        for token in [1000u32, 1001, 1002] {
+            model.forward(token)?.eval()?;
+        }
+        let x16 = model
+            .embeddings
+            .take(&Array::from_i32(&[1000], &[1, 1])?, 0)?
+            .astype(Dtype::Float16)?
+            .reshape(&[1, 2048])?;
+        x16.eval()?;
+        let x32 = x16.astype(Dtype::Float32)?.reshape(&[1, 1, 2048])?;
+        x32.eval()?;
+        let layers = &model.layers;
+        let time = |name: &str, f: &dyn Fn() -> Result<Array>| -> Result<()> {
+            f()?.eval()?;
+            let started = std::time::Instant::now();
+            for _ in 0..10 {
+                f()?.eval()?;
+            }
+            eprintln!(
+                "{name}: {:.3} ms per token",
+                started.elapsed().as_secs_f64() * 100.
+            );
+            Ok(())
+        };
+        let sparse = || {
+            layers.iter().filter_map(|layer| match &layer.feed_forward {
+                FeedForward::Sparse(moe) => Some(moe),
+                FeedForward::Dense(_) => None,
+            })
+        };
+        // Chain through a scalar dependency so every call waits for the previous one.
+        let chain = |value: &Array, input: &Array| -> Result<Array> {
+            input.add(
+                &value
+                    .slice(1, 0, 1)?
+                    .mul(&Array::from_f32(&[0.0], &[1, 1])?.astype(input.dtype())?)?
+                    .astype(input.dtype())?,
+            )
+        };
+        time("MoE whole x27", &|| {
+            let mut x = x16.try_clone()?;
+            for moe in sparse() {
+                x = chain(&moe.forward(&x)?.astype(Dtype::Float16)?, &x16)?;
+            }
+            Ok(x)
+        })?;
+        time("router matmul+topk x27", &|| {
+            let mut x = x16.try_clone()?;
+            for moe in sparse() {
+                let logits = x.astype(Dtype::Float32)?.matmul(&moe.gate_weight)?;
+                let (_, scores) = router::grouped_topk_biased(&logits, &moe.bias, 16, 1, 1, 3.66)?;
+                x = chain(&scores.astype(Dtype::Float16)?, &x16)?;
+            }
+            Ok(x)
+        })?;
+        time("routed experts x27", &|| {
+            let mut x = x16.try_clone()?;
+            for moe in sparse() {
+                let logits = x16.astype(Dtype::Float32)?.matmul(&moe.gate_weight)?;
+                let (selected, scores) =
+                    router::grouped_topk_biased(&logits, &moe.bias, 16, 1, 1, 3.66)?;
+                x = chain(&moe.experts.forward(&x, &selected, &scores)?, &x16)?;
+            }
+            Ok(x)
+        })?;
+        time("shared expert x27", &|| {
+            let mut x = x16.try_clone()?;
+            for moe in sparse() {
+                x = chain(&moe.shared.as_ref().unwrap().forward(&x)?, &x16)?;
+            }
+            Ok(x)
+        })?;
+        time("attention projections (qkv+o) x28", &|| {
+            let mut x = x16.reshape(&[1, 1, 2048])?;
+            for layer in layers {
+                let qkv = layer.attention.qkv.forward(&x)?;
+                let o = layer.attention.output.forward(&qkv[0].slice(2, 0, 4096)?)?;
+                x = chain(&o.reshape(&[1, 2048])?, &x16)?.reshape(&[1, 1, 2048])?;
+            }
+            Ok(x)
+        })?;
+        time("norms+residual glue x28", &|| {
+            let mut x = x32.try_clone()?;
+            for layer in layers {
+                let a = x
+                    .rms_norm(&layer.input_norm, layer.eps)?
+                    .astype(Dtype::Float16)?;
+                let h = x.add(&a.astype(Dtype::Float32)?)?;
+                let b = h
+                    .rms_norm(&layer.post_attention_norm, layer.eps)?
+                    .astype(Dtype::Float16)?;
+                x = h.add(&b.astype(Dtype::Float32)?)?;
+            }
+            Ok(x)
+        })?;
+        let head_input = x16.reshape(&[1, 1, 2048])?;
+        time("head", &|| model.head.forward(&head_input))?;
+        let started = std::time::Instant::now();
+        for token in 0..32u32 {
+            model.forward(2000 + token)?.eval()?;
+        }
+        eprintln!(
+            "full decode step: {:.3} ms",
+            started.elapsed().as_secs_f64() * 1000. / 32.
+        );
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires the local MiniCPM5 EXL3 checkpoint and Apple GPU"]
     fn profile_decode_components() -> Result<()> {
