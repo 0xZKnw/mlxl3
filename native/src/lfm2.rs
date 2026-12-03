@@ -268,6 +268,27 @@ impl Projection {
         Self::load_logical(checkpoint, prefix, input, output, bias)
     }
 
+    /// A bias-free dense projection over an F16 `[outputs, inputs]` weight that another
+    /// module already holds: the output head of a checkpoint with tied embeddings.
+    pub(crate) fn tied(name: &str, weight: Array) -> Result<Self> {
+        let shape = weight.shape().to_vec();
+        ensure!(
+            shape.len() == 2 && shape[0] > 0 && shape[1] > 0,
+            "{name}: tied weight must be a non-empty matrix"
+        );
+        ensure!(
+            weight.dtype() == Dtype::Float16,
+            "{name}: tied weight must be F16"
+        );
+        Ok(Self {
+            weights: ProjectionWeights::Dense(weight),
+            bias: None,
+            logical_input: shape[1],
+            logical_output: shape[0],
+            name: name.into(),
+        })
+    }
+
     pub(crate) fn load_logical(
         checkpoint: &Checkpoint,
         prefix: &str,

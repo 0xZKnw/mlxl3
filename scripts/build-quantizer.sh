@@ -39,7 +39,7 @@ export PYTHONPATH="$PWD/scripts:$PWD/benchmarks${PYTHONPATH:+:$PYTHONPATH}"
 "${python_bin}" -m PyInstaller --noconfirm --clean --onedir --name mlxl3-quantize \
     --distpath build/quantizer --workpath build/quantizer-work --specpath build \
     --paths "$PWD/scripts" --paths "$PWD/benchmarks" \
-    --hidden-import eval_lfm25_quality --hidden-import native_json_process \
+    --hidden-import eval_lfm25_quality --hidden-import native_json_process --hidden-import mlxl3_publish \
     --hidden-import huggingface_hub \
     --exclude-module mlx --exclude-module mlx_lm --exclude-module ponyexl3 \
     --exclude-module mlxl3_quantizer --exclude-module torch --exclude-module transformers \

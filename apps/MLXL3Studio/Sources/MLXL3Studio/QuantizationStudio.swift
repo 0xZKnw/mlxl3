@@ -53,6 +53,14 @@ final class QuantizationModel: ObservableObject {
   @Published private(set) var error: String?
   @Published private(set) var output: URL?
   @Published private(set) var quality: String?
+  @Published var publishRepo = ""
+  @Published var publishPrivate = true
+  @Published private(set) var publishing = false
+  @Published private(set) var published: URL?
+  @Published private(set) var publishError: String?
+  @Published private(set) var tokenSaved = HuggingFaceToken.read() != nil
+  /// The finished conversion's job record (its quality metrics feed the model card).
+  private var completedJob: URL?
   private var task: Task<Void, Never>?
   private var operation = UUID()
   private var command: CLICommand?
@@ -188,6 +196,9 @@ final class QuantizationModel: ObservableObject {
               "Conversion ended without complete validation."))
         }
         output = destination
+        completedJob = job?.appendingPathComponent("job.json")
+        published = nil
+        publishError = nil
         progress = 1
         phase = L(
           "Conversion EXL3 terminée et fichiers vérifiés",
@@ -203,6 +214,60 @@ final class QuantizationModel: ObservableObject {
         if ticket == operation && !Task.isCancelled && self.error == nil {
           self.error = error.localizedDescription
         }
+      }
+    }
+  }
+
+  func saveToken(_ token: String) -> Bool {
+    let saved = HuggingFaceToken.save(token)
+    tokenSaved = HuggingFaceToken.read() != nil
+    return saved
+  }
+
+  func forgetToken() {
+    HuggingFaceToken.delete()
+    tokenSaved = false
+  }
+
+  /// Uploads the finished conversion and its generated card to the user's account.
+  func publish() {
+    guard !converting, !publishing, let output, let worker else { return }
+    let repo = publishRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+    var request: [String: Any] = [
+      "operation": "publish", "output": output.path, "repo": repo, "private": publishPrivate,
+    ]
+    if let completedJob { request["job"] = completedJob.path }
+    var environment: [String: String] = ["HF_HUB_DISABLE_TELEMETRY": "1"]
+    if let token = HuggingFaceToken.read() { environment["HF_TOKEN"] = token }
+    publishing = true
+    publishError = nil
+    published = nil
+    phase = L("Publication sur Hugging Face…", "Publishing to Hugging Face…")
+    progress = nil
+    Task {
+      defer { publishing = false }
+      do {
+        let runner = CLICommand(executable: worker, environment: environment)
+        let final = try await runner.output(
+          [], input: JSONSerialization.data(withJSONObject: request)
+        ) { [weak self = self] line in
+          guard let self, self.publishing else { return }
+          self.receive(line)
+        }
+        guard let event = try? JSONSerialization.jsonObject(with: final) as? [String: Any],
+          event["type"] as? String == "result", let result = event["result"] as? [String: Any],
+          result["status"] as? String == "published", let address = result["url"] as? String,
+          let url = URL(string: address), url.host == "huggingface.co"
+        else {
+          throw MLXL3BridgeError.commandFailed(
+            error ?? L("La publication n’a pas abouti.", "Publishing did not complete."))
+        }
+        published = url
+        progress = 1
+        phase = L("Publié sur Hugging Face", "Published to Hugging Face")
+      } catch {
+        publishError = self.error ?? error.localizedDescription
+        self.error = nil
       }
     }
   }
@@ -259,6 +324,8 @@ struct QuantizationStudioView: View {
   @State private var preset = 4.0
   @State private var exclusions = ""
   @State private var validate = false
+  @State private var tokenInput = ""
+  @State private var confirmPublish = false
 
   private var blocked: Bool {
     quantizer.converting || studio.isGenerating || studio.labComparison.isRunning || studio.localServer.active
@@ -379,6 +446,9 @@ struct QuantizationStudioView: View {
             }
           }
         }
+        if let output = quantizer.output, !quantizer.converting {
+          publishCard(output)
+        }
         if !quantizer.phase.isEmpty {
           VStack(alignment: .leading, spacing: 8) {
             if let progress = quantizer.progress {
@@ -413,13 +483,84 @@ struct QuantizationStudioView: View {
         }
         Text(
           L(
-            "Les modèles d’inférence sont éjectés avant conversion. Les poids source restent inchangés et la sortie doit être un nouveau dossier. LFM2 et LFM3 (denses) sont convertis par le moteur natif ; les autres architectures, dont LFM2-MoE et Ling, peuvent être lisibles par le moteur sans être convertibles ici.",
-            "Interactive models are unloaded before conversion. Source weights remain unchanged and output must be a new folder. Dense LFM2 and LFM3 are converted by the native engine; other architectures, including LFM2-MoE and Ling, may run in the engine without being convertible here."
+            "Les modèles d’inférence sont éjectés avant conversion. Les poids source restent inchangés et la sortie doit être un nouveau dossier. LFM2, LFM3 et Qwen 3.5 (denses) sont convertis par le moteur natif ; les autres architectures, dont LFM2-MoE, Ling, Qwen MoE et Gemma 4, peuvent être lisibles par le moteur sans être convertibles ici.",
+            "Interactive models are unloaded before conversion. Source weights remain unchanged and output must be a new folder. Dense LFM2, LFM3 and Qwen 3.5 are converted by the native engine; other architectures, including LFM2-MoE, Ling, Qwen MoE and Gemma 4, may run in the engine without being convertible here."
           )
         ).font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet).fixedSize(horizontal: false, vertical: true)
       }.padding(.horizontal, 32).padding(.top, 40).padding(.bottom, 36)
     }
     .font(StudioFonts.ui(13))
+  }
+
+  private var publishRepoValid: Bool {
+    let repo = quantizer.publishRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+    let parts = repo.split(separator: "/", omittingEmptySubsequences: false)
+    return parts.count == 2 && parts.allSatisfy { part in
+      !part.isEmpty && part.count <= 96 && !part.hasPrefix(".") && !part.contains("..")
+        && part.unicodeScalars.allSatisfy {
+          CharacterSet.alphanumerics.contains($0) && $0.isASCII || "-_.".unicodeScalars.contains($0)
+        }
+    }
+  }
+
+  private func publishCard(_ output: URL) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      StudioSectionTitle(title: L("Publier sur Hugging Face", "Publish to Hugging Face"), icon: "arrow.up.circle")
+      Text(
+        L(
+          "Crée le dépôt, envoie les shards et une carte de modèle (format EXL3, bpw, modèle source, licence, mesures de qualité réellement faites, « Converted with MLXL3 »).",
+          "Creates the repository and uploads the shards with a model card (EXL3 format, bpw, source model, license, quality measured here, “Converted with MLXL3”).")
+      ).font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.secondary).fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 8) {
+        TextField(L("compte/nom-du-modele", "owner/model-name"), text: $quantizer.publishRepo)
+          .studioField(monospaced: true)
+        Toggle(L("Privé", "Private"), isOn: $quantizer.publishPrivate).toggleStyle(.checkbox)
+      }
+      HStack(spacing: 8) {
+        if quantizer.tokenSaved {
+          Label(L("Jeton dans le trousseau", "Token in Keychain"), systemImage: "key.fill")
+            .font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.secondary)
+          Button(L("Oublier", "Forget")) { quantizer.forgetToken() }.buttonStyle(.studio)
+        } else {
+          SecureField(L("Jeton d’écriture hf_… (sinon hf auth login)", "Write token hf_… (or hf auth login)"), text: $tokenInput)
+            .studioField(monospaced: true)
+          Button(L("Enregistrer", "Save")) {
+            if quantizer.saveToken(tokenInput) { tokenInput = "" }
+          }
+          .buttonStyle(.studio).disabled(!HuggingFaceToken.isPlausible(tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+        Spacer()
+        Button {
+          confirmPublish = true
+        } label: {
+          Label(L("Publier…", "Publish…"), systemImage: "arrow.up.circle")
+        }
+        .buttonStyle(.studio(.primary)).disabled(!publishRepoValid || quantizer.publishing)
+      }
+      if quantizer.publishing {
+        ProgressView().controlSize(.small)
+      }
+      if let url = quantizer.published {
+        Button(url.absoluteString) { NSWorkspace.shared.open(url) }.buttonStyle(.link)
+      }
+      if let error = quantizer.publishError {
+        StudioNotice(kind: .warning, text: error)
+      }
+    }
+    .studioCard(padding: 15)
+    .confirmationDialog(
+      L("Publier ce modèle ?", "Publish this model?"), isPresented: $confirmPublish, titleVisibility: .visible
+    ) {
+      Button(quantizer.publishPrivate ? L("Publier en privé", "Publish privately") : L("Publier en public", "Publish publicly")) {
+        quantizer.publish()
+      }
+      Button(L("Annuler", "Cancel"), role: .cancel) {}
+    } message: {
+      Text(
+        "huggingface.co/\(quantizer.publishRepo.trimmingCharacters(in: .whitespacesAndNewlines)) · "
+          + output.lastPathComponent + " · "
+          + (quantizer.publishPrivate ? L("dépôt privé", "private repository") : L("dépôt public", "public repository")))
+    }
   }
 
   private func compatibility(_ label: String, available: Bool) -> some View {
