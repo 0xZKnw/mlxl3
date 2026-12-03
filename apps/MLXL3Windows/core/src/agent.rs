@@ -123,23 +123,37 @@ pub fn valid_path(path: &str) -> bool {
     }) {
         return false;
     }
-    path.split('/').all(|segment| {
-        let stem = segment
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let device = matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
-            || ((stem.starts_with("com") || stem.starts_with("lpt"))
-                && stem.len() == 4
-                && stem.as_bytes()[3].is_ascii_digit());
-        !segment.is_empty()
-            && segment != "."
-            && segment != ".."
-            && !segment.eq_ignore_ascii_case(".git")
-            && !segment.ends_with(['.', ' '])
-            && !device
-    })
+    path.split('/')
+        .all(|segment| windows_safe_segment(segment) && !segment.eq_ignore_ascii_case(".git"))
+}
+
+/// One path component Win32 stores as written: not empty, `.` or `..`, no trailing dot or space
+/// (Win32 drops them), and not a reserved device name. Callers refuse `\ : * ? " < > |` and
+/// control characters themselves.
+pub(crate) fn windows_safe_segment(segment: &str) -> bool {
+    // Win32 ignores spaces before the extension: `nul .txt` is the NUL device too.
+    let stem = segment
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ')
+        .to_ascii_lowercase();
+    // Reserved names, superscript ports included (`COM¹`, `LPT³`), as Win32 documents them.
+    let device = matches!(
+        stem.as_str(),
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$"
+    ) || stem
+        .strip_prefix("com")
+        .or_else(|| stem.strip_prefix("lpt"))
+        .is_some_and(|port| {
+            matches!(port, "¹" | "²" | "³")
+                || (port.len() == 1 && port.as_bytes()[0].is_ascii_digit())
+        });
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && !segment.ends_with(['.', ' '])
+        && !device
 }
 
 fn excluded(name: &str) -> bool {
@@ -748,7 +762,18 @@ mod tests {
 
     #[test]
     fn path_rule() {
-        for ok in ["a", "src/main.rs", ".env.example", "a b/c.txt", "console/x"] {
+        for ok in [
+            "a",
+            "src/main.rs",
+            ".env.example",
+            "a b/c.txt",
+            "console/x",
+            "com10.txt",
+            "lpt",
+            "comx",
+            "conin",
+            "com¹x",
+        ] {
             assert!(valid_path(ok), "{ok}");
         }
         for bad in [
@@ -765,6 +790,13 @@ mod tests {
             "nul",
             "con.d",
             "COM1.txt",
+            "lpt0",
+            "COM¹.txt",
+            "lpt³",
+            "nul .txt",
+            "src/CON  .rs",
+            "CONIN$",
+            "conout$.log",
             "a./b",
             "b ",
             "x\u{7f}",

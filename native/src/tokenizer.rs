@@ -340,7 +340,17 @@ fn inference_template(source: &str) -> String {
     output
 }
 
+/// SEC-2026-12-03-TEMPLATE-FUEL: instructions one chat-template render may execute. The
+/// template comes from the downloaded checkpoint: without a budget, nested `range` loops
+/// (10,000 items each) kept the engine busy on every request.
+const TEMPLATE_FUEL: u64 = 50_000_000;
+
 impl ChatTokenizer {
+    #[cfg(test)]
+    pub(crate) fn set_template_fuel(&mut self, fuel: Option<u64>) {
+        self.environment.set_fuel(fuel);
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let mut tokenizer = Tokenizer::from_file(path.join("tokenizer.json"))
             .map_err(|error| anyhow::anyhow!("loading tokenizer.json: {error}"))?;
@@ -381,6 +391,7 @@ impl ChatTokenizer {
         };
         ensure!(!template.trim().is_empty(), "chat template is empty");
         let mut environment = Environment::new();
+        environment.set_fuel(Some(TEMPLATE_FUEL));
         environment.set_trim_blocks(true);
         environment.set_lstrip_blocks(true);
         environment
@@ -1068,6 +1079,76 @@ print(json.dumps(t.apply_chat_template(json.loads(sys.argv[2]), tools=json.loads
 
     use super::*;
     use serde_json::json;
+
+    fn long_conversation(turns: usize) -> Value {
+        let mut messages = vec![json!({"role": "system", "content": "You are helpful."})];
+        for turn in 0..turns {
+            messages.push(json!({"role": "user", "content": format!("question {turn}")}));
+            messages.push(json!({"role": "assistant", "content": "<think>plan</think>answer",
+                "tool_calls": [{"type": "function", "function": {"name": "tool_1", "arguments": {"q": "x"}}}]}));
+            messages.push(json!({"role": "tool", "content": "result", "tool_call_id": "c1", "name": "tool_1"}));
+            messages.push(json!({"role": "assistant", "content": "final answer"}));
+        }
+        Value::Array(messages)
+    }
+
+    fn many_tools(count: usize) -> Vec<Value> {
+        (0..count)
+            .map(|i| json!({"type": "function", "function": {"name": format!("tool_{i}"),
+                "description": "does things", "parameters": {"type": "object",
+                "properties": {"q": {"type": "string"}, "n": {"type": "integer"}}, "required": ["q"]}}}))
+            .collect()
+    }
+
+    /// SEC-2026-12-03-TEMPLATE-FUEL: a checkpoint's template with nested loops (10^12
+    /// iterations) fails within its budget instead of holding the engine.
+    #[test]
+    fn a_hostile_chat_template_runs_out_of_fuel() {
+        let hostile = "{% for a in range(10000) %}{% for b in range(10000) %}{% for c in range(10000) %}{% endfor %}{% endfor %}{% endfor %}";
+        let root = fixture(hostile);
+        let tokenizer = ChatTokenizer::load(root.path()).unwrap();
+        let messages = json!([{"role": "user", "content": "hello"}]);
+        let started = std::time::Instant::now();
+        let error = tokenizer.render_values(&messages, None).unwrap_err();
+        assert!(format!("{error:#}").contains("fuel"), "{error:#}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+    }
+
+    /// The budget is no limit for real use: a ChatML template over 4,001 messages and 128 tools.
+    #[test]
+    fn the_template_budget_leaves_long_conversations_alone() {
+        let template = "{% for tool in tools %}{{ tool | tojson }}{% endfor %}{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}{% if m.tool_calls %}{% for c in m.tool_calls %}{{ c.function | tojson }}{% endfor %}{% endif %}<|im_end|>\n{% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}";
+        let root = fixture(template);
+        let tokenizer = ChatTokenizer::load(root.path()).unwrap();
+        let tools = many_tools(128);
+        let text = tokenizer
+            .render_values(&long_conversation(1000), Some(&tools))
+            .unwrap();
+        assert!(
+            text.matches("<|im_start|>").count() == 4002,
+            "every message rendered"
+        );
+    }
+
+    /// Real checkpoints (`MLXL3_TEMPLATE_DIRS`, colon-separated model folders): the largest
+    /// conversation above uses at most 1/50 of [`TEMPLATE_FUEL`]. Measured on 2026-12-03 with
+    /// Qwen3.8, Inkling 2, MiniCPM5, LFM2.5 and LFM3: 400k to 600k instructions.
+    #[test]
+    #[ignore = "needs local checkpoints in MLXL3_TEMPLATE_DIRS"]
+    fn real_templates_fit_well_within_the_budget() {
+        let dirs = std::env::var("MLXL3_TEMPLATE_DIRS").expect("MLXL3_TEMPLATE_DIRS");
+        let (messages, tools) = (long_conversation(1000), many_tools(128));
+        let mut checked = 0;
+        for dir in dirs.split(':').filter(|dir| !dir.is_empty()) {
+            let mut tokenizer = ChatTokenizer::load(Path::new(dir)).unwrap();
+            tokenizer.set_template_fuel(Some(TEMPLATE_FUEL / 50));
+            tokenizer
+                .render_values_with_thinking(&messages, Some(&tools), true)
+                .unwrap_or_else(|error| panic!("{dir}: {error:#}"));
+            checked += 1;
+        }
+        assert!(checked > 0, "no checkpoint in MLXL3_TEMPLATE_DIRS");
+    }
 
     fn fixture(template: &str) -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();

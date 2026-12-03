@@ -3,9 +3,65 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mlxl3_exl3.backend import (DEFAULT_CONTEXT, MAX_CONTEXT, PAGE_SIZE, BackendError,
-                                FakeBackend, is_exl3_checkpoint, new_token_budget, resolve_context)
+from mlxl3_exl3.backend import (DEFAULT_CONTEXT, MAX_CONTEXT, MAX_IMAGE_PIXELS, PAGE_SIZE,
+                                BackendError, FakeBackend, is_exl3_checkpoint, new_token_budget,
+                                open_image, resolve_context)
 from mlxl3_exl3.protocol import parse_request
+
+
+def _png(width: int, height: int, rows: bytes | None = None) -> bytes:
+    """A grayscale PNG; its pixels are zero rows unless `rows` (raw scanlines) is given."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    raw = rows if rows is not None else bytes(width + 1) * height
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+try:
+    import PIL  # noqa: F401
+    HAVE_PIL = True
+except ImportError:
+    HAVE_PIL = False
+
+
+@unittest.skipUnless(HAVE_PIL, "Pillow is not installed")
+class ImageTests(unittest.TestCase):
+    def test_small_pictures_open_as_rgb(self):
+        image = open_image(_png(3, 2, bytes([0, 1, 2, 3]) * 2))
+        self.assertEqual((image.mode, image.size), ("RGB", (3, 2)))
+
+    def test_an_oversized_picture_is_refused_before_decoding(self):
+        # 9000x9000 = 81 Mpx: under Pillow's own 89 Mpx warning, ~79 KiB of PNG, 81 MiB decoded.
+        bomb = _png(9000, 9000)
+        self.assertLess(len(bomb), 200_000)
+        self.assertGreater(9000 * 9000, MAX_IMAGE_PIXELS)
+        with self.assertRaises(BackendError) as caught:
+            open_image(bomb)
+        self.assertIn("9000x9000", str(caught.exception))
+        # The limit itself is accepted on the header (the zero pixels are not decoded here).
+        side = int(MAX_IMAGE_PIXELS ** 0.5)
+        from PIL import Image
+        import io
+        self.assertLessEqual(side * side, MAX_IMAGE_PIXELS)
+        self.assertEqual(Image.open(io.BytesIO(_png(side, 1))).size, (side, 1))
+
+    def test_other_formats_and_damaged_pictures_are_refused(self):
+        import io
+        from PIL import Image
+        gif = io.BytesIO()
+        Image.new("L", (2, 2)).save(gif, format="GIF")
+        tiff = io.BytesIO()
+        Image.new("L", (2, 2)).save(tiff, format="TIFF")
+        noisy = _png(64, 64, b"".join(b"\0" + bytes((x * 31 + y * 17) % 251 for x in range(64)) for y in range(64)))
+        for data in (gif.getvalue(), tiff.getvalue(), b"", b"\x89PNG\r\n\x1a\n", noisy[: len(noisy) // 2]):
+            with self.subTest(data=data[:12]):
+                with self.assertRaises(BackendError):
+                    open_image(data)
 
 
 class ContextTests(unittest.TestCase):

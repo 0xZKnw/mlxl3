@@ -105,7 +105,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install 'jinja2>=3.1,<4'
+      - run: python -m pip install 'jinja2>=3.1,<4' 'pillow>=11,<13'
       - name: EXL3 worker tests (fake backend, no GPU)
         working-directory: engines/exl3
         run: python -m unittest discover -s tests -t . -v
@@ -149,7 +149,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install 'jinja2>=3.1,<4'
+      - run: python -m pip install 'jinja2>=3.1,<4' 'pillow>=11,<13'
       - name: Install Rust tooling
         run: |
           rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal --component rustfmt --component clippy

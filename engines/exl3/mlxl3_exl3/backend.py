@@ -18,8 +18,31 @@ from . import chat_template
 from .protocol import is_greedy
 
 PAGE_SIZE = 256
+# SEC-2026-12-03-PIXELS: as the Windows app's attachments (core/src/extract.rs). Checked on the
+# header, before decoding: a ~100 KiB PNG can declare 80 megapixels, which Pillow decodes
+# without a warning (its own limit is 89).
+MAX_IMAGE_PIXELS = 64_000_000
+IMAGE_FORMATS = ("PNG", "JPEG", "WEBP")
 DEFAULT_CONTEXT = 16384
 MAX_CONTEXT = 1 << 20
+
+
+def open_image(data: bytes):
+    """One PNG, JPEG or WebP picture as RGB, its size checked before its pixels are decoded."""
+    import io
+    from PIL import Image
+    try:
+        image = Image.open(io.BytesIO(data), formats=IMAGE_FORMATS)
+    except (Image.DecompressionBombError, OSError, ValueError):
+        raise BackendError("an image is not a readable PNG, JPEG or WebP picture") from None
+    width, height = image.size
+    if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
+        raise BackendError(f"an image is {width}x{height} pixels; at most {MAX_IMAGE_PIXELS:,} are accepted")
+    try:
+        image.load()
+        return image.convert("RGB")
+    except (Image.DecompressionBombError, OSError, ValueError):
+        raise BackendError("an image is truncated or damaged") from None
 
 
 class BackendError(RuntimeError):
@@ -131,9 +154,7 @@ class Exl3Backend:
             return messages, []
         if not self.vision_capable:
             raise BackendError("this model has no vision component; images need a vision-language model")
-        import io
         from exllamav3 import Model
-        from PIL import Image
         if self.vision is None:
             vision = Model.from_config(self.config, component="vision")
             vision.load()
@@ -143,9 +164,8 @@ class Exl3Backend:
             images = message.get("images") or []
             aliases = []
             for data in images:
-                image = Image.open(io.BytesIO(data))
-                image.load()
-                embedding = self.vision.get_image_embeddings(tokenizer=self.tokenizer, image=image.convert("RGB"))
+                image = open_image(data)
+                embedding = self.vision.get_image_embeddings(tokenizer=self.tokenizer, image=image)
                 embeddings.append(embedding)
                 aliases.append(embedding.text_alias)
             content = message["content"]
