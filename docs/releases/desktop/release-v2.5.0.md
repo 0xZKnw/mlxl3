@@ -38,7 +38,11 @@ Requires **Apple Silicon and macOS 26.2+**. Download the DMG below, check for up
 
 ## Source and download
 
-Filled in after the build.
+- Source: [`1e0374492`](https://github.com/0xZKnw/mlxl3/commit/1e0374492) (tag `v2.5.0`).
+- `MLXL3-Desktop-v2.5.0-b99-Apple-Silicon.dmg`: 99,474,963 bytes, SHA-256 `96736fc6f74408177315725f4d19d6e1dfd4f812a3b5335a7cabef55db648749`.
+- `MLXL3-Desktop-v2.5.0-b99-Apple-Silicon.dmg.sha256`: 109 bytes.
+- Checks on the DMG and app: `hdiutil verify` valid; `codesign --verify --deep --strict` passes; version 2.5.0, build 99; `build-info.json` names commit `1e0374492`, no tracked changes, engine 2.0.44, macOS 27.2 SDK.
+- Bundled engine: `runtime-info` 2.0.44, commit `1e0374492d92`, bridge protocol 1, MLX and chat enabled, SHA-256 `e734bf7913c30d95484ccf4036d785e64b2f97f8af26f6d3c50964384f55c6b8`, identical to the binary in the engine 2.0.44 archive.
 
 ## Acknowledgements
 

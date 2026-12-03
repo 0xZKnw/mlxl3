@@ -54,7 +54,11 @@ Details: `opti.md`, entries `SERVER-2026-12-03`, `CONVERT-QWEN-20261203`, `INKLI
 
 ## Artifacts
 
-Filled in after the build.
+- Source: [`1e0374492`](https://github.com/0xZKnw/mlxl3/commit/1e0374492) (tag `engine-v2.0.44`).
+- `MLXL3-Engine-v2.0.44-arm64.tar.gz`: 69,954,835 bytes, SHA-256 `14ca969583d02e90d2bd45524391c00490139dd2a0d9d957bc8e5163616739d9`.
+- `MLXL3-Engine-v2.0.44-arm64.tar.gz.sha256`: 100 bytes.
+- Extracted into a fresh folder: `mlxl3` passes `codesign --verify --strict`, 17,089,552 bytes, SHA-256 `e734bf7913c30d95484ccf4036d785e64b2f97f8af26f6d3c50964384f55c6b8`. `runtime-info`: 2.0.44, commit `1e0374492d92`, bridge protocol 1, MLX and chat enabled; `mlxl3 serve --help` lists `--mtp-head` and `--dflash-draft`. The binary is identical to the runtime bundled in Desktop 2.5.0.
+- CI of `main` for this source was still queued when this release was published (published without waiting, at the maintainer's request).
 
 ## Acknowledgements
 
