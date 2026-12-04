@@ -63,7 +63,18 @@ Details: `opti.md`, entries `ENGINE-2026-12-04-QWEN4-NGRAM-TRELLIS` and `FIX-202
 
 ## Artifacts
 
-To be completed after the build.
+- Source: [`3a8caeb88`](https://github.com/0xZKnw/mlxl3/commit/3a8caeb88bf99956163a1e35d7844a638390f287) (tag `engine-v2.0.49`).
+- `MLXL3-Engine-v2.0.49-arm64.tar.gz`: 69,727,351 bytes, SHA-256 `f944bacf3b984789b4b58d1cc0b88fbbdd147be7503fff81c4603e655cd7b285`.
+- `MLXL3-Engine-v2.0.49-arm64.tar.gz.sha256`: 100 bytes.
+- Extracted into a fresh folder:
+  - `mlxl3` passes `codesign --verify --strict`; 16,372,096 bytes, SHA-256 `f34f544f44b387882c68a84ea8255bb3956b17dc75d0f09b160e05bead963062`;
+  - `runtime-info`: 2.0.49, commit `3a8caeb88bf9`, bridge protocol 1, MLX and chat enabled;
+  - the binary is identical to the runtime bundled in Desktop 2.5.5.
+- **Smoke test on this binary** (0xzknw Qwen4 2.46 bpw at `92e141bb`, from its installed folder, real bridge and server, sampled):
+  - loaded in 4.5 s;
+  - none, low, high and xhigh answered correctly (391, 42), with thinking in the reasoning phase;
+  - `get_weather` came back as a tool call;
+  - Agent mode, 2 of 2 runs passed. One run wrote "Je regarde." and then a call: the text was shown without markers and the `list_files` call ran.
 
 ## Acknowledgements
 

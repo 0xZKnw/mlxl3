@@ -34042,7 +34042,7 @@ Préenregistrement avant prototype ou mesure. Base `43deef5f`, worktree indépen
   - SourceHat désinstallé à la demande de l'utilisateur : entrée retirée de `models.json`, dossier (52 Go) mis à la Corbeille.
 - **Non vérifié** : prefill long, longs contextes, mémoire, qualité. Kani non lancé (préférence utilisateur).
 
-### RELEASE-2026-12-04-QWEN4-246 — EN COURS (demandes utilisateur « mets aussi mon exl3 de qwen4 en modèles recommandés (tout devant dans la famille qwen) », « désinstalle celui de sourcehat », « fais une nouvelle release aussi ») : moteur 2.0.49 / Desktop 2.5.5 (build 104)
+### RELEASE-2026-12-04-QWEN4-246 — PUBLIÉ (demandes utilisateur « mets aussi mon exl3 de qwen4 en modèles recommandés (tout devant dans la famille qwen) », « désinstalle celui de sourcehat », « fais une nouvelle release aussi ») : moteur 2.0.49 / Desktop 2.5.5 (build 104)
 
 - **Contenu** :
   - FIX-2026-12-04-QWEN4-AGENT ;
@@ -34054,4 +34054,16 @@ Préenregistrement avant prototype ou mesure. Base `43deef5f`, worktree indépen
   - `scripts/check_native_coverage.py` : voir le log de release.
 - **Non lancé** : `scripts/check-desktop.sh`. Un lancement a été interrompu sur décision de l'utilisateur (« pas besoin, on l'a fait avant et là c'étaient des changements mineurs »), donc les fichiers Swift et de tests modifiés ne sont pas vérifiés par compilation. Kani non lancé.
 - **CI de `main` avant cette release** : `Native Rust checks` et `Regression checks` échouent déjà sur `d8adf145d` et `649efb881`, avec les mêmes jobs (E0061 direct-metal, `base64` absent pour Kani, `test_kani_ci`, `env_inventory`). Ces échecs ne viennent pas de cette release et ne sont pas corrigés.
-- **Résultat** : en cours (build et publication à suivre).
+- **Couverture** : `scripts/check_native_coverage.py` après `--inventory` : l'inventaire correspond (395 fichiers). `docs/env-variables.md` a été régénéré (470 variables) : il était déjà périmé sur `main`, ce qui explique l'échec CI `env_inventory`.
+- **Build** : `scripts/build-macos-dmg.sh` avec `MLXL3_ENGINE_RELEASE_TAG=engine-v2.0.49`. Le premier essai a échoué à l'empaquetage, faute de `.venv` dans le worktree. Le second, avec `MLXL3_BUILD_PYTHON` pointant le venv du dépôt principal, a réussi. Log : `build/qwen4-moe-20261204/checks/build-release-2.0.49.log`.
+- **Artefacts** (source `3a8caeb88`, `tracked_changes: false`) :
+  - moteur `MLXL3-Engine-v2.0.49-arm64.tar.gz` : 69 727 351 octets, SHA-256 `f944bacf…b285`. Binaire `mlxl3` : 16 372 096 octets, SHA-256 `f34f544f…3062`, identique au runtime du DMG ;
+  - DMG `MLXL3-Desktop-v2.5.5-b104-Apple-Silicon.dmg` : 99 147 683 octets, SHA-256 `58ce49af…eae5`.
+  - `hdiutil verify` et les vérifications `codesign` passent ; versions 2.5.5 / 104.
+- **Smoke test du binaire publié** (modèle 2.46 bpw installé, `92e141bb`) : chargement en 4,5 s ; none, low, high et xhigh corrects ; `get_weather` en appel d'outil ; Agent 2 sur 2. Un essai a écrit « Je regarde. » puis un `<tool_call>` : le texte s'affiche sans marqueur et l'appel s'exécute.
+  - Preuves : `/private/tmp/claude-501/s/610052678252/scratchpad/release-smoke-2.0.49.json` et `release-smoke-agent-2.0.49.json` (temporaires).
+- **Publication** :
+  - `main` poussé en avance rapide jusqu'à `3a8caeb88`, avec les tags `engine-v2.0.49` et `v2.5.5` ;
+  - releases GitHub `engine-v2.0.49` (`--latest=false`) et `v2.5.5` (latest). Les empreintes en ligne correspondent aux fichiers locaux.
+  - L'installeur Windows est construit par la CI à partir du tag.
+  - L'app installée n'a pas été remplacée.
