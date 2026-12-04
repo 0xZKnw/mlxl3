@@ -388,6 +388,8 @@ struct AssistantPart: Codable, Identifiable, Sendable {
     var startedAt: Date?
     var elapsed: Double?
     var interrupted: Bool?
+    /// A processing part's `generation_status` phase (nil in older saves and engines).
+    var phase: String?
 
     init(kind: Kind, text: String = "", toolID: String? = nil) {
         id = UUID()
@@ -589,13 +591,23 @@ final class ChatMessage: ObservableObject, Identifiable {
         streamRevision &+= 1
     }
 
-    func processing(_ label: String) {
+    /// Shows `label` on the step the engine is in (`phase`: its `generation_status` phase,
+    /// "stopping" for Stop). New text in the same phase ("Reading context · 512 / 9000
+    /// tokens", then "· 1024 / 9000") only changes the label; another phase closes this part
+    /// with its own time and starts a new clock. AGENT-2026-12-04-LOGS-FIXES F8/F9: one part
+    /// relabelled across phases made the logs show "Stopping generation…" for 302 s, the time
+    /// the context had been read before Stop. `interrupting`: the part before ends unfinished.
+    func processing(_ label: String, phase: String? = nil, interrupting: Bool = false) {
         objectWillChange.send()
         endThinking()
+        if let last = parts.last, last.kind == .processing, last.elapsed == nil, last.phase != phase {
+            endProcessing(interrupted: interrupting)
+        }
         if parts.last?.kind != .processing || parts.last?.elapsed != nil {
             parts.append(AssistantPart(kind: .processing))
         }
         parts[parts.count - 1].text = label
+        parts[parts.count - 1].phase = phase
         streamRevision &+= 1
     }
 

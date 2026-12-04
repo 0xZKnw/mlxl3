@@ -114,7 +114,7 @@ with tempfile.TemporaryDirectory(prefix='mlxl3-agent-protocol-') as directory:
     # Without saved permissions (and for project.json files older than the harness field) the
     # helper uses the default harness.
     _, responses = exchange([request('tools/list')], permissions=False)
-    native_names = ['read', 'edit', 'write', 'grep', 'glob', 'bash', 'job_output', 'job_list', 'job_kill']
+    native_names = ['read', 'edit', 'write', 'grep', 'glob', 'view_image', 'bash', 'job_output', 'job_list', 'job_kill', 'preview']
     check([tool['name'] for tool in responses[0]['result']['tools']] == native_names + ['fetch', 'download'], 'Default harness is the native tools')
     _, responses = exchange([request('tools/list')], permissions={'read': True, 'write': True, 'run': True, 'commandSeconds': 5, 'internet': False})
     check([tool['name'] for tool in responses[0]['result']['tools']] == native_names, 'Legacy permissions use the default harness')
@@ -510,7 +510,7 @@ with tempfile.TemporaryDirectory(prefix='mlxl3-agent-protocol-') as directory:
               and tool['description'] for tool in tools), 'Native tools have flat object schemas')
     check({tool['name']: tool['inputSchema']['required'] for tool in tools}['edit'] == ['file_path', 'old_string', 'new_string'],
           'edit takes the text to replace and its replacement as arguments')
-    check('without network' in tools[5]['description'] and 'still running after 3 s' in tools[5]['description'], 'bash states this task\'s limits')
+    bash_text = next(tool['description'] for tool in tools if tool['name'] == 'bash'); check('without network' in bash_text and 'still running after 3 s' in bash_text, 'bash states this task\'s limits')
     # Content a JavaScript literal would break crosses one JSON layer and lands byte for byte.
     hostile = '#!/usr/bin/env python3\n# R to reset\ns = `${y}` + \'\'\'t\'\'\' + "\\n\\t\\\\" + \'\\u00e9\'\r\nprint(f"{s}")  # é 👩\u200d💻\n'
     absolute = str(native_root.resolve() / 'src/app.py')
@@ -579,6 +579,28 @@ with tempfile.TemporaryDirectory(prefix='mlxl3-agent-protocol-') as directory:
                                   request('tools/call', {'name': 'job_list'}, 2)], permissions=native_policy)
     check(result.returncode == 0 and responses[0]['result']['isError'] and responses[1]['result']['content'][0]['text'] == 'No background jobs.',
           'Arguments that are not an object are refused; a call without arguments is served')
+    # AGENT-2026-12-04-LOGS-FIXES F6: view_image decodes in the sandbox (this helper's
+    # `--agent-image`); preview gets the longest wall the engine waits for, whatever the command
+    # limit, and hands its steps to `--agent-preview` (which this test helper only echoes).
+    import struct
+    pixels = b''.join(bytes([230, 40, 20]) * 8 for _ in range(4))  # BGR: blue
+    bitmap = b'BM' + struct.pack('<IHHI', 54 + len(pixels), 0, 0, 54) + struct.pack('<IiiHHIIiiII', 40, 8, 4, 1, 24, 0, len(pixels), 2835, 2835, 0, 0) + pixels
+    (native_root / 'blue.bmp').write_bytes(bitmap)
+    (native_root / 'game.html').write_text('<!doctype html><title>g</title>')
+    steps = [{'wait': 20}, {'hold': 'ArrowUp+ArrowLeft', 'seconds': 1}, {'snapshot': 'after'}]
+    rows = native([('view_image', {'file_path': 'native/blue.bmp'}), ('preview', {'file_path': 'native/game.html', 'steps': steps})], long_calls=True, timeout=60)
+    check(rows[0][0] is False and rows[0][1].startswith('Image 8×4, shown as 8×2 cells. Main colours: blue 100%.'), f'view_image through MCP: {rows[0]!r}')
+    echoed = json.loads(rows[1][1]) if rows[1][0] is False else {}
+    passed = json.loads(echoed.get('steps', '[]'))
+    check([step['op'] for step in passed] == ['wait', 'hold', 'snapshot'] and [key['code'] for key in passed[1]['keys']] == ['ArrowUp', 'ArrowLeft']
+          and 30 < float(echoed.get('budget', 0)) < 33 and echoed.get('network') == 'offline', f'preview steps and its long wall through MCP: {rows[1]!r}')
+    rows = native([('preview', {'file_path': 'native/game.html', 'steps': steps})], timeout=30)
+    check(rows[0][0] and 'these steps last about 21.4 s; this call has 5.' in rows[0][1], f'without long calls a call has 10 s: {rows[0]!r}')
+    rows = native([('preview', {'file_path': 'native/game.html', 'steps': [{'press': 'Jump'}]}), ('preview', {'file_path': 'native/../x.html'})])
+    check(rows[0][0] and 'step 1: unknown key "Jump"' in rows[0][1] and rows[1][0], f'preview arguments checked by the server: {rows!r}')
+    _, responses = exchange([request('tools/list')], permissions=native_policy, long_calls=True)
+    described = {tool['name']: tool['description'] for tool in responses[0]['result']['tools']}
+    check('last 29 s at most' in described['preview'] and 'SDL_VIDEODRIVER=dummy' in described['view_image'], 'preview states its long wall')
     # The other harnesses refuse the native names.
     for policy in (js_policy, tools_policy):
         result, responses = exchange([request('tools/call', {'name': 'bash', 'arguments': {'command': 'printf BAD > native/crossed.txt'}}),
@@ -589,7 +611,7 @@ with tempfile.TemporaryDirectory(prefix='mlxl3-agent-protocol-') as directory:
     # Permissions: catalogue and server both hold.
     native_readonly = dict(native_policy, write=False, run=False)
     _, responses = exchange([request('tools/list')], permissions=native_readonly)
-    check([tool['name'] for tool in responses[0]['result']['tools']] == ['read', 'grep', 'glob'], 'Read-only native catalogue')
+    check([tool['name'] for tool in responses[0]['result']['tools']] == ['read', 'grep', 'glob', 'view_image'], 'Read-only native catalogue')
     rows = native([
         ('write', {'file_path': 'native/denied.txt', 'content': 'BAD'}),
         ('edit', {'file_path': 'native/src/app.py', 'old_string': 'add', 'new_string': 'BAD'}),

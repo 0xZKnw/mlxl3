@@ -261,7 +261,7 @@ queue_rest() {
     combine StudioHardeningCombined.swift "${app_sources}/UpdateManager.swift" tests/studio-hardening-check.swift
     queue_compile hardening "${(@)sources:#*/UpdateManager.swift}" "${math_objects[@]}" \
         "${test_dir}/StudioHardeningCombined.swift" -o "${test_dir}/check"
-    queue_compile agent-sandbox -O "${app_sources}/AgentSandbox.swift" "${app_sources}/AgentJavaScript.swift" "${app_sources}/AgentNetwork.swift" "${app_sources}/AgentTools.swift" \
+    queue_compile agent-sandbox -O "${app_sources}/AgentSandbox.swift" "${app_sources}/AgentJavaScript.swift" "${app_sources}/AgentNetwork.swift" "${app_sources}/AgentTools.swift" "${app_sources}/AgentImage.swift" "${app_sources}/AgentPreviewSteps.swift" \
         tests/agent-sandbox-check.swift -o "${test_dir}/agent-sandbox-check"
     queue_studio_model_check studio-modes StudioModesCombined.swift tests/studio-modes-check.swift
     queue_app_check model-storage tests/model-storage-check.swift
@@ -332,7 +332,7 @@ queue_tail() {
     swiftc_args=(-swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path "${test_dir}/modules" "${mlxl3_swiftc_args[@]}")
     swiftc_args+=(-I "${binary_dir}" -I "${binary_dir}/Modules")
     queue_app_check studios tests/studios-check.swift
-    queue_compile studios-agent "${app_sources}/AgentSandbox.swift" "${app_sources}/AgentJavaScript.swift" "${app_sources}/AgentNetwork.swift" "${app_sources}/AgentTools.swift" tests/agent-sandbox-check.swift \
+    queue_compile studios-agent "${app_sources}/AgentSandbox.swift" "${app_sources}/AgentJavaScript.swift" "${app_sources}/AgentNetwork.swift" "${app_sources}/AgentTools.swift" "${app_sources}/AgentImage.swift" "${app_sources}/AgentPreviewSteps.swift" tests/agent-sandbox-check.swift \
         -o "${test_dir}/studios-agent-check"
     swiftc_args=(-swift-version 6 -warnings-as-errors -parse-as-library "${mlxl3_swiftc_args[@]}")
     queue_app_binary studio-workspace "${test_dir}/studio-workspace-check" -I "${binary_dir}" \
@@ -387,6 +387,8 @@ run_rest() {
     await_compile agent-sandbox
     "${test_dir}/agent-sandbox-check"
     "${test_python}" tests/check-agent-protocol.py "${test_dir}/agent-sandbox-check"
+    # The Agent's preview and view_image through the real app (WebKit, ImageIO; no model).
+    "${test_python}" tests/check-agent-preview.py "${binary_dir}/MLXL3Studio"
     await_compile studio-modes
     fixture_timeout=180 run_fixture_check "${test_dir}/studio-modes-check" "$PWD/tests/fake-mode-engine.py" | tee "${test_dir}/studio-modes.log"
     grep -q "^Studio modes checks passed:" "${test_dir}/studio-modes.log"

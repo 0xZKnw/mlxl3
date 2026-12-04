@@ -86,6 +86,40 @@ enum AgentJavaScript {
     return names
   }
 
+  /// Host functions only the native tools call (`view_image`, `preview`), under `permissions`.
+  static func nativeFunctions(_ permissions: AgentPermissions) -> [String] {
+    (permissions.read ? ["image"] : []) + (permissions.read && permissions.run ? ["preview"] : [])
+  }
+
+  /// AGENT-2026-12-04-LOGS-FIXES F6: seconds a `preview` page runs without steps, and the
+  /// margin its helper needs besides its steps (WebKit's start, the page load).
+  static let previewSeconds = 2.0
+  static let previewMargin = 4.0
+
+  /// Output of the `preview` helper, read on another queue: the reader stores it once, the
+  /// kernel waits for it (no captured `var` shared between the two).
+  final class PreviewOutput: @unchecked Sendable {
+    private let lock = NSLock()
+    private let done = DispatchSemaphore(value: 0)
+    private var data: Data?
+    func finish(_ value: Data) {
+      lock.lock()
+      data = value
+      lock.unlock()
+      done.signal()
+    }
+    func wait(seconds: Double) -> Data? {
+      guard done.wait(timeout: .now() + seconds) == .success else { return nil }
+      lock.lock()
+      defer { lock.unlock() }
+      return data
+    }
+  }
+
+  /// Wall of one `preview` call: the longest wall whenever the engine waits for it, whatever
+  /// the command limit, since a game needs time to load and to be played.
+  static func previewWall(longCalls: Bool) -> Double { longCalls ? longestWall : seconds }
+
   static func toolDescription(
     _ permissions: AgentPermissions, wall: Double = seconds, persistent: Bool = false
   ) -> String {
@@ -733,7 +767,7 @@ enum AgentJavaScript {
       "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
     // `edit` is read then write, both of which it requires.
-    guard functions(permissions).contains(op) else {
+    guard functions(permissions).contains(op) || nativeFunctions(permissions).contains(op) else {
       return failure("\(op) is not enabled in this task")
     }
     switch op {
@@ -755,6 +789,22 @@ enum AgentJavaScript {
         let path = String(decoding: name, as: UTF8.self)
         return path.hasPrefix("./") ? String(path.dropFirst(2)) : path
       }.sorted()
+      // AGENT-2026-12-04-LOGS-FIXES F2: `glob` also asks what git ignores (`target/`,
+      // `node_modules/`): a real `glob "*"` listed 3 189 paths, the first 500 all build output.
+      // Folders end with `/`. Not a repository, or no git: nothing is ignored.
+      if args.first as? String == "ignored" {
+        var ignored: [String] = []
+        if FileManager.default.fileExists(atPath: root.appendingPathComponent(".git").path),
+          let found = sandboxed(
+            "git ls-files -z --others --ignored --exclude-standard --directory 2>/dev/null",
+            limit: maximumListBytes),
+          !found.interrupted, found.status == 0
+        {
+          ignored = (found.raw ?? Data(found.output.utf8)).split(separator: 0, omittingEmptySubsequences: true)
+            .map { String(decoding: $0, as: UTF8.self) }
+        }
+        return ["ok": true, "value": ["files": paths, "ignored": ignored]]
+      }
       var reply: [String: Any] = ["ok": true, "value": paths]
       if full {
         reply["note"] = "stopped at 256 KiB of paths, \(paths.count) shown; use search(regex, path) or run(\"find ...\") for the rest"
@@ -906,7 +956,9 @@ enum AgentJavaScript {
       switch op {
       case "kill": value = jobs.kill(id)
       case "wait":
-        var seconds = min(25, remaining - 0.5)
+        // AGENT-2026-12-04-LOGS-FIXES F4: the whole call (up to `longestWall`), not 25 s: a build
+        // of a few minutes cost one round per 25 s poll ("still running after 27 s", "49 s").
+        var seconds = remaining - 0.5
         if args.count >= 2, let asked = args[1] as? NSNumber {
           guard asked.doubleValue.isFinite, asked.doubleValue >= 0 else { return failure("seconds must be 0 or more") }
           seconds = min(asked.doubleValue, remaining - 0.5)
@@ -925,6 +977,75 @@ enum AgentJavaScript {
       }
       guard let value else { return failure("there is no job \(id); jobs() lists them") }
       return ["ok": true, "value": value]
+    case "image":
+      // AGENT-2026-12-04-LOGS-FIXES F6: this binary's `--agent-image`, run in the sandbox like
+      // every read, decodes and scales the picture; this process only reads its pixels. (sips
+      // could not: it writes to the user's temporary folder first, which the sandbox refuses.)
+      guard let path = text(0), AgentSandbox.validPath(path) else { return failure("the path must be a file of the project") }
+      let lower = path.lowercased()
+      guard [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".heic"].contains(where: { lower.hasSuffix($0) }) else {
+        return failure("view_image reads PNG, JPEG, GIF, BMP, TIFF, WebP or HEIC files; for a web page use preview")
+      }
+      guard
+        let decoded = sandboxed(
+          "exec \(quote(CommandLine.arguments[0])) --agent-image \(quote("./" + path)) 2>/dev/null",
+          seconds: 10, limit: AgentImage.sampleSide * AgentImage.sampleSide * 4 + 128),
+        decoded.status == 0, !decoded.interrupted,
+        let sample = AgentImage.sample(decoded.raw ?? Data(decoded.output.utf8))
+      else { return failure("\(path) is not an image this Mac can read") }
+      return ["ok": true, "value": AgentImage.describe(sample.pixels, size: (sample.width, sample.height))]
+    case "preview":
+      guard let path = text(0), AgentSandbox.validPath(path),
+        path.lowercased().hasSuffix(".html") || path.lowercased().hasSuffix(".htm")
+      else { return failure("preview shows an .html file of the project") }
+      let steps: [[String: Any]]
+      do {
+        steps = try AgentPreviewSteps.parse(
+          args.count >= 3 ? args[2] : nil, wait: args.count >= 2 ? AgentPreviewSteps.number(args[1]) : nil,
+          defaultWait: previewSeconds)
+      } catch let error as AgentPreviewSteps.Invalid {
+        return failure(error.text)
+      } catch { return failure("the steps are invalid") }
+      // The helper gets what is left of the call; it stops its steps in time to answer.
+      let budget = remaining - 0.8
+      let needed = AgentPreviewSteps.duration(steps)
+      guard budget - previewMargin >= needed else {
+        let left = max(0, budget - previewMargin)
+        return failure(
+          "these steps last about \(AgentPreviewSteps.text(needed)) s; this call has \(AgentPreviewSteps.text(left)) s for them. Shorten the waits and holds.")
+      }
+      guard let stepsJSON = try? JSONSerialization.data(withJSONObject: steps),
+        let stepsText = String(data: stepsJSON, encoding: .utf8)
+      else { return failure("the steps are invalid") }
+      let process = Process()
+      process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+      process.arguments = [
+        "--agent-preview", root.path, path, stepsText, String(budget), permissions.internet ? "net" : "offline",
+      ]
+      process.environment = AgentSandbox.helperEnvironment
+      let output = Pipe()
+      process.standardOutput = output
+      process.standardError = FileHandle.nullDevice
+      process.standardInput = FileHandle.nullDevice
+      do { try process.run() } catch { return failure("the preview could not start: \(error.localizedDescription)") }
+      let limit = deadline - 0.3
+      let received = PreviewOutput()
+      let reader = DispatchQueue(label: "mlxl3.preview.reader")
+      reader.async {
+        received.finish(output.fileHandleForReading.readDataToEndOfFile())
+      }
+      while process.isRunning && ProcessInfo.processInfo.systemUptime < limit { usleep(50_000) }
+      if process.isRunning {
+        process.terminate()
+        kill(process.processIdentifier, SIGKILL)
+        _ = received.wait(seconds: 1)
+        return failure("the preview did not finish within this call")
+      }
+      guard let data = received.wait(seconds: 1),
+        let line = String(data: data, encoding: .utf8)?.split(separator: "\n").last,
+        let reply = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+      else { return failure("the preview gave no answer") }
+      return reply
     case "fetch":
       guard let address = text(0) else { return failure("the URL must be a string") }
       let body = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -1577,9 +1698,13 @@ enum AgentJavaScript {
         if (shown && !shown.endsWith("\n")) shown += "\n";
         return shown;
       };
+      // AGENT-2026-12-04-LOGS-FIXES F3: `cargo check | tail -20` ends with tail's status, so
+      // "cargo: command not found" came back with exit code 0 (seen in real conversations).
+      const masked = (job) => job.status === 0 && /(^|\n)[^\n]*: (command )?not found(\n|$)/.test(String(job.output ?? ""))
+        ? "[a command was not found, yet the exit code is 0: a pipeline reports only its last command] " : "";
       const jobState = (job) => job.running
         ? "[job " + job.id + " still running after " + job.seconds + " s]"
-        : "[job " + job.id + (job.stopped ? " stopped" : " finished") + " after " + job.seconds + " s; exit code: " + job.status + "]";
+        : masked(job) + "[job " + job.id + (job.stopped ? " stopped" : " finished") + " after " + job.seconds + " s; exit code: " + job.status + "]";
       const tools = {
         read: (a) => {
           const offset = a.offset ?? 1, limit = a.limit ?? 200;
@@ -1623,15 +1748,31 @@ enum AgentJavaScript {
           const folder = (a.path ?? "").replace(/^\.\//, "").replace(/\/+$/, "");
           const inside = folder && folder !== "." ? folder + "/" : "";
           const matcher = globPattern(pattern), names = !pattern.includes("/");
-          const found = host("list", [], "glob")
+          // What git ignores is left out unless the call names it: the folder in `path` or
+          // at the start of the pattern, or a file by its exact name.
+          const listed = host("list", ["ignored"], "glob");
+          const wild = pattern.search(/[*?{\[]/);
+          const asked = inside + (names ? "" : pattern.slice(0, wild < 0 ? pattern.length : wild));
+          const folders = listed.ignored.filter((entry) => entry.endsWith("/") && !asked.startsWith(entry));
+          const files = new Set(wild < 0 ? [] : listed.ignored.filter((entry) => !entry.endsWith("/")));
+          let hidden = 0;
+          const found = listed.files
             .filter((path) => path.startsWith(inside))
             .filter((path) => {
               const rest = path.slice(inside.length);
               return matcher.test(names ? rest.slice(rest.lastIndexOf("/") + 1) : rest);
+            })
+            .filter((path) => {
+              if (!files.has(path) && !folders.some((entry) => path.startsWith(entry))) return true;
+              hidden += 1;
+              return false;
             });
-          if (!found.length) return "No files match.";
+          const left = hidden
+            ? hidden + (hidden === 1 ? " match" : " matches") + " ignored by .gitignore " + (hidden === 1 ? "is" : "are")
+              + " not listed: name the folder in `path` to list them" : "";
+          if (!found.length) return left ? "No files match (" + left + ")." : "No files match.";
           if (found.length > 500) warn("glob: " + found.length + " matches; the first 500 are listed, narrow the pattern");
-          return found.slice(0, 500).join("\n");
+          return found.slice(0, 500).join("\n") + (left ? "\n(" + left + ")" : "");
         },
         bash: (a) => {
           if (a.run_in_background === true) {
@@ -1644,7 +1785,7 @@ enum AgentJavaScript {
             return shown + "[still running: it continues as background job " + result.job
               + "; job_output with job_id " + result.job + " reads it (wait: true blocks until it ends), job_kill stops it]";
           }
-          return shown + (result.stopped ? "[stopped by the time or output limit] " : "") + "[exit code: " + result.status + "]";
+          return shown + (result.stopped ? "[stopped by the time or output limit] " : "") + masked(result) + "[exit code: " + result.status + "]";
         },
         job_output: (a) => {
           const job = host("wait", a.wait === true ? [a.job_id] : [a.job_id, 0], "job_output");
@@ -1658,6 +1799,8 @@ enum AgentJavaScript {
           const job = host("kill", [a.job_id], "job_kill");
           return jobText(job) + jobState(job);
         },
+        view_image: (a) => host("image", [a.file_path], "view_image"),
+        preview: (a) => host("preview", [a.file_path, a.wait === undefined ? null : a.wait, a.steps === undefined ? null : a.steps], "preview"),
         fetch: (a) => {
           const page = host("fetch", [a.url], "fetch");
           return "HTTP " + page.status + " " + page.type + " " + page.url + "\n\n" + page.text;

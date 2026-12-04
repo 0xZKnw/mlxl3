@@ -14,6 +14,13 @@ enum HTMLPreview {
   static let policy =
     "default-src 'none'; script-src 'unsafe-inline' data: blob: mlxl3-preview: \(remoteSources); style-src 'unsafe-inline' mlxl3-preview: \(remoteSources); img-src data: blob: mlxl3-preview: \(remoteSources); font-src data: mlxl3-preview: \(remoteSources); media-src data: blob: mlxl3-preview: \(remoteSources); connect-src mlxl3-preview: \(remoteSources); frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts"
 
+  /// AGENT-2026-12-04-LOGS-FIXES F6: the Agent's `preview` keeps the page's own origin, else
+  /// WebKit hides every error of an opaque-origin page ("Script error.", no message or line)
+  /// and the report says nothing useful. Storage stays ephemeral (`nonPersistent`), and the
+  /// preview's start script makes storage fail as it does in this sandboxed preview.
+  static let sameOriginPolicy = policy.replacingOccurrences(
+    of: "sandbox allow-scripts", with: "sandbox allow-scripts allow-same-origin")
+
   static func isDocument(_ source: String) -> Bool {
     let start = source.drop(while: { $0.isWhitespace }).prefix(64).lowercased()
     return start.hasPrefix("<!doctype html") || start.hasPrefix("<html>")
@@ -102,12 +109,20 @@ enum HTMLPreview {
     return data
   }
 
-  static func makeWebView(source: String, workspace: URL? = nil, file: URL? = nil) async throws
-    -> WKWebView
-  {
+  /// `remote`: the dependency CDNs may serve scripts (an Agent task without Internet turns it
+  /// off). `startScript` runs before the page's own scripts (the Agent's `preview` log);
+  /// `sameOrigin`: `sameOriginPolicy` instead of `policy` (the Agent's `preview` only).
+  static func makeWebView(
+    source: String, workspace: URL? = nil, file: URL? = nil, remote: Bool = true,
+    startScript: String? = nil, sameOrigin: Bool = false
+  ) async throws -> WKWebView {
     guard source.utf8.count <= maximumBytes else { throw CocoaError(.fileReadTooLarge) }
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
+    if let startScript {
+      configuration.userContentController.addUserScript(
+        WKUserScript(source: startScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
     var documentURL = pageURL
     if let workspace, let file {
       _ = try data(at: file, in: workspace)
@@ -116,12 +131,14 @@ enum HTMLPreview {
       documentURL = pageURL.deletingLastPathComponent().appendingPathComponent(
         String(canonical.path.dropFirst(root.path.count + 1)))
     }
-    let page = PreviewPage(source: source, documentURL: documentURL, workspace: workspace)
+    let page = PreviewPage(
+      source: source, documentURL: documentURL, workspace: workspace,
+      policy: sameOrigin ? sameOriginPolicy : policy)
     configuration.setURLSchemeHandler(page, forURLScheme: pageURL.scheme!)
     // Only dependency CDNs can supply remote resources; host files and LAN stay blocked.
     let patterns =
       ["^mlxl3-preview://document/", "^data:", "^blob:"]
-      + remoteOrigins.map { "^" + $0.replacingOccurrences(of: ".", with: "[.]") + "/" }
+      + (remote ? remoteOrigins : []).map { "^" + $0.replacingOccurrences(of: ".", with: "[.]") + "/" }
     let rules: [[String: Any]] =
       [["trigger": ["url-filter": ".*"], "action": ["type": "block"]]]
       + patterns.map {
@@ -129,7 +146,7 @@ enum HTMLPreview {
       }
     let encoded = String(decoding: try JSONSerialization.data(withJSONObject: rules), as: UTF8.self)
     let list = try await WKContentRuleListStore.default().compileContentRuleList(
-      forIdentifier: "MLXL3HTMLDependencies-v2", encodedContentRuleList: encoded)
+      forIdentifier: remote ? "MLXL3HTMLDependencies-v2" : "MLXL3HTMLOffline-v1", encodedContentRuleList: encoded)
     try Task.checkCancellation()
     if let list {
       configuration.userContentController.add(list)
@@ -201,10 +218,12 @@ private final class PreviewPage: NSObject, WKURLSchemeHandler, WKNavigationDeleg
   let source: String
   let documentURL: URL
   let workspace: URL?
-  init(source: String, documentURL: URL, workspace: URL?) {
+  let policy: String
+  init(source: String, documentURL: URL, workspace: URL?, policy: String) {
     self.source = source
     self.documentURL = documentURL
     self.workspace = workspace
+    self.policy = policy
   }
 
   func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
@@ -239,7 +258,7 @@ private final class PreviewPage: NSObject, WKURLSchemeHandler, WKNavigationDeleg
           headerFields: [
             "Content-Type": type,
             "Access-Control-Allow-Origin": "*",
-            "Content-Security-Policy": HTMLPreview.policy,
+            "Content-Security-Policy": policy,
             "Cache-Control": "no-store",
           ])
       else { throw URLError(.badServerResponse) }

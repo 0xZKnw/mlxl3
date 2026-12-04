@@ -62,9 +62,50 @@ enum ChatTimelineCheck {
         interrupted.processing("Traitement")
         interrupted.fail("Arrêtée")
         try check(interrupted.parts[0].elapsed != nil && !interrupted.isStreaming, "Cancellation left a live spinner")
+        try checkProcessingPhases(check)
         try checkActivityClocks(check)
         try checkSegments(check)
         try checkToolPresentation(check)
+    }
+
+    /// AGENT-2026-12-04-LOGS-FIXES F8/F9: a phase keeps its own part and clock. Reading the
+    /// context, writing a tool call and stopping were one relabelled part, so the logs showed
+    /// "Stopping generation…" for 302 s and "Preparing tool call" for the prefill before it.
+    private static func checkProcessingPhases(_ check: (Bool, String) throws -> Void) throws {
+        let message = ChatMessage(role: .assistant, content: "", isStreaming: true)
+        message.processing("Reading MCP results", phase: "prefill")
+        let reading = message.parts[0].id
+        message.processing("Reading context · 512 / 9000 tokens", phase: "prefill")
+        message.processing("Reading context · 1024 / 9000 tokens", phase: "prefill")
+        try check(message.parts.count == 1 && message.parts[0].id == reading && message.parts[0].elapsed == nil
+                  && message.parts[0].text == "Reading context · 1024 / 9000 tokens", "Progress in one phase must update its part")
+        // Each phase starts its own clock: Stop must not inherit the reading's.
+        Thread.sleep(forTimeInterval: 0.06)
+        message.processing("Preparing tool call · 74 tokens", phase: "tool_preparation")
+        try check(message.parts.count == 2 && message.parts[0].elapsed.map { $0 >= 0.06 } == true
+                  && message.parts[0].interrupted != true, "A new phase must close the reading part as finished")
+        try check(message.parts[1].elapsed == nil && message.parts[1].phase == "tool_preparation"
+                  && message.parts[1].startedAt! >= message.parts[0].startedAt! + 0.06, "A new phase must start its own clock")
+        message.processing("Preparing tool call · 90 tokens", phase: "tool_preparation")
+        Thread.sleep(forTimeInterval: 0.06)
+        message.processing("Stopping generation…", phase: "stopping", interrupting: true)
+        try check(message.parts.count == 3 && message.parts[1].interrupted == true && message.parts[1].text == "Preparing tool call · 90 tokens",
+                  "Stop must close the step it interrupted, with its last label")
+        message.fail("Generation stopped")
+        try check(message.parts[2].text == "Stopping generation…" && message.parts[2].interrupted == true
+                  && message.parts[2].startedAt! >= message.parts[1].startedAt! + 0.06
+                  && message.parts[2].elapsed! < message.parts[1].elapsed!, "Stop's part must time only the stop")
+        let data = try JSONEncoder().encode(message.snapshot)
+        let restored = ChatMessage(snapshot: try JSONDecoder().decode(ChatMessageSnapshot.self, from: data))!
+        try check(restored.parts.map(\.phase) == ["prefill", "tool_preparation", "stopping"], "Phases not persisted")
+        // Saves and engines without phases keep the old behaviour: one part, relabelled.
+        let old = ChatMessage(role: .assistant, content: "", isStreaming: true)
+        old.processing("Preparing context")
+        old.processing("Reading context · 1 / 2 tokens")
+        try check(old.parts.count == 1, "Labels without a phase must stay one part")
+        let saved = try JSONDecoder().decode(
+            AssistantPart.self, from: Data(#"{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","kind":"processing","text":"x"}"#.utf8))
+        try check(saved.phase == nil && saved.text == "x", "Parts saved before phases must still decode")
     }
 
     /// Reasoning and tool parts keep how long they took; answers carry no clock.
