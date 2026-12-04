@@ -56,6 +56,173 @@ impl Trellis {
     }
 }
 
+/// Width of one rotated group of a trellis token embedding row.
+#[cfg_attr(not(feature = "mlx"), allow(dead_code))]
+pub(crate) const EMBEDDING_GROUP: usize = 256;
+
+/// ENGINE-2026-12-04-QWEN4-EMBED-TRELLIS: token embedding rows stored as rotated trellis groups
+/// (ExLlamaV3 `modules/embedding.py` `TableEmbedding`, `ngram_codec.py` `dequant_rows` with
+/// `signs`). A row is `groups` rings of [`EMBEDDING_GROUP`] positions back to back, each
+/// `1 + 16 K` words with the ring's f16 scale in word 0. A group decodes to
+/// `f16(hadamard(mul1(state) * scale) / 16 * signs[g])`, the orthonormal Walsh-Hadamard transform
+/// computed in f32 in the reference butterfly order; the row is then cut to `hidden`.
+#[cfg_attr(not(feature = "mlx"), allow(dead_code))]
+pub(crate) struct TrellisEmbedding {
+    k: usize,
+    groups: usize,
+    hidden: usize,
+    signs: Vec<f32>,
+}
+
+#[cfg_attr(not(feature = "mlx"), allow(dead_code))]
+impl TrellisEmbedding {
+    pub(crate) fn new(
+        row_words: usize,
+        signs: &[half::f16],
+        groups: usize,
+        hidden: usize,
+    ) -> Result<Self> {
+        ensure!(
+            groups > 0 && signs.len() == groups * EMBEDDING_GROUP,
+            "invalid trellis embedding signs"
+        );
+        ensure!(
+            hidden > (groups - 1) * EMBEDDING_GROUP && hidden <= groups * EMBEDDING_GROUP,
+            "trellis embedding groups do not cover the hidden size"
+        );
+        ensure!(
+            row_words.is_multiple_of(groups),
+            "trellis embedding rows of {row_words} words"
+        );
+        let ring = row_words / groups;
+        ensure!(
+            ring > 1 && (ring - 1).is_multiple_of(16) && (1..=8).contains(&((ring - 1) / 16)),
+            "unsupported trellis embedding rings of {ring} words"
+        );
+        ensure!(
+            signs.iter().all(|s| s.is_finite()),
+            "nonfinite trellis embedding sign"
+        );
+        Ok(Self {
+            k: (ring - 1) / 16,
+            groups,
+            hidden,
+            signs: signs.iter().map(|s| s.to_f32()).collect(),
+        })
+    }
+
+    pub(crate) fn row_words(&self) -> usize {
+        self.groups * (1 + 16 * self.k)
+    }
+
+    /// The 16-bit states of one ring (`1 + 16 k` words, scale first), as [`Trellis::state`] at
+    /// width [`EMBEDDING_GROUP`]: the symbol of every position is read through a two-word window
+    /// (the ring wraps), and state `i` stacks the symbols of positions `i, i - 1, ...` from bit 0.
+    fn states(ring: &[u16], k: usize) -> [u16; EMBEDDING_GROUP] {
+        let stream = &ring[1..];
+        let mask = (1u32 << k) - 1;
+        let mut symbols = [0u32; EMBEDDING_GROUP];
+        for (i, symbol) in symbols.iter_mut().enumerate() {
+            let bit = i * k;
+            let window = u32::from(stream[bit / 16])
+                | (u32::from(stream[(bit / 16 + 1) % stream.len()]) << 16);
+            *symbol = (window >> (bit % 16)) & mask;
+        }
+        std::array::from_fn(|i| {
+            let mut state = 0u32;
+            for j in 0..(15 + k) / k {
+                state |= symbols[(i + EMBEDDING_GROUP - j) % EMBEDDING_GROUP] << (j * k);
+            }
+            state as u16
+        })
+    }
+
+    /// Decodes one row of little-endian words into `hidden` f16 bit patterns.
+    pub(crate) fn decode_row(&self, bytes: &[u8], output: &mut [u16]) -> Result<()> {
+        let ring = 1 + 16 * self.k;
+        ensure!(
+            bytes.len() == 2 * self.row_words() && output.len() == self.hidden,
+            "invalid trellis embedding row"
+        );
+        let words: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
+            .collect();
+        let mut x = [0f32; EMBEDDING_GROUP];
+        for g in 0..self.groups {
+            let words = &words[g * ring..(g + 1) * ring];
+            let scale = half::f16::from_bits(words[0]).to_f32();
+            ensure!(scale.is_finite(), "nonfinite trellis embedding scale");
+            for (value, state) in x.iter_mut().zip(Self::states(words, self.k)) {
+                *value = codec::decode_codeword(state, Codebook::Mul1).to_f32() * scale;
+            }
+            let mut h = 1;
+            while h < EMBEDDING_GROUP {
+                for block in x.chunks_exact_mut(2 * h) {
+                    let (low, high) = block.split_at_mut(h);
+                    for (a, b) in low.iter_mut().zip(high) {
+                        (*a, *b) = (*a + *b, *a - *b);
+                    }
+                }
+                h *= 2;
+            }
+            let norm = (EMBEDDING_GROUP as f32).sqrt().recip();
+            let start = g * EMBEDDING_GROUP;
+            for (i, value) in x.iter().enumerate().take(self.hidden.saturating_sub(start)) {
+                let half = half::f16::from_f32(value * norm * self.signs[start + i]);
+                ensure!(half.is_finite(), "nonfinite trellis embedding value");
+                output[start + i] = half.to_bits();
+            }
+        }
+        Ok(())
+    }
+
+    /// Decodes a whole table of `rows` rows on `threads` threads, into `rows * hidden` f16 bit
+    /// patterns.
+    pub(crate) fn decode_table(
+        &self,
+        bytes: &[u8],
+        rows: usize,
+        threads: usize,
+    ) -> Result<Vec<u16>> {
+        let row_bytes = 2 * self.row_words();
+        ensure!(
+            Some(bytes.len()) == rows.checked_mul(row_bytes),
+            "trellis embedding table size"
+        );
+        let mut output = vec![0u16; rows.checked_mul(self.hidden).context("embedding size")?];
+        if rows == 0 {
+            return Ok(output);
+        }
+        let per_thread = rows.div_ceil(threads.max(1));
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = output
+                .chunks_mut(per_thread * self.hidden)
+                .zip(bytes.chunks(per_thread * row_bytes))
+                .map(|(output, bytes)| {
+                    scope.spawn(move || -> Result<()> {
+                        for (output, bytes) in output
+                            .chunks_exact_mut(self.hidden)
+                            .zip(bytes.chunks_exact(row_bytes))
+                        {
+                            self.decode_row(bytes, output)?;
+                        }
+                        Ok(())
+                    })
+                })
+                .collect();
+            workers.into_iter().try_for_each(|worker| {
+                worker
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("trellis embedding worker panicked"))?
+            })
+        })?;
+        Ok(output)
+    }
+}
+
 pub struct PlainNgrams {
     trellis: Option<Trellis>,
     shards: Vec<TensorInfo>,
@@ -414,6 +581,170 @@ mod tests {
                 flash_support::ple_codeword(&flash, i)
             );
         }
+    }
+
+    fn words(seed: &mut u64, count: usize) -> Vec<u16> {
+        (0..count)
+            .map(|_| {
+                *seed ^= *seed << 13;
+                *seed ^= *seed >> 7;
+                *seed ^= *seed << 17;
+                *seed as u16
+            })
+            .collect()
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-EMBED-TRELLIS: the windowed state reader of embedding rings gives
+    /// the bit-by-bit [`Trellis::state`] at every K and position, wrap included.
+    #[test]
+    fn embedding_ring_states_match_the_trellis_reader() {
+        let mut seed = 0x5eed_2026_u64;
+        for k in 1..=8 {
+            for _ in 0..4 {
+                let ring = words(&mut seed, 1 + 16 * k);
+                let states = TrellisEmbedding::states(&ring, k);
+                for (i, &state) in states.iter().enumerate() {
+                    assert_eq!(
+                        Some(state),
+                        Trellis::state(&ring, k, EMBEDDING_GROUP, i),
+                        "k {k} position {i}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A group is `signs * H(mul1(state) * scale) / 16` with H the ±1 Walsh-Hadamard matrix
+    /// (`H[i][j] = (-1)^popcount(i & j)`): checked in f64 against the matrix form to within the
+    /// f16 rounding of the result. The row is cut to `hidden`; whole tables decode as rows do on
+    /// any thread count; bad shapes, signs and scales are refused.
+    #[test]
+    fn trellis_embedding_decodes_rotated_groups() -> Result<()> {
+        let mut seed = 0x000e_3bed_u64;
+        let (k, groups, hidden) = (6, 2, 300);
+        let signs: Vec<half::f16> = words(&mut seed, groups * EMBEDDING_GROUP)
+            .into_iter()
+            .map(|w| half::f16::from_f32(if w & 1 == 0 { 1.0 } else { -1.0 }))
+            .collect();
+        let table = TrellisEmbedding::new(groups * (1 + 16 * k), &signs, groups, hidden)?;
+        let rows = 7;
+        let mut raw = words(&mut seed, rows * table.row_words());
+        for row in 0..rows {
+            for g in 0..groups {
+                // finite scales between 2^-8 and 2^-5
+                raw[row * table.row_words() + g * (1 + 16 * k)] =
+                    half::f16::from_f32((1 + (row + g) % 8) as f32 / 256.0).to_bits();
+            }
+        }
+        let bytes: Vec<u8> = raw.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let row_bytes = 2 * table.row_words();
+        let mut rows_out = Vec::new();
+        for row in 0..rows {
+            let mut out = vec![0u16; hidden];
+            table.decode_row(&bytes[row * row_bytes..(row + 1) * row_bytes], &mut out)?;
+            let ring_words = &raw[row * table.row_words()..(row + 1) * table.row_words()];
+            for g in 0..groups {
+                let ring = &ring_words[g * (1 + 16 * k)..(g + 1) * (1 + 16 * k)];
+                let scale = f64::from(half::f16::from_bits(ring[0]).to_f32());
+                let x: Vec<f64> = TrellisEmbedding::states(ring, k)
+                    .iter()
+                    .map(|&s| f64::from(codec::decode_codeword(s, Codebook::Mul1).to_f32()) * scale)
+                    .collect();
+                for i in 0..EMBEDDING_GROUP {
+                    let index = g * EMBEDDING_GROUP + i;
+                    if index >= hidden {
+                        break;
+                    }
+                    let rotated: f64 = x
+                        .iter()
+                        .enumerate()
+                        .map(|(j, v)| {
+                            if (i & j).count_ones() % 2 == 0 {
+                                *v
+                            } else {
+                                -*v
+                            }
+                        })
+                        .sum::<f64>()
+                        / 16.0
+                        * f64::from(signs[index].to_f32());
+                    let got = half::f16::from_bits(out[index]);
+                    let ulp = f64::from(half::f16::from_bits(got.to_bits() + 1).to_f32())
+                        - f64::from(got.to_f32());
+                    assert!(
+                        (f64::from(got.to_f32()) - rotated).abs() <= ulp.abs(),
+                        "row {row} index {index}: {got} vs {rotated}"
+                    );
+                }
+            }
+            rows_out.extend(out);
+        }
+        for threads in [1, 2, 3, 16] {
+            assert_eq!(table.decode_table(&bytes, rows, threads)?, rows_out);
+        }
+        assert!(table.decode_table(&bytes[2..], rows, 2).is_err());
+        assert!(table.decode_table(&[], 0, 4)?.is_empty());
+        let mut broken = bytes.clone();
+        broken[row_bytes..row_bytes + 2].copy_from_slice(&half::f16::INFINITY.to_le_bytes());
+        assert!(table.decode_table(&broken, rows, 3).is_err());
+        assert!(TrellisEmbedding::new(groups * (1 + 16 * k), &signs, groups, 256).is_err());
+        assert!(TrellisEmbedding::new(groups * (1 + 16 * k), &signs, groups, 513).is_err());
+        assert!(TrellisEmbedding::new(groups * (1 + 16 * k) + 2, &signs, groups, 300).is_err());
+        assert!(TrellisEmbedding::new(groups * (1 + 16 * 9), &signs, groups, 300).is_err());
+        assert!(TrellisEmbedding::new(groups * (1 + 16 * k), &signs[1..], groups, 300).is_err());
+        let mut nan = signs.clone();
+        nan[3] = half::f16::NAN;
+        assert!(TrellisEmbedding::new(groups * (1 + 16 * k), &nan, groups, 300).is_err());
+        Ok(())
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-EMBED-TRELLIS: token embedding rows of turboderp's Qwen4 EXL3
+    /// build against ExLlamaV3's `ngram_codec.dequant_rows` with `signs` (the CPU path of
+    /// `TableEmbedding.decode`, cases written by `embed_oracle.py`), bit for bit.
+    #[test]
+    #[ignore = "needs a turboderp Qwen4 EXL3 checkpoint and its oracle file"]
+    fn real_embedding_rows_match_the_exllamav3_codec() -> Result<()> {
+        let model =
+            std::env::var_os("MLXL3_QWEN4_EMBED_MODEL").context("MLXL3_QWEN4_EMBED_MODEL")?;
+        let oracle =
+            std::env::var_os("MLXL3_QWEN4_EMBED_ORACLE").context("MLXL3_QWEN4_EMBED_ORACLE")?;
+        let c = crate::checkpoint::inspect(std::path::Path::new(&model))?;
+        let key = "model.language_model.embed_tokens";
+        let trellis = c
+            .tensors
+            .get(&format!("{key}.trellis"))
+            .context("trellis")?;
+        let signs = c.tensors.get(&format!("{key}.signs")).context("signs")?;
+        let sign_values: Vec<half::f16> = signs
+            .read_bytes()?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| half::f16::from_le_bytes(*b))
+            .collect();
+        let oracle: serde_json::Value = serde_json::from_slice(&std::fs::read(oracle)?)?;
+        let hidden = oracle["hidden"].as_u64().context("hidden")? as usize;
+        let table = TrellisEmbedding::new(trellis.shape[1], &sign_values, signs.shape[0], hidden)?;
+        ensure!(oracle["K"] == table.k && oracle["groups"] == table.groups);
+        let cases = oracle["cases"].as_array().context("cases")?;
+        ensure!(cases.len() >= 50, "only {} oracle rows", cases.len());
+        let (file, base) = trellis.source()?;
+        let row_bytes = 2 * table.row_words();
+        let mut decoded = Vec::new();
+        let mut expected_all = Vec::new();
+        for case in cases {
+            let row = case["row"].as_u64().context("row")?;
+            let mut bytes = vec![0; row_bytes];
+            file.read_exact_at(&mut bytes, base + row * row_bytes as u64)?;
+            let mut values = vec![0u16; hidden];
+            table.decode_row(&bytes, &mut values)?;
+            let expected: Vec<u16> = serde_json::from_value(case["bits"].clone())?;
+            ensure!(values == expected, "row {row}");
+            decoded.extend(bytes);
+            expected_all.extend(expected);
+        }
+        ensure!(table.decode_table(&decoded, cases.len(), 8)? == expected_all);
+        Ok(())
     }
 
     /// ENGINE-2026-12-04-QWEN4-NGRAM-TRELLIS: rows of a real trellis table against ExLlamaV3's

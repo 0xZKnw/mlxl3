@@ -1252,6 +1252,49 @@ pub struct Qwen4Moe {
     early_pipeline: Option<usize>,
 }
 
+const EMBEDDINGS: &str = "model.language_model.embed_tokens";
+
+/// The token embedding table: BF16/F16 `.weight`, or (ENGINE-2026-12-04-QWEN4-EMBED-TRELLIS,
+/// turboderp's EXL3 builds) `.trellis` rows with their `.signs`, decoded once to F16 like
+/// ExLlamaV3's `TableEmbedding`.
+fn token_embeddings(c: &Checkpoint, dims: &Dims) -> Result<Array> {
+    let Some(trellis) = c.tensors.get(&format!("{EMBEDDINGS}.trellis")) else {
+        return checkpoint_array(c, &format!("{EMBEDDINGS}.weight"));
+    };
+    let vocab = usize::try_from(dims.vocab)?;
+    let hidden = usize::try_from(dims.hidden)?;
+    let name = format!("{EMBEDDINGS}.signs");
+    let signs = c
+        .tensors
+        .get(&name)
+        .with_context(|| format!("missing tensor {name}"))?;
+    ensure!(
+        matches!(trellis.dtype.as_str(), "I16" | "U16")
+            && trellis.shape.len() == 2
+            && trellis.shape[0] == vocab
+            && signs.dtype == "F16"
+            && signs.shape.len() == 2
+            && signs.shape[1] == crate::convert_qwen_flash::EMBEDDING_GROUP,
+        "unsupported Qwen4-MoE trellis token embedding"
+    );
+    let signs_bytes = signs.read_bytes()?;
+    let sign_values: Vec<half::f16> = signs_bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| half::f16::from_le_bytes(*b))
+        .collect();
+    let table = crate::convert_qwen_flash::TrellisEmbedding::new(
+        trellis.shape[1],
+        &sign_values,
+        signs.shape[0],
+        hidden,
+    )?;
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let values = table.decode_table(&trellis.read_bytes()?, vocab, threads)?;
+    Array::from_f16_bits(&values, &[dims.vocab, dims.hidden])
+}
+
 impl Qwen4Moe {
     pub fn load(path: &Path) -> Result<Self> {
         let checkpoint = crate::checkpoint::inspect(path)?;
@@ -1267,7 +1310,7 @@ impl Qwen4Moe {
         );
         let config = root.text_config;
         let dims = config.dims()?;
-        let embeddings = checkpoint_array(c, "model.language_model.embed_tokens.weight")?;
+        let embeddings = token_embeddings(c, &dims)?;
         ensure!(
             embeddings.shape() == [dims.vocab, dims.hidden]
                 && matches!(embeddings.dtype(), Dtype::BFloat16 | Dtype::Float16),

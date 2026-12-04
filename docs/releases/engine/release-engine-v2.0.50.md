@@ -2,9 +2,30 @@
 
 Stable Rust/MLX engine for Apple Silicon, published independently from Desktop. **Qwen4 now keeps a prompt cache: from the second turn of a conversation, it answers in about a second instead of re-reading the whole prompt (8.8 s → 0.73 s at 2.2k tokens, 66 s → 1.6 s at 16k). Its decoding is also 2 to 5 % faster, with the same output.**
 
+## New: turboderp's Qwen4 EXL3 builds
+
+turboderp's [Qwen4-35B-A3B-exl3](https://huggingface.co/turboderp/Qwen4-35B-A3B-exl3) builds now load and run. Two parts of their format were missing from the engine.
+
+- **Trellis token embeddings.** The token embedding table is stored as EXL3 trellis rows (6 bits per weight, in rotated groups of 256 with signs), not as a plain 16-bit matrix. The engine decodes it to 16 bits once, at load, on every CPU core.
+- **Half-integer bitrates (K = 1.5, 2.5, 3.5).** The routed experts of the 2.65 bpw branch use ExLlamaV3's fractional trellis at 2.5 bits per weight: even positions of a tile carry 2 bits and odd positions 3 bits (mask `0xAAAA`), so a 256-weight tile holds 40 words instead of 32 or 48.
+  - The expert decode kernel (per route, below 64 rows) and both segmented TensorOps prefill kernels gained a half-integer branch.
+  - The width is read from the tile size, as ExLlamaV3 does, and is accepted only with the `mul1` codebook and only in routed expert banks. Other layers at a half-integer width are refused with an explicit error.
+  - The integer-K kernels keep their code. On 0xzknw's 2.46 bpw build, a 160-token greedy answer is identical, token for token, between the 2.0.50 engine built before this change and after it.
+
+**turboderp 2.65 bpw against 0xzknw's 2.46 bpw** (same engine, same bridge benchmark, greedy, one run each on a MacBook Pro M5 with 24 GB; two different quantizations, so this compares products, not an optimization):
+
+| | 2.46 bpw | 2.65 bpw |
+| --- | --- | --- |
+| Decode, short prompt, 256 tokens (median of 3) | 34.8 tok/s | 33.3 tok/s |
+| Decode at 2.2k / 8.4k / 16.3k tokens | 31.7 / 31.2 / 30.7 tok/s | 28.7 / 30.5 / 27.8 tok/s |
+| MLX memory in use after load | 12.95 GB | 13.46 GB |
+| Peak process footprint | 14.3 GB | 15.3 GB |
+
+The 2.65 bpw build is about 4 to 9 % slower to decode and needs about 0.5 to 1 GB more memory. During its run, macOS swap grew by 0.7 GB, so the speed may be slightly understated on a 24 GB Mac.
+
 ## Performance
 
-All numbers below: 0xzknw's Qwen4-35B-A3B EXL3 2.46 bpw (revision `92e141bb`), MacBook Pro M5 (32 GB), real bridge, greedy decoding, one run per configuration. Before = engine 2.0.49 source (`b644e6ed8`).
+All numbers below: 0xzknw's Qwen4-35B-A3B EXL3 2.46 bpw (revision `92e141bb`), MacBook Pro M5 (24 GB), real bridge, greedy decoding, one run per configuration. Before = engine 2.0.49 source (`b644e6ed8`).
 
 ### Qwen4 prompt cache
 
@@ -56,9 +77,15 @@ Details: `opti.md`, entries `SPEED-2026-12-04-QWEN4-PCACHE`, `SPEED-2026-12-04-Q
   - **mutation:** a temporary change that skips restoring the GatedDeltaNet states makes the engine-level check fail at the first boundary. It was then removed.
   - **decode schedule:** strides 1, 2, 3, 4 and 8 give logits byte for byte equal to unpipelined decoding over 64 steps.
   - synthetic tests: the rewound key/value cache equals a cache that never went further (across a buffer growth), and the attention rewind accepts only block boundaries.
+- **Trellis embeddings and half-integer K** (`opti.md`, entries `ENGINE-2026-12-04-QWEN4-EMBED-TRELLIS` and `ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS`):
+  - **embeddings:** 64 real rows of turboderp's 3.17 bpw table (first, last, special and random tokens) decode **bit for bit** like ExLlamaV3's own codec (`ngram_codec.py`, run on the CPU with PyTorch). A mutation that drops the group signs is detected;
+  - **half-integer states:** the engine's CPU decoder gives the same 16-bit states as two independent transcriptions of ExLlamaV3's CUDA code (`frac.cu` and `dq8_half`), for K 1.5, 2.5 and 3.5; the opposite bit pattern (`0x5555`) is told apart;
+  - **GPU kernels:** the weights decoded by the three expert kernels, read back exactly through one-hot inputs, equal the CPU decoder's **bit for bit**: 7,962,624 synthetic weights (K 1.5, 2.5, 3.5, with half-integer or integer down projections) and 2,359,296 real weights of the 2.65 bpw build (layers 0 and 39, three experts, gate, up and down). A one-position shift in each kernel is detected;
+  - **whole expert bank:** against an f64 reference built from the decoded weights, the relative L2 error is 0.9–1.05 × 10⁻³ at 1, 5 and 72 rows, the same as an integer-K bank checked the same way (0.9–1.3 × 10⁻³);
+  - **not checked:** end-to-end logits against ExLlamaV3 running the same 2.65 bpw build (no CUDA machine was used for this).
 - **Checks on this source:**
-  - `cargo test --no-default-features --features chat` (library): 700 passed, 0 failed, 17 ignored;
-  - `cargo test --features mlx,chat --lib qwen4_moe`: 8 passed, 0 failed, 13 ignored. The real-model tests, ignored by default, ran one at a time, as listed in `opti.md`;
+  - `cargo test --no-default-features --features chat` (library): 705 passed, 0 failed, 18 ignored;
+  - `cargo test --features mlx,chat --lib` filtered on `moe::`, `codec::` and `qwen4_moe`: 19 passed, 0 failed, 68 ignored. The GPU and real-model tests, ignored by default, ran one at a time, as listed in `opti.md`;
   - one of those real-model tests fails: `sparse_attention_prompt_and_decode_agree` (KL 0.195 between sparse prompt and sparse decode logits on the 2.46 bpw build). It fails the same way on the 2.0.49 source (`b644e6ed8`), so this release does not cause it; it was not fixed here;
   - `cargo clippy -D warnings` for `chat` (all targets) and `mlx,chat` (lib, tests, bins), and `cargo fmt --check`: clean;
   - `docs/env-variables.md` regenerated (`MLXL3_QWEN4_PROMPT_CACHE`, `MLXL3_QWEN4_PIPELINE_STRIDE`).
@@ -71,7 +98,14 @@ Details: `opti.md`, entries `SPEED-2026-12-04-QWEN4-PCACHE`, `SPEED-2026-12-04-Q
 
 ## Artifacts
 
-To be filled in after the build.
+- Source: [`ca105086f`](https://github.com/0xZKnw/mlxl3/commit/ca105086f9fced093c9f024634eb246ab12f138e) (tag `engine-v2.0.50`).
+- `MLXL3-Engine-v2.0.50-arm64.tar.gz`: 69,732,634 bytes, SHA-256 `4755576043dfa9f37577b169859d9b05f86eeeec77944b247ab6e9a5179b5b42`.
+- `MLXL3-Engine-v2.0.50-arm64.tar.gz.sha256`: 100 bytes.
+- Extracted into a fresh folder:
+  - `mlxl3` passes `codesign --verify --strict`; 16,396,480 bytes, SHA-256 `cec4813712adbc50a3ddb68ee1f0fa7ac6499ffb0b7688226bb0ae00b547f070`;
+  - `runtime-info`: 2.0.50, commit `ca105086f9fc`, bridge protocol 1, MLX and chat enabled;
+  - the binary is identical to the runtime bundled in Desktop 2.5.6.
+- SMOKE_PLACEHOLDER
 
 ## Acknowledgements
 

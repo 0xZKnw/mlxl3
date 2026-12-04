@@ -522,11 +522,17 @@ impl Exl3Linear {
         } else {
             None
         };
-        let k = *trellis
+        let width = *trellis
             .shape()
             .last()
-            .context("trellis must have dimensions")? as usize
-            / 16;
+            .context("trellis must have dimensions")? as usize;
+        // ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS: half-integer K is supported in routed expert banks only
+        ensure!(
+            width.is_multiple_of(16),
+            "{prefix}: half-integer EXL3 bitrate {}.5 is only supported for routed experts",
+            width / 16
+        );
+        let k = width / 16;
         let mut linear = Self::new(
             trellis,
             scale("suh", "su")?,
@@ -2881,6 +2887,7 @@ pub fn expert_mapped(
         false,
         None,
         None,
+        false,
     )
 }
 
@@ -2917,6 +2924,45 @@ pub(crate) fn prepared_expert_raw(
         lane_order,
         None,
         None,
+        false,
+    )
+}
+
+/// ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS: `prepared_expert_raw` for a bank at `ka + 0.5` bits (mul1, fractional
+/// trellis with MASK 0xAAAA, `16 * ka + 8` u16 words per tile).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepared_expert_raw_half(
+    x: &Array,
+    bank: &Array,
+    routes: &Array,
+    width: i32,
+    projections: i32,
+    projection_stride: i32,
+    ka: usize,
+    cb: Codebook,
+) -> Result<Array> {
+    expert_mapped_layout(
+        x,
+        bank,
+        None,
+        None,
+        routes,
+        width,
+        projections,
+        projection_stride,
+        ka,
+        cb,
+        true,
+        true,
+        false,
+        false,
+        None,
+        false,
+        false,
+        false,
+        None,
+        None,
+        true,
     )
 }
 
@@ -2955,6 +3001,7 @@ pub(crate) fn prepared_expert_raw_skip(
         false,
         Some(skip),
         None,
+        false,
     )
 }
 
@@ -3114,6 +3161,7 @@ pub(crate) fn prepared_expert_plan_raw(
         true,
         Some(&panel.shared),
         Some(panel),
+        false,
     )
 }
 
@@ -3388,6 +3436,7 @@ pub(crate) fn prepared_expert_grouped_raw_lane(
         lane_order,
         None,
         None,
+        false,
     )
 }
 
@@ -3561,6 +3610,7 @@ pub(crate) fn expert_slots(
         false,
         None,
         None,
+        false,
     )
 }
 
@@ -3586,9 +3636,27 @@ fn expert_mapped_layout(
     lane_order: bool,
     skip: Option<&Array>,
     plan: Option<&ExpertPanel>,
+    // ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS: `k` + 0.5 bits (fractional trellis, MASK 0xAAAA)
+    half: bool,
 ) -> Result<Array> {
     codec::check_k(k)?;
     ensure!(k != 7, "mapped K=7 is not supported");
+    // ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS: half-integer K only on the plain expert-concatenated kernel
+    ensure!(
+        !half
+            || ((1..=3).contains(&k)
+                && matches!(cb, Codebook::Mul1)
+                && !slot_major
+                && !masked
+                && groups.is_none()
+                && !stable_shapes
+                && !lane_order
+                && skip.is_none()
+                && plan.is_none()),
+        "half-integer expert K needs a plain mul1 expert-concatenated bank"
+    );
+    // u16 words per 256-weight tile
+    let width_words = 16 * k + if half { 8 } else { 0 };
     let [rows, input_dims]: [i32; 2] = x
         .shape()
         .try_into()
@@ -3600,11 +3668,11 @@ fn expert_mapped_layout(
             && shape[1] == projections_per_route
             && shape[2].checked_mul(16) == Some(input_dims)
             && shape[3].checked_mul(16) == Some(output_dims)
-            && shape[4] == (16 * k) as i32
+            && shape[4] == width_words as i32
     } else {
         shape.len() == 3
             && shape[0].checked_mul(16) == Some(input_dims)
-            && shape[2] == (16 * k) as i32
+            && shape[2] == width_words as i32
     };
     ensure!(valid_trellis, "invalid expert trellis");
     let tiles_k = shape[if slot_major { 2 } else { 0 }];
@@ -3762,14 +3830,23 @@ fn expert_mapped_layout(
         + reference_reduction_header(slot_major)
         + &format!(
             "\n#define MLXL3_QMV_NT {nt}u\n#define MLXL3_QMV_SG {simdgroups}u\n#define MLXL3_K_BITS {k}u\n#define MLXL3_K3_WINDOW_DECODE {}\n#define K {k}\n#define CB {}\n#define PACKED_U32 {}\n#define INPUT_DIMS {input_dims}\n#define TILES_K {}\n#define TILES_N {}\n#define N_SPLITS {splits}\n#define LOCAL_OUTPUT_DIMS {}\n#define IDENTITY_MAP 0\n#define EXPERT_MAP 1\n#define OUTPUT_TILES {output_tiles}\n#define ROUTING_REPEAT {projections_per_route}\n#define PROJECTION_STRIDE_TILES {projection_stride_tiles}\n#define MLXL3_SLOT_MAJOR {}\n",
-            u8::from(k == 3),
+            u8::from(k == 3 && !half),
             cb as u32,
-            k * 8,
+            width_words / 2,
             tiles_k,
             tiles_n,
             local_output_dims,
             u8::from(slot_major),
         );
+    let header = if half {
+        header
+            + &format!(
+                "\n#define MLXL3_K_HALF 1\n#define MLXL3_K_PAIR {}\n",
+                2 * k + 1
+            )
+    } else {
+        header
+    };
     let words = trellis.reshape(&[-1])?.view(Dtype::UInt32)?;
     let name = format!(
         "mlxl3_rs_expert_{}_{}_{}_{}_{}_{}_{}_slots{}{}{}{}",
@@ -3790,7 +3867,7 @@ fn expert_mapped_layout(
         // INVARIANT-2026-11-24-INK2M-L3-1: the lane order changes the source; two variants of one shape must
         // not share a cached kernel
         if lane_order { "_lane" } else { "" },
-    );
+    ) + if half { "_half" } else { "" };
     let dispatch = |group: Option<(i32, &Array)>| -> Result<Array> {
         let (route_rows, work_tiles) = group.map_or((rows, local_tiles), |(width, origins)| {
             let grouped_rows = origins.shape()[0] * projections_per_route;

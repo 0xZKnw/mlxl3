@@ -17,6 +17,12 @@
 #define MLXL3_SKIP_SHARED 0
 #endif
 
+// ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS: half-integer bitrate K + 0.5 (ExLlamaV3 fractional trellis, MASK 0xAAAA):
+// even positions carry K bits and odd positions K + 1, a pair `MLXL3_K_PAIR` = 2K + 1 bits, a tile 128 pairs.
+#ifndef MLXL3_K_HALF
+#define MLXL3_K_HALF 0
+#endif
+
 // INVARIANT-2026-11-24-INK2M-L3-2: in plan mode (`MLXL3_GROUPED_PLAN`, with `MLXL3_GROUPED_ROUTES`), `tile_sub`
 // holds chunks {members 0..MB, member routes[MB]} built on the GPU; a threadgroup serves one chunk and skips the
 // rows past its member count (loops stay unrolled), reads and writes the member routes' own rows.
@@ -62,7 +68,12 @@
             uint shifts[2];
             for (uint group = 0u; group < 2u; ++group) {
                 uint first = lane * 8u + group * 4u;
+#if MLXL3_K_HALF
+                // the group's last position first + 3 is odd: its window ends with pair (first + 4) / 2
+                int end = int((first + 4u) / 2u) * MLXL3_K_PAIR + 128 * MLXL3_K_PAIR;
+#else
                 int end = int(first + 4u) * K + 256 * K;
+#endif
                 int last_word = (end - 1) / 32;
                 word1[group] = uint(last_word) % uint(PACKED_U32);
                 word0[group] = uint(last_word - 1) % uint(PACKED_U32);
@@ -284,12 +295,20 @@
                                        ulong(words[word1[group]]);
                         uint shift = shifts[group];
                         uint window = uint(merged >> shift);
+#if MLXL3_K_HALF
+                        // positions 3, 2, 1, 0 of the group carry K + 1, K, K + 1 bits after window 0's end
+                        uint cw3 = window & 0xffffu;
+                        uint cw2 = (window >> (MLXL3_K_BITS + 1u)) & 0xffffu;
+                        uint cw1 = (window >> (2u * MLXL3_K_BITS + 1u)) & 0xffffu;
+                        uint cw0 = (window >> (3u * MLXL3_K_BITS + 2u)) & 0xffffu;
+#else
                         uint cw3 = window & 0xffffu;
                         uint cw2 = (window >> MLXL3_K_BITS) & 0xffffu;
                         uint cw1 = (window >> (2u * MLXL3_K_BITS)) & 0xffffu;
                         uint cw0 = MLXL3_K_BITS <= 5u
                             ? (window >> (3u * MLXL3_K_BITS)) & 0xffffu
                             : uint(merged >> (shift + 3u * MLXL3_K_BITS)) & 0xffffu;
+#endif
 #if MLXL3_GROUPED_ROUTES
                         float decoded[4] = {
                             float(mlxl3_decode_codeword(cw0, CB)),

@@ -429,6 +429,7 @@ fn routed_inputs_small(
     .remove(0))
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn expert_segmented_qmm(
     xhat: &Array,
@@ -441,14 +442,45 @@ fn expert_segmented_qmm(
     k: usize,
     cb: Codebook,
 ) -> Result<Array> {
+    expert_segmented_qmm_rate(
+        xhat,
+        trellis,
+        plan,
+        input,
+        output,
+        experts,
+        tile_offset,
+        k,
+        false,
+        cb,
+    )
+}
+
+/// `expert_segmented_qmm` at `k` bits, or `k + 0.5` with `half` (ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS: fractional
+/// trellis with MASK 0xAAAA, mul1 only, `16 * k + 8` u16 words per tile).
+#[allow(clippy::too_many_arguments)]
+fn expert_segmented_qmm_rate(
+    xhat: &Array,
+    trellis: &Array,
+    plan: &RoutePlan,
+    input: i32,
+    output: i32,
+    experts: i32,
+    tile_offset: i32,
+    k: usize,
+    half: bool,
+    cb: Codebook,
+) -> Result<Array> {
+    let width_words = 16 * k + if half { 8 } else { 0 };
     ensure!(
         array::supports_exl3_tensor_ops()?
             && k != 7
+            && (!half || ((1..=3).contains(&k) && cb == Codebook::Mul1))
             && input % 16 == 0
             && output % 32 == 0
             && xhat.shape() == [plan.padded, input]
             && trellis.shape()[0] * 16 == input
-            && trellis.shape()[2] == (16 * k) as i32,
+            && trellis.shape()[2] == width_words as i32,
         "invalid segmented expert QMM"
     );
     let tiles_per_expert = output / 16;
@@ -463,9 +495,16 @@ fn expert_segmented_qmm(
     let header = format!(
         "#include <metal_tensor>\n#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\nusing namespace metal;\nusing namespace mpp;\n{}constant ushort mlxl3_perm_inv[256] = {{{inverse}}};\n#define BM 32u\n#define BN 32u\n#define BK 16u\n#define K_BITS {k}u\n#define PACKED_U32 {}u\n#define INPUT_DIMS {input}u\n#define OUTPUT_DIMS {output}u\n#define TILES_PER_EXPERT {tiles_per_expert}u\n#define TILES_N {tiles_n}u\n#define WEIGHT_TILE_OFFSET {tile_offset}u\n#define MAX_BLOCKS {}u\n",
         codebook_header(cb),
-        k * 8,
+        width_words / 2,
         plan.max_blocks,
-    );
+    ) + &if half {
+        format!(
+            "#define MLXL3_K_HALF 1\n#define MLXL3_K_PAIR {}u\n",
+            2 * k + 1
+        )
+    } else {
+        String::new()
+    };
     let shared = expert_qmm_shared_decode();
     let (variant, source, subblocks) = if shared {
         (
@@ -482,7 +521,8 @@ fn expert_segmented_qmm(
     };
     Ok(array::metal_kernel(
         &format!(
-            "mlxl3_rs_expert_qmm_{variant}_{input}_{output}_{experts}_{k}_{}_o{tile_offset}_v1",
+            "mlxl3_rs_expert_qmm_{variant}_{input}_{output}_{experts}_{k}{}_{}_o{tile_offset}_v1",
+            if half { "h" } else { "" },
             cb as u32
         ),
         &["xhat", "trellis", "block_table", "block_count"],
@@ -501,6 +541,44 @@ fn expert_segmented_qmm(
         [32, 1, 1],
     )?
     .remove(0))
+}
+
+/// The per-route expert kernel at (integer bits, half) (ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS).
+#[allow(clippy::too_many_arguments)]
+fn expert_raw_rate(
+    x: &Array,
+    bank: &Array,
+    routes: &Array,
+    width: i32,
+    projections: i32,
+    projection_stride: i32,
+    (k, half): (usize, bool),
+    cb: Codebook,
+) -> Result<Array> {
+    if half {
+        crate::linear::prepared_expert_raw_half(
+            x,
+            bank,
+            routes,
+            width,
+            projections,
+            projection_stride,
+            k,
+            cb,
+        )
+    } else {
+        crate::linear::prepared_expert_raw(
+            x,
+            bank,
+            routes,
+            width,
+            projections,
+            projection_stride,
+            k,
+            cb,
+            false,
+        )
+    }
 }
 
 /// Decode each expert weight fragment once for both 32-row subblocks of a
@@ -816,6 +894,10 @@ pub struct Exl3SwitchGlu {
     k: usize,
     /// Bits per weight of the down projections; equal to `k` for single-width checkpoints.
     down_k: usize,
+    /// ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS: gate/up (`half`) and down (`down_half`) at `k + 0.5` / `down_k + 0.5`
+    /// bits (ExLlamaV3 fractional trellis, MASK 0xAAAA, mul1 only).
+    half: bool,
+    down_half: bool,
     cb: Codebook,
     activation: GluActivation,
     logical_hidden: i32,
@@ -925,6 +1007,7 @@ impl Exl3SwitchGlu {
         let mut k = None;
         let mut down_k = None;
         let mut cb = None;
+        // (integer bits, half) per projection kind
         for (name, is_down) in gates
             .iter()
             .chain(&ups)
@@ -939,7 +1022,16 @@ impl Exl3SwitchGlu {
                 matches!(trellis.dtype.as_str(), "I16" | "U16"),
                 "{name}: expert trellis must contain 16-bit integers"
             );
-            let bits = *trellis.shape.last().context("empty expert trellis")? / 16;
+            let words = *trellis.shape.last().context("empty expert trellis")?;
+            let bits = if words.is_multiple_of(16) {
+                (words / 16, false)
+            } else {
+                (
+                    crate::codec::half_k(words)
+                        .with_context(|| format!("{name}: invalid expert trellis width {words}"))?,
+                    true,
+                )
+            };
             // gate and up share one trellis: one width; down may use its own width
             let width = if is_down { &mut down_k } else { &mut k };
             ensure!(
@@ -1022,7 +1114,14 @@ impl Exl3SwitchGlu {
                 .collect::<Result<Vec<_>>>()?;
             Array::concatenate(&rows.iter().collect::<Vec<_>>(), 0)
         };
-        Self::new_with_activation(
+        let (k, half) = k.context("checkpoint has no experts")?;
+        let (down_k, down_half) = down_k.context("checkpoint has no down projections")?;
+        let cb = cb.context("checkpoint has no expert codebook")?;
+        ensure!(
+            !(half || down_half) || cb == Codebook::Mul1,
+            "half-integer expert bitrates require the mul1 codebook"
+        );
+        Self::new_with_rates(
             gu_trellis,
             paired(&gates, &ups, "suh", "su")?,
             paired(&gates, &ups, "svh", "sv")?,
@@ -1030,9 +1129,9 @@ impl Exl3SwitchGlu {
             stacked(&downs, "suh", "su")?,
             stacked(&downs, "svh", "sv")?,
             top_k,
-            k.context("checkpoint has no experts")?,
-            down_k.context("checkpoint has no down projections")?,
-            cb.context("checkpoint has no expert codebook")?,
+            (k, half),
+            (down_k, down_half),
+            cb,
             activation,
             logical_hidden,
         )
@@ -1081,6 +1180,43 @@ impl Exl3SwitchGlu {
         activation: GluActivation,
         logical_hidden: Option<i32>,
     ) -> Result<Self> {
+        Self::new_with_rates(
+            gu_trellis,
+            gu_suh,
+            gu_svh,
+            down_trellis,
+            down_suh,
+            down_svh,
+            top_k,
+            (k, false),
+            (down_k, false),
+            cb,
+            activation,
+            logical_hidden,
+        )
+    }
+
+    /// `new_with_activation` with each width as (integer bits, half): `half` adds 0.5 bit
+    /// (ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS).
+    #[allow(clippy::too_many_arguments)]
+    fn new_with_rates(
+        gu_trellis: Array,
+        gu_suh: Array,
+        gu_svh: Array,
+        down_trellis: Array,
+        down_suh: Array,
+        down_svh: Array,
+        top_k: i32,
+        (k, half): (usize, bool),
+        (down_k, down_half): (usize, bool),
+        cb: Codebook,
+        activation: GluActivation,
+        logical_hidden: Option<i32>,
+    ) -> Result<Self> {
+        ensure!(
+            (!half || (1..=3).contains(&k)) && (!down_half || (1..=3).contains(&down_k)),
+            "half-integer expert K must be 1.5, 2.5 or 3.5"
+        );
         let [experts, projections, input]: [i32; 3] = gu_suh
             .shape()
             .try_into()
@@ -1095,6 +1231,8 @@ impl Exl3SwitchGlu {
         let [_, _, down_packed] =
             crate::contracts::switch_glu_layout(experts, top_k, input, hidden, down_k)
                 .context("invalid down-projection bit width")?;
+        let packed = packed + if half { 8 } else { 0 };
+        let down_packed = down_packed + if down_half { 8 } else { 0 };
         ensure!(
             projections == 2 && scale_experts == experts && scale_projections == 2,
             "invalid SwitchGLU dimensions"
@@ -1135,6 +1273,8 @@ impl Exl3SwitchGlu {
             top_k,
             k,
             down_k,
+            half,
+            down_half,
             cb,
             activation,
             logical_hidden: logical_hidden.unwrap_or(hidden),
@@ -1155,6 +1295,9 @@ impl Exl3SwitchGlu {
         );
         let slots = rows.checked_mul(self.top_k).context("MoE slot overflow")?;
         let selected = selected.reshape(&[slots])?;
+        if self.half || self.down_half {
+            return self.forward_half(x, &selected, scores, rows);
+        }
         if matches!(self.activation, GluActivation::Gelu) {
             return self.forward_gelu(x, &selected, scores, rows);
         }
@@ -1238,6 +1381,63 @@ impl Exl3SwitchGlu {
             lane_order,
         )?;
         finish_and_reduce(&down, &self.down_svh.take(&selected, 0)?, scores)
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS: `forward` for banks with a half-integer K: the segmented TensorOps
+    /// kernel from 64 rows and the per-route kernel below (the integer banks' default choice), no other variant.
+    fn forward_half(
+        &self,
+        x: &Array,
+        selected: &Array,
+        scores: &Array,
+        rows: i32,
+    ) -> Result<Array> {
+        ensure!(
+            !matches!(self.activation, GluActivation::Gelu),
+            "half-integer expert K is not supported with GELU experts"
+        );
+        if rows >= 64 && self.experts <= 256 && array::supports_exl3_tensor_ops()? {
+            return self.forward_segmented(x, selected, scores, rows);
+        }
+        let x_gu = routed_inputs_small(
+            x,
+            &self.gu_suh,
+            selected,
+            rows,
+            self.top_k,
+            self.input,
+            false,
+        )?;
+        let gate_up = expert_raw_rate(
+            &x_gu,
+            &self.gu_trellis,
+            selected,
+            self.hidden,
+            2,
+            self.experts * self.hidden / 16,
+            (self.k, self.half),
+            self.cb,
+        )?;
+        let down_input = glu_down_input(
+            &gate_up,
+            &self.gu_svh,
+            &self.down_suh,
+            selected,
+            self.activation,
+            self.logical_hidden,
+            false,
+        )?;
+        let down = expert_raw_rate(
+            &down_input,
+            &self.down_trellis,
+            selected,
+            self.input,
+            1,
+            0,
+            (self.down_k, self.down_half),
+            self.cb,
+        )?;
+        finish_and_reduce(&down, &self.down_svh.take(selected, 0)?, scores)
     }
 
     /// L3-3: `forward` with the experts chosen by several rows read once for those rows (grouped on the GPU by
@@ -1377,6 +1577,8 @@ impl Exl3SwitchGlu {
     pub(crate) fn q36_final_row_bank(&self) -> bool {
         self.k == 2
             && self.down_k == 2
+            && !self.half
+            && !self.down_half
             && self.cb == Codebook::Mcg
             && self.input == 2048
             && self.hidden == 512
@@ -1422,7 +1624,7 @@ impl Exl3SwitchGlu {
         let parallel = parallel && !crate::linear::q36_reference();
         let plan = route_plan(selected, rows, self.top_k, self.experts, parallel)?;
         let prepared = routed_inputs(x, &self.gu_suh, &plan, self.input)?;
-        let gate = expert_segmented_qmm(
+        let gate = expert_segmented_qmm_rate(
             &prepared
                 .slice(0, 0, 1)?
                 .reshape(&[plan.padded, self.input])?,
@@ -1433,9 +1635,10 @@ impl Exl3SwitchGlu {
             self.experts,
             0,
             self.k,
+            self.half,
             self.cb,
         )?;
-        let up = expert_segmented_qmm(
+        let up = expert_segmented_qmm_rate(
             &prepared
                 .slice(0, 1, 2)?
                 .reshape(&[plan.padded, self.input])?,
@@ -1446,6 +1649,7 @@ impl Exl3SwitchGlu {
             self.experts,
             self.experts * self.hidden / 16,
             self.k,
+            self.half,
             self.cb,
         )?;
         let sorted = plan.experts.slice(0, 0, plan.slots)?;
@@ -1466,7 +1670,7 @@ impl Exl3SwitchGlu {
             self.logical_hidden,
             false,
         )?;
-        let down = expert_segmented_qmm(
+        let down = expert_segmented_qmm_rate(
             &Array::concatenate(
                 &[
                     &down_input,
@@ -1481,6 +1685,7 @@ impl Exl3SwitchGlu {
             self.experts,
             0,
             self.down_k,
+            self.down_half,
             self.cb,
         )?;
         if expert_fused_reduce()
@@ -4315,6 +4520,638 @@ mod tests {
             }
         }
         ensure!(cases == 6, "cases run: {cases}");
+        Ok(())
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS: disposable mul1 (or default-codebook) expert bank whose gate/up tiles
+    /// hold `gu_words` u16 and down tiles `down_words` (`16 K`, or `16 KA + 8` for a half-integer K), with the
+    /// words and scales kept for the oracles.
+    struct FractionalBank {
+        checkpoint: Checkpoint,
+        /// gate, up, down trellis words per expert
+        words: Vec<[Vec<u16>; 3]>,
+        /// (suh, svh) per projection and expert
+        scales: Vec<[[Vec<f32>; 2]; 3]>,
+    }
+
+    fn fractional_checkpoint(
+        dir: &std::path::Path,
+        prefix: &str,
+        experts: usize,
+        [input, hidden]: [usize; 2],
+        [gu_words, down_words]: [usize; 2],
+        mul1: bool,
+        seed: u32,
+    ) -> Result<FractionalBank> {
+        let file = dir.join("experts.safetensors");
+        let mut header = serde_json::Map::new();
+        let mut payload = Vec::new();
+        let mut state = seed | 1;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let mut words = Vec::new();
+        let mut scales = Vec::new();
+        for e in 0..experts {
+            let mut expert_words: [Vec<u16>; 3] = Default::default();
+            let mut expert_scales: [[Vec<f32>; 2]; 3] = Default::default();
+            for (p, (name, rows, cols, per_tile)) in [
+                ("gate_proj", input, hidden, gu_words),
+                ("up_proj", input, hidden, gu_words),
+                ("down_proj", hidden, input, down_words),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let data = (0..rows / 16 * (cols / 16) * per_tile)
+                    .map(|_| next() as u16)
+                    .collect::<Vec<_>>();
+                let start = payload.len();
+                payload.extend(data.iter().flat_map(|w| w.to_le_bytes()));
+                header.insert(
+                    format!("{prefix}.{e}.{name}.trellis"),
+                    serde_json::json!({"dtype":"I16","shape":[rows / 16, cols / 16, per_tile],
+                        "data_offsets":[start, payload.len()]}),
+                );
+                expert_words[p] = data;
+                for (s, (scale, len)) in [("suh", rows), ("svh", cols)].into_iter().enumerate() {
+                    let values = (0..len)
+                        .map(|_| {
+                            let unit = (next() % 1024) as f32 / 1024.0;
+                            let value = if next() & 1 == 0 {
+                                0.5 + unit
+                            } else {
+                                -0.5 - unit
+                            };
+                            f16::from_f32(value)
+                        })
+                        .collect::<Vec<_>>();
+                    let start = payload.len();
+                    payload.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+                    header.insert(
+                        format!("{prefix}.{e}.{name}.{scale}"),
+                        serde_json::json!({"dtype":"F16","shape":[len],"data_offsets":[start, payload.len()]}),
+                    );
+                    expert_scales[p][s] = values.iter().map(|v| v.to_f32()).collect();
+                }
+                if mul1 {
+                    let start = payload.len();
+                    payload.extend(0i32.to_le_bytes());
+                    header.insert(
+                        format!("{prefix}.{e}.{name}.mul1"),
+                        serde_json::json!({"dtype":"I32","shape":[],"data_offsets":[start, payload.len()]}),
+                    );
+                }
+            }
+            words.push(expert_words);
+            scales.push(expert_scales);
+        }
+        let json = serde_json::to_vec(&header)?;
+        let mut bytes = (json.len() as u64).to_le_bytes().to_vec();
+        bytes.extend(json);
+        bytes.extend(payload);
+        std::fs::write(&file, bytes)?;
+        Ok(FractionalBank {
+            checkpoint: Checkpoint {
+                path: dir.to_path_buf(),
+                model_type: "qwen4_moe".into(),
+                bits: None,
+                size_bytes: 0,
+                modules: Vec::new(),
+                tensors: crate::checkpoint::read_header(&file)?,
+            },
+            words,
+            scales,
+        })
+    }
+
+    /// Row-major `[rows, cols]` weights of a tile stream at `per_tile` u16 per tile, by the CPU decoder.
+    fn fractional_dense(
+        words: &[u16],
+        per_tile: usize,
+        rows: usize,
+        cols: usize,
+    ) -> Result<Vec<f32>> {
+        let dense = match crate::codec::half_k(per_tile) {
+            Some(ka) => {
+                crate::codec::reconstruct_inner_half(words, ka, Codebook::Mul1, rows, cols)?
+            }
+            None => {
+                crate::codec::reconstruct_inner(words, per_tile / 16, Codebook::Mul1, rows, cols)?
+            }
+        };
+        Ok(dense.iter().map(|v| v.to_f32()).collect())
+    }
+
+    /// Half-integer widths are read from the metadata only with the mul1 codebook, never as integer K.
+    #[test]
+    fn half_integer_expert_widths_need_mul1() -> Result<()> {
+        let prefix = "model.layers.0.mlp.experts";
+        let dir = tempfile::tempdir()?;
+        let bank = fractional_checkpoint(dir.path(), prefix, 2, [128, 128], [40, 40], false, 7)?;
+        let error = match Exl3SwitchGlu::from_checkpoint(&bank.checkpoint, prefix, 2, 1) {
+            Ok(_) => anyhow::bail!("accepted K 2.5 without mul1"),
+            Err(error) => format!("{error:#}"),
+        };
+        ensure!(error.contains("mul1"), "{error}");
+        for width in [36, 72, 8] {
+            let dir = tempfile::tempdir()?;
+            let bank =
+                fractional_checkpoint(dir.path(), prefix, 2, [128, 128], [width, 32], true, 7)?;
+            let error = match Exl3SwitchGlu::from_checkpoint(&bank.checkpoint, prefix, 2, 1) {
+                Ok(_) => anyhow::bail!("accepted tile width {width}"),
+                Err(error) => format!("{error:#}"),
+            };
+            ensure!(
+                error.contains("invalid expert trellis width"),
+                "{width}: {error}"
+            );
+        }
+        // a half-integer gate with an integer up of the same integer part is still a mixed bank
+        let dir = tempfile::tempdir()?;
+        let mut bank = fractional_checkpoint(dir.path(), prefix, 2, [128, 128], [40, 40], true, 7)?;
+        bank.checkpoint
+            .tensors
+            .get_mut(&format!("{prefix}.1.up_proj.trellis"))
+            .context("up trellis")?
+            .shape = vec![8, 8, 32];
+        let error = match Exl3SwitchGlu::from_checkpoint(&bank.checkpoint, prefix, 2, 1) {
+            Ok(_) => anyhow::bail!("accepted mixed 2 / 2.5 gate/up"),
+            Err(error) => format!("{error:#}"),
+        };
+        ensure!(error.contains("mixed gate/up bit widths"), "{error}");
+        Ok(())
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS oracle (b): the weights the GPU kernels decode, read back exactly
+    /// through one-hot inputs (the output of a one-hot row is one stored weight: sum of exact zeros and one f16
+    /// value), against the CPU decoder (`unpack_half`, itself checked against `frac.cu` and `dq8_half`). Per-route
+    /// kernel (decode, 31 routes per call) and both segmented TensorOps kernels (prefill, shared and two-subblock
+    /// decode), gate/up/down, K 1.5 / 2.5 / 3.5 with half or integer down.
+    #[cfg(feature = "mlx")]
+    #[test]
+    #[ignore = "requires an Apple GPU"]
+    fn half_k_expert_kernels_decode_the_exllamav3_weights() -> Result<()> {
+        const EXPERTS: usize = 3;
+        const INPUT: usize = 256;
+        const HIDDEN: usize = 128;
+        let prefix = "model.layers.0.mlp.experts";
+        let mut checked = 0usize;
+        let mut segmented_cases = 0usize;
+        for ka in 1..=3usize {
+            for (gu_half, down_half) in [(true, true), (true, false), (false, true)] {
+                let gu_words = 16 * ka + if gu_half { 8 } else { 0 };
+                let down_words = 16 * ka + if down_half { 8 } else { 0 };
+                let dir = tempfile::tempdir()?;
+                let bank = fractional_checkpoint(
+                    dir.path(),
+                    prefix,
+                    EXPERTS,
+                    [INPUT, HIDDEN],
+                    [gu_words, down_words],
+                    true,
+                    0x2026_1204 ^ (ka as u32 * 31),
+                )?;
+                let layer =
+                    Exl3SwitchGlu::from_checkpoint(&bank.checkpoint, prefix, EXPERTS as i32, 1)?;
+                ensure!(
+                    (layer.k, layer.half, layer.down_k, layer.down_half)
+                        == (ka, gu_half, ka, down_half),
+                    "widths not read from the checkpoint"
+                );
+                let dense = bank
+                    .words
+                    .iter()
+                    .map(|w| {
+                        Ok([
+                            fractional_dense(&w[0], gu_words, INPUT, HIDDEN)?,
+                            fractional_dense(&w[1], gu_words, INPUT, HIDDEN)?,
+                            fractional_dense(&w[2], down_words, HIDDEN, INPUT)?,
+                        ])
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                // (projection index of `dense`, input, output, trellis, rate, projections per route)
+                let gu_rate = (ka, gu_half);
+                let down_rate = (ka, down_half);
+                // per-route kernel: sample t -> expert t % EXPERTS, input row t / EXPERTS
+                for (projections, input, output, trellis, rate) in [
+                    (2usize, INPUT, HIDDEN, &layer.gu_trellis, gu_rate),
+                    (1, HIDDEN, INPUT, &layer.down_trellis, down_rate),
+                ] {
+                    let samples = (0..EXPERTS * input).collect::<Vec<_>>();
+                    for chunk in samples.chunks(31) {
+                        let routes = chunk
+                            .iter()
+                            .map(|t| (t % EXPERTS) as u32)
+                            .collect::<Vec<_>>();
+                        let rows = chunk.len() * projections;
+                        let mut x = vec![0u16; rows * input];
+                        for (r, t) in chunk.iter().enumerate() {
+                            for p in 0..projections {
+                                x[(r * projections + p) * input + t / EXPERTS] = f16::ONE.to_bits();
+                            }
+                        }
+                        let y = expert_raw_rate(
+                            &Array::from_f16_bits(&x, &[rows as i32, input as i32])?,
+                            trellis,
+                            &Array::from_u32(&routes, &[routes.len() as i32])?,
+                            output as i32,
+                            projections as i32,
+                            if projections == 2 {
+                                (EXPERTS * HIDDEN / 16) as i32
+                            } else {
+                                0
+                            },
+                            rate,
+                            Codebook::Mul1,
+                        )?
+                        .astype(Dtype::Float32)?;
+                        ensure!(
+                            y.shape() == [rows as i32, output as i32],
+                            "per-route output shape"
+                        );
+                        let y = y.to_f32()?;
+                        for (r, t) in chunk.iter().enumerate() {
+                            let (e, j) = (t % EXPERTS, t / EXPERTS);
+                            for p in 0..projections {
+                                let which = if projections == 2 { p } else { 2 };
+                                let got = &y[(r * projections + p) * output..][..output];
+                                let want = &dense[e][which][j * output..][..output];
+                                ensure!(
+                                    got == want,
+                                    "per-route K {ka}{} expert {e} projection {which} row {j} differs",
+                                    if rate.1 { ".5" } else { "" }
+                                );
+                                checked += output;
+                            }
+                        }
+                    }
+                }
+                // segmented kernel (prefill): one plan over every (expert, input row) sample
+                if array::supports_exl3_tensor_ops()? {
+                    for shared in [true, false] {
+                        set_expert_qmm_shared(Some(shared));
+                        for (which, input, output, trellis, offset, rate) in [
+                            (0usize, INPUT, HIDDEN, &layer.gu_trellis, 0i32, gu_rate),
+                            (
+                                1,
+                                INPUT,
+                                HIDDEN,
+                                &layer.gu_trellis,
+                                (EXPERTS * HIDDEN / 16) as i32,
+                                gu_rate,
+                            ),
+                            (2, HIDDEN, INPUT, &layer.down_trellis, 0, down_rate),
+                        ] {
+                            let slots = EXPERTS * input;
+                            let selected =
+                                (0..slots).map(|t| (t % EXPERTS) as u32).collect::<Vec<_>>();
+                            let plan = route_plan(
+                                &Array::from_u32(&selected, &[slots as i32])?,
+                                slots as i32,
+                                1,
+                                EXPERTS as i32,
+                                false,
+                            )?;
+                            let experts = plan.experts.to_u32()?;
+                            let tokens = plan.tokens.to_u32()?;
+                            let mut x = vec![0u16; plan.padded as usize * input];
+                            for i in 0..slots {
+                                let t = tokens[i] as usize;
+                                ensure!(experts[i] as usize == t % EXPERTS, "plan order");
+                                x[i * input + t / EXPERTS] = f16::ONE.to_bits();
+                            }
+                            let y = expert_segmented_qmm_rate(
+                                &Array::from_f16_bits(&x, &[plan.padded, input as i32])?,
+                                trellis,
+                                &plan,
+                                input as i32,
+                                output as i32,
+                                EXPERTS as i32,
+                                offset,
+                                rate.0,
+                                rate.1,
+                                Codebook::Mul1,
+                            )?
+                            .astype(Dtype::Float32)?;
+                            ensure!(
+                                y.shape() == [slots as i32, output as i32],
+                                "segmented output shape"
+                            );
+                            let y = y.to_f32()?;
+                            for i in 0..slots {
+                                let t = tokens[i] as usize;
+                                let (e, j) = (t % EXPERTS, t / EXPERTS);
+                                ensure!(
+                                    y[i * output..][..output]
+                                        == dense[e][which][j * output..][..output],
+                                    "segmented K {ka}{} expert {e} projection {which} row {j} differs",
+                                    if rate.1 { ".5" } else { "" }
+                                );
+                                checked += output;
+                            }
+                        }
+                        segmented_cases += 1;
+                    }
+                    set_expert_qmm_shared(None);
+                }
+            }
+        }
+        println!(
+            "half-K kernels: {checked} decoded weights equal, {segmented_cases} segmented cases"
+        );
+        ensure!(checked > 0 && (segmented_cases == 0 || segmented_cases == 18));
+        ensure!(
+            array::supports_exl3_tensor_ops()? == (segmented_cases == 18),
+            "segmented kernel skipped on a TensorOps GPU"
+        );
+        Ok(())
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS oracle (e): real K 2.5 experts of turboderp's Qwen4 2.65 bpw
+    /// (`MLXL3_QWEN4_FRAC_MODEL`), layers 0 and 39, experts 0 / 117 / 255: weights decoded by the per-route and
+    /// segmented kernels (one-hot rows) equal the CPU decoder's, gate/up/down, 64 input rows each.
+    #[cfg(feature = "mlx")]
+    #[test]
+    #[ignore = "needs turboderp Qwen4 2.65 bpw (MLXL3_QWEN4_FRAC_MODEL) and an Apple GPU"]
+    fn real_half_k_experts_decode_like_the_cpu_reference() -> Result<()> {
+        let model = std::env::var_os("MLXL3_QWEN4_FRAC_MODEL").context("MLXL3_QWEN4_FRAC_MODEL")?;
+        let c = crate::checkpoint::inspect(std::path::Path::new(&model))?;
+        const EXPERTS: usize = 256;
+        let (input, hidden) = (2048usize, 512usize);
+        let mut checked = 0usize;
+        for layer in [0usize, 39] {
+            let prefix = format!("model.language_model.layers.{layer}.mlp.experts");
+            let bank = Exl3SwitchGlu::from_checkpoint(&c, &prefix, EXPERTS as i32, 8)?;
+            ensure!(
+                (bank.k, bank.half, bank.down_k, bank.down_half) == (2, true, 2, true),
+                "layer {layer}: expected K 2.5 experts"
+            );
+            for expert in [0usize, 117, 255] {
+                let read = |name: &str| -> Result<Vec<u16>> {
+                    let bytes = c
+                        .tensors
+                        .get(&format!("{prefix}.{expert}.{name}.trellis"))
+                        .context("trellis")?
+                        .read_bytes()?;
+                    Ok(bytes
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|b| u16::from_le_bytes(*b))
+                        .collect())
+                };
+                let dense = [
+                    fractional_dense(&read("gate_proj")?, 40, input, hidden)?,
+                    fractional_dense(&read("up_proj")?, 40, input, hidden)?,
+                    fractional_dense(&read("down_proj")?, 40, hidden, input)?,
+                ];
+                for (which, rows_in, cols, trellis, offset) in [
+                    (0usize, input, hidden, &bank.gu_trellis, 0i32),
+                    (
+                        1,
+                        input,
+                        hidden,
+                        &bank.gu_trellis,
+                        (EXPERTS * hidden / 16) as i32,
+                    ),
+                    (2, hidden, input, &bank.down_trellis, 0),
+                ] {
+                    let samples = (0..64)
+                        .map(|i| (i * 37 + layer) % rows_in)
+                        .collect::<Vec<_>>();
+                    // per-route kernel, one projection per route (stride selects gate or up)
+                    let mut x = vec![0u16; samples.len() * rows_in];
+                    for (r, j) in samples.iter().enumerate() {
+                        x[r * rows_in + j] = f16::ONE.to_bits();
+                    }
+                    for chunk in 0..2 {
+                        let range = chunk * 32..(chunk + 1) * 32;
+                        let routes = vec![expert as u32; 32];
+                        let y = expert_raw_rate(
+                            &Array::from_f16_bits(
+                                &x[range.start * rows_in..range.end * rows_in],
+                                &[32, rows_in as i32],
+                            )?,
+                            &trellis.slice(1, offset, offset + (EXPERTS * cols / 16) as i32)?,
+                            &Array::from_u32(&routes, &[32])?,
+                            cols as i32,
+                            1,
+                            0,
+                            (2, true),
+                            Codebook::Mul1,
+                        )?
+                        .astype(Dtype::Float32)?
+                        .to_f32()?;
+                        for (r, j) in samples[range].iter().enumerate() {
+                            ensure!(
+                                y[r * cols..][..cols] == dense[which][j * cols..][..cols],
+                                "per-route layer {layer} expert {expert} projection {which} row {j}"
+                            );
+                            checked += cols;
+                        }
+                    }
+                    // segmented kernel: 64 slots of this expert
+                    let selected = vec![expert as u32; 64];
+                    let plan = route_plan(
+                        &Array::from_u32(&selected, &[64])?,
+                        64,
+                        1,
+                        EXPERTS as i32,
+                        false,
+                    )?;
+                    let tokens = plan.tokens.to_u32()?;
+                    let mut xs = vec![0u16; plan.padded as usize * rows_in];
+                    for (i, t) in tokens.iter().take(64).enumerate() {
+                        xs[i * rows_in + samples[*t as usize]] = f16::ONE.to_bits();
+                    }
+                    let y = expert_segmented_qmm_rate(
+                        &Array::from_f16_bits(&xs, &[plan.padded, rows_in as i32])?,
+                        trellis,
+                        &plan,
+                        rows_in as i32,
+                        cols as i32,
+                        EXPERTS as i32,
+                        offset,
+                        2,
+                        true,
+                        Codebook::Mul1,
+                    )?
+                    .astype(Dtype::Float32)?
+                    .to_f32()?;
+                    for (i, t) in tokens.iter().take(64).enumerate() {
+                        let j = samples[*t as usize];
+                        ensure!(
+                            y[i * cols..][..cols] == dense[which][j * cols..][..cols],
+                            "segmented layer {layer} expert {expert} projection {which} row {j}"
+                        );
+                        checked += cols;
+                    }
+                }
+            }
+        }
+        println!("real K 2.5 experts: {checked} decoded weights equal");
+        ensure!(checked == 2 * 3 * 2 * 64 * (512 + 512 + 2048));
+        Ok(())
+    }
+
+    /// Normalized Walsh-Hadamard transform of every 128 block, in place (f64).
+    fn hadamard_blocks(values: &mut [f64]) {
+        for block in values.as_chunks_mut::<128>().0 {
+            let mut h = 1;
+            while h < 128 {
+                for pair in block.chunks_exact_mut(2 * h) {
+                    let (a, b) = pair.split_at_mut(h);
+                    for (x, y) in a.iter_mut().zip(b) {
+                        (*x, *y) = (*x + *y, *x - *y);
+                    }
+                }
+                h *= 2;
+            }
+            for v in block {
+                *v /= 128f64.sqrt();
+            }
+        }
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS oracle (c): `Exl3SwitchGlu::forward` against an f64 reference built
+    /// from the CPU-decoded weights (EXL3 linear = H(H(x * suh) W) * svh with normalized 128-blocks; SiLU-gated GLU;
+    /// weighted sum). The reference is first checked on an integer bank (production integer path); then on
+    /// half-integer banks for the decode (1, 5 rows) and segmented (72 rows) paths. Tolerance: relative L2 error
+    /// 2e-3 (preregistered).
+    #[cfg(feature = "mlx")]
+    #[test]
+    #[ignore = "requires an Apple GPU"]
+    fn half_k_expert_bank_matches_an_f64_reference() -> Result<()> {
+        const EXPERTS: usize = 4;
+        const INPUT: usize = 256;
+        const HIDDEN: usize = 128;
+        const TOP_K: usize = 2;
+        let prefix = "model.layers.0.mlp.experts";
+        let mut cases = 0;
+        for (gu_words, down_words) in [(48usize, 48usize), (40, 40), (24, 56), (40, 32)] {
+            let dir = tempfile::tempdir()?;
+            let bank = fractional_checkpoint(
+                dir.path(),
+                prefix,
+                EXPERTS,
+                [INPUT, HIDDEN],
+                [gu_words, down_words],
+                true,
+                0xfeed_0000 ^ gu_words as u32,
+            )?;
+            let layer = Exl3SwitchGlu::from_checkpoint(
+                &bank.checkpoint,
+                prefix,
+                EXPERTS as i32,
+                TOP_K as i32,
+            )?;
+            let dense = bank
+                .words
+                .iter()
+                .map(|w| {
+                    Ok([
+                        fractional_dense(&w[0], gu_words, INPUT, HIDDEN)?,
+                        fractional_dense(&w[1], gu_words, INPUT, HIDDEN)?,
+                        fractional_dense(&w[2], down_words, HIDDEN, INPUT)?,
+                    ])
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let linear =
+                |x: &[f64], w: &[f32], [suh, svh]: &[Vec<f32>; 2], rows: usize, cols: usize| {
+                    let mut xs = x
+                        .iter()
+                        .zip(suh)
+                        .map(|(a, s)| a * f64::from(*s))
+                        .collect::<Vec<_>>();
+                    hadamard_blocks(&mut xs);
+                    let mut y = vec![0f64; cols];
+                    for (i, xi) in xs.iter().enumerate().take(rows) {
+                        for (o, yo) in y.iter_mut().enumerate() {
+                            *yo += xi * f64::from(w[i * cols + o]);
+                        }
+                    }
+                    hadamard_blocks(&mut y);
+                    y.iter()
+                        .zip(svh)
+                        .map(|(a, s)| a * f64::from(*s))
+                        .collect::<Vec<_>>()
+                };
+            for rows in [1usize, 5, 72] {
+                let values = (0..rows * INPUT)
+                    .map(|i| f16::from_f32(((i * 37 % 101) as f32 - 50.0) / 64.0).to_bits())
+                    .collect::<Vec<_>>();
+                let routes = (0..rows)
+                    .flat_map(|r| {
+                        let first = (r * 3 + r / 7) % EXPERTS;
+                        [first as u32, ((first + 1 + r % 2) % EXPERTS) as u32]
+                    })
+                    .collect::<Vec<_>>();
+                let weights = (0..rows * TOP_K)
+                    .map(|slot| f16::from_f32(0.25 + 0.25 * (slot % 3) as f32))
+                    .collect::<Vec<_>>();
+                let actual = layer
+                    .forward(
+                        &Array::from_f16_bits(&values, &[rows as i32, INPUT as i32])?,
+                        &Array::from_u32(&routes, &[rows as i32, TOP_K as i32])?,
+                        &Array::from_f16_bits(
+                            &weights.iter().map(|w| w.to_bits()).collect::<Vec<_>>(),
+                            &[rows as i32, TOP_K as i32],
+                        )?,
+                    )?
+                    .astype(Dtype::Float32)?;
+                ensure!(
+                    actual.shape() == [rows as i32, INPUT as i32],
+                    "bank output shape"
+                );
+                let actual = actual.to_f32()?;
+                let mut expected = vec![0f64; rows * INPUT];
+                for r in 0..rows {
+                    let x = values[r * INPUT..][..INPUT]
+                        .iter()
+                        .map(|b| f64::from(f16::from_bits(*b).to_f32()))
+                        .collect::<Vec<_>>();
+                    for slot in r * TOP_K..(r + 1) * TOP_K {
+                        let e = routes[slot] as usize;
+                        let s = &bank.scales[e];
+                        let g = linear(&x, &dense[e][0], &s[0], INPUT, HIDDEN);
+                        let u = linear(&x, &dense[e][1], &s[1], INPUT, HIDDEN);
+                        let h = g
+                            .iter()
+                            .zip(&u)
+                            .map(|(g, u)| g / (1.0 + (-g).exp()) * u)
+                            .collect::<Vec<_>>();
+                        let d = linear(&h, &dense[e][2], &s[2], HIDDEN, INPUT);
+                        let w = f64::from(weights[slot].to_f32());
+                        for (o, v) in d.iter().enumerate() {
+                            expected[r * INPUT + o] += w * v;
+                        }
+                    }
+                }
+                ensure!(
+                    actual.iter().all(|v| v.is_finite()) && expected.iter().all(|v| v.is_finite()),
+                    "non-finite bank or reference output"
+                );
+                let norm = expected.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let error = actual
+                    .iter()
+                    .zip(&expected)
+                    .map(|(a, b)| (f64::from(*a) - b).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                let rel = error / norm;
+                println!("tile words {gu_words}/{down_words} rows {rows}: relative L2 {rel:.3e}");
+                ensure!(
+                    norm > 0.0 && rel < 2e-3,
+                    "bank differs from the reference: {rel}"
+                );
+                cases += 1;
+            }
+        }
+        ensure!(cases == 12, "cases run: {cases}");
         Ok(())
     }
 

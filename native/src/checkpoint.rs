@@ -315,8 +315,11 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
             matches!(t.dtype.as_str(), "U16" | "I16")
                 && t.shape.len() == 3
                 && t.shape.iter().all(|&n| n > 0)
-                && t.shape[2].is_multiple_of(16)
-                && t.shape[2] <= 128,
+                && t.shape[2] <= 128
+                // ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS: half-integer K (16 KA + 8 words) exists only with mul1
+                && (t.shape[2].is_multiple_of(16)
+                    || (crate::codec::half_k(t.shape[2]).is_some()
+                        && tensors.contains_key(&format!("{prefix}.mul1")))),
             "invalid EXL3 trellis {prefix}"
         );
         for (axis, primary, legacy) in [(0, "suh", "su"), (1, "svh", "sv")] {

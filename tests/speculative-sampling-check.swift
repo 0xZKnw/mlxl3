@@ -558,7 +558,7 @@ extension StudioModel {
       }
     }
     for (folder, repository) in [
-      ("Qwen4-35B-A3B-exl3-da2884d3", "turboderp/Qwen4-35B-A3B-exl3"),
+      ("Qwen4-35B-A3B-exl3-1819ceb6", "turboderp/Qwen4-35B-A3B-exl3"),
       ("Qwen4-35B-A3B-EXL3-2.46bpw-0123abcd", "0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw"),
       ("Qwen4-35B-A3B-EXL3-2.46bpw", "0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw"),
       ("Qwen4-35B-A3B-EXL3-2.0bpw-0123abcd", "SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw"),

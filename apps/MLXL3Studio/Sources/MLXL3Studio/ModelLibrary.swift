@@ -119,8 +119,8 @@ final class ModelLibrary: ObservableObject {
       ]),
       .init(id: "Decision", models: decisionModels),
       .init(id: "Qwen", models: [
-        // Qwen4 MoE by turboderp, branch 3.17bpw_h4_ng8: EXL3 3.17 bits, head 4 bits, Engram n-gram table EXL3 8 bits (20.8 GB) read from the SSD.
-        .init(id: "turboderp/Qwen4-35B-A3B-exl3", title: "Qwen4", parameters: "35B · A3B", quantization: "3.17 bpw · Engram SSD", symbol: "sparkle", revision: "7caa948612f02df2c1db16aaa48a5aa359fcb9ad", preferredVariant: ""),
+        // Qwen4 MoE by turboderp, branch 2.65bpw_h4_ng8: EXL3 2.65 bits, head 4 bits, token embeddings EXL3 trellis 6 bits, Engram n-gram table EXL3 8 bits (20.8 GB) read from the SSD.
+        .init(id: "turboderp/Qwen4-35B-A3B-exl3", title: "Qwen4", parameters: "35B · A3B", quantization: "2.65 bpw · Engram SSD", symbol: "sparkle", revision: "195bf3c911d4f5b1dc40de5bac4fb10fadaba5a8", preferredVariant: ""),
         // Qwen4 MoE by 0xzknw: experts EXL3 2/3 bits, Engram n-gram table EXL3 6 bits (15.7 GB) read from the SSD.
         .init(id: "0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw", title: "Qwen4", parameters: "35B · A3B", quantization: "2.46 bpw · Engram SSD", symbol: "sparkle", revision: "92e141bbc3e1e7ac8de1bd162785848c0ec1016f", preferredVariant: ""),
         .init(id: "UnstableLlama/Qwen3.6-35B-A3B-exl3-2.49bpw", title: "Qwen3.6", parameters: "35B · A3B", quantization: "2.49 bpw", symbol: "sparkles", revision: "91a4efc46c1fece6426ece167f127d29d075f392", preferredVariant: nil),

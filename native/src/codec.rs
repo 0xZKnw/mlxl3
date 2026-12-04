@@ -189,9 +189,225 @@ pub fn reconstruct_inner(
     Ok(out)
 }
 
+/// ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS: integer part `KA` of a half-integer bitrate `KA + 0.5` (ExLlamaV3
+/// fractional trellis, `frac_k`: MASK 0xAAAA, mul1 codebook only) from a tile width in u16 words
+/// (`16 * KA + 8`, KA in 1..=3, as `LinearEXL3` derives it); `None` for any other width.
+pub fn half_k(width: usize) -> Option<usize> {
+    (width % 16 == 8 && (1..=3).contains(&(width / 16))).then_some(width / 16)
+}
+
+/// End (exclusive, in ring bits plus one ring) of the 16-bit window of `position` in a half-integer tile:
+/// even positions carry KA bits, odd positions KA + 1 (ExLlamaV3 `frac_s` with MASK 0xAAAA), so a pair takes
+/// `2 * KA + 1` bits and a tile `128 * (2 * KA + 1)`.
+fn half_window_end(ka: usize, position: usize) -> usize {
+    let pair = 2 * ka + 1;
+    let end = if position % 2 == 1 {
+        position.div_ceil(2) * pair
+    } else {
+        position / 2 * pair + ka
+    };
+    end + 128 * pair
+}
+
+/// States (16-bit windows) of every position of half-integer tiles at `KA + 0.5` bits.
+pub fn unpack_half(packed: &[u16], ka: usize) -> Result<Vec<u16>> {
+    ensure!(
+        (1..=3).contains(&ka),
+        "half-integer K must be 1.5, 2.5 or 3.5"
+    );
+    let tile_words = 8 * (2 * ka + 1);
+    ensure!(
+        packed.len().is_multiple_of(tile_words),
+        "packed length is not a whole tile"
+    );
+    let words32 = tile_words / 2;
+    let mut result = Vec::with_capacity(packed.len() / tile_words * 256);
+    for tile in packed.chunks_exact(tile_words) {
+        let read = |i: usize| {
+            let p = 2 * (i % words32);
+            u32::from(tile[p]) | (u32::from(tile[p + 1]) << 16)
+        };
+        for position in 0..256 {
+            let end = half_window_end(ka, position);
+            let (i0, i1) = ((end - 16) / 32, (end - 1) / 32);
+            let shift = (i1 + 1) * 32 - end;
+            result.push((((u64::from(read(i0)) << 32) | u64::from(read(i1))) >> shift) as u16);
+        }
+    }
+    Ok(result)
+}
+
+/// [`reconstruct_inner`] for a half-integer bitrate `KA + 0.5`.
+pub fn reconstruct_inner_half(
+    packed: &[u16],
+    ka: usize,
+    mode: Codebook,
+    rows: usize,
+    cols: usize,
+) -> Result<Vec<f16>> {
+    ensure!(
+        rows > 0 && cols > 0 && rows.is_multiple_of(16) && cols.is_multiple_of(16),
+        "dimensions must be positive multiples of 16"
+    );
+    let count = rows
+        .checked_mul(cols)
+        .ok_or_else(|| anyhow::anyhow!("shape overflow"))?;
+    ensure!(
+        (1..=3).contains(&ka) && packed.len() == count / 256 * 8 * (2 * ka + 1),
+        "trellis size does not match shape"
+    );
+    let states = unpack_half(packed, ka)?;
+    let perm = permutation();
+    let mut out = vec![f16::ZERO; count];
+    for (tile, values) in states.as_chunks::<256>().0.iter().enumerate() {
+        let row = tile / (cols / 16) * 16;
+        let col = tile % (cols / 16) * 16;
+        for (index, state) in values.iter().enumerate() {
+            let p = perm[index];
+            out[(row + p / 16) * cols + col + p % 16] = decode_codeword(*state, mode);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn half_tile_words(seed: u64, count: usize) -> Vec<u16> {
+        let mut state = seed | 1;
+        (0..count)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 24) as u16
+            })
+            .collect()
+    }
+
+    /// Independent transcription of ExLlamaV3 `quant/frac.cu` (`frac_d`, `frac_s`, `frac_window`, generic
+    /// MASK), with `frac_k`'s MASK 0xAAAA, against `unpack_half`.
+    fn frac_cu_states(packed: &[u16], ka: usize, mask: u32) -> Vec<u16> {
+        let extra = mask.count_ones() as usize;
+        let bpb = 16 * ka + extra;
+        let nw = bpb / 2;
+        let d = |i: usize| ka + ((mask >> (i & 15)) & 1) as usize;
+        let s = |i: usize| (i >> 4) * bpb + (0..=(i & 15)).map(d).sum::<usize>();
+        let mut out = Vec::new();
+        for tile in packed.chunks_exact(bpb) {
+            let words: Vec<u32> = (0..nw)
+                .map(|w| u32::from(tile[2 * w]) | (u32::from(tile[2 * w + 1]) << 16))
+                .collect();
+            let ring = (nw * 32) as i64;
+            for i in 0..256 {
+                let start = (s(i) as i64 - 16).rem_euclid(ring) as usize;
+                let (wi, o) = (start >> 5, start & 31);
+                let v = (u64::from(words[wi]) << 32) | u64::from(words[(wi + 1) % nw]);
+                out.push(((v >> (48 - o)) & 0xffff) as u16);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn half_integer_states_match_exllamav3_frac_cu() {
+        for ka in 1..=3usize {
+            let words = 8 * (2 * ka + 1);
+            assert_eq!(half_k(words), Some(ka));
+            for seed in [1u64, 0x2_5bad, 0x00de_c0de, 0x2026_1204] {
+                let packed = half_tile_words(seed.wrapping_mul(ka as u64 + 7), 3 * words);
+                let ours = unpack_half(&packed, ka).unwrap();
+                assert_eq!(ours.len(), 768);
+                assert_eq!(
+                    ours,
+                    frac_cu_states(&packed, ka, 0xAAAA),
+                    "KA {ka} seed {seed}"
+                );
+                // the opposite parity is a different trellis: the oracle must tell them apart
+                assert_ne!(
+                    ours,
+                    frac_cu_states(&packed, ka, 0x5555),
+                    "KA {ka} seed {seed}"
+                );
+            }
+            assert!(unpack_half(&vec![0u16; words - 1], ka).is_err());
+        }
+        for width in [0, 8, 16, 32, 48, 72, 136] {
+            assert_eq!(half_k(width), None, "width {width}");
+        }
+        assert!(unpack_half(&[0u16; 24], 4).is_err());
+        assert!(unpack_half(&[0u16; 24], 0).is_err());
+    }
+
+    /// Independent transcription of ExLlamaV3 `dq8_half` (exl3_dq.cuh, "Fractional trellis" 07b8a2e): eight
+    /// positions from two funnel shifts and right shifts, against `unpack_half`.
+    #[test]
+    fn half_integer_states_match_the_dq8_half_group_decoder() {
+        for ka in 1..=3usize {
+            let bits2 = 2 * ka + 1;
+            let words = 4 * bits2;
+            let gspan = 18 + 3 * ka;
+            for seed in [3u64, 0xfeed, 0x1234_5678] {
+                let packed = half_tile_words(seed, 2 * words);
+                let tile32: Vec<u32> = packed
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|p| u32::from(p[0]) | (u32::from(p[1]) << 16))
+                    .collect();
+                let ours = unpack_half(&packed, ka).unwrap();
+                let fshift =
+                    |b: u32, a: u32, s: usize| (((u64::from(a) << 32) | u64::from(b)) >> s) as u32;
+                for t in (0..256).step_by(8) {
+                    let e7 = ((t >> 1) + 4) * bits2 + 128 * bits2;
+                    let e3 = e7 - 2 * bits2;
+                    let group = |e: usize| {
+                        let (hi, lo) = ((e - 1) / 32, (e - gspan) / 32);
+                        let s = (hi + 1) * 32 - e;
+                        let w7 = fshift(tile32[hi % words], tile32[lo % words], s);
+                        let w6 = w7 >> (ka + 1);
+                        let w5 = w6 >> ka;
+                        let w4 = w5 >> (ka + 1);
+                        [w4, w5, w6, w7]
+                    };
+                    let [w0, w1, w2, w3] = group(e3);
+                    let [w4, w5, w6, w7] = group(e7);
+                    let expected = [w0, w1, w2, w3, w4, w5, w6, w7].map(|w| (w & 0xffff) as u16);
+                    assert_eq!(
+                        &ours[t..t + 8],
+                        &expected,
+                        "KA {ka} seed {seed} positions {t}.."
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn half_integer_reconstruction_places_decoded_states() {
+        let (ka, rows, cols) = (2usize, 32usize, 48usize);
+        let packed = half_tile_words(77, rows * cols / 256 * 8 * (2 * ka + 1));
+        let dense = reconstruct_inner_half(&packed, ka, Codebook::Mul1, rows, cols).unwrap();
+        let states = unpack_half(&packed, ka).unwrap();
+        let perm = permutation();
+        for (tile, values) in states.as_chunks::<256>().0.iter().enumerate() {
+            for (index, &state) in values.iter().enumerate() {
+                let (r, c) = (
+                    tile / 3 * 16 + perm[index] / 16,
+                    tile % 3 * 16 + perm[index] % 16,
+                );
+                assert_eq!(
+                    dense[r * cols + c].to_bits(),
+                    decode_codeword(state, Codebook::Mul1).to_bits()
+                );
+            }
+        }
+        assert!(reconstruct_inner_half(&packed[1..], ka, Codebook::Mul1, rows, cols).is_err());
+        assert!(reconstruct_inner_half(&packed, 4, Codebook::Mul1, rows, cols).is_err());
+        assert!(reconstruct_inner_half(&packed, ka, Codebook::Mul1, rows, 40).is_err());
+    }
+
     #[test]
     fn pack_tail_biting_all_bitrates() {
         let input: Vec<_> = (0..768).map(|i| (i * 391 + 1729) as u16).collect();

@@ -4,6 +4,8 @@
 #[path = "flash_plain_ngrams.rs"]
 mod ngrams;
 pub use ngrams::PlainNgrams;
+#[cfg(feature = "mlx")]
+pub(crate) use ngrams::{EMBEDDING_GROUP, TrellisEmbedding};
 
 use crate::checkpoint::TensorInfo;
 use anyhow::{Context, Result, ensure};
