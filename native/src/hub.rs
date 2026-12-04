@@ -311,6 +311,7 @@ fn model_type_supported(model_type: Option<&str>) -> bool {
         Some(
             "qwen3_5"
                 | "qwen3_5_moe"
+                | "qwen4_moe"
                 | "lfm2"
                 | "lfm2_moe"
                 | "lfm3"
@@ -384,7 +385,8 @@ fn model_preview(config: &Value) -> ModelPreview {
         ))
     };
     let cache = match model_type.as_deref() {
-        Some("qwen3_5" | "qwen3_5_moe") => qwen_cache(),
+        // Qwen4 MoE adds 1/32 of its K/V bytes as compressed indexer keys; not counted here.
+        Some("qwen3_5" | "qwen3_5_moe" | "qwen4_moe") => qwen_cache(),
         Some("minicpm5_moe") => dense_cache(),
         _ => None,
     };
@@ -1323,6 +1325,14 @@ fn belongs(name: &str, label: &str) -> bool {
     })
 }
 
+/// Files downloaded next to the weights of their folder, never weights themselves.
+const SIDECARS: [&str; 3] = [
+    "ngram_embedding.safetensors",
+    "mtp_hyper_connection_mixer_patch.safetensors",
+    // Inkling 2 Mini ships its DSpark drafter next to the weights.
+    "mtp.safetensors",
+];
+
 pub fn variants(files: &BTreeMap<String, u64>) -> Vec<Variant> {
     let files: BTreeMap<_, _> = files
         .iter()
@@ -1357,6 +1367,25 @@ pub fn variants(files: &BTreeMap<String, u64>) -> Vec<Variant> {
                 .filter_map(|(_, label)| label.as_deref())
                 .collect();
             weights.retain(|name| !other.iter().any(|label| belongs(name, label)));
+            // Checkpoints whose shards are not named `model*` (SourceHat Qwen4: `native-model-*`,
+            // `experts-k2-*`, `compact-k8-*`) list them in their index: every safetensors file of
+            // the folder is then part of the weights, as `checkpoint::inspect` reads them.
+            if weights.is_empty()
+                && other.is_empty()
+                && files.keys().any(|name| {
+                    parent(name) == folder && base(name) == "model.safetensors.index.json"
+                })
+            {
+                weights = files
+                    .keys()
+                    .filter(|name| {
+                        parent(name) == folder
+                            && name.ends_with(".safetensors")
+                            && !SIDECARS.contains(&base(name))
+                    })
+                    .cloned()
+                    .collect();
+            }
         }
         if weights.is_empty() {
             continue;
@@ -1398,15 +1427,9 @@ pub fn variants(files: &BTreeMap<String, u64>) -> Vec<Variant> {
         for name in files.keys().filter(|name| parent(name) == folder) {
             let file = base(name);
             if weights.contains(name)
-                || matches!(
-                    file,
-                    "ngram_embedding.safetensors"
-                        | "mtp_hyper_connection_mixer_patch.safetensors"
-                        // d1 decision models read their answer temperatures from here.
-                        | "calibration.json"
-                        // Inkling 2 Mini ships its DSpark drafter next to the weights.
-                        | "mtp.safetensors"
-                )
+                || SIDECARS.contains(&file)
+                // d1 decision models read their answer temperatures from here.
+                || file == "calibration.json"
                 || (quant_label.is_none() && file == "model.safetensors.index.json")
             {
                 selected.insert(file.to_owned(), name.clone());
@@ -2125,6 +2148,111 @@ mod tests {
         assert_eq!(preview.kv_bytes_per_token, None);
         assert!(
             !model_preview(&serde_json::json!({"model_type":"minicpm5"})).architecture_supported
+        );
+    }
+
+    #[test]
+    fn preview_supports_qwen4_moe_with_its_hybrid_cache() {
+        // SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw config.json (text_config fields used here)
+        let mut kinds = Vec::new();
+        for _ in 0..10 {
+            kinds.extend([
+                "linear_attention",
+                "linear_attention",
+                "linear_attention",
+                "full_attention",
+            ]);
+        }
+        let release = serde_json::json!({"model_type":"qwen4_moe","text_config":{
+            "model_type":"qwen4_moe_text","layer_types":kinds,"num_hidden_layers":40,
+            "num_key_value_heads":2,"head_dim":256,"linear_num_key_heads":16,
+            "linear_num_value_heads":32,"linear_key_head_dim":128,"linear_value_head_dim":128,
+            "linear_conv_kernel_dim":4,"max_position_embeddings":1048576}});
+        let preview = model_preview(&release);
+        assert!(preview.architecture_supported);
+        assert_eq!(preview.maximum_context, Some(1048576));
+        // 10 QSA layers x 2 KV heads x 256 x (K + V) x 2 bytes
+        assert_eq!(preview.kv_bytes_per_token, Some(20_480));
+        // 30 GDN layers x (32 x 128 x 128 F32 state + 3 x 8192 F16 conv rows)
+        assert_eq!(preview.recurrent_bytes, Some(64_389_120));
+        assert!(
+            !model_preview(&serde_json::json!({"model_type":"qwen4_moe_text"}))
+                .architecture_supported
+        );
+    }
+
+    #[test]
+    fn index_named_shards_make_a_variant_only_without_model_weights() {
+        // SourceHat Qwen4 layout at d97dfcd4 (sizes shortened, 64 shards reduced to 4).
+        let sourcehat = BTreeMap::from([
+            ("config.json".into(), 1),
+            ("generation_config.json".into(), 2),
+            ("chat_template.jinja".into(), 3),
+            ("tokenizer.json".into(), 4),
+            ("tokenizer_config.json".into(), 5),
+            ("tiktoken.model".into(), 6),
+            ("quantization_config.json".into(), 7),
+            ("model.safetensors.index.json".into(), 8),
+            ("compact-k8-projections.safetensors".into(), 100),
+            ("experts-k2-00.safetensors".into(), 200),
+            ("native-model-00001-of-00033.safetensors".into(), 400),
+            ("native-model-00033-of-00033.safetensors".into(), 800),
+            ("tokenizer-compat/tokenizer.json".into(), 9_000),
+            ("encoding_qwen4.py".into(), 9_000),
+            ("video_preprocessor_config.json".into(), 9_000),
+        ]);
+        let choices = variants(&sourcehat);
+        assert_eq!(choices.len(), 1);
+        let root = &choices[0];
+        assert!(root.id.is_empty());
+        for shard in [
+            "compact-k8-projections.safetensors",
+            "experts-k2-00.safetensors",
+            "native-model-00001-of-00033.safetensors",
+            "native-model-00033-of-00033.safetensors",
+            "model.safetensors.index.json",
+        ] {
+            assert!(root.files.contains_key(shard), "{shard} must download");
+        }
+        assert!(!root.files.contains_key("encoding_qwen4.py"));
+        assert_eq!(root.size_bytes, 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 1500);
+
+        // Sidecars alone are not weights, even with an index.
+        let sidecars_only = BTreeMap::from([
+            ("config.json".into(), 1),
+            ("quantization_config.json".into(), 7),
+            ("model.safetensors.index.json".into(), 8),
+            ("ngram_embedding.safetensors".into(), 100),
+            ("mtp.safetensors".into(), 100),
+            ("mtp_hyper_connection_mixer_patch.safetensors".into(), 100),
+        ]);
+        assert!(variants(&sidecars_only).is_empty());
+        let mut with_sidecar = sourcehat.clone();
+        with_sidecar.insert("mtp.safetensors".into(), 30);
+        assert_eq!(variants(&with_sidecar)[0].size_bytes, 36 + 1500 + 30);
+        // Without an index the extra files are not weights.
+        let mut unindexed = sourcehat.clone();
+        unindexed.remove("model.safetensors.index.json");
+        assert!(variants(&unindexed).is_empty());
+        // A `model*` checkpoint keeps its old selection: stray safetensors stay out.
+        let mut named = sourcehat.clone();
+        named.insert("model-00001-of-00001.safetensors".into(), 50);
+        let choices = variants(&named);
+        assert_eq!(choices.len(), 1);
+        assert!(
+            choices[0]
+                .files
+                .contains_key("model-00001-of-00001.safetensors")
+        );
+        assert!(!choices[0].files.contains_key("experts-k2-00.safetensors"));
+        // A labelled sibling variant also disables the index fallback.
+        let mut labelled = sourcehat;
+        labelled.insert("quantization_config-4bpw.json".into(), 1);
+        labelled.insert("model-4bpw.safetensors".into(), 70);
+        assert!(
+            variants(&labelled)
+                .iter()
+                .all(|variant| !variant.files.contains_key("experts-k2-00.safetensors"))
         );
     }
 
