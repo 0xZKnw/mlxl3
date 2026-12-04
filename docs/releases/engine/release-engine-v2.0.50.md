@@ -98,14 +98,16 @@ Details: `opti.md`, entries `SPEED-2026-12-04-QWEN4-PCACHE`, `SPEED-2026-12-04-Q
 
 ## Artifacts
 
-- Source: [`ca105086f`](https://github.com/0xZKnw/mlxl3/commit/ca105086f9fced093c9f024634eb246ab12f138e) (tag `engine-v2.0.50`).
-- `MLXL3-Engine-v2.0.50-arm64.tar.gz`: 69,732,634 bytes, SHA-256 `4755576043dfa9f37577b169859d9b05f86eeeec77944b247ab6e9a5179b5b42`.
+- Source: [`d2dbfc996`](https://github.com/0xZKnw/mlxl3/commit/d2dbfc996f07fe778e4976d5f056961f25463fae) (tag `engine-v2.0.50`).
+- `MLXL3-Engine-v2.0.50-arm64.tar.gz`: 69,737,588 bytes, SHA-256 `c6c01104224c35f7f98831ff8e4062ed493c1aecc0a4011d69b387b375dc92e7`.
 - `MLXL3-Engine-v2.0.50-arm64.tar.gz.sha256`: 100 bytes.
 - Extracted into a fresh folder:
-  - `mlxl3` passes `codesign --verify --strict`; 16,396,480 bytes, SHA-256 `cec4813712adbc50a3ddb68ee1f0fa7ac6499ffb0b7688226bb0ae00b547f070`;
-  - `runtime-info`: 2.0.50, commit `ca105086f9fc`, bridge protocol 1, MLX and chat enabled;
+  - `mlxl3` passes `codesign --verify --strict`; 16,416,816 bytes, SHA-256 `5d2926e3dbb0fb80cd66247afc893e88b6a831b543d2d2724b521e43af965ad8`;
+  - `runtime-info`: 2.0.50, commit `d2dbfc996f07`, bridge protocol 1, MLX and chat enabled;
   - the binary is identical to the runtime bundled in Desktop 2.5.6.
-- SMOKE_PLACEHOLDER
+- Smoke on the extracted binary (bridge, Qwen4 sampling preset, one model at a time):
+  - turboderp 2.65 bpw: the four reasoning levels answer correctly ("Hello!", "391", "391", "42"), a `get_weather` tool call is made, and the Agent check (a raw history with client tools) calls a tool in 2 runs out of 2;
+  - 0xzknw's 2.46 bpw: the reasoning levels and the tool call pass; the Agent check called a tool in 6 runs out of 8 (7 out of 8 on the 2.0.50 build before the half-integer change). In each failure the model asked whether it should look at the project instead of calling a tool. The 2.46 bpw path is not changed by this release's half-integer code, so this is attributed to sampling, but 8 runs cannot prove it.
 
 ## Acknowledgements
 

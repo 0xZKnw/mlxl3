@@ -52,14 +52,14 @@ Requires **Apple Silicon and macOS 26.2+**. Download the DMG below, check for up
 
 ## Source and download
 
-- Source: [`ca105086f`](https://github.com/0xZKnw/mlxl3/commit/ca105086f9fced093c9f024634eb246ab12f138e) (tag `v2.5.6`).
-- `MLXL3-Desktop-v2.5.6-b105-Apple-Silicon.dmg`: 99,088,209 bytes, SHA-256 `b0e8795de774337674e295c80ea9d2dbc67b44f9a9c930746a7f4698aebc3c58`.
+- Source: [`d2dbfc996`](https://github.com/0xZKnw/mlxl3/commit/d2dbfc996f07fe778e4976d5f056961f25463fae) (tag `v2.5.6`).
+- `MLXL3-Desktop-v2.5.6-b105-Apple-Silicon.dmg`: 99,120,053 bytes, SHA-256 `f72f75e81b4056599d0db0d72150a32c26a75f397823ff14181a9327df1d5a92`.
 - `MLXL3-Desktop-v2.5.6-b105-Apple-Silicon.dmg.sha256`: 110 bytes.
 - Checks on the DMG and app:
   - `hdiutil verify` reports it valid, and `codesign --verify --deep --strict` passes;
   - version 2.5.6, build 105;
-  - `build-info.json` names commit `ca105086f`, with no tracked changes, engine 2.0.50 and the macOS 27.2 SDK.
-- Bundled engine: `runtime-info` 2.0.50, commit `ca105086f9fc`, SHA-256 `cec4813712adbc50a3ddb68ee1f0fa7ac6499ffb0b7688226bb0ae00b547f070`. It is identical to the binary in the engine 2.0.50 archive.
+  - `build-info.json` names commit `d2dbfc996`, with no tracked changes, engine 2.0.50 and the macOS 27.2 SDK.
+- Bundled engine: `runtime-info` 2.0.50, commit `d2dbfc996f07`, SHA-256 `5d2926e3dbb0fb80cd66247afc893e88b6a831b543d2d2724b521e43af965ad8`. It is identical to the binary in the engine 2.0.50 archive.
 
 ## Acknowledgements
 
