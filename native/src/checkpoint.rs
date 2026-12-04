@@ -252,11 +252,13 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
         let name = name.to_string_lossy();
         tokenizer |=
             name.starts_with("tokenizer") || name.ends_with(".model") || name == "vocab.json";
-        let flash_sidecar = config["model_type"] == "qwen4_exp"
+        // Qwen4 checkpoints may keep their n-gram table out of the index (0xzknw's EXL3 builds).
+        let flash_sidecar = (config["model_type"] == "qwen4_exp"
             && matches!(
                 name.as_ref(),
                 "ngram_embedding.safetensors" | "mtp_hyper_connection_mixer_patch.safetensors"
-            );
+            ))
+            || (config["model_type"] == "qwen4_moe" && name == "ngram_embedding.safetensors");
         if (name.starts_with("model") || flash_sidecar || indexed_shards.contains(name.as_ref()))
             && name.ends_with(".safetensors")
         {

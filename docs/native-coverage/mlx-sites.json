@@ -2077,7 +2077,9 @@
     "config MLXL3_PLE_MODEL": 1
   },
   "native/src/flash_plain_ngrams.rs": {
-    ".to_f32": 2
+    ".to_f32": 5,
+    "config MLXL3_QWEN4_NGRAM_MODEL": 2,
+    "config MLXL3_QWEN4_NGRAM_ORACLE": 2
   },
   "native/src/flash_profile.rs": {
     ".dtype": 1,
@@ -4631,7 +4633,7 @@
     "config MLXL3_TOKENIZER_MODEL": 2
   },
   "native/src/tool_call.rs": {
-    ".finish": 7,
+    ".finish": 9,
     ".log": 1
   },
   "native/src/topk_readback.rs": {

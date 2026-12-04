@@ -2,12 +2,62 @@
 //! each hash head from the inspected file descriptors (no full-table allocation).
 use crate::{
     checkpoint::{Checkpoint, TensorInfo},
+    codec::{self, Codebook},
     flash_support,
 };
 use anyhow::{Context, Result, ensure};
 use std::os::unix::fs::FileExt;
 
+/// EXL3 n-gram trellis rows (`exl3_ngram_trellis`, ExLlamaV3 `ngram_codec.py`): word 0 holds the
+/// row's f16 scale, then a ring of `width * k` bits where bits `[i k, (i + 1) k)` are the low `k`
+/// bits of position `i`'s 16-bit state. A value is `f16(mul1(state) * scale + head_bias)`.
+struct Trellis {
+    k: usize,
+    words: usize,
+    bias: Vec<half::f16>,
+}
+
+impl Trellis {
+    /// The state of position `i`: its bit `m` is ring bit `((i - m / k) mod width) * k + m % k`.
+    fn state(words: &[u16], k: usize, width: usize, i: usize) -> Option<u16> {
+        let mut state = 0u16;
+        for m in 0..16 {
+            let from = ((i + width - (m / k) % width) % width) * k + m % k;
+            let word = words.get(1 + from / 16)?;
+            state |= ((word >> (from % 16)) & 1) << m;
+        }
+        Some(state)
+    }
+
+    fn decode(&self, head: usize, width: usize, bytes: &[u8], output: &mut Vec<u16>) -> Result<()> {
+        let words: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
+            .collect();
+        ensure!(words.len() == self.words, "invalid PLE trellis row");
+        let scale = half::f16::from_bits(words[0]).to_f32();
+        ensure!(scale.is_finite(), "nonfinite PLE row scale");
+        let bias = self
+            .bias
+            .get(head * width..(head + 1) * width)
+            .context("PLE head outside the bias")?;
+        for (i, bias) in bias.iter().enumerate() {
+            let state =
+                Self::state(&words, self.k, width, i).context("PLE component outside row")?;
+            let value = half::f16::from_f32(
+                codec::decode_codeword(state, Codebook::Mul1).to_f32() * scale + bias.to_f32(),
+            );
+            ensure!(value.is_finite(), "nonfinite PLE embedding");
+            output.push(value.to_bits());
+        }
+        Ok(())
+    }
+}
+
 pub struct PlainNgrams {
+    trellis: Option<Trellis>,
     shards: Vec<TensorInfo>,
     ends: Vec<u64>,
     offsets: Vec<u64>,
@@ -48,8 +98,15 @@ impl PlainNgrams {
         let parent = prefix
             .strip_suffix(".ngram_embedding")
             .context("invalid PLE prefix")?;
+        // ENGINE-2026-12-04-QWEN4-NGRAM-TRELLIS: a trellis table keeps its metadata under the
+        // table's own prefix, with a per-head bias.
+        let trellis = tensors.contains_key(&format!("{prefix}.head_bias"));
         let integers = |suffix: &str, count: usize| -> Result<Vec<u64>> {
-            let name = format!("{parent}.{suffix}");
+            let name = if trellis {
+                format!("{prefix}.{}", suffix.replace("ngram_heads_", "head_"))
+            } else {
+                format!("{parent}.{suffix}")
+            };
             let t = tensors
                 .get(&name)
                 .with_context(|| format!("missing {name}"))?;
@@ -79,6 +136,30 @@ impl PlainNgrams {
                 .checked_add(size)
                 .context("PLE size overflow")?;
         }
+        let trellis = if trellis {
+            let name = format!("{prefix}.head_bias");
+            let bias = &tensors[&name];
+            ensure!(
+                bias.dtype == "F16" && bias.shape == [heads, row_width],
+                "invalid PLE head bias {name}"
+            );
+            let bias = bias
+                .read_bytes()?
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| half::f16::from_le_bytes(*b))
+                .collect();
+            Some(bias)
+        } else {
+            None
+        };
+        let shard_suffix = if trellis.is_some() {
+            ".trellis"
+        } else {
+            ".weight"
+        };
+        let mut words = None;
         let shard_prefix = format!("{prefix}.shard_");
         let mut sorted = std::collections::BTreeMap::new();
         for (name, t) in tensors.range(shard_prefix.clone()..) {
@@ -86,16 +167,26 @@ impl PlainNgrams {
                 break;
             };
             let index: usize = suffix
-                .strip_suffix(".weight")
+                .strip_suffix(shard_suffix)
                 .context("mixed or invalid PLE shard format")?
                 .parse()?;
             ensure!(
-                t.dtype == "BF16"
-                    && t.shape.len() == 2
-                    && t.shape[0] > 0
-                    && t.shape[1] == row_width,
-                "invalid BF16 PLE shard {name}"
+                t.shape.len() == 2 && t.shape[0] > 0,
+                "invalid PLE shard {name}"
             );
+            if trellis.is_some() {
+                ensure!(
+                    matches!(t.dtype.as_str(), "I16" | "U16")
+                        && t.shape[1] > 1
+                        && *words.get_or_insert(t.shape[1]) == t.shape[1],
+                    "invalid PLE trellis shard {name}"
+                );
+            } else {
+                ensure!(
+                    t.dtype == "BF16" && t.shape[1] == row_width,
+                    "invalid BF16 PLE shard {name}"
+                );
+            }
             ensure!(
                 sorted.insert(index, t.clone()).is_none(),
                 "duplicate PLE shard index"
@@ -112,8 +203,25 @@ impl PlainNgrams {
             ends.push(allocated);
             shards.push(t);
         }
-        ensure!(allocated >= logical_rows, "incomplete BF16 PLE table");
+        ensure!(allocated >= logical_rows, "incomplete PLE table");
+        let trellis = match trellis {
+            Some(bias) => {
+                let words = words.context("PLE trellis without shards")?;
+                let bits = (words - 1) * 16;
+                ensure!(
+                    bits.is_multiple_of(row_width) && (1..=8).contains(&(bits / row_width)),
+                    "unsupported PLE trellis rows of {words} words"
+                );
+                Some(Trellis {
+                    k: bits / row_width,
+                    words,
+                    bias,
+                })
+            }
+            None => None,
+        };
         Ok(Self {
+            trellis,
             shards,
             ends,
             offsets,
@@ -139,7 +247,20 @@ impl PlainNgrams {
 
     /// Return the original BF16 words so a source teacher can expand directly to FP32.
     pub fn read_bf16(&mut self, token: u32) -> Result<Vec<u16>> {
+        ensure!(
+            self.trellis.is_none(),
+            "a trellis PLE table has no BF16 rows"
+        );
         self.read_with(token, |value| value.is_finite().then_some(value.to_bits()))
+    }
+
+    /// Bytes of one stored row: BF16 values, or the packed trellis words.
+    fn row_bytes(&self) -> Result<usize> {
+        self.trellis
+            .as_ref()
+            .map_or(self.row_width, |trellis| trellis.words)
+            .checked_mul(2)
+            .context("PLE row size overflow")
     }
 
     /// File and byte offset of the row of every hash head for one n-gram history.
@@ -172,14 +293,19 @@ impl PlainNgrams {
         encode: impl Fn(half::bf16) -> Option<u16>,
     ) -> Result<Vec<u16>> {
         let history = flash_support::segment_tokens(token, self.previous, self.eos);
-        let width_bytes = self
-            .row_width
-            .checked_mul(2)
-            .context("PLE row size overflow")?;
+        let width_bytes = self.row_bytes()?;
         let mut bytes = vec![0; width_bytes];
         let mut output = Vec::with_capacity(self.row_width * self.sizes.len());
-        for (file, offset) in self.locate(history, width_bytes as u64)? {
+        for (head, (file, offset)) in self
+            .locate(history, width_bytes as u64)?
+            .into_iter()
+            .enumerate()
+        {
             file.read_exact_at(&mut bytes, offset)?;
+            if let Some(trellis) = &self.trellis {
+                trellis.decode(head, self.row_width, &bytes, &mut output)?;
+                continue;
+            }
             for word in bytes.as_chunks::<2>().0 {
                 output.push(
                     encode(half::bf16::from_le_bytes(*word))
@@ -195,10 +321,7 @@ impl PlainNgrams {
     /// turn, concatenated, with the rows fetched by up to `threads` concurrent positioned reads.
     /// The history advances only when every row was read and converted.
     pub fn read_many(&mut self, tokens: &[u32], threads: usize) -> Result<Vec<u16>> {
-        let width_bytes = self
-            .row_width
-            .checked_mul(2)
-            .context("PLE row size overflow")?;
+        let width_bytes = self.row_bytes()?;
         let mut previous = self.previous;
         let mut jobs = Vec::with_capacity(tokens.len() * self.sizes.len());
         for &token in tokens {
@@ -229,17 +352,26 @@ impl PlainNgrams {
             }
             Ok(())
         })?;
-        let output = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|word| {
-                let half = half::f16::from_f32(half::bf16::from_le_bytes(*word).to_f32());
-                half.is_finite()
-                    .then_some(half.to_bits())
-                    .context("nonfinite Flash PLE embedding")
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let output = if let Some(trellis) = &self.trellis {
+            let heads = self.sizes.len();
+            let mut output = Vec::with_capacity(jobs.len() * self.row_width);
+            for (job, row) in bytes.chunks_exact(width_bytes).enumerate() {
+                trellis.decode(job % heads, self.row_width, row, &mut output)?;
+            }
+            output
+        } else {
+            bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|word| {
+                    let half = half::f16::from_f32(half::bf16::from_le_bytes(*word).to_f32());
+                    half.is_finite()
+                        .then_some(half.to_bits())
+                        .context("nonfinite Flash PLE embedding")
+                })
+                .collect::<Result<Vec<_>>>()?
+        };
         drop(jobs);
         self.previous = previous;
         Ok(output)
@@ -250,6 +382,92 @@ impl PlainNgrams {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// Each state is the previous one shifted by `k` with this position's `k` ring bits below,
+    /// wrapping around the row (tail-biting); `k = 4`, width 160 is Flash Next's reader.
+    #[test]
+    fn trellis_states_shift_k_ring_bits_and_match_the_flash_reader() {
+        let mut seed = 0x2026_1204_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as u16
+        };
+        for (k, width) in [(1, 16), (2, 128), (4, 160), (6, 128), (8, 32), (3, 16)] {
+            let words: Vec<u16> = (0..1 + width * k / 16).map(|_| next()).collect();
+            let bit = |at: usize| (words[1 + at / 16] >> (at % 16)) & 1;
+            for i in 0..width {
+                let state = Trellis::state(&words, k, width, i).unwrap();
+                let own = (0..k).fold(0u16, |acc, b| acc | (bit(i * k + b) << b));
+                assert_eq!(state & ((1 << k) - 1), own, "k {k} position {i}");
+                let previous = Trellis::state(&words, k, width, (i + width - 1) % width).unwrap();
+                assert_eq!(state >> k, previous & (u16::MAX >> k), "k {k} position {i}");
+            }
+            assert!(Trellis::state(&words[..words.len() - 1], k, width, width - 1).is_none());
+        }
+        let words: Vec<u16> = (0..41).map(|_| next()).collect();
+        let flash: [u16; 41] = words.clone().try_into().unwrap();
+        for i in 0..160 {
+            assert_eq!(
+                Trellis::state(&words, 4, 160, i),
+                flash_support::ple_codeword(&flash, i)
+            );
+        }
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-NGRAM-TRELLIS: rows of a real trellis table against ExLlamaV3's
+    /// `ngram_codec.dequant_rows` (cases written by `trellis_oracle.py`), bit for bit.
+    #[test]
+    #[ignore = "needs the 0xzknw Qwen4 EXL3 n-gram table and its oracle file"]
+    fn real_trellis_rows_match_the_exllamav3_codec() -> Result<()> {
+        let model =
+            std::env::var_os("MLXL3_QWEN4_NGRAM_MODEL").context("MLXL3_QWEN4_NGRAM_MODEL")?;
+        let oracle =
+            std::env::var_os("MLXL3_QWEN4_NGRAM_ORACLE").context("MLXL3_QWEN4_NGRAM_ORACLE")?;
+        let c = crate::checkpoint::inspect(std::path::Path::new(&model))?;
+        let prefix = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding";
+        let bank = PlainNgrams::load(&c, prefix, 248044, 8, 2048)?;
+        let trellis = bank.trellis.as_ref().context("expected a trellis table")?;
+        let oracle: serde_json::Value = serde_json::from_slice(&std::fs::read(oracle)?)?;
+        ensure!(oracle["K"] == trellis.k && oracle["width"] == bank.row_width);
+        let cases = oracle["cases"].as_array().context("cases")?;
+        ensure!(cases.len() >= 100, "only {} oracle rows", cases.len());
+        let width_bytes = bank.row_bytes()?;
+        for case in cases {
+            let shard = &bank.shards[case["shard"].as_u64().context("shard")? as usize];
+            let (file, base) = shard.source()?;
+            let row = case["row"].as_u64().context("row")?;
+            let offset =
+                flash_support::row_offset(base, row, shard.shape[0] as u64, width_bytes as u64)
+                    .context("offset")?;
+            let mut bytes = vec![0; width_bytes];
+            file.read_exact_at(&mut bytes, offset)?;
+            let mut values = Vec::new();
+            trellis.decode(
+                case["head"].as_u64().context("head")? as usize,
+                bank.row_width,
+                &bytes,
+                &mut values,
+            )?;
+            let expected: Vec<u16> = serde_json::from_value(case["bits"].clone())?;
+            ensure!(values == expected, "row {row} of shard {}", case["shard"]);
+        }
+        // the full read path: 16 heads of 128 F16 values per token, history kept
+        let mut bank = bank;
+        let one = bank.read(42)?;
+        ensure!(one.len() == 16 * 128 && bank.previous == [42, 248044]);
+        bank.reset();
+        let many = bank.read_many(&[42, 7, 99], 4)?;
+        bank.reset();
+        let mut serial = Vec::new();
+        for token in [42, 7, 99] {
+            serial.extend(bank.read(token)?);
+        }
+        ensure!(many == serial && many[..2048] == one[..]);
+        ensure!(bank.read_bf16(5).is_err());
+        Ok(())
+    }
 
     fn fixture(path: &std::path::Path) -> Result<Checkpoint> {
         let mut header = serde_json::Map::new();

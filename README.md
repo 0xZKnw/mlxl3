@@ -145,7 +145,7 @@ EXL3 is a quantization format: a usable checkpoint also needs a supported archit
 | **Inkling 2** | Text, vision and native tool calls; DFlash2 speculative decoding |
 | **Qwen 3.5 · 3.6 · 3.8** | Dense and MoE, hybrid attention; optional MTP and DFlash2 |
 | **Qwen 3.8 Flash Next** | Large MoE with experts streamed from SSD and a bounded memory cache |
-| **Qwen4** | 35B-A3B MoE with QSA sparse attention, hyper-connections and an Engram n-gram table read from SSD |
+| **Qwen4** | 35B-A3B MoE with QSA sparse attention, hyper-connections and an Engram n-gram table read from SSD (BF16 or EXL3 trellis) |
 | **LFM2 · LFM2.5 · LFM3** | Dense and MoE text; **LFM3-VL** for images |
 | **Gemma 4** | Text with native tool-call parsing |
 | **Ling / Bailing** | Routed experts with native tool-call parsing |

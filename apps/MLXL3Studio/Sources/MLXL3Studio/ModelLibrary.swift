@@ -119,6 +119,8 @@ final class ModelLibrary: ObservableObject {
       ]),
       .init(id: "Decision", models: decisionModels),
       .init(id: "Qwen", models: [
+        // Qwen4 MoE by 0xzknw: experts EXL3 2/3 bits, Engram n-gram table EXL3 6 bits (15.7 GB) read from the SSD.
+        .init(id: "0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw", title: "Qwen4", parameters: "35B · A3B", quantization: "2.46 bpw · Engram SSD", symbol: "sparkle", revision: "92e141bbc3e1e7ac8de1bd162785848c0ec1016f", preferredVariant: ""),
         .init(id: "UnstableLlama/Qwen3.6-35B-A3B-exl3-2.49bpw", title: "Qwen3.6", parameters: "35B · A3B", quantization: "2.49 bpw", symbol: "sparkles", revision: "91a4efc46c1fece6426ece167f127d29d075f392", preferredVariant: nil),
         .init(id: "turboderp/Qwen3.8-27B-exl3", title: "Qwen3.8", parameters: "27B", quantization: "2.00 bpw", symbol: "square.stack.3d.up", revision: "e5e1f4b37c77641e465e24adf5f44d01bdd48de2", preferredVariant: nil),
         .init(id: "turboderp/Qwen3.8-Flash-Next-exl3", title: "Qwen3.8", parameters: "Flash Next", quantization: "2.05 bpw · SSD", symbol: "bolt", revision: "65c895314393431c09050b2e04e250836b3a6eb4", preferredVariant: nil),
