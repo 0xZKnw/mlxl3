@@ -522,6 +522,9 @@ pub struct GatedDelta {
     value_dim: i32,
     conv_length: i32,
     eps: f32,
+    /// Qwen4 (`output_gate_type: sigmoid`): the normalized output is gated by `sigmoid(z)`
+    /// instead of `silu(z)`.
+    sigmoid_output_gate: bool,
 }
 
 pub struct LinearLayer {
@@ -3274,7 +3277,26 @@ impl GatedDelta {
             value_dim,
             conv_length,
             eps,
+            sigmoid_output_gate: false,
         })
+    }
+
+    /// Gate the normalized output with `sigmoid(z)` (Qwen4) instead of `silu(z)`.
+    pub(crate) fn with_sigmoid_output_gate(mut self) -> Self {
+        self.sigmoid_output_gate = true;
+        self
+    }
+
+    /// `act(z) * normalized` in FP32, returned in `z`'s dtype.
+    fn output_gate(&self, z: &Array, normalized: &Array) -> Result<Array> {
+        if self.sigmoid_output_gate {
+            normalized
+                .astype(Dtype::Float32)?
+                .mul(&z.astype(Dtype::Float32)?.sigmoid()?)?
+                .astype(z.dtype())
+        } else {
+            z.precise_swiglu(normalized)
+        }
     }
 
     pub fn set_state(&mut self, conv: Option<Array>, recurrent: Option<Array>) -> Result<()> {
@@ -3440,8 +3462,11 @@ impl GatedDelta {
         };
         self.recurrent_state = Some(recurrent_state);
         let normalized = out.rms_norm(&self.norm, self.eps)?;
-        self.output
-            .forward(&z.precise_swiglu(&normalized)?.reshape(&[1, time, values])?)
+        self.output.forward(
+            &self
+                .output_gate(&z, &normalized)?
+                .reshape(&[1, time, values])?,
+        )
     }
 
     /// Q27D-37: GDN mixer of a verification tree. Convolution and recurrence run once per
@@ -3526,9 +3551,11 @@ impl GatedDelta {
                 .reshape(&[1, paths * padded, self.value_heads, self.value_dim])?
                 .take(&plan.gather_padded, 1)?;
             let normalized = out.rms_norm(&self.norm, self.eps)?;
-            return self
-                .output
-                .forward(&z.precise_swiglu(&normalized)?.reshape(&[1, rows, values])?);
+            return self.output.forward(
+                &self
+                    .output_gate(&z, &normalized)?
+                    .reshape(&[1, rows, values])?,
+            );
         }
         let mut outputs = Vec::with_capacity(plan.path_indices.len());
         let mut records = Vec::with_capacity(plan.path_indices.len());
@@ -3566,8 +3593,11 @@ impl GatedDelta {
         let out =
             Array::concatenate(&outputs.iter().collect::<Vec<_>>(), 1)?.take(&plan.gather, 1)?;
         let normalized = out.rms_norm(&self.norm, self.eps)?;
-        self.output
-            .forward(&z.precise_swiglu(&normalized)?.reshape(&[1, rows, values])?)
+        self.output.forward(
+            &self
+                .output_gate(&z, &normalized)?
+                .reshape(&[1, rows, values])?,
+        )
     }
 
     /// Q27D-37: commit the first `retained` rows of tree path `path`.
@@ -3655,7 +3685,7 @@ impl GatedDelta {
         };
         self.recurrent_state = Some(state);
         let normalized = out.rms_norm(&self.norm, self.eps)?;
-        let gated = z.precise_swiglu(&normalized)?;
+        let gated = self.output_gate(&z, &normalized)?;
         let output = self.output.forward(&gated.reshape(&[1, time, values])?)?;
         let arrays = if trace {
             vec![
@@ -3692,7 +3722,7 @@ impl GatedDelta {
         ))
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.conv_state = None;
         self.recurrent_state = None;
         self.verification_conv_input = None;
@@ -6072,7 +6102,7 @@ mod tests {
                         g.recurrent_state = Some(state);
                         let start = now();
                         let values = g.value_heads * g.value_dim;
-                        let gated = z.precise_swiglu(&out.rms_norm(&g.norm, g.eps)?)?;
+                        let gated = g.output_gate(&z, &out.rms_norm(&g.norm, g.eps)?)?;
                         let attention = g.output.forward(&gated.reshape(&[1, 1, values])?)?;
                         stamp(&mut rows, step, index, "gdn_out", start, &[&attention])?;
                         let start = now();

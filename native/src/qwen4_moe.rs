@@ -1,0 +1,1225 @@
+//! Qwen4-MoE (`qwen4_moe`) text inference with resident EXL3 weights.
+//!
+//! The trunk is Qwen3.5-MoE (Gated DeltaNet on three layers of four, gated GQA attention on the
+//! fourth, 256 routed experts plus a shared expert) with the Qwen3.8 Flash Next additions:
+//! four gated-residual hyper-connection streams in place of the layer norms, QSA sparse full
+//! attention (an indexer keeps `indexer_budget` tokens of compressed blocks once the context is
+//! longer than that), a sigmoid-gated GDN output norm, and a PLE layer that injects hashed n-gram
+//! embeddings read from the BF16 table on disk. Every operation runs on `[T, ...]` rows, so a
+//! prompt chunk is one batched pass; the semantics of each block follow the Flash Next
+//! implementation in `qwen4.rs` (single-row) generalized to the configured dimensions.
+//!
+//! Architecture: Qwen / transformers / ExLlamaV3 (Apache-2.0 / MIT); see THIRD_PARTY_NOTICES.md.
+use crate::{
+    array::{self, Array, Dtype},
+    checkpoint::Checkpoint,
+    convert_qwen_flash::PlainNgrams,
+    lfm2::{Projection, half_weight},
+    linear::checkpoint_array,
+    qwen35::{GatedDelta, Moe},
+};
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use std::{fs::File, path::Path};
+
+/// Hyper-connection streams (the GPU mixing kernels assume four).
+const STREAMS: i32 = 4;
+/// Longest supported request, as the SourceHat release card states (262,144 tokens).
+const MAX_CONTEXT: i32 = 262_144;
+/// Prompt rows per batched pass; bounds the QSA mask (`rows x context` halves).
+const PREFILL_CHUNK: usize = 512;
+/// Dilation of the PLE causal convolution (taps at t-9, t-6, t-3, t).
+/// Rows from which a PLE batch reads its n-gram rows on [`PLE_READ_THREADS`] threads.
+const PLE_PARALLEL_ROWS: usize = 8;
+const PLE_READ_THREADS: usize = 16;
+const PLE_DILATION: i32 = 3;
+
+#[derive(Deserialize)]
+struct Root {
+    model_type: String,
+    text_config: TextConfig,
+}
+
+#[derive(Deserialize)]
+struct RopeParameters {
+    rope_theta: f32,
+    partial_rotary_factor: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum TokenIds {
+    One(u32),
+    Many(Vec<u32>),
+}
+
+#[derive(Deserialize)]
+struct TextConfig {
+    hidden_size: i32,
+    hc_count: i32,
+    hc_lowrank: i32,
+    num_hidden_layers: usize,
+    num_attention_heads: i32,
+    num_key_value_heads: i32,
+    head_dim: i32,
+    linear_num_key_heads: i32,
+    linear_num_value_heads: i32,
+    linear_key_head_dim: i32,
+    linear_value_head_dim: i32,
+    linear_conv_kernel_dim: i32,
+    num_experts: i32,
+    num_experts_per_tok: usize,
+    moe_intermediate_size: i32,
+    shared_expert_intermediate_size: i32,
+    indexer_n_heads: i32,
+    indexer_kv_heads: i32,
+    indexer_head_dim: i32,
+    indexer_budget: i32,
+    indexer_compress_ratio: i32,
+    output_gate_type: String,
+    ple_layer_ids: Vec<usize>,
+    ple_embed_dim: i32,
+    ple_conv_kernel_size: i32,
+    ngram_size: i32,
+    heads_per_ngram: usize,
+    eos_token_id: TokenIds,
+    vocab_size: i32,
+    max_position_embeddings: i64,
+    rms_norm_eps: f32,
+    rope_parameters: RopeParameters,
+    layer_types: Vec<String>,
+    tie_word_embeddings: bool,
+}
+
+/// Validated model dimensions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Dims {
+    pub hidden: i32,
+    pub lowrank: i32,
+    pub heads: i32,
+    pub kv_heads: i32,
+    pub head_dim: i32,
+    pub rope_dims: i32,
+    pub index_heads: i32,
+    pub index_dim: i32,
+    pub index_rope_dims: i32,
+    /// Compressed blocks kept by the indexer (`indexer_budget / indexer_compress_ratio`).
+    pub index_blocks: i32,
+    pub ratio: i32,
+    pub vocab: i32,
+    pub context: i32,
+    pub eps: f32,
+    pub theta: f32,
+    pub eos: u32,
+}
+
+impl TextConfig {
+    fn eos(&self) -> Option<u32> {
+        match &self.eos_token_id {
+            TokenIds::One(id) => Some(*id),
+            TokenIds::Many(ids) => ids.first().copied(),
+        }
+    }
+
+    fn dims(&self) -> Result<Dims> {
+        let rotary = self.rope_parameters.partial_rotary_factor;
+        ensure!(
+            rotary > 0. && rotary <= 1.,
+            "invalid Qwen4 partial rotary factor"
+        );
+        let rope_dims = (self.head_dim as f32 * rotary) as i32;
+        let index_rope_dims = (self.indexer_head_dim as f32 * rotary) as i32;
+        ensure!(
+            self.hidden_size > 0
+                && self.hc_count == STREAMS
+                && self.hc_lowrank > 0
+                && self.num_hidden_layers > 0
+                && self.layer_types.len() == self.num_hidden_layers
+                && self.num_attention_heads > 0
+                && self.num_key_value_heads > 0
+                && self.num_attention_heads % self.num_key_value_heads == 0
+                && self.head_dim > 0
+                && rope_dims > 0
+                && rope_dims % 2 == 0
+                && rope_dims <= self.head_dim
+                && self.linear_conv_kernel_dim > 0
+                && self.num_experts > 0
+                && self.num_experts_per_tok > 0
+                && self.num_experts_per_tok <= self.num_experts as usize
+                && self.moe_intermediate_size > 0
+                && self.shared_expert_intermediate_size > 0
+                && self.vocab_size > 0
+                && !self.tie_word_embeddings,
+            "unsupported Qwen4-MoE dimensions"
+        );
+        ensure!(
+            self.indexer_n_heads > 0
+                && self.indexer_kv_heads == 1
+                && self.indexer_head_dim > 0
+                && index_rope_dims > 0
+                && index_rope_dims % 2 == 0
+                && self.indexer_compress_ratio > 0
+                && self.indexer_budget > 0
+                && self.indexer_budget % self.indexer_compress_ratio == 0,
+            "unsupported Qwen4-MoE QSA indexer"
+        );
+        ensure!(
+            self.output_gate_type == "sigmoid",
+            "unsupported Qwen4-MoE GDN output gate {:?}",
+            self.output_gate_type
+        );
+        ensure!(
+            self.ple_layer_ids.len() <= 1
+                && self
+                    .ple_layer_ids
+                    .iter()
+                    .all(|&id| id >= 1 && id <= self.num_hidden_layers)
+                && self.ple_embed_dim == self.hidden_size
+                && self.ple_conv_kernel_size == 4
+                && self.ngram_size == PLE_DILATION
+                && self.heads_per_ngram > 0,
+            "unsupported Qwen4-MoE PLE layer"
+        );
+        for kind in &self.layer_types {
+            ensure!(
+                kind == "linear_attention" || kind == "full_attention",
+                "unsupported Qwen4-MoE layer type {kind}"
+            );
+        }
+        ensure!(
+            self.rms_norm_eps.is_finite()
+                && self.rms_norm_eps > 0.
+                && self.rope_parameters.rope_theta.is_finite()
+                && self.rope_parameters.rope_theta > 0.,
+            "invalid Qwen4-MoE numerical configuration"
+        );
+        let context = i32::try_from(self.max_position_embeddings.clamp(1, MAX_CONTEXT as i64))?;
+        Ok(Dims {
+            hidden: self.hidden_size,
+            lowrank: self.hc_lowrank,
+            heads: self.num_attention_heads,
+            kv_heads: self.num_key_value_heads,
+            head_dim: self.head_dim,
+            rope_dims,
+            index_heads: self.indexer_n_heads,
+            index_dim: self.indexer_head_dim,
+            index_rope_dims,
+            index_blocks: self.indexer_budget / self.indexer_compress_ratio,
+            ratio: self.indexer_compress_ratio,
+            vocab: self.vocab_size,
+            context,
+            eps: self.rms_norm_eps,
+            theta: self.rope_parameters.rope_theta,
+            eos: self.eos().context("missing Qwen4-MoE eos_token_id")?,
+        })
+    }
+}
+
+/// RMS norm over `groups` slices of `width`, with `(1 + w)` gains when `zero_centered`.
+struct Norm {
+    gain: Array,
+    width: i32,
+    groups: i32,
+    eps: f32,
+    zero_centered: bool,
+}
+
+impl Norm {
+    fn load(
+        c: &Checkpoint,
+        name: &str,
+        width: i32,
+        groups: i32,
+        eps: f32,
+        zero_centered: bool,
+    ) -> Result<Self> {
+        let raw = checkpoint_array(c, name)?;
+        ensure!(
+            raw.shape() == [width * groups]
+                && matches!(
+                    raw.dtype(),
+                    Dtype::Float16 | Dtype::BFloat16 | Dtype::Float32
+                ),
+            "invalid Qwen4 norm {name}"
+        );
+        let gain = raw.astype(Dtype::Float32)?;
+        gain.eval()?;
+        Ok(Self {
+            gain,
+            width,
+            groups,
+            eps,
+            zero_centered,
+        })
+    }
+
+    fn forward(&self, x: &Array) -> Result<Array> {
+        ensure!(
+            x.shape().last() == Some(&(self.width * self.groups)),
+            "invalid Qwen4 norm input shape"
+        );
+        let mut shape = x.shape().to_vec();
+        if self.groups > 1 {
+            *shape.last_mut().context("empty Qwen4 norm input")? = self.groups;
+            shape.push(self.width);
+        }
+        let grouped = x.reshape(&shape)?;
+        let value = if self.zero_centered {
+            let gain = if self.groups > 1 {
+                self.gain.reshape(&[self.groups, self.width])?
+            } else {
+                self.gain.try_clone()?
+            };
+            grouped.qwen4_rms_norm(&gain, self.eps)?
+        } else {
+            grouped.rms_norm(&self.gain, self.eps)?
+        };
+        value.reshape(x.shape())
+    }
+}
+
+/// Gated-residual hyper-connection site: reads one branch input from the four streams and,
+/// with `inject`, the per-stream weights its branch output is written back with.
+struct Hc {
+    norm: Norm,
+    down: Projection,
+    up: Projection,
+    inject: Option<Projection>,
+    hidden: i32,
+}
+
+impl Hc {
+    fn load(c: &Checkpoint, p: &str, d: &Dims, combine: bool) -> Result<Self> {
+        let width = d.hidden * STREAMS;
+        Ok(Self {
+            norm: Norm::load(
+                c,
+                &format!("{p}.hc_norm.weight"),
+                d.hidden,
+                STREAMS,
+                d.eps,
+                true,
+            )?,
+            down: Projection::load(
+                c,
+                &format!("{p}.input_mix_weight_down"),
+                width,
+                d.lowrank,
+                false,
+            )?,
+            up: Projection::load(
+                c,
+                &format!("{p}.input_mix_weight_up"),
+                d.lowrank,
+                width,
+                false,
+            )?,
+            inject: combine
+                .then(|| {
+                    Projection::load(
+                        c,
+                        &format!("{p}.block_inject_weight"),
+                        width,
+                        STREAMS,
+                        false,
+                    )
+                })
+                .transpose()?,
+            hidden: d.hidden,
+        })
+    }
+
+    /// `streams [T, 4H]` (F32) to the branch input `[T, H]` and the injection gates `[T, 4]`.
+    fn read(&self, streams: &Array) -> Result<(Array, Option<Array>)> {
+        let rows = streams.shape()[0];
+        let normalized = self.norm.forward(streams)?;
+        let weights = self
+            .up
+            .forward(&self.down.forward(&normalized)?.qwen4_hc_activate()?)?;
+        let mixed = weights
+            .qwen4_hc_mix(&normalized)?
+            .reshape(&[rows, self.hidden])?;
+        let injection = self
+            .inject
+            .as_ref()
+            .map(|p| {
+                p.forward(&normalized)?
+                    .qwen4_hc_gate()?
+                    .reshape(&[rows, STREAMS])
+            })
+            .transpose()?;
+        Ok((mixed, injection))
+    }
+
+    /// `streams + gate (x) branch`, per stream.
+    fn write(streams: &Array, branch: &Array, gate: &Array, hidden: i32) -> Result<Array> {
+        let rows = streams.shape()[0];
+        streams.add(
+            &branch
+                .astype(Dtype::Float32)?
+                .reshape(&[rows, 1, hidden])?
+                .mul(&gate.reshape(&[rows, STREAMS, 1])?)?
+                .reshape(&[rows, STREAMS * hidden])?,
+        )
+    }
+}
+
+/// Test-only per-stage GPU timing: with profiling on, every stage is evaluated and timed.
+mod profile {
+    use crate::array::Array;
+    use anyhow::Result;
+
+    /// Start of the current stage and the stages timed so far.
+    #[cfg(test)]
+    pub(super) type Stages = (std::time::Instant, Vec<(&'static str, f64)>);
+
+    #[cfg(test)]
+    thread_local! {
+        pub(super) static TIMES: std::cell::RefCell<Option<Stages>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    #[cfg(test)]
+    pub(super) fn stage(label: &'static str, value: Array) -> Result<Array> {
+        let on = TIMES.with(|t| t.borrow().is_some());
+        if on {
+            value.eval()?;
+            TIMES.with(|t| {
+                if let Some((last, times)) = t.borrow_mut().as_mut() {
+                    let now = std::time::Instant::now();
+                    times.push((label, (now - *last).as_secs_f64()));
+                    *last = now;
+                }
+            });
+        }
+        Ok(value)
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub(super) fn stage(_label: &'static str, value: Array) -> Result<Array> {
+        Ok(value)
+    }
+}
+
+/// Hashed n-gram embedding injected into the streams ahead of one layer.
+struct Ple {
+    rows: PlainNgrams,
+    key: Projection,
+    value: Projection,
+    norm_key: Norm,
+    norm_query: Norm,
+    norm_conv: Norm,
+    /// `[4, 4H]` F32 taps of the depthwise causal convolution, oldest tap first.
+    taps: Array,
+    /// The last `3 * PLE_DILATION` normalized rows `[9, 4H]` (F32).
+    history: Option<Array>,
+    hidden: i32,
+}
+
+impl Ple {
+    fn load(c: &Checkpoint, p: &str, d: &Dims, heads_per_ngram: usize) -> Result<Self> {
+        let width = d.hidden * STREAMS;
+        let conv = half_weight(c, &format!("{p}.conv1d.weight"), Some(&[width, 1, 4]))?;
+        let taps = conv
+            .reshape(&[width, 4])?
+            .transpose(&[1, 0])?
+            .astype(Dtype::Float32)?;
+        taps.eval()?;
+        Ok(Self {
+            rows: PlainNgrams::load(
+                c,
+                &format!("{p}.ple_embedding.ngram_embedding"),
+                d.eos,
+                heads_per_ngram,
+                usize::try_from(d.hidden)?,
+            )?,
+            key: Projection::load(c, &format!("{p}.key_proj"), d.hidden, width, false)?,
+            value: Projection::load(c, &format!("{p}.value_proj"), d.hidden, d.hidden, false)?,
+            norm_key: Norm::load(
+                c,
+                &format!("{p}.norm_key.weight"),
+                d.hidden,
+                STREAMS,
+                d.eps,
+                true,
+            )?,
+            norm_query: Norm::load(
+                c,
+                &format!("{p}.norm_query.weight"),
+                d.hidden,
+                STREAMS,
+                d.eps,
+                true,
+            )?,
+            norm_conv: Norm::load(
+                c,
+                &format!("{p}.norm_conv.weight"),
+                d.hidden,
+                STREAMS,
+                d.eps,
+                true,
+            )?,
+            taps,
+            history: None,
+            hidden: d.hidden,
+        })
+    }
+
+    fn forward(&mut self, streams: &Array, tokens: &[u32]) -> Result<Array> {
+        let rows = i32::try_from(tokens.len())?;
+        let hidden = self.hidden;
+        let width = hidden * STREAMS;
+        // SPEED-2026-12-04-QWEN4-P1: prompt chunks fetch their n-gram rows in parallel.
+        let bits = if tokens.len() >= PLE_PARALLEL_ROWS {
+            self.rows.read_many(tokens, PLE_READ_THREADS)?
+        } else {
+            let mut bits = Vec::with_capacity(tokens.len() * hidden as usize);
+            for &token in tokens {
+                bits.extend(self.rows.read(token)?);
+            }
+            bits
+        };
+        let embedding = Array::from_f16_bits(&bits, &[rows, hidden])?;
+        let key = self
+            .norm_key
+            .forward(&self.key.forward(&embedding)?)?
+            .reshape(&[rows, STREAMS, hidden])?;
+        let query = self
+            .norm_query
+            .forward(streams)?
+            .reshape(&[rows, STREAMS, hidden])?;
+        let raw = key
+            .mul(&query)?
+            .sum(2, true)?
+            .div(&Array::from_f32(&[(hidden as f32).sqrt()], &[])?)?;
+        let gate = raw.qwen4_ple_gate()?;
+        let gated = self
+            .value
+            .forward(&embedding)?
+            .astype(Dtype::Float32)?
+            .reshape(&[rows, 1, hidden])?
+            .mul(&gate)?
+            .reshape(&[rows, width])?;
+        let normed = self.norm_conv.forward(&gated)?.astype(Dtype::Float32)?;
+        let span = 3 * PLE_DILATION;
+        let history = match &self.history {
+            Some(history) => history.try_clone()?,
+            None => Array::zeros(&[span, width])?,
+        };
+        let input = Array::concatenate(&[&history, &normed], 0)?;
+        self.history = Some(input.slice(0, rows, rows + span)?);
+        let mut convolution: Option<Array> = None;
+        for tap in 0..4 {
+            let start = tap * PLE_DILATION;
+            let term =
+                input
+                    .slice(0, start, start + rows)?
+                    .mul(&self.taps.slice(0, tap, tap + 1)?)?;
+            convolution = Some(match convolution {
+                Some(sum) => sum.add(&term)?,
+                None => term,
+            });
+        }
+        let convolution = convolution
+            .context("empty PLE convolution")?
+            .compiled_silu()?;
+        streams.add(&gated.add(&convolution)?)
+    }
+
+    fn reset(&mut self) {
+        self.rows.reset();
+        self.history = None;
+    }
+}
+
+/// Grow-in-place `[1, heads, capacity, dim]` cache; `view` is its `[0, len)` prefix.
+#[derive(Default)]
+struct Cache {
+    buffer: Option<Array>,
+    view: Option<Array>,
+    len: i32,
+}
+
+impl Cache {
+    fn append(&mut self, value: &Array) -> Result<()> {
+        let [_, heads, time, dim]: [i32; 4] = value
+            .shape()
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("invalid Qwen4 cache rows"))?;
+        let end = self.len.checked_add(time).context("Qwen4 cache overflow")?;
+        if self
+            .buffer
+            .as_ref()
+            .is_none_or(|buffer| buffer.shape()[2] < end)
+        {
+            let capacity = end
+                .checked_add(1023)
+                .map(|n| n / 1024 * 1024)
+                .context("Qwen4 cache overflow")?;
+            let mut grown = Array::zeros_dtype(&[1, heads, capacity, dim], value.dtype())?;
+            if let Some(prefix) = self.view.take() {
+                grown = grown.slice_update(&prefix, &[0, 0, 0, 0])?;
+            }
+            self.buffer = Some(grown);
+        }
+        self.view = None;
+        let buffer = self.buffer.take().context("missing Qwen4 cache")?;
+        let updated = buffer.slice_update(value, &[0, 0, self.len, 0])?;
+        drop(buffer);
+        self.view = Some(updated.slice(2, 0, end)?);
+        self.buffer = Some(updated);
+        self.len = end;
+        Ok(())
+    }
+
+    fn view(&self) -> Result<&Array> {
+        self.view.as_ref().context("empty Qwen4 cache")
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// QSA full attention: gated GQA whose keys are restricted, once the context holds more than
+/// `index_blocks` compressed blocks, to the top-scoring blocks plus the uncompressed tail.
+struct Qsa {
+    q: Projection,
+    k: Projection,
+    v: Projection,
+    out: Projection,
+    index: Projection,
+    q_norm: Norm,
+    k_norm: Norm,
+    iq_norm: Norm,
+    ik_norm: Norm,
+    /// Inverse frequencies of the indexer rotary half, for block keys at arbitrary positions.
+    index_inv_freq: Vec<f32>,
+    keys: Cache,
+    values: Cache,
+    /// Raw indexer keys of the current incomplete block `[r, index_dim]` (F16).
+    index_tail: Option<Array>,
+    /// Pooled, normalized and rotated block keys `[blocks, index_dim]` (F16).
+    blocks: Option<Array>,
+    offset: i32,
+    d: Dims,
+}
+
+impl Qsa {
+    fn load(c: &Checkpoint, p: &str, d: &Dims) -> Result<Self> {
+        let proj = |name: &str, output| {
+            Projection::load(c, &format!("{p}.{name}"), d.hidden, output, false)
+        };
+        let half = d.index_rope_dims / 2;
+        let index_inv_freq = (0..half)
+            .map(|i| 1. / d.theta.powf((2 * i) as f32 / d.index_rope_dims as f32))
+            .collect();
+        Ok(Self {
+            q: proj("q_proj", d.heads * d.head_dim * 2)?,
+            k: proj("k_proj", d.kv_heads * d.head_dim)?,
+            v: proj("v_proj", d.kv_heads * d.head_dim)?,
+            out: Projection::load(
+                c,
+                &format!("{p}.o_proj"),
+                d.heads * d.head_dim,
+                d.hidden,
+                false,
+            )?,
+            index: proj("indexer.index_qk_proj", (d.index_heads + 1) * d.index_dim)?,
+            q_norm: Norm::load(c, &format!("{p}.q_norm.weight"), d.head_dim, 1, d.eps, true)?,
+            k_norm: Norm::load(c, &format!("{p}.k_norm.weight"), d.head_dim, 1, d.eps, true)?,
+            iq_norm: Norm::load(
+                c,
+                &format!("{p}.indexer.q_layernorm.weight"),
+                d.index_dim,
+                1,
+                d.eps,
+                true,
+            )?,
+            ik_norm: Norm::load(
+                c,
+                &format!("{p}.indexer.k_layernorm.weight"),
+                d.index_dim,
+                1,
+                d.eps,
+                true,
+            )?,
+            index_inv_freq,
+            keys: Cache::default(),
+            values: Cache::default(),
+            index_tail: None,
+            blocks: None,
+            offset: 0,
+            d: *d,
+        })
+    }
+
+    /// Half-split RoPE of `x [n, dim]` (F16) at explicit positions, computed in F32.
+    fn rope_rows(&self, x: &Array, positions: &[i64]) -> Result<Array> {
+        let n = i32::try_from(positions.len())?;
+        let dim = self.d.index_dim;
+        let rot = self.d.index_rope_dims;
+        let half = rot / 2;
+        ensure!(x.shape() == [n, dim], "invalid QSA block rotation input");
+        let mut cos = Vec::with_capacity(positions.len() * half as usize);
+        let mut sin = Vec::with_capacity(positions.len() * half as usize);
+        for &position in positions {
+            for &inv in &self.index_inv_freq {
+                let angle = position as f64 * f64::from(inv);
+                cos.push(angle.cos() as f32);
+                sin.push(angle.sin() as f32);
+            }
+        }
+        let cos = Array::from_f32(&cos, &[n, half])?;
+        let sin = Array::from_f32(&sin, &[n, half])?;
+        let x = x.astype(Dtype::Float32)?;
+        let x1 = x.slice(1, 0, half)?;
+        let x2 = x.slice(1, half, rot)?;
+        let mut parts = vec![
+            x1.mul(&cos)?.sub(&x2.mul(&sin)?)?,
+            x2.mul(&cos)?.add(&x1.mul(&sin)?)?,
+        ];
+        if rot < dim {
+            parts.push(x.slice(1, rot, dim)?);
+        }
+        Array::concatenate(&parts.iter().collect::<Vec<_>>(), 1)?.astype(Dtype::Float16)
+    }
+
+    /// Appends the indexer keys of `rows` new tokens; completes and stores every full block.
+    fn append_index(&mut self, raw: &Array) -> Result<()> {
+        let ratio = self.d.ratio;
+        let pending = self.offset % ratio;
+        let tail = match &self.index_tail {
+            Some(tail) => Array::concatenate(&[tail, raw], 0)?,
+            None => raw.try_clone()?,
+        };
+        let total = tail.shape()[0];
+        let full = total / ratio;
+        if full > 0 {
+            let pooled = tail
+                .slice(0, 0, full * ratio)?
+                .reshape(&[full, ratio, self.d.index_dim])?
+                .astype(Dtype::Float32)?
+                .sum(1, false)?
+                .scalar_mul(1. / ratio as f32)?
+                .astype(Dtype::Float16)?;
+            let normed = self.ik_norm.forward(&pooled)?;
+            let first = i64::from(self.offset - pending);
+            let positions = (0..i64::from(full))
+                .map(|block| first + block * i64::from(ratio))
+                .collect::<Vec<_>>();
+            let rotated = self.rope_rows(&normed, &positions)?;
+            self.blocks = Some(match &self.blocks {
+                Some(blocks) => Array::concatenate(&[blocks, &rotated], 0)?,
+                None => rotated,
+            });
+        }
+        self.index_tail = (full * ratio < total)
+            .then(|| tail.slice(0, full * ratio, total))
+            .transpose()?;
+        Ok(())
+    }
+
+    /// Reduced block scores `[T, blocks]`: `sum_h relu(q_h . block) / sqrt(index_dim)`, and
+    /// `-inf` for blocks the row may not see yet.
+    fn block_scores(&self, iq: &Array, rows: i32, start: i32) -> Result<Array> {
+        let blocks = self.blocks.as_ref().context("missing QSA blocks")?;
+        let count = blocks.shape()[0];
+        let scores = iq
+            .astype(Dtype::Float32)?
+            .matmul(&blocks.astype(Dtype::Float32)?.transpose(&[1, 0])?)?;
+        let heads = self.d.index_heads;
+        array::metal_kernel(
+            &format!(
+                "mlxl3_qwen4_qsa_scores_h{heads}_r{}_d{}",
+                self.d.ratio, self.d.index_dim
+            ),
+            &["scores", "params"],
+            &["out"],
+            &format!(
+                "#define HEADS {heads}\n#define RATIO {}\n#define SCALE {:.9}f\n",
+                self.d.ratio,
+                1. / (self.d.index_dim as f32).sqrt()
+            ),
+            "uint i = thread_position_in_grid.x;
+int rows = params[0]; int blocks = params[1]; int start = params[2];
+if (i >= uint(rows * blocks)) return;
+int r = int(i) / blocks; int b = int(i) % blocks;
+int visible = (start + r + 1) / RATIO;
+if (b >= visible) { out[i] = -INFINITY; return; }
+float value = 0.0f;
+for (int h = 0; h < HEADS; h++) value += max(scores[(h * rows + r) * blocks + b], 0.0f);
+out[i] = value * SCALE;",
+            &[&scores, &Array::from_i32(&[rows, count, start], &[3])?],
+            &[vec![rows, count]],
+            &[Dtype::Float32],
+            [rows * count, 1, 1],
+            [256, 1, 1],
+        )?
+        .pop()
+        .context("missing QSA block scores")
+    }
+
+    fn forward(&mut self, x: &Array) -> Result<Array> {
+        let d = self.d;
+        let rows = x.shape()[0];
+        let start = self.offset;
+        let end = start.checked_add(rows).context("QSA offset overflow")?;
+        // Indexer: queries now, block keys into the cache.
+        let qk = self.index.forward(x)?.astype(Dtype::Float16)?.reshape(&[
+            rows,
+            d.index_heads + 1,
+            d.index_dim,
+        ])?;
+        self.append_index(
+            &qk.slice(1, d.index_heads, d.index_heads + 1)?
+                .reshape(&[rows, d.index_dim])?,
+        )?;
+        // Keys and values.
+        let key = self
+            .k_norm
+            .forward(
+                &self
+                    .k
+                    .forward(x)?
+                    .astype(Dtype::Float16)?
+                    .reshape(&[rows, d.kv_heads, d.head_dim])?,
+            )?
+            .transpose(&[1, 0, 2])?
+            .reshape(&[1, d.kv_heads, rows, d.head_dim])?
+            .rope(d.rope_dims, d.theta, start)?;
+        let value = self
+            .v
+            .forward(x)?
+            .astype(Dtype::Float16)?
+            .reshape(&[rows, d.kv_heads, d.head_dim])?
+            .transpose(&[1, 0, 2])?
+            .reshape(&[1, d.kv_heads, rows, d.head_dim])?;
+        self.keys.append(&key)?;
+        self.values.append(&value)?;
+        self.offset = end;
+        // Gated queries.
+        let qg =
+            self.q
+                .forward(x)?
+                .astype(Dtype::Float16)?
+                .reshape(&[rows, d.heads, 2 * d.head_dim])?;
+        let gate = qg
+            .slice(2, d.head_dim, 2 * d.head_dim)?
+            .reshape(&[rows, d.heads * d.head_dim])?;
+        let query = self
+            .q_norm
+            .forward(&qg.slice(2, 0, d.head_dim)?)?
+            .transpose(&[1, 0, 2])?
+            .reshape(&[1, d.heads, rows, d.head_dim])?
+            .rope(d.rope_dims, d.theta, start)?;
+        let keys = self.keys.view()?;
+        let values = self.values.view()?;
+        let scale = 1. / (d.head_dim as f32).sqrt();
+        let visible_last = end / d.ratio;
+        let attention = if visible_last <= d.index_blocks {
+            Array::sdpa(&query, keys, values, scale, rows > 1)?
+        } else {
+            let iq = self
+                .iq_norm
+                .forward(&qk.slice(1, 0, d.index_heads)?)?
+                .transpose(&[1, 0, 2])?
+                .reshape(&[d.index_heads, rows, d.index_dim])?
+                .rope(d.index_rope_dims, d.theta, start)?;
+            let query = profile::stage("qsa.qkv", query)?;
+            let reduced = profile::stage("qsa.scores", self.block_scores(&iq, rows, start)?)?;
+            if rows == 1 {
+                self.sparse_gather(&query, &reduced, end)?
+            } else {
+                let mask =
+                    profile::stage("qsa.mask", self.sparse_mask(&reduced, rows, start, end)?)?;
+                profile::stage(
+                    "qsa.sdpa",
+                    Array::sdpa_mask(&query, keys, values, scale, &mask)?,
+                )?
+            }
+        };
+        let gated = attention
+            .transpose(&[0, 2, 1, 3])?
+            .reshape(&[rows, d.heads * d.head_dim])?
+            .mul(&gate.sigmoid()?)?;
+        self.out.forward(&gated)?.astype(Dtype::Float32)
+    }
+
+    /// One decode row: attend over the top `index_blocks` blocks and the uncompressed tail.
+    fn sparse_gather(&self, query: &Array, reduced: &Array, end: i32) -> Result<Array> {
+        let d = self.d;
+        let count = reduced.shape()[1];
+        let top = reduced
+            .reshape(&[count])?
+            .argsort()?
+            .slice(0, count - d.index_blocks, count)?
+            .reshape(&[d.index_blocks, 1])?;
+        let steps = (0..d.ratio).map(|s| s as u32).collect::<Vec<_>>();
+        let selected = top
+            .mul(&Array::from_u32(&[d.ratio as u32], &[])?)?
+            .add(&Array::from_u32(&steps, &[1, d.ratio])?)?
+            .reshape(&[d.index_blocks * d.ratio])?;
+        let tail = (count * d.ratio..end).map(|i| i as u32).collect::<Vec<_>>();
+        let positions = if tail.is_empty() {
+            selected
+        } else {
+            Array::concatenate(
+                &[&selected, &Array::from_u32(&tail, &[tail.len() as i32])?],
+                0,
+            )?
+        };
+        let keys = self.keys.view()?.take(&positions, 2)?;
+        let values = self.values.view()?.take(&positions, 2)?;
+        Array::sdpa(
+            query,
+            &keys,
+            &values,
+            1. / (d.head_dim as f32).sqrt(),
+            false,
+        )
+    }
+
+    /// Additive `[1, 1, T, end]` mask for prompt rows: causal everywhere, restricted to the
+    /// selected blocks plus the tail on rows that see more than `index_blocks` blocks.
+    fn sparse_mask(&self, reduced: &Array, rows: i32, start: i32, end: i32) -> Result<Array> {
+        let d = self.d;
+        let count = reduced.shape()[1];
+        let rank = reduced.argsort()?.argsort()?;
+        array::metal_kernel(
+            &format!("mlxl3_qwen4_qsa_mask_k{}_r{}", d.index_blocks, d.ratio),
+            &["rank", "params"],
+            &["out"],
+            &format!("#define KEEP {}\n#define RATIO {}\n", d.index_blocks, d.ratio),
+            "uint i = thread_position_in_grid.x;
+int rows = params[0]; int blocks = params[1]; int start = params[2]; int length = params[3];
+if (i >= uint(rows * length)) return;
+int r = int(i) / length; int j = int(i) % length;
+int position = start + r;
+int visible = (position + 1) / RATIO;
+bool allowed = j <= position
+    && (visible <= KEEP || j >= visible * RATIO || int(rank[r * blocks + j / RATIO]) >= blocks - KEEP);
+out[i] = allowed ? half(0.0h) : half(-INFINITY);",
+            &[&rank, &Array::from_i32(&[rows, count, start, end], &[4])?],
+            &[vec![1, 1, rows, end]],
+            &[Dtype::Float16],
+            [rows * end, 1, 1],
+            [256, 1, 1],
+        )?
+        .pop()
+        .context("missing QSA mask")
+    }
+
+    fn reset(&mut self) {
+        self.keys.reset();
+        self.values.reset();
+        self.index_tail = None;
+        self.blocks = None;
+        self.offset = 0;
+    }
+}
+
+enum Mixer {
+    Gdn(Box<GatedDelta>),
+    Qsa(Box<Qsa>),
+}
+
+struct Layer {
+    attn_hc: Hc,
+    mlp_hc: Hc,
+    mixer: Mixer,
+    moe: Moe,
+    ple: Option<Ple>,
+    hidden: i32,
+}
+
+impl Layer {
+    fn load(c: &Checkpoint, index: usize, config: &TextConfig, d: &Dims) -> Result<Self> {
+        let p = format!("model.language_model.layers.{index}");
+        let mixer = if config.layer_types[index] == "linear_attention" {
+            Mixer::Gdn(Box::new(
+                GatedDelta::load(
+                    c,
+                    &format!("{p}.linear_attn"),
+                    d.hidden,
+                    config.linear_num_key_heads,
+                    config.linear_num_value_heads,
+                    config.linear_key_head_dim,
+                    config.linear_value_head_dim,
+                    config.linear_conv_kernel_dim,
+                    d.eps,
+                )?
+                .with_sigmoid_output_gate(),
+            ))
+        } else {
+            Mixer::Qsa(Box::new(Qsa::load(c, &format!("{p}.self_attn"), d)?))
+        };
+        Ok(Self {
+            attn_hc: Hc::load(c, &format!("{p}.attn_hyper_connection"), d, true)?,
+            mlp_hc: Hc::load(c, &format!("{p}.mlp_hyper_connection"), d, true)?,
+            mixer,
+            moe: Moe::load(
+                c,
+                &format!("{p}.mlp"),
+                d.hidden,
+                config.shared_expert_intermediate_size,
+                config.num_experts,
+                config.num_experts_per_tok,
+            )?,
+            ple: config
+                .ple_layer_ids
+                .contains(&(index + 1))
+                .then(|| Ple::load(c, &format!("{p}.ple"), d, config.heads_per_ngram))
+                .transpose()?,
+            hidden: d.hidden,
+        })
+    }
+
+    fn forward(&mut self, streams: &Array, tokens: &[u32]) -> Result<Array> {
+        let rows = i32::try_from(tokens.len())?;
+        let streams = match &mut self.ple {
+            Some(ple) => profile::stage("ple", ple.forward(streams, tokens)?)?,
+            None => streams.try_clone()?,
+        };
+        let (mixed, gate) = self.attn_hc.read(&streams)?;
+        let mixed = profile::stage("attn_hc.read", mixed)?;
+        let branch = match &mut self.mixer {
+            Mixer::Gdn(gdn) => profile::stage(
+                "gdn",
+                gdn.forward(
+                    &mixed
+                        .astype(Dtype::Float16)?
+                        .reshape(&[1, rows, self.hidden])?,
+                )?
+                .reshape(&[rows, self.hidden])?,
+            )?,
+            Mixer::Qsa(qsa) => profile::stage("qsa", qsa.forward(&mixed)?)?,
+        };
+        let streams = profile::stage(
+            "attn_hc.write",
+            Hc::write(
+                &streams,
+                &branch,
+                &gate.context("missing attention injection")?,
+                self.hidden,
+            )?,
+        )?;
+        let (mixed, gate) = self.mlp_hc.read(&streams)?;
+        let mixed = profile::stage("mlp_hc.read", mixed)?;
+        let output = profile::stage("moe", self.moe.forward(&mixed)?)?;
+        Hc::write(
+            &streams,
+            &output,
+            &gate.context("missing MoE injection")?,
+            self.hidden,
+        )
+    }
+
+    fn reset(&mut self) {
+        match &mut self.mixer {
+            Mixer::Gdn(gdn) => gdn.reset(),
+            Mixer::Qsa(qsa) => qsa.reset(),
+        }
+        if let Some(ple) = &mut self.ple {
+            ple.reset();
+        }
+    }
+}
+
+/// SPEED-2026-12-04-QWEN4-D3: decode steps evaluated once, started in slices of ten layers.
+fn decode_pipeline() -> bool {
+    #[cfg(test)]
+    if let Some(enabled) = DECODE_PIPELINE_TEST.with(std::cell::Cell::get) {
+        return enabled;
+    }
+    true
+}
+
+#[cfg(test)]
+thread_local! {
+    static DECODE_PIPELINE_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static PIPELINE_STRIDE_TEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Layers between two asynchronous starts of a decode row.
+fn pipeline_stride() -> usize {
+    #[cfg(test)]
+    if let stride @ 1.. = PIPELINE_STRIDE_TEST.with(std::cell::Cell::get) {
+        return stride;
+    }
+    10
+}
+
+#[cfg(test)]
+fn with_decode_pipeline<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DECODE_PIPELINE_TEST.with(|flag| flag.set(self.0));
+        }
+    }
+    let _restore = Restore(DECODE_PIPELINE_TEST.with(|flag| flag.replace(Some(enabled))));
+    run()
+}
+
+pub struct Qwen4Moe {
+    /// BF16 `[vocab, hidden]` token embedding.
+    embeddings: Array,
+    layers: Vec<Layer>,
+    mixer: Hc,
+    head: Projection,
+    dims: Dims,
+    offset: i32,
+}
+
+impl Qwen4Moe {
+    pub fn load(path: &Path) -> Result<Self> {
+        let checkpoint = crate::checkpoint::inspect(path)?;
+        Self::from_checkpoint(&checkpoint)
+    }
+
+    pub fn from_checkpoint(c: &Checkpoint) -> Result<Self> {
+        crate::array::set_default_cache_limit(512 << 20)?;
+        let root: Root = serde_json::from_reader(File::open(c.path.join("config.json"))?)?;
+        ensure!(
+            root.model_type == "qwen4_moe" && c.model_type == "qwen4_moe",
+            "expected qwen4_moe"
+        );
+        let config = root.text_config;
+        let dims = config.dims()?;
+        let embeddings = checkpoint_array(c, "model.language_model.embed_tokens.weight")?;
+        ensure!(
+            embeddings.shape() == [dims.vocab, dims.hidden]
+                && matches!(embeddings.dtype(), Dtype::BFloat16 | Dtype::Float16),
+            "unsupported Qwen4-MoE token embedding"
+        );
+        embeddings.eval()?;
+        let mut layers = Vec::with_capacity(config.num_hidden_layers);
+        for index in 0..config.num_hidden_layers {
+            layers.push(
+                Layer::load(c, index, &config, &dims)
+                    .with_context(|| format!("loading Qwen4-MoE layer {index}"))?,
+            );
+        }
+        let mixer = Hc::load(
+            c,
+            "model.language_model.hyper_connection_mixer",
+            &dims,
+            false,
+        )?;
+        let head = Projection::load(c, "lm_head", dims.hidden, dims.vocab, false)?;
+        Ok(Self {
+            embeddings,
+            layers,
+            mixer,
+            head,
+            dims,
+            offset: 0,
+        })
+    }
+
+    pub fn context_limit(&self) -> i32 {
+        self.dims.context
+    }
+
+    pub fn position(&self) -> i32 {
+        self.offset
+    }
+
+    pub fn forward(&mut self, token: u32) -> Result<Array> {
+        self.forward_tokens(&[token])
+    }
+
+    /// Logits `[1, 1, vocab]` of the last of `tokens` after appending all of them, in chunks of
+    /// at most `PREFILL_CHUNK` rows. On error the cache is reset.
+    pub fn forward_tokens(&mut self, tokens: &[u32]) -> Result<Array> {
+        // SPEED-2026-12-04-QWEN4-D1: single-row F32 projections read their F16 weights in place.
+        let result = crate::lfm2::with_mixed_gemv(|| {
+            ensure!(!tokens.is_empty(), "empty Qwen4-MoE token batch");
+            let mut streams = None;
+            let chunks = tokens.len().div_ceil(PREFILL_CHUNK);
+            for (index, chunk) in tokens.chunks(PREFILL_CHUNK).enumerate() {
+                let rows = self.run_rows(chunk)?;
+                // SPEED-2026-12-04-QWEN4-D3: the last chunk is evaluated with the head, in one go.
+                if index + 1 < chunks || !decode_pipeline() {
+                    rows.eval()?;
+                }
+                streams = Some(rows);
+            }
+            let streams = streams.context("empty Qwen4-MoE token batch")?;
+            let last = streams.shape()[0];
+            self.logits(&streams.slice(0, last - 1, last)?)
+        });
+        if result.is_err() {
+            self.reset();
+        }
+        result
+    }
+
+    /// Logits of every position (oracle checks only).
+    #[cfg(test)]
+    fn forward_all_positions(&mut self, tokens: &[u32]) -> Result<Array> {
+        let streams = self.run_rows(tokens)?;
+        self.logits(&streams)
+    }
+
+    fn logits(&self, streams: &Array) -> Result<Array> {
+        let rows = streams.shape()[0];
+        let (mixed, _) = self.mixer.read(streams)?;
+        let logits = self
+            .head
+            .forward(&mixed.astype(Dtype::Float16)?)?
+            .reshape(&[1, rows, self.dims.vocab])?;
+        logits.eval()?;
+        Ok(logits)
+    }
+
+    /// Streams `[T, 4H]` (F32) after appending `tokens` to every cache.
+    fn run_rows(&mut self, tokens: &[u32]) -> Result<Array> {
+        ensure!(
+            !tokens.is_empty() && tokens.iter().all(|&t| t < self.dims.vocab as u32),
+            "Qwen4-MoE token batch is empty or outside vocabulary"
+        );
+        let rows = i32::try_from(tokens.len())?;
+        let end = self
+            .offset
+            .checked_add(rows)
+            .context("Qwen4-MoE position overflow")?;
+        ensure!(end <= self.dims.context, "Qwen4-MoE context is full");
+        let ids = tokens.iter().map(|&t| t as i32).collect::<Vec<_>>();
+        let hidden = self.dims.hidden;
+        let mut streams = self
+            .embeddings
+            .take(&Array::from_i32(&ids, &[rows])?, 0)?
+            .astype(Dtype::Float32)?
+            .reshape(&[rows, 1, hidden])?
+            .broadcast_to(&[rows, STREAMS, hidden])?
+            .reshape(&[rows, STREAMS * hidden])?;
+        let layers = self.layers.len();
+        for (index, layer) in self.layers.iter_mut().enumerate() {
+            streams = layer.forward(&streams, tokens)?;
+            // SPEED-2026-12-04-QWEN4-D3: a decode row starts on the GPU while later layers are
+            // still being built.
+            if rows == 1
+                && decode_pipeline()
+                && (index + 1) % pipeline_stride() == 0
+                && index + 1 < layers
+            {
+                streams.async_eval()?;
+            }
+        }
+        self.offset = end;
+        Ok(streams)
+    }
+
+    pub fn reset(&mut self) {
+        self.offset = 0;
+        for layer in &mut self.layers {
+            layer.reset();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

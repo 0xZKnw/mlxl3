@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{BufReader, Read},
     os::unix::fs::FileExt,
@@ -33,6 +33,30 @@ fn dtype_size(dtype: &str) -> Result<u64> {
         "U64" | "I64" | "F64" => 8,
         _ => bail!("unsupported safetensors dtype {dtype}"),
     })
+}
+
+/// File names of the shards listed by `model.safetensors.index.json` (empty without an index).
+/// Every name must be a plain file name inside the checkpoint directory.
+fn indexed_shard_names(path: &Path) -> Result<BTreeSet<String>> {
+    let index = path.join("model.safetensors.index.json");
+    if !index.exists() {
+        return Ok(BTreeSet::new());
+    }
+    let value: Value = serde_json::from_reader(BufReader::new(File::open(index)?))?;
+    let mut names = BTreeSet::new();
+    for shard in value["weight_map"]
+        .as_object()
+        .context("invalid shard index")?
+        .values()
+    {
+        let shard = shard.as_str().context("invalid shard name")?;
+        ensure!(
+            Path::new(shard).file_name().and_then(|s| s.to_str()) == Some(shard),
+            "invalid shard path"
+        );
+        names.insert(shard.to_owned());
+    }
+    Ok(names)
 }
 
 pub fn read_header(path: &Path) -> Result<BTreeMap<String, TensorInfo>> {
@@ -213,6 +237,9 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
     let mut tensors = BTreeMap::new();
     let mut size_bytes = 0u64;
     let mut tokenizer = false;
+    // Shards named by the index whatever their file names (the SourceHat Qwen4 release stores
+    // `experts-k2-*`, `native-model-*` and `compact-k8-*` files).
+    let indexed_shards = indexed_shard_names(&path)?;
     for entry in fs::read_dir(&path)? {
         let entry = entry?;
         if !entry.path().is_file() {
@@ -230,7 +257,9 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
                 name.as_ref(),
                 "ngram_embedding.safetensors" | "mtp_hyper_connection_mixer_patch.safetensors"
             );
-        if (name.starts_with("model") || flash_sidecar) && name.ends_with(".safetensors") {
+        if (name.starts_with("model") || flash_sidecar || indexed_shards.contains(name.as_ref()))
+            && name.ends_with(".safetensors")
+        {
             for (name, info) in read_header(&entry.path())? {
                 ensure!(
                     tensors.insert(name.clone(), info).is_none(),

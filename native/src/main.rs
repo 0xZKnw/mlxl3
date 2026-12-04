@@ -2442,6 +2442,7 @@ enum NativeChatModel {
     Lfm3(Box<mlxl3_native::lfm3::Lfm3>),
     Ling(mlxl3_native::ling::Ling),
     MiniCpm5(Box<mlxl3_native::minicpm5::MiniCpm5>),
+    Qwen4(Box<mlxl3_native::qwen4_moe::Qwen4Moe>),
     Qwen(mlxl3_native::qwen35::Qwen35Moe),
     Flash(Box<mlxl3_native::qwen4::FlashNext>),
     FlashStreaming(Box<mlxl3_native::qwen4::StreamingFlash>),
@@ -2633,6 +2634,9 @@ impl NativeChatModel {
             "minicpm5_moe" => Ok(Self::MiniCpm5(Box::new(
                 mlxl3_native::minicpm5::MiniCpm5::from_checkpoint(checkpoint)?,
             ))),
+            "qwen4_moe" => Ok(Self::Qwen4(Box::new(
+                mlxl3_native::qwen4_moe::Qwen4Moe::from_checkpoint(checkpoint)?,
+            ))),
             "inkling2_loop" => {
                 let mut target = mlxl3_native::inkling2::Inkling2::from_checkpoint(checkpoint)?;
                 // DECISION-2026-11-22-INK2M-DSPARK-OFF: DSpark is off by default, so its drafter is
@@ -2672,6 +2676,7 @@ impl NativeChatModel {
             Self::Lfm3(model) => model.forward(&[token]),
             Self::Ling(model) => model.forward(token),
             Self::MiniCpm5(model) => model.forward(token),
+            Self::Qwen4(model) => model.forward(token),
             Self::Qwen(model) => model.forward(token),
             Self::Flash(model) => model.forward(token),
             Self::FlashStreaming(model) => model.forward_tokens(&[token]),
@@ -2709,6 +2714,7 @@ impl NativeChatModel {
                 Self::Inkling(model, ..) => model.forward_tokens(tokens),
                 Self::Ling(_) => self.forward_many_serial(tokens),
                 Self::MiniCpm5(model) => model.forward_tokens(tokens),
+                Self::Qwen4(model) => model.forward_tokens(tokens),
                 Self::Qwen(model) => model.forward_tokens(tokens),
                 Self::Flash(model) => model.forward_tokens(tokens),
                 Self::FlashStreaming(model) => model.forward_tokens(tokens),
@@ -2725,6 +2731,7 @@ impl NativeChatModel {
             Self::FlashStreaming(model) => return model.forward_tokens(tokens),
             Self::Ling(model) => return model.prefill_serial(tokens),
             Self::MiniCpm5(model) => return model.prefill_serial(tokens),
+            Self::Qwen4(model) => return model.forward_tokens(tokens),
             Self::Inkling(model, ..) => return model.forward_tokens(tokens),
             _ => {}
         }
@@ -2818,6 +2825,7 @@ impl NativeChatModel {
             Self::FlashStreaming(_) => 128,
             Self::Ling(_) => 128,
             Self::MiniCpm5(_) => 256,
+            Self::Qwen4(_) => 512,
             Self::Lfm2(_) => 1,
         }
     }
@@ -2830,6 +2838,7 @@ impl NativeChatModel {
             Self::Lfm3(model) => model.context_limit(),
             Self::Ling(model) => model.context_limit(),
             Self::MiniCpm5(model) => model.context_limit(),
+            Self::Qwen4(model) => model.context_limit(),
             Self::Qwen(model) => model.context_limit(),
             Self::Flash(model) => model.context_limit(),
             Self::FlashStreaming(model) => model.context_limit(),
@@ -2849,6 +2858,7 @@ impl NativeChatModel {
             Self::Lfm3(model) => model.reset(),
             Self::Ling(model) => model.reset(),
             Self::MiniCpm5(model) => model.reset(),
+            Self::Qwen4(model) => model.reset(),
             Self::Qwen(model) => model.reset(),
             Self::Flash(model) => model.reset(),
             Self::FlashStreaming(model) => model.reset(),
@@ -2917,6 +2927,7 @@ impl NativeChatModel {
             Self::Gemma4(_)
             | Self::Ling(_)
             | Self::MiniCpm5(_)
+            | Self::Qwen4(_)
             | Self::Qwen(_)
             | Self::Flash(_)
             | Self::FlashStreaming(_) => {}
@@ -2964,6 +2975,7 @@ impl NativeChatModel {
             Self::Lfm3(model) => model.name(),
             Self::Ling(_) => "Ling 3",
             Self::MiniCpm5(_) => "MiniCPM5",
+            Self::Qwen4(_) => "Qwen4",
             Self::Qwen(_) => "Qwen3.5",
             Self::Flash(_) | Self::FlashStreaming(_) => "Qwen3.8 Flash Next",
         }

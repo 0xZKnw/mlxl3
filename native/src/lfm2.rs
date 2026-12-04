@@ -222,6 +222,88 @@ enum ProjectionWeights {
     Dense(Array),
 }
 
+thread_local! {
+    static MIXED_GEMV: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// SPEED-2026-12-04-QWEN4-D1: runs `run` with single-row F32 x F16 dense projections on
+/// [`mixed_gemv`] where the geometry is verified bit-identical to MLX; restored on exit and on
+/// panic, so other models keep MLX's promoted matmul.
+pub(crate) fn with_mixed_gemv<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MIXED_GEMV.with(|flag| flag.set(self.0));
+        }
+    }
+    let _restore = Restore(MIXED_GEMV.with(|flag| flag.replace(true)));
+    run()
+}
+
+/// MLX 0.32.2's GEMV geometry for an F32 row times an F16 `[n, k]` weight, for the shapes
+/// checked bit for bit (`qwen4_moe` test `mixed_gemv_matches_mlx_bit_for_bit`).
+pub(crate) fn mixed_gemv_table(k: i32, n: i32) -> Option<(i32, i32)> {
+    match (k, n) {
+        (8192, 256 | 4) => Some((1, 8)),
+        (256, 8192) | (2048, 8192 | 512 | 640 | 256 | 1024 | 2048) | (4096 | 512, 2048) => {
+            Some((8, 1))
+        }
+        _ => None,
+    }
+}
+
+fn mixed_gemv_geometry(p: &Projection, x: &Array, weight: &Array) -> Option<(i32, i32)> {
+    if !MIXED_GEMV.with(std::cell::Cell::get)
+        || x.dtype() != Dtype::Float32
+        || weight.dtype() != Dtype::Float16
+        || x.shape().iter().product::<i32>() != p.logical_input
+    {
+        return None;
+    }
+    mixed_gemv_table(p.logical_input, p.logical_output)
+}
+
+/// One F32 row times an F16 `[n, k]` weight, F32 out, with MLX 0.32.2's GEMV geometry
+/// `(bm, bn)` and reduction order: the half weight is read in place instead of being promoted to
+/// a full F32 matrix for every call. Bit-identical to MLX only for the geometry MLX itself picks
+/// for `(k, n)`; callers keep a verified table.
+pub(crate) fn mixed_gemv(
+    x: &Array,
+    weight: &Array,
+    k: i32,
+    n: i32,
+    bm: i32,
+    bn: i32,
+) -> Result<Array> {
+    ensure!(
+        x.dtype() == Dtype::Float32
+            && weight.dtype() == Dtype::Float16
+            && weight.shape() == [n, k]
+            && x.shape().last() == Some(&k)
+            && x.shape().iter().product::<i32>() == k
+            && bm > 0
+            && bn > 0
+            && bm * bn * 32 <= 1024
+            && n % (bm * 4) == 0,
+        "invalid mixed GEMV input"
+    );
+    let mut shape = x.shape().to_vec();
+    *shape.last_mut().context("mixed GEMV rank")? = n;
+    Ok(array::metal_kernel(
+        &format!("mlxl3_flash_hc_gemv_{k}_{n}_{bm}_{bn}"),
+        &["x", "weight"],
+        &["out"],
+        &format!("#define K {k}\n#define N {n}\n#define BM {bm}\n#define BN {bn}\n"),
+        include_str!("../shaders/flash_hc_gemv.metal"),
+        &[x, weight],
+        &[shape],
+        &[Dtype::Float32],
+        [(n / (bm * 4)) * (bm * bn * 32), 1, 1],
+        [bm * bn * 32, 1, 1],
+    )?
+    .remove(0))
+}
+
 pub(crate) struct Projection {
     weights: ProjectionWeights,
     bias: Option<Array>,
@@ -376,7 +458,12 @@ impl Projection {
                     value.slice(value.shape().len() as i32 - 1, 0, self.logical_output)?
                 }
             }
-            ProjectionWeights::Dense(weight) => x.matmul(&weight.transpose(&[1, 0])?)?,
+            ProjectionWeights::Dense(weight) => match mixed_gemv_geometry(self, x, weight) {
+                Some((bm, bn)) => {
+                    mixed_gemv(x, weight, self.logical_input, self.logical_output, bm, bn)?
+                }
+                None => x.matmul(&weight.transpose(&[1, 0])?)?,
+            },
         };
         match &self.bias {
             Some(bias) => value.add(bias),
@@ -400,27 +487,7 @@ impl Projection {
             return self.forward(x);
         }
         // Read half weights directly while retaining MLX 0.32.2's FP32 GEMV order.
-        let mut shape = x.shape().to_vec();
-        *shape.last_mut().expect("validated HC rank") = self.logical_output;
-        Ok(array::metal_kernel(
-            &format!(
-                "mlxl3_flash_hc_gemv_{}_{}",
-                self.logical_input, self.logical_output
-            ),
-            &["x", "weight"],
-            &["out"],
-            &format!(
-                "#define K {}\n#define N {}\n#define BM {bm}\n#define BN {bn}\n",
-                self.logical_input, self.logical_output
-            ),
-            include_str!("../shaders/flash_hc_gemv.metal"),
-            &[x, weight],
-            &[shape],
-            &[Dtype::Float32],
-            [(self.logical_output / (bm * 4)) * (bm * bn * 32), 1, 1],
-            [bm * bn * 32, 1, 1],
-        )?
-        .remove(0))
+        mixed_gemv(x, weight, self.logical_input, self.logical_output, bm, bn)
     }
 
     pub(crate) fn forward_dense_rows_exact(&self, x: &Array) -> Result<Array> {

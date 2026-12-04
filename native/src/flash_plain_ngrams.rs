@@ -142,18 +142,9 @@ impl PlainNgrams {
         self.read_with(token, |value| value.is_finite().then_some(value.to_bits()))
     }
 
-    fn read_with(
-        &mut self,
-        token: u32,
-        encode: impl Fn(half::bf16) -> Option<u16>,
-    ) -> Result<Vec<u16>> {
-        let history = flash_support::segment_tokens(token, self.previous, self.eos);
-        let width_bytes = self
-            .row_width
-            .checked_mul(2)
-            .context("PLE row size overflow")?;
-        let mut bytes = vec![0; width_bytes];
-        let mut output = Vec::with_capacity(self.row_width * self.sizes.len());
+    /// File and byte offset of the row of every hash head for one n-gram history.
+    fn locate(&self, history: [u32; 3], width_bytes: u64) -> Result<Vec<(&std::fs::File, u64)>> {
+        let mut rows = Vec::with_capacity(self.sizes.len());
         for (head, (&offset, &size)) in self.offsets.iter().zip(&self.sizes).enumerate() {
             let row = flash_support::ngram_row(
                 history,
@@ -167,13 +158,27 @@ impl PlainNgrams {
             let shard = self.shards.get(index).context("PLE row outside shards")?;
             let base_row = if index == 0 { 0 } else { self.ends[index - 1] };
             let (file, base) = shard.source()?;
-            let offset = flash_support::row_offset(
-                base,
-                row - base_row,
-                shard.shape[0] as u64,
-                width_bytes as u64,
-            )
-            .context("invalid PLE offset")?;
+            let offset =
+                flash_support::row_offset(base, row - base_row, shard.shape[0] as u64, width_bytes)
+                    .context("invalid PLE offset")?;
+            rows.push((file, offset));
+        }
+        Ok(rows)
+    }
+
+    fn read_with(
+        &mut self,
+        token: u32,
+        encode: impl Fn(half::bf16) -> Option<u16>,
+    ) -> Result<Vec<u16>> {
+        let history = flash_support::segment_tokens(token, self.previous, self.eos);
+        let width_bytes = self
+            .row_width
+            .checked_mul(2)
+            .context("PLE row size overflow")?;
+        let mut bytes = vec![0; width_bytes];
+        let mut output = Vec::with_capacity(self.row_width * self.sizes.len());
+        for (file, offset) in self.locate(history, width_bytes as u64)? {
             file.read_exact_at(&mut bytes, offset)?;
             for word in bytes.as_chunks::<2>().0 {
                 output.push(
@@ -183,6 +188,60 @@ impl PlainNgrams {
             }
         }
         self.previous = [token, self.previous[0]];
+        Ok(output)
+    }
+
+    /// SPEED-2026-12-04-QWEN4-P1: the F16 words of [`Self::read`] for each of `tokens` in
+    /// turn, concatenated, with the rows fetched by up to `threads` concurrent positioned reads.
+    /// The history advances only when every row was read and converted.
+    pub fn read_many(&mut self, tokens: &[u32], threads: usize) -> Result<Vec<u16>> {
+        let width_bytes = self
+            .row_width
+            .checked_mul(2)
+            .context("PLE row size overflow")?;
+        let mut previous = self.previous;
+        let mut jobs = Vec::with_capacity(tokens.len() * self.sizes.len());
+        for &token in tokens {
+            let history = flash_support::segment_tokens(token, previous, self.eos);
+            jobs.extend(self.locate(history, width_bytes as u64)?);
+            previous = [token, previous[0]];
+        }
+        let mut bytes = vec![0u8; jobs.len() * width_bytes];
+        let per_thread = jobs.len().div_ceil(threads.max(1)).max(1);
+        std::thread::scope(|scope| -> Result<()> {
+            let readers = bytes
+                .chunks_mut(per_thread * width_bytes)
+                .zip(jobs.chunks(per_thread))
+                .map(|(buffer, part)| {
+                    scope.spawn(move || -> std::io::Result<()> {
+                        for ((file, offset), row) in part.iter().zip(buffer.chunks_mut(width_bytes))
+                        {
+                            file.read_exact_at(row, *offset)?;
+                        }
+                        Ok(())
+                    })
+                })
+                .collect::<Vec<_>>();
+            for reader in readers {
+                reader
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("PLE reader thread panicked"))??;
+            }
+            Ok(())
+        })?;
+        let output = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|word| {
+                let half = half::f16::from_f32(half::bf16::from_le_bytes(*word).to_f32());
+                half.is_finite()
+                    .then_some(half.to_bits())
+                    .context("nonfinite Flash PLE embedding")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        drop(jobs);
+        self.previous = previous;
         Ok(output)
     }
 }
@@ -269,6 +328,40 @@ mod tests {
         file.write_all_at(&half::bf16::NAN.to_le_bytes(), start + 4)?;
         assert!(bank.read_bf16(2).is_err());
         assert_eq!(bank.previous, [9, 9]);
+        Ok(())
+    }
+
+    /// P1: the parallel reader returns the words of one `read` per token, in order, for any
+    /// thread count, and keeps the history across calls; a failed batch leaves it unchanged.
+    #[test]
+    fn read_many_matches_serial_reads() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let c = fixture(dir.path())?;
+        let prefix = "ple.ngram_embedding";
+        let tokens = [2u32, 9, 1, 2, 2, 5, 9, 9, 3, 1, 0, 2, 7];
+        let mut serial = PlainNgrams::load(&c, prefix, 9, 1, 4)?;
+        let mut expected = Vec::new();
+        for &t in &tokens {
+            expected.extend(serial.read(t)?);
+        }
+        for threads in [1, 2, 3, 5, 16, 64] {
+            for split in [0, 1, 4, tokens.len()] {
+                let mut bank = PlainNgrams::load(&c, prefix, 9, 1, 4)?;
+                let mut got = bank.read_many(&tokens[..split], threads)?;
+                got.extend(bank.read_many(&tokens[split..], threads)?);
+                assert_eq!(got, expected, "threads {threads} split {split}");
+                assert_eq!(bank.previous, serial.previous);
+            }
+        }
+        let mut bank = PlainNgrams::load(&c, prefix, 9, 1, 4)?;
+        bank.read_many(&tokens[..3], 4)?;
+        let before = bank.previous;
+        let old = bank.shards[1].data_offsets;
+        bank.shards[1].data_offsets = [u64::MAX; 2];
+        assert!(bank.read_many(&tokens, 4).is_err());
+        assert_eq!(bank.previous, before);
+        bank.shards[1].data_offsets = old;
+        assert!(bank.read_many(&[], 4)?.is_empty());
         Ok(())
     }
 
