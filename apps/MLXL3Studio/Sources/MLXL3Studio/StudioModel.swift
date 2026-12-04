@@ -1740,7 +1740,7 @@ final class StudioModel: ObservableObject {
         var messages: [PromptMessage] = []
         let memoryBlock = memoriesEnabled ? Memories.block(memories, ids: conversations[conversationIndex].memoryIDs ?? []) : ""
         let system = [systemPrompt, memoryBlock, currentProject?.instructions ?? "", sources.isEmpty ? "" : DocumentSearch.instruction,
-            selectedMode == .agent ? AgentSandbox.instructions(for: agentPermissions, direct: agentFolder != nil) : ""]
+            selectedMode == .agent ? AgentSandbox.instructions(for: agentPermissions, direct: agentFolder != nil, folder: agentWorkspaceURL?.path) : ""]
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
         if !system.isEmpty {
             messages.append(PromptMessage(role: "system", content: system))
@@ -1860,7 +1860,7 @@ final class StudioModel: ObservableObject {
         guard cancellationFallback == nil, bridge.cancelGeneration() else {
             forceStopGeneration(reason); return
         }
-        activeMessage()?.processing(L("Arrêt de la génération…", "Stopping generation…"))
+        activeMessage()?.processing(L("Arrêt de la génération…", "Stopping generation…"), phase: "stopping", interrupting: true)
         cancellationFallback = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled, self?.activeRequestID == request else { return }
@@ -2846,7 +2846,7 @@ final class StudioModel: ObservableObject {
         case "generation_status":
             guard event.requestID == activeRequestID,
                   let message = activeMessage() else { return }
-            message.processing(event.text ?? L("Préparation de la réponse", "Preparing response"))
+            message.processing(event.text ?? L("Préparation de la réponse", "Preparing response"), phase: event.phase)
             schedulePersistence()
         case "generation_mode":
             guard event.requestID == activeRequestID else { return }

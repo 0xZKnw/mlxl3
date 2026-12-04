@@ -25,6 +25,12 @@ struct MLXL3StudioApp: App {
         if arguments.count == 4, arguments[1] == "--agent-js-kernel" {
             AgentJavaScript.kernelMode(arguments: arguments)
         }
+        if arguments.count == 3, arguments[1] == "--agent-image" {
+            AgentImage.imageMode(arguments: arguments)
+        }
+        if arguments.count == 7, arguments[1] == "--agent-preview" {
+            AgentPreview.mode(arguments: arguments)
+        }
         if (3...5).contains(arguments.count), arguments[1] == "--agent-tools" {
             AgentSandbox.serve(root: arguments[2], permissionsPath: arguments.count >= 4 ? arguments[3] : nil,
                                longCalls: arguments.count == 5 && arguments[4] == "long-calls")

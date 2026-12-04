@@ -1537,6 +1537,303 @@ struct AgentSandboxCheck {
   /// The native harness (AGENT-2026-11-25-NATIVE-TOOLS): catalogue by permission, argument
   /// checks, and every tool through a real sandboxed kernel. Oracle of each write: the file's
   /// bytes read back from disk outside the harness.
+  /// AGENT-2026-12-04-LOGS-FIXES F1–F6: user tool folders, the environment note, glob and
+  /// .gitignore, the masked pipeline note, job waits, view_image and preview's steps.
+  static func checkHarnessFixes(temporary: URL, count: inout Int) throws {
+    func check(_ condition: Bool, _ message: String) {
+      guard condition else { fatalError(message) }
+      count += 1
+    }
+    let manager = FileManager.default
+    func folder(_ url: URL) throws { try manager.createDirectory(at: url, withIntermediateDirectories: true) }
+
+    // F1: the user's own tool folders and toolchains, only those that exist.
+    let user = temporary.appendingPathComponent("user home").resolvingSymlinksInPath()
+    check(AgentSandbox.userToolFolders(userHome: user.path).isEmpty, "no tool folder in an empty home")
+    check(AgentSandbox.userToolFolders(userHome: "relative/home").isEmpty, "a relative home has no tool folder")
+    for name in [".cargo/bin", ".local/bin", ".nvm/versions/node/v22.1.0/bin", ".nvm/versions/node/v24.2.0/bin", ".nvm/versions/node/v9.9.9/bin", ".rustup/toolchains", ".nvm/alias"] {
+      try folder(user.appendingPathComponent(name))
+    }
+    try Data("x".utf8).write(to: user.appendingPathComponent(".bun"))  // a file, not a folder
+    let newest = user.path + "/.nvm/versions/node/v24.2.0/bin"
+    check(AgentSandbox.nodeFolder(userHome: user.path) == newest, "newest node without an alias (24 > 22 > 9, not by text)")
+    try Data("22\n".utf8).write(to: user.appendingPathComponent(".nvm/alias/default"))
+    check(AgentSandbox.nodeFolder(userHome: user.path) == user.path + "/.nvm/versions/node/v22.1.0/bin", "nvm's default alias")
+    try Data("v18".utf8).write(to: user.appendingPathComponent(".nvm/alias/default"))
+    check(AgentSandbox.nodeFolder(userHome: user.path) == newest, "an alias that is not installed falls back to the newest")
+    try Data("lts/*".utf8).write(to: user.appendingPathComponent(".nvm/alias/default"))
+    check(AgentSandbox.nodeFolder(userHome: user.path) == newest, "a named alias falls back to the newest")
+    let folders = AgentSandbox.userToolFolders(userHome: user.path)
+    check(folders == [user.path + "/.cargo/bin", user.path + "/.local/bin", newest], "existing tool folders only: \(folders)")
+    let path = AgentSandbox.commandPath(userHome: user.path)
+    check(
+      path.contains("/usr/bin:/bin:/usr/sbin:/sbin:" + folders.joined(separator: ":"))
+        && path.split(separator: ":").first.map { !$0.hasPrefix(user.path) } == true,
+      "user tools after the system's: \(path)")
+    check(AgentSandbox.userToolEnvironment(userHome: user.path) == ["RUSTUP_HOME=\(user.path)/.rustup"], "rustup's toolchains, read in place")
+    let colon = temporary.appendingPathComponent("odd:home").resolvingSymlinksInPath()
+    try folder(colon.appendingPathComponent(".cargo/bin"))
+    check(!AgentSandbox.userToolFolders(userHome: colon.path).contains { $0.contains(":") }, "no folder with `:` on the PATH")
+
+    // F5: one note on the folder, the installed tools, the missing screen.
+    let bin = temporary.appendingPathComponent("fake bin").resolvingSymlinksInPath()
+    try folder(bin)
+    for tool in ["node", "cargo", "notes.txt"] {
+      try Data("#!/bin/sh\n".utf8).write(to: bin.appendingPathComponent(tool))
+    }
+    for tool in ["node", "cargo"] { try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent(tool).path) }
+    check(AgentSandbox.availableTools(path: bin.path + ":/nonexistent") == ["node", "cargo"], "only executables, in the announced order")
+    var native = AgentPermissions()
+    native.harness = .native
+    native.read = true
+    native.write = true
+    native.run = true
+    native.internet = false
+    let note = AgentSandbox.environmentNote(folder: "/work/x", permissions: native, path: bin.path)
+    check(
+      note.hasPrefix("Working folder: /work/x (") && note.contains("Installed tools: node, cargo.")
+        && note.contains("SDL_VIDEODRIVER=dummy") && note.contains("preview (it can wait past a loading screen")
+        && note.contains("directly in the write call"),
+      "environment note: \(note)")
+    var looking = native
+    looking.write = false
+    looking.run = false
+    let quiet = AgentSandbox.environmentNote(folder: "/work/x", permissions: looking, path: bin.path)
+    check(
+      !quiet.contains("Installed tools") && !quiet.contains("preview") && quiet.contains("check a picture with view_image")
+        && !quiet.contains("write call"),
+      "read-only note: \(quiet)")
+    var script = native
+    script.harness = .javascript
+    check(!AgentSandbox.environmentNote(folder: "/w", permissions: script, path: bin.path).contains("view_image"), "no native tool named to the JavaScript harness")
+    let prompt = AgentSandbox.instructions(for: native, folder: "/work/x")
+    check(prompt.hasPrefix(AgentSandbox.instructions(for: native)) && prompt.hasSuffix(AgentSandbox.environmentNote(folder: "/work/x", permissions: native)), "the note follows the prompt")
+    check(AgentSandbox.instructions(for: native, folder: "/work/x") == prompt, "the note is stable between turns (prompt cache)")
+
+    // Steps of `preview`: parsing, keys, limits.
+    typealias Steps = AgentPreviewSteps
+    func parse(_ value: Any?, wait: Double? = nil) -> [[String: Any]]? { try? Steps.parse(value, wait: wait, defaultWait: 2) }
+    func ops(_ steps: [[String: Any]]?) -> [String] { steps?.map { $0["op"] as? String ?? "?" } ?? ["<invalid>"] }
+    func refusal(_ value: Any?, wait: Double? = nil) -> String {
+      do { _ = try Steps.parse(value, wait: wait, defaultWait: 2); return "<accepted>" } catch let error as Steps.Invalid { return error.text } catch { return "\(error)" }
+    }
+    check(ops(parse(nil)) == ["wait", "snapshot"] && Steps.number(parse(nil)?[0]["seconds"]) == 2, "default: 2 s, then a picture")
+    check(ops(parse(nil, wait: 0)) == ["snapshot"] && ops(parse(nil, wait: 5)) == ["wait", "snapshot"], "wait without steps")
+    check(ops(parse([["press": "Enter"]], wait: 1)) == ["wait", "press", "snapshot"], "wait comes before the steps")
+    check(ops(parse([["wait": 1], ["snapshot": "a"]])) == ["wait", "snapshot"], "no extra picture after a final snapshot")
+    check(ops(parse(#"[{"hold": "ArrowUp+ArrowLeft", "seconds": 2}]"#)) == ["hold", "snapshot"], "steps as JSON text")
+    let held = parse([["hold": "ArrowUp+ArrowLeft", "seconds": "1.5"]])?[0]
+    check(
+      (held?["keys"] as? [[String: Any]])?.compactMap { $0["code"] as? String } == ["ArrowUp", "ArrowLeft"]
+        && Steps.number(held?["seconds"]) == 1.5,
+      "held keys joined with +: \(held ?? [:])")
+    check(Steps.number(parse([["hold": "Space"]])?[0]["seconds"]) == 0.5, "hold defaults to 0.5 s")
+    func key(_ name: String) -> String {
+      Steps.key(name).map { "\($0["key"] ?? "?")|\($0["code"] ?? "?")|\($0["keyCode"] ?? "?")" } ?? "nil"
+    }
+    check(key("a") == "a|KeyA|65" && key("W") == "W|KeyW|87" && key("7") == "7|Digit7|55", "letters and digits")
+    check(key("Up") == "ArrowUp|ArrowUp|38" && key("arrowleft") == "ArrowLeft|ArrowLeft|37" && key("RETURN") == "Enter|Enter|13", "named keys, any case")
+    check(key("space") == " |Space|32" && key(" ") == " |Space|32" && key("esc") == "Escape|Escape|27", "space and escape")
+    check(key("F5") == "F5|F5|116" && key("f12") == "F12|F12|123" && key("F13") == "nil" && key("F0") == "nil", "function keys 1-12")
+    check(key("+") == "+||0" && key("é") == "nil" && key("") == "nil" && key("ab") == "nil" && key("\u{7F}") == "nil", "one printable ASCII sign, nothing else")
+    check(refusal([["press": "Jump"]]).contains("unknown key \"Jump\""), "unknown key named")
+    check(refusal([["press": "a", "wait": 1]]).contains("exactly one of"), "one action per step")
+    check(refusal([[String: Any]()]).contains("exactly one of") && refusal(["press"]).contains("must be an object"), "empty or non-object step")
+    check(refusal([["wait": 0]]).contains("above 0") && refusal([["wait": "soon"]]).contains("above 0"), "wait must be positive")
+    check(refusal([["hold": "a", "seconds": -1]]).contains("seconds"), "hold time must be positive")
+    check(refusal([["hold": ["a", "b", "c", "d", "e", "f", "g"]]]).contains("1 to 6 keys"), "at most 6 keys held")
+    check(refusal([["press": Array(repeating: "a", count: 21)]]).contains("1 to 20 keys"), "at most 20 keys tapped")
+    check(refusal([["click": [960, 10]]]).contains("960×640") && refusal([["click": [10]]]).contains("CSS selector"), "click inside the window")
+    check(ops(parse([["click": [959.5, 639]], ["click": "#start"]] as [[String: Any]])) == ["click", "click", "snapshot"], "click by point or selector")
+    check(refusal([["type": ""]]).contains("1 to 200") && refusal([["type": String(repeating: "x", count: 201)]]).contains("1 to 200"), "typed text bounds")
+    check(refusal([["snapshot": 3]]).contains("label") && refusal([["snapshot": false]]).contains("label"), "snapshot takes a label or true")
+    let label = parse([["snapshot": String(repeating: "l", count: 99)]])?[0]["label"] as? String
+    check(label?.count == Steps.maximumLabel, "long labels are cut")
+    check(refusal(Array(repeating: ["snapshot": true], count: 5)).contains("at most 4 snapshots"), "at most 4 snapshots")
+    check(refusal([["snapshot": true], ["snapshot": true], ["snapshot": true], ["snapshot": true], ["wait": 1]]).contains("at most 4 snapshots"), "the added final picture counts")
+    check(refusal(Array(repeating: ["wait": 1], count: 41)).contains("at most 40 steps") && refusal("not json").contains("must be a list") && refusal(7).contains("must be a list"), "step count and shape")
+    check(refusal(nil, wait: -1).contains("0 or more"), "negative wait")
+    let timedSteps: [[String: Any]] = [["wait": 1], ["press": ["a", "b"]], ["hold": "x", "seconds": 2], ["type": "abc"], ["click": [1, 1]]]
+    let timed = parse(timedSteps)!
+    check(abs(Steps.duration(timed) - (1 + 0.12 + 2 + 0.06 + 0.06 + 0.4)) < 1e-9, "duration: \(Steps.duration(timed))")
+    check(Steps.text(0.3) == "0.3" && Steps.text(2) == "2" && Steps.text(1.25) == "1.3" && Steps.text(29.96) == "30", "seconds as text, whatever the language")
+    check(
+      Steps.describe(timed[1]) == "pressed KeyA KeyB" && Steps.describe(timed[2]) == "held KeyX for 2 s"
+        && Steps.describe(timed[4]) == "clicked at (1, 1)" && Steps.describe(timed[3]) == "typed \"abc\"",
+      "step lines")
+
+    // Pictures: BMP decoding, the text description, the share that changed.
+    func bmp(width: Int, height: Int, bits: Int = 24, topDown: Bool = false, alpha: UInt8 = 255, pixel: (Int, Int) -> (UInt8, UInt8, UInt8)) -> Data {
+      let row = (width * bits / 8 + 3) / 4 * 4
+      var data = Data()
+      func u16(_ v: Int) { data.append(contentsOf: [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF)]) }
+      func u32(_ v: Int) { data.append(contentsOf: (0..<4).map { UInt8(truncatingIfNeeded: v >> ($0 * 8)) }) }
+      data.append(contentsOf: [0x42, 0x4D]); u32(54 + row * height); u32(0); u32(54)
+      u32(40); u32(width); u32(topDown ? -height : height); u16(1); u16(bits); u32(0); u32(row * height); u32(2835); u32(2835); u32(0); u32(0)
+      for stored in 0..<height {
+        let y = topDown ? stored : height - 1 - stored
+        var line = [UInt8]()
+        for x in 0..<width {
+          let (r, g, b) = pixel(x, y)
+          line += [b, g, r] + (bits == 32 ? [alpha] : [])
+        }
+        data.append(contentsOf: line + [UInt8](repeating: 0, count: row - line.count))
+      }
+      return data
+    }
+    let halves: (Int, Int) -> (UInt8, UInt8, UInt8) = { x, _ in x < 32 ? (230, 20, 20) : (20, 40, 230) }
+    func pixels(width: Int, height: Int, _ pixel: (Int, Int) -> (UInt8, UInt8, UInt8)) -> AgentImage.Pixels {
+      var rgba: [UInt8] = []
+      for y in 0..<height {
+        for x in 0..<width {
+          let (r, g, b) = pixel(x, y)
+          rgba += [r, g, b, 255]
+        }
+      }
+      return AgentImage.Pixels(width: width, height: height, rgba: rgba)
+    }
+    let decoded: AgentImage.Pixels? = pixels(width: 64, height: 32, halves)
+    // What `--agent-image` prints, read back; anything else is refused.
+    let printed = Data("MLXL3IMG 2 1 640 320\n".utf8) + Data([1, 2, 3, 4, 5, 6, 7, 8])
+    check(
+      AgentImage.sample(printed).map { "\($0.pixels.width)x\($0.pixels.height) \($0.width)x\($0.height) \($0.pixels.rgba)" }
+        == "2x1 640x320 [1, 2, 3, 4, 5, 6, 7, 8]", "sample read back")
+    check(
+      AgentImage.sample(printed.dropLast()) == nil && AgentImage.sample(Data("MLXL3IMG 2 1 640\n".utf8)) == nil
+        && AgentImage.sample(Data("MLXL3IMG 999 1 1 1\n".utf8) + Data(count: 3996)) == nil
+        && AgentImage.sample(Data("MLXL3IMG 1 1 0 1\n".utf8) + Data(count: 4)) == nil && AgentImage.sample(Data("PNG".utf8)) == nil,
+      "truncated, oversized or foreign data")
+    let split = AgentImage.describe(decoded!)
+    check(
+      split.hasPrefix("Image 64×32, shown as 48×12 cells. Main colours: blue 50%, red 50%.") && !split.contains("blank")
+        && split.contains("\n" + String(repeating: "r", count: 24) + String(repeating: "b", count: 24) + "\n"),
+      "two halves described: \(split)")
+    let flat = AgentImage.Pixels(width: 10, height: 10, rgba: Array([UInt8]([0, 0, 0, 255]).repeated(100)))
+    check(AgentImage.describe(flat).contains("It looks blank: one flat colour (black 100%)"), "flat picture is blank")
+    var sprite = flat.rgba
+    for y in 0..<10 {
+      for x in 0..<10 {
+        let value = UInt8(30 + x * 3 + y * 7)  // a background with a little texture
+        sprite.replaceSubrange((y * 10 + x) * 4..<(y * 10 + x) * 4 + 3, with: [value / 8, value / 8, value / 8])
+      }
+    }
+    sprite.replaceSubrange(0..<3, with: [250, 30, 30])
+    let small = AgentImage.describe(AgentImage.Pixels(width: 10, height: 10, rgba: sprite), columns: 10)
+    check(!small.contains("It looks blank") && small.contains("Almost all one colour"), "a small sprite is not blank: \(small)")
+    check(AgentImage.change(flat, flat) == 0 && AgentImage.change(flat, AgentImage.Pixels(width: 10, height: 10, rgba: sprite)) == 0.01, "a faint texture (under 24) is no change; the sprite is")
+    var one = flat.rgba
+    one[0] = 200
+    check(AgentImage.change(flat, AgentImage.Pixels(width: 10, height: 10, rgba: one)) == 0.01 && AgentImage.change(flat, decoded) == nil && AgentImage.change(nil, flat) == nil, "share changed")
+
+    // view_image and preview through a real kernel: the picture is decoded in the sandbox.
+    let root = temporary.appendingPathComponent("fixes project").resolvingSymlinksInPath()
+    try folder(root)
+    try bmp(width: 64, height: 32, pixel: halves).write(to: root.appendingPathComponent("halves.bmp"))
+    let convert = Process()
+    convert.executableURL = URL(fileURLWithPath: "/usr/bin/sips")
+    convert.arguments = ["-s", "format", "png", root.appendingPathComponent("halves.bmp").path, "--out", root.appendingPathComponent("shot.png").path]
+    convert.standardOutput = FileHandle.nullDevice
+    convert.standardError = FileHandle.nullDevice
+    try convert.run()
+    convert.waitUntilExit()
+    check(convert.terminationStatus == 0, "test PNG written")
+    try Data("not a picture".utf8).write(to: root.appendingPathComponent("fake.png"))
+    try Data("<!doctype html><title>t</title>".utf8).write(to: root.appendingPathComponent("page.html"))
+    let kernel = try AgentJavaScript.Kernel(root: root)
+    defer { kernel.shutdown() }
+    var all = native
+    all.commandSeconds = 5
+    func tool(_ name: String, _ raw: [String: Any], _ permissions: AgentPermissions? = nil, wall: Double = 10) throws -> AgentJavaScript.Outcome {
+      let allowed = permissions ?? all
+      let arguments = try AgentTools.arguments(name, raw, permissions: allowed, roots: [root.path])
+      return try kernel.run(code: "", tool: (name, arguments), permissions: allowed, settings: .init(wall: wall))
+    }
+    func refused(_ name: String, _ raw: [String: Any], _ permissions: AgentPermissions? = nil) -> String {
+      do { _ = try AgentTools.arguments(name, raw, permissions: permissions ?? all, roots: [root.path]); return "<accepted>" } catch {
+        return (error as? AgentSandbox.Refusal)?.text ?? "\(error)"
+      }
+    }
+    try manager.copyItem(at: root.appendingPathComponent("shot.png"), to: root.appendingPathComponent("-dash.png"))
+    try bmp(width: 1000, height: 50) { x, _ in x < 500 ? (250, 250, 250) : (0, 0, 0) }.write(to: root.appendingPathComponent("wide.bmp"))
+    for file in ["shot.png", "halves.bmp", "-dash.png"] {
+      let seen = try tool("view_image", ["file_path": file])
+      check(!seen.isError && seen.text.hasPrefix("Image 64×32, shown as 48×12 cells. Main colours: blue 50%, red 50%."), "\(file) seen through sips: \(seen.text.prefix(300))")
+    }
+    check(try tool("view_image", ["file_path": "shot.png"], looking).isError == false, "view_image needs read only")
+    let wide = try tool("view_image", ["file_path": "wide.bmp"])
+    check(wide.text.hasPrefix("Image 1000×50, shown as 48×1 cells. Main colours: black 50%, white 50%."), "a large picture is scaled, its size kept: \(wide.text.prefix(200))")
+    let fake = try tool("view_image", ["file_path": "fake.png"])
+    check(fake.isError && fake.text.contains("fake.png is not an image this Mac can read"), "not a picture: \(fake.text)")
+    let page = try tool("view_image", ["file_path": "page.html"])
+    check(page.isError && page.text.contains("for a web page use preview"), "a page goes to preview: \(page.text)")
+    check(refused("view_image", ["file_path": "../x.png"]).contains("inside the project"), "view_image stays in the project")
+    check(refused("preview", ["file_path": "page.html"], looking).contains("not enabled"), "preview needs run")
+    check(refused("preview", ["file_path": "page.html", "steps": [["press": "Jump"]]]).contains("step 1: unknown key"), "steps checked before the kernel")
+    check(refused("preview", ["file_path": "page.html", "wait": true]).contains("`wait` must be a number"), "wait is a number")
+    let notPage = try tool("preview", ["file_path": "shot.png"])
+    check(notPage.isError && notPage.text.contains("preview shows an .html file"), "preview takes pages: \(notPage.text)")
+    let long = try tool("preview", ["file_path": "page.html", "steps": [["wait": 60]]])
+    check(long.isError && long.text.contains("these steps last about 60.4 s; this call has ") && long.text.contains("Shorten"), "too long for the call: \(long.text)")
+    // The helper here only echoes what the kernel passed (`--agent-preview` in `main`).
+    let canonical = try AgentSandbox.canonicalRoot(root).path
+    let echoed = try tool("preview", ["file_path": "page.html", "steps": [["wait": 1], ["press": "Enter"], ["snapshot": "menu"]]], wall: 33)
+    let fields = (try? JSONSerialization.jsonObject(with: Data(echoed.text.utf8))) as? [String: Any]
+    let passed = (fields?["steps"] as? String).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } as? [[String: Any]]
+    check(
+      !echoed.isError && fields?["root"] as? String == canonical && fields?["file"] as? String == "page.html"
+        && fields?["network"] as? String == "offline" && passed?.map { $0["op"] as? String ?? "" } == ["wait", "press", "snapshot"]
+        && (Double(fields?["budget"] as? String ?? "") ?? 0) > 30 && (Double(fields?["budget"] as? String ?? "") ?? 99) < 33,
+      "kernel → helper arguments: \(echoed.text)")
+    check(AgentJavaScript.previewWall(longCalls: true) == 33 && AgentJavaScript.previewWall(longCalls: false) == 10, "preview's wall")
+    let short = try tool("preview", ["file_path": "page.html", "steps": [["wait": 8]]])
+    check(short.isError && short.text.contains("these steps last about 8.4 s; this call has 5."), "a 10 s call leaves about 5 s of steps: \(short.text)")
+
+    // F3: a missing command inside a pipeline exits 0; the result says so.
+    let masked = try tool("bash", ["command": "mlxl3-no-such-tool --version | cat"])
+    check(masked.text.contains("[a command was not found, yet the exit code is 0: a pipeline reports only its last command]"), "masked failure noted: \(masked.text)")
+    let plain = try tool("bash", ["command": "mlxl3-no-such-tool"])
+    check(!plain.text.contains("yet the exit code is 0"), "a failing exit code needs no note: \(plain.text)")
+    let quoted = try tool("bash", ["command": "printf 'file not found\\n'; exit 3"])
+    check(!quoted.text.contains("yet the exit code is 0"), "only exit code 0 gets the note")
+
+    // F2: glob leaves out what git ignores (`target/` listed 3,189 paths in one task).
+    let repository = temporary.appendingPathComponent("git project").resolvingSymlinksInPath()
+    for name in ["src", "target/debug/deps", "node_modules/pkg"] { try folder(repository.appendingPathComponent(name)) }
+    for (name, text) in [
+      ("src/main.rs", "fn main() {}"), (".gitignore", "target/\nnode_modules/\n*.log\n"), ("run.log", "x"),
+      ("target/debug/deps/a.rs", "x"), ("target/debug/b.rs", "x"), ("node_modules/pkg/index.js", "x"),
+    ] { try Data(text.utf8).write(to: repository.appendingPathComponent(name)) }
+    let git = Process()
+    git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+    git.arguments = ["init", "-q", repository.path]
+    git.standardOutput = FileHandle.nullDevice
+    git.standardError = FileHandle.nullDevice
+    try git.run()
+    git.waitUntilExit()
+    let repo = try AgentJavaScript.Kernel(root: repository)
+    defer { repo.shutdown() }
+    func globbed(_ raw: [String: Any]) throws -> String {
+      let arguments = try AgentTools.arguments("glob", raw, permissions: all, roots: [repository.path])
+      return try repo.run(code: "", tool: ("glob", arguments), permissions: all).text
+    }
+    let everything = try globbed(["pattern": "**/*"])
+    check(
+      everything.hasPrefix(".gitignore\nsrc/main.rs\n(") && everything.contains("matches ignored by .gitignore are not listed")
+        && !everything.contains("target/") && !everything.contains("run.log"),
+      "ignored files left out: \(everything)")
+    check(try globbed(["pattern": "**/*.rs", "path": "target"]).split(separator: "\n").sorted() == ["target/debug/b.rs", "target/debug/deps/a.rs"], "an ignored folder named in path is listed")
+    check(try globbed(["pattern": "target/**/*.rs"]).contains("target/debug/deps/a.rs"), "an ignored folder named in the pattern is listed")
+    check(try globbed(["pattern": "*.rs"]) == "src/main.rs\n(2 matches ignored by .gitignore are not listed: name the folder in `path` to list them)", "the note counts the hidden matches")
+    let plainGlob = try tool("glob", ["pattern": "*.png"]).text
+    check(plainGlob.split(separator: "\n").sorted() == ["-dash.png", "fake.png", "shot.png"], "without git, glob lists everything: \(plainGlob)")
+
+    // F4: job waits use the whole call.
+    let long33 = (AgentTools.definitions(all, wall: 33).first { $0["name"] as? String == "job_output" }?["inputSchema"] as? [String: Any])
+    check(String(describing: long33).contains("32 s at most"), "job_output waits up to the call: \(String(describing: long33))")
+    let previewText = (AgentTools.definitions(all, wall: 10, previewWall: 33).first { $0["name"] as? String == "preview" }?["description"] as? String) ?? ""
+    check(previewText.contains("last 29 s at most") && previewText.contains("\"hold\""), "preview states its step budget: \(previewText.prefix(200))")
+  }
+
   static func checkNativeTools(temporary: URL, count: inout Int) throws {
     func check(_ condition: Bool, _ message: String) {
       guard condition else { fatalError(message) }
@@ -1579,12 +1876,12 @@ struct AgentSandboxCheck {
     online.internet = true
     var onlineReadOnly = readOnly
     onlineReadOnly.internet = true
-    check(AgentTools.names(all) == ["read", "edit", "write", "grep", "glob", "bash", "job_output", "job_list", "job_kill"], "full catalogue")
-    check(AgentTools.names(readOnly) == ["read", "grep", "glob"], "read-only catalogue")
+    check(AgentTools.names(all) == ["read", "edit", "write", "grep", "glob", "view_image", "bash", "job_output", "job_list", "job_kill", "preview"], "full catalogue")
+    check(AgentTools.names(readOnly) == ["read", "grep", "glob", "view_image"], "read-only catalogue")
     check(AgentTools.names(writeOnly) == ["write"], "write-only catalogue has no edit")
     check(AgentTools.names(nothing).isEmpty, "no tool without permissions")
     check(AgentTools.names(online).suffix(2) == ["fetch", "download"], "Internet adds fetch and download")
-    check(AgentTools.names(onlineReadOnly) == ["read", "grep", "glob", "fetch"], "download needs write")
+    check(AgentTools.names(onlineReadOnly) == ["read", "grep", "glob", "view_image", "fetch"], "download needs write")
     for permissions in [all, readOnly, writeOnly, nothing, online, onlineReadOnly] {
       let definitions = AgentTools.definitions(permissions)
       check(definitions.compactMap { $0["name"] as? String } == AgentTools.names(permissions), "definitions follow the catalogue")
@@ -1891,6 +2188,12 @@ struct AgentSandboxCheck {
     }
     if args.count == 10 && args[1] == "--agent-js" { AgentJavaScript.supervisorMode(arguments: args) }
     if args.count == 4 && args[1] == "--agent-js-kernel" { AgentJavaScript.kernelMode(arguments: args) }
+    // `preview`'s helper needs the app (WebKit): here it echoes what the kernel passed.
+    if args.count == 3 && args[1] == "--agent-image" { AgentImage.imageMode(arguments: args) }
+    if args.count == 7 && args[1] == "--agent-preview" {
+      let echo = ["root": args[2], "file": args[3], "steps": args[4], "budget": args[5], "network": args[6]]
+      AgentPreviewEcho.print(echo)
+    }
     if (3...5).contains(args.count) && args[1] == "--agent-tools" {
       AgentSandbox.serve(
         root: args[2], permissionsPath: args.count >= 4 ? args[3] : nil,
@@ -2071,6 +2374,7 @@ struct AgentSandboxCheck {
       "policy is not DeepSeek Harness's write-confined profile: \(profile)")
     try checkJavaScript(temporary: temporary, secret: secret, count: &count)
     try checkNativeTools(temporary: temporary, count: &count)
+    try checkHarnessFixes(temporary: temporary, count: &count)
     try checkHarness(root: root, check: { check($0, $1) })
     try checkKernel(root: root, check: { check($0, $1) })
     try checkSpill(root: root, check: { check($0, $1) })
@@ -2081,4 +2385,18 @@ struct AgentSandboxCheck {
       "Agent sandbox checks passed: \(count), real commands, file/network/child isolation, environment, limits, process cleanup and invalid input; JavaScript harness API, errors, isolation, permissions and limits; native tools catalogue, arguments, edits, exact writes, search, jobs and permissions"
     )
   }
+}
+
+/// The test binary's stand-in for `--agent-preview`: one JSON line with the arguments.
+enum AgentPreviewEcho {
+  static func print(_ fields: [String: String]) -> Never {
+    let value = String(decoding: (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data(), as: UTF8.self)
+    let reply = (try? JSONSerialization.data(withJSONObject: ["ok": true, "value": value])) ?? Data()
+    FileHandle.standardOutput.write(reply + Data("\n".utf8))
+    exit(0)
+  }
+}
+
+extension Array {
+  func repeated(_ times: Int) -> [Element] { (0..<times).flatMap { _ in self } }
 }
