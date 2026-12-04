@@ -524,6 +524,7 @@ extension StudioModel {
       "0xzknw/LFM2.5-24B-A2B-EXL3-4bpw": [[0.1, 50, 1, 1.05, 0]],
       "UnstableLlama/Qwen3.6-35B-A3B-exl3-2.49bpw": qwen36,
       "turboderp/Qwen3.8-27B-exl3": qwen38, "turboderp/Qwen3.8-Flash-Next-exl3": qwen38,
+      "SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw": qwen38,
       "0xzknw/Inkling-2-Mini-EXL3-3.33bpw": [[1.0, 0, 1, 1, 0]],
       "0xzknw/MiniCPM5-15B-A2.5B-EXL3-4.55bpw": [[1.0, 0, 0.95, 1, 0], [0.7, 20, 0.8, 1, 1.5], [0.7, 0, 0.95, 1.05, 0]],
     ]

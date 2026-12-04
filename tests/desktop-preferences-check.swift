@@ -459,6 +459,9 @@ extension StudioModel {
         check(ReasoningSupport.detect(template: "{%- if enable_thinking is undefined or enable_thinking is true %}{%- set resolved_reasoning_effort = reasoning_effort|default('xhigh') %}{%- if resolved_reasoning_effort not in ('xhigh', 'medium', 'low') %}")
               == ReasoningSupport(levels: [.none, .low, .medium, .xhigh], defaultLevel: .xhigh), "Qwen3.8 reasoning levels")
         check(ReasoningSupport.detect(template: "{{ enable_thinking }}") == nil, "On/off templates get no reasoning selector")
+        let qwen4Template = try String(contentsOfFile: "tests/fixtures/qwen4-chat-template.jinja", encoding: .utf8)
+        check(ReasoningSupport.detect(template: qwen4Template) == ReasoningSupport(levels: [.none, .low, .high, .xhigh], defaultLevel: .high),
+              "Qwen4 reasoning levels and its default `high` (SourceHat d97dfcd4 template)")
         let reasoningFolder = root.appendingPathComponent("reasoning-model")
         try FileManager.default.createDirectory(at: reasoningFolder, withIntermediateDirectories: true)
         try #"{%- set effort_map = {"none": 0.0, "minimal": 0.1, "low": 0.2, "medium": 0.7, "high": 0.9, "xhigh": 0.99, "max": 0.99} -%}{%- set eff = reasoning_effort if reasoning_effort is defined and reasoning_effort is not none else 0.9 -%}"#

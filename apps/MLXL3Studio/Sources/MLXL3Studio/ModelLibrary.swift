@@ -122,6 +122,8 @@ final class ModelLibrary: ObservableObject {
         .init(id: "UnstableLlama/Qwen3.6-35B-A3B-exl3-2.49bpw", title: "Qwen3.6", parameters: "35B · A3B", quantization: "2.49 bpw", symbol: "sparkles", revision: "91a4efc46c1fece6426ece167f127d29d075f392", preferredVariant: nil),
         .init(id: "turboderp/Qwen3.8-27B-exl3", title: "Qwen3.8", parameters: "27B", quantization: "2.00 bpw", symbol: "square.stack.3d.up", revision: "e5e1f4b37c77641e465e24adf5f44d01bdd48de2", preferredVariant: nil),
         .init(id: "turboderp/Qwen3.8-Flash-Next-exl3", title: "Qwen3.8", parameters: "Flash Next", quantization: "2.05 bpw · SSD", symbol: "bolt", revision: "65c895314393431c09050b2e04e250836b3a6eb4", preferredVariant: nil),
+        // Qwen4 MoE: experts EXL3 2 bits in RAM, Engram n-gram table (41 GB BF16) read from the SSD.
+        .init(id: "SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw", title: "Qwen4", parameters: "35B · A3B", quantization: "2.0 bpw · Engram SSD", symbol: "sparkle", revision: "d97dfcd4ec0c31c7466bfaa417773a690ea52ec2", preferredVariant: ""),
       ]),
       // Thinking Machines Inkling 2 Mini: looped MoE, experts EXL3 3/4 bits, DSpark drafter and vision encoder in the same repo.
       .init(id: "Inkling", models: [

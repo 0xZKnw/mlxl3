@@ -33,7 +33,8 @@ enum SamplingPresets {
         .init(id: "instruct", french: "Instruct · sans réflexion", english: "Instruct · non-thinking",
               temperature: 0.7, topK: 20, topP: 0.8, presencePenalty: 1.5),
     ]
-    // Qwen3.8 model cards (27B and Flash Next share the same guidance).
+    // Qwen3.8 model cards (27B and Flash Next share the same guidance); the Qwen4-35B-A3B card
+    // publishes the same thinking and non-thinking settings.
     private static let qwen38: [SamplingPreset] = [
         .init(id: "thinking", french: "Réflexion", english: "Thinking",
               temperature: 1.0, topK: 20, topP: 0.95),
@@ -89,6 +90,7 @@ enum SamplingPresets {
         "UnstableLlama/Qwen3.6-35B-A3B-exl3-2.49bpw": qwen36,
         "turboderp/Qwen3.8-27B-exl3": qwen38,
         "turboderp/Qwen3.8-Flash-Next-exl3": qwen38,
+        "SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw": qwen38,
         "0xzknw/Inkling-2-Mini-EXL3-3.33bpw": inkling2,
         "0xzknw/MiniCPM5-15B-A2.5B-EXL3-4.55bpw": miniCPM5,
     ]

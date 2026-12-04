@@ -68,6 +68,11 @@ if len(sys.argv) > 1 and sys.argv[1] == 'hub':
             variants = [{'id': '', 'label': 'Root', 'size_bytes': 128,
                          'preview': {'model_type': 'minicpm5_moe',
                                      'architecture_supported': True, 'maximum_context': 524288}}]
+        elif query == 'SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw':
+            variants = [{'id': '', 'label': 'Root', 'size_bytes': 128,
+                         'preview': {'model_type': 'qwen4_moe', 'architecture_supported': True,
+                                     'maximum_context': 1048576, 'kv_bytes_per_token': 20480,
+                                     'recurrent_bytes': 64389120}}]
         elif query == 'fixture/multi-exl3':
             variants = [{'id': bits, 'label': bits, 'size_bytes': 128,
                          'preview': {'model_type': 'lfm3_vl' if 'VL' in query else 'lfm3', 'architecture_supported': True,

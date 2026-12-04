@@ -146,11 +146,14 @@ struct ReasoningSupport: Equatable, Sendable {
                             noneIsZeroEffort: numericLevels[0]?.contains(.none) == true, nativeAliases: aliases)
   }
 
-  /// `reasoning_effort|default('xhigh')` (Qwen3.8) or a numeric fallback mapped through the
+  /// `reasoning_effort|default('xhigh')` (Qwen3.8), a named `else` fallback (Qwen4) or a numeric fallback mapped through the
   /// template's own level table (Inkling 2: `else 0.9` with `"high": 0.9`).
   private static func defaultLevel(named: ReasoningEffort?, in template: String, levels: [ReasoningEffort],
                                    numericLevels: [Double: [ReasoningEffort]]) -> ReasoningEffort {
     if let named, levels.contains(named) { return named }
+    // Qwen4: `reasoning_effort if reasoning_effort is not none else 'high'`.
+    if let match = template.firstMatch(of: /reasoning_effort\s+is\s+not\s+none\s+else\s+['"](\w+)['"]/),
+       let level = ReasoningEffort(rawValue: String(match.1)), levels.contains(level) { return level }
     if let match = template.firstMatch(of: /reasoning_effort[^\n]*?else\s+([0-9]+(?:\.[0-9]+)?)/),
        let number = Double(match.1), let group = numericLevels[number],
        let level = levels.last(where: group.contains) { return level }
