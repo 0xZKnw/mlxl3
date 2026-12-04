@@ -36,11 +36,26 @@ Requires **Apple Silicon and macOS 26.2+**. Download the DMG below, check for up
 
 ## Verification and limits
 
-DESKTOP_CHECKS_PLACEHOLDER
+- **Engine:** see the engine 2.0.51 notes.
+- **Agent changes** (CPU, no model):
+  - `tests/agent-sandbox-check.swift`: 722 checks, including the tool folders, `glob` in a Git repository, `pipefail`, `view_image` on PNG and BMP files, a wide image, fake data and refused paths, and the preview steps and their limits;
+  - `tests/check-agent-protocol.py`: 161 checks over the MCP tool server, with the new tools and their schemas;
+  - `tests/check-agent-preview.py`: 12 checks on the real app. A small canvas game is played through `preview` steps (wait for its loading screen, Enter, hold an arrow key, Space, click a field and type), and its colours, errors with their lines, storage and visible text are read back. A temporary change that removed the key codes from the synthetic key events made this check fail; it was then removed;
+  - three bugs were found while testing and fixed before release: the first `view_image` used `sips`, which could never run inside the sandbox; JavaScript errors were reported only as "Script error." (opaque origin); two flat colour halves were called "blank".
+- **Timeline:** the chat timeline self-check covers the new phase rows (a new phase starts its own clock, Stop closes the step it interrupts, older saves without phases still load). It fails when the phase split is removed, and passes on the shipped app.
+- **`scripts/check-desktop.sh`** (macOS 27.2 SDK) passed on the Agent changes before the merge ("Desktop E2E checks passed in 756 s"). It was not run again after merging the MTP changes; the MTP app change is small (the built-in head label and depth).
+- **Not verified:** the Agent changes were not tried with a real model in the app, so their effect on how long Agent turns take is not measured. `view_image` and `preview` were checked on synthetic images and pages only. The app's own HTML preview in chats still reports JavaScript errors only as "Script error.". A stopped turn still has no statistics (the engine sends none).
 
 ## Source and download
 
-ARTIFACTS_PLACEHOLDER
+- Source: [`0a1f05114`](https://github.com/0xZKnw/mlxl3/commit/0a1f0511460db0863155c0d684914ac3e85818d2) (tag `v2.5.7`).
+- `MLXL3-Desktop-v2.5.7-b106-Apple-Silicon.dmg`: 99,035,598 bytes, SHA-256 `e53a00dbfafd100e9db42b2b05d6d8ba45ae2ecceb3706c9dbd3ae89f4976a26`.
+- `MLXL3-Desktop-v2.5.7-b106-Apple-Silicon.dmg.sha256`: 110 bytes.
+- Checks on the DMG and app:
+  - `hdiutil verify` reports it valid, and `codesign --verify --deep --strict` passes;
+  - version 2.5.7, build 106;
+  - `build-info.json` names commit `0a1f05114`, with no tracked changes, engine 2.0.51 and the macOS 27.2 SDK.
+- Bundled engine: `runtime-info` 2.0.51, commit `0a1f0511460d`, SHA-256 `308e37207fc013c5e8e5524ad9a641213f87506afddf7c83deb2e5bde000ace8`. It is identical to the binary in the engine 2.0.51 archive.
 
 ## Acknowledgements
 

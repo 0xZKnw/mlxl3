@@ -47,11 +47,25 @@ Details: `opti.md`, entry `ENGINE-2026-12-04-QWEN4-MTP`.
   - a second speed series.
 - `sparse_attention_prompt_and_decode_agree` still fails on real Qwen4 checkpoints, as on 2.0.49 and 2.0.50 (pre-existing, not caused by this release).
 
-RELEASE_CHECKS_PLACEHOLDER
+- **Checks on this source** (CPU):
+  - `cargo fmt --check`, and `cargo clippy -D warnings` for `chat` (all targets) and `mlx,chat` (lib, tests, bins): clean;
+  - `cargo test --no-default-features --features chat --lib`: 705 passed, 0 failed, 18 ignored;
+  - `cargo test --features mlx,chat --lib qwen4_moe`: 14 passed, 0 failed, 18 ignored (the GPU and real-model tests, ignored by default, were run one at a time on the MTP source before the merge, as listed in `opti.md`; the merge does not change the engine code);
+  - the multi-row GEMV launch test: passed.
 
 ## Artifacts
 
-ARTIFACTS_PLACEHOLDER
+- Source: [`0a1f05114`](https://github.com/0xZKnw/mlxl3/commit/0a1f0511460db0863155c0d684914ac3e85818d2) (tag `engine-v2.0.51`).
+- `MLXL3-Engine-v2.0.51-arm64.tar.gz`: 69,788,086 bytes, SHA-256 `2dc250d589ad38f1b0ad27c11365e255832b16ef47c74a8cb4d22f0fc2c00c9c`.
+- `MLXL3-Engine-v2.0.51-arm64.tar.gz.sha256`: 100 bytes.
+- Extracted into a fresh folder:
+  - `mlxl3` passes `codesign --verify --strict`; 16,514,752 bytes, SHA-256 `308e37207fc013c5e8e5524ad9a641213f87506afddf7c83deb2e5bde000ace8`;
+  - `runtime-info`: 2.0.51, commit `0a1f0511460d`, bridge protocol 1, MLX and chat enabled; `engine.json` names `engine-v2.0.51`;
+  - the binary is identical to the runtime bundled in Desktop 2.5.7.
+- Smoke on the extracted binary with turboderp's 2.65 bpw build (bridge, one model at a time, MacBook Pro M5 24 GB on mains power):
+  - Qwen4 sampling preset: the four reasoning levels answer correctly ("Hello! I'm Qwen…", "391", "391", "42"), and a `get_weather` tool call is made with `{"city":"Paris"}`;
+  - Agent check (a raw history with client tools, sampled): a tool is called in 4 runs out of 4;
+  - MTP through the bridge (`benchmarks/qwen4_mtp_bridge.py --phase check`): the bridge reports `mtp_builtin: true` and a maximum depth of 3; greedy MTP1/2/3 give the same tokens as no MTP for budgets of 1 to 64; depths 0 and 4 are refused; cancelled MTP requests leave the next one exact; the second turn of a conversation reuses 1,536 cached tokens with and without MTP; seeded sampling repeats exactly. Acceptance on the 64-token greedy request: 29/33, 37/51 and 39/69 at depths 1, 2 and 3, the same as in the validation runs.
 
 ## Acknowledgements
 
