@@ -4079,6 +4079,9 @@ enum CacheState {
     InklingDspark(mlxl3_native::inkling2_draft::DsparkPrefix),
     /// SPEED-2026-12-03-MCPM5-PC: MiniCPM5 goes back to a position of its live K/V cache.
     MiniCpm5(mlxl3_native::minicpm5::MiniCpm5Prefix),
+    /// SPEED-2026-12-04-QWEN4-PCACHE: Qwen4 goes back to a position of its live QSA caches, with
+    /// the GDN and PLE states of that position.
+    Qwen4(mlxl3_native::qwen4_moe::Qwen4Prefix),
 }
 
 #[cfg(all(feature = "mlx", feature = "chat"))]
@@ -4090,6 +4093,8 @@ impl CacheState {
             Self::InklingDspark(prefix) => prefix.retained_bytes(),
             // the rows stay in the live cache: the prefix itself retains nothing
             Self::MiniCpm5(_) => Ok(0),
+            // the QSA rows stay in the live caches; the GDN and PLE states are held here
+            Self::Qwen4(prefix) => prefix.retained_bytes(),
         }
     }
 }
@@ -4104,6 +4109,12 @@ fn inkling_prompt_cache() -> bool {
 #[cfg(all(feature = "mlx", feature = "chat"))]
 fn minicpm5_prompt_cache() -> bool {
     std::env::var("MLXL3_MINICPM5_PROMPT_CACHE").as_deref() != Ok("0")
+}
+
+/// SPEED-2026-12-04-QWEN4-PCACHE: the Qwen4 prompt cache, on unless `MLXL3_QWEN4_PROMPT_CACHE=0`.
+#[cfg(all(feature = "mlx", feature = "chat"))]
+fn qwen4_prompt_cache() -> bool {
+    std::env::var("MLXL3_QWEN4_PROMPT_CACHE").as_deref() != Ok("0")
 }
 
 #[cfg(all(
@@ -4168,6 +4179,26 @@ impl PromptCache {
                 conversation: conversation.to_owned(),
                 tokens: tokens.to_vec(),
                 state: CacheState::MiniCpm5(target.prefix_snapshot()),
+                logits: logits.compact_for_cache()?,
+                draft: None,
+                mtp: None,
+                tail: None,
+                warm: false,
+            }
+            .within_budget();
+        }
+        if let NativeChatModel::Qwen4(target) = model {
+            if !qwen4_prompt_cache() || dflash.is_some() || prompt_cache_budget()? == 0 {
+                return Ok(None);
+            }
+            anyhow::ensure!(
+                usize::try_from(target.position()).ok() == Some(tokens.len()),
+                "prefix cache position differs from its token history"
+            );
+            return Self {
+                conversation: conversation.to_owned(),
+                tokens: tokens.to_vec(),
+                state: CacheState::Qwen4(target.prefix_snapshot()?),
                 logits: logits.compact_for_cache()?,
                 draft: None,
                 mtp: None,
@@ -4572,6 +4603,33 @@ fn prefill_round(
         }) => {
             if let NativeChatModel::MiniCpm5(target) = &mut *model
                 && minicpm5_prompt_cache()
+                && target.resume_prefix(&prefix)?
+            {
+                cached = saved_tokens.len();
+                logits = Some(saved_logits);
+                if checkpoint_offset == cached {
+                    *cache = PromptCache::capture(
+                        conversation,
+                        &tokens[..cached],
+                        model,
+                        logits.as_ref().unwrap(),
+                        None,
+                    )?;
+                }
+            }
+            None
+        }
+        // SPEED-2026-12-04-QWEN4-PCACHE: the same for Qwen4; the prefix brings back the GDN and
+        // PLE states, the QSA rows are still in the live caches
+        Some(PromptCache {
+            tokens: saved_tokens,
+            state: CacheState::Qwen4(prefix),
+            logits: saved_logits,
+            ..
+        }) => {
+            if let NativeChatModel::Qwen4(target) = &mut *model
+                && qwen4_prompt_cache()
+                && usize::try_from(prefix.offset()).ok() == Some(saved_tokens.len())
                 && target.resume_prefix(&prefix)?
             {
                 cached = saved_tokens.len();
@@ -7506,14 +7564,14 @@ fn release_bridge_idle_state(
 ) -> Result<()> {
     // Both prefill paths reset or restore their separate PromptCache on the next
     // request. The final decode state is not a continuation checkpoint, except for
-    // Inkling 2 and MiniCPM5 with a saved prefix (SPEED-2026-11-23-INK2M-MAYA PC,
-    // SPEED-2026-12-03-MCPM5-PC): their full-attention rows
+    // Inkling 2, MiniCPM5 and Qwen4 with a saved prefix (SPEED-2026-11-23-INK2M-MAYA PC,
+    // SPEED-2026-12-03-MCPM5-PC, SPEED-2026-12-04-QWEN4-PCACHE): their full-attention rows
     // resume from the rows the live state still holds.
     if !(keep_inkling
         && !memory_saver
         && matches!(
             model,
-            NativeChatModel::Inkling(..) | NativeChatModel::MiniCpm5(_)
+            NativeChatModel::Inkling(..) | NativeChatModel::MiniCpm5(_) | NativeChatModel::Qwen4(_)
         ))
     {
         model.reset();
@@ -8230,7 +8288,8 @@ fn native_bridge(
                     Some(PromptCache {
                         state: CacheState::Inkling(_)
                             | CacheState::InklingDspark(_)
-                            | CacheState::MiniCpm5(_),
+                            | CacheState::MiniCpm5(_)
+                            | CacheState::Qwen4(_),
                         ..
                     })
                 );
@@ -10446,6 +10505,134 @@ mod tests {
             assert_eq!(count, 0);
             assert!(cache.is_none(), "cache OFF must release the saved state");
         }
+        Ok(())
+    }
+
+    /// SPEED-2026-12-04-QWEN4-PCACHE through `prefill_round`, the entry of the bridge: a
+    /// conversation that grows resumes its live state and gives the bits of a cold prefill.
+    #[test]
+    #[ignore = "needs MLXL3_QWEN4_TEST_MODEL and an Apple GPU"]
+    fn bridge_qwen4_prefix_cache_replays_cold_logits_exactly() -> Result<()> {
+        let path = std::env::var_os("MLXL3_QWEN4_TEST_MODEL")
+            .context("MLXL3_QWEN4_TEST_MODEL is not set")?;
+        anyhow::ensure!(
+            qwen4_prompt_cache(),
+            "the Qwen4 prompt cache is off (MLXL3_QWEN4_PROMPT_CACHE=0)"
+        );
+        let mut model = NativeChatModel::load(std::path::Path::new(&path))?;
+        anyhow::ensure!(
+            matches!(model, NativeChatModel::Qwen4(_)),
+            "not a Qwen4 checkpoint"
+        );
+        let cancelled = AtomicBool::new(false);
+        let token = |index: usize| (index * 7 % 9973 + 1000) as u32;
+        // (prompt length, tokens expected from the cache): replays and growth, the last ones
+        // past the sparse-attention threshold
+        let turns = [
+            (1041usize, 0usize),
+            (1041, 1024),
+            (1324, 1024),
+            (1724, 1024),
+            (2424, 1536),
+            (3324, 2048),
+            (3324, 3072),
+        ];
+        let prompt = |len: usize| (0..len).map(token).collect::<Vec<u32>>();
+        // every cold reference first: a cold prefill resets the live state the cache resumes
+        let mut expected = Vec::new();
+        for (len, _) in turns {
+            let (cold, _, count) = prefill_round(
+                &mut model,
+                &prompt(len),
+                &[],
+                None,
+                &mut None,
+                "a",
+                false,
+                &cancelled,
+            )?;
+            assert_eq!(count, 0);
+            let bytes = cold.to_bytes()?;
+            assert!(!bytes.is_empty());
+            expected.push(bytes);
+        }
+        let mut cache = None;
+        for (turn, ((len, from_cache), expected)) in turns.into_iter().zip(&expected).enumerate() {
+            let (logits, _, count) = prefill_round(
+                &mut model,
+                &prompt(len),
+                &[],
+                None,
+                &mut cache,
+                "a",
+                true,
+                &cancelled,
+            )?;
+            assert_eq!(count, from_cache, "turn {turn}: tokens from the cache");
+            assert!(
+                logits.to_bytes()? == *expected,
+                "turn {turn}: logits differ from the cold prefill"
+            );
+            let saved = cache.as_ref().context("no prefix was saved")?;
+            assert!(matches!(saved.state, CacheState::Qwen4(_)));
+            assert_eq!(saved.tokens.len(), len / 512 * 512, "turn {turn}: boundary");
+            // the live decode goes past the saved prefix
+            for step in 0..3 {
+                model.forward(token(len + step))?.eval()?;
+            }
+        }
+        let mut edited = prompt(3324);
+        edited[0] += 1;
+        let (_, _, count) = prefill_round(
+            &mut model,
+            &edited,
+            &[],
+            None,
+            &mut cache,
+            "a",
+            true,
+            &cancelled,
+        )?;
+        assert_eq!(count, 0, "edited history must miss");
+        let (_, _, count) = prefill_round(
+            &mut model,
+            &edited,
+            &[],
+            None,
+            &mut cache,
+            "b",
+            true,
+            &cancelled,
+        )?;
+        assert_eq!(count, 0, "conversation switch must miss");
+        // a reset between two turns (memory saver, error) makes the saved prefix stale
+        model.reset();
+        let (logits, _, count) = prefill_round(
+            &mut model,
+            &edited,
+            &[],
+            None,
+            &mut cache,
+            "b",
+            true,
+            &cancelled,
+        )?;
+        assert_eq!(count, 0, "a prefix must not survive a reset");
+        let (replay, _, count) = prefill_round(
+            &mut model,
+            &edited,
+            &[],
+            None,
+            &mut cache,
+            "b",
+            true,
+            &cancelled,
+        )?;
+        assert_eq!(count, 3072);
+        assert!(
+            replay.to_bytes()? == logits.to_bytes()?,
+            "replay after a reset"
+        );
         Ok(())
     }
 }

@@ -12,7 +12,7 @@ import argparse
 import hashlib
 import json
 import os
-import select
+import queue
 import subprocess
 import sys
 import threading
@@ -60,15 +60,37 @@ def swap_used() -> str:
     return subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True).stdout.strip()
 
 
+def event_lines(process: subprocess.Popen[str]) -> queue.Queue:
+    """The bridge's stdout lines, read by one thread; `None` marks the end of the stream.
+
+    `select` on the pipe followed by a buffered `readline` can wait forever: when the bridge
+    writes several events at once, the later ones sit in Python's buffer, not in the pipe.
+    """
+    lines = getattr(process, "mlxl3_lines", None)
+    if lines is None:
+        lines = queue.Queue()
+
+        def pump() -> None:
+            try:
+                for line in process.stdout:
+                    lines.put(line)
+            finally:
+                lines.put(None)
+
+        threading.Thread(target=pump, daemon=True).start()
+        process.mlxl3_lines = lines
+    return lines
+
+
 def read_event(process: subprocess.Popen[str], deadline: float) -> dict:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise BridgeError("deadline exceeded while waiting for a bridge event")
-    ready, _, _ = select.select([process.stdout], [], [], remaining)
-    if not ready:
-        raise BridgeError("bridge was silent until the deadline")
-    line = process.stdout.readline()
-    if not line:
+    try:
+        line = event_lines(process).get(timeout=remaining)
+    except queue.Empty:
+        raise BridgeError("bridge was silent until the deadline") from None
+    if line is None:
         raise BridgeError(f"bridge exited (code {process.poll()})")
     try:
         return json.loads(line)

@@ -531,7 +531,24 @@ impl Ple {
         self.rows.reset();
         self.history = None;
     }
+
+    /// SPEED-2026-12-04-QWEN4-PCACHE: the convolution history and the n-gram hash history.
+    fn state(&self) -> Result<PleState> {
+        Ok((
+            self.history.as_ref().map(Array::try_clone).transpose()?,
+            self.rows.previous,
+        ))
+    }
+
+    fn set_state(&mut self, state: &PleState) -> Result<()> {
+        self.history = state.0.as_ref().map(Array::try_clone).transpose()?;
+        self.rows.previous = state.1;
+        Ok(())
+    }
 }
+
+/// What a prefix keeps of a PLE layer: its last normalized rows and the two previous tokens.
+type PleState = (Option<Array>, [u32; 2]);
 
 /// Grow-in-place `[1, heads, capacity, dim]` cache; `view` is its `[0, len)` prefix.
 #[derive(Default)]
@@ -575,6 +592,16 @@ impl Cache {
 
     fn view(&self) -> Result<&Array> {
         self.view.as_ref().context("empty Qwen4 cache")
+    }
+
+    /// SPEED-2026-12-04-QWEN4-PCACHE: goes back to the first `len` rows. The buffer still holds
+    /// them: an append only writes from `len` on.
+    fn rewind(&mut self, len: i32) -> Result<()> {
+        ensure!(len > 0 && len <= self.len, "invalid Qwen4 cache rewind");
+        let buffer = self.buffer.as_ref().context("empty Qwen4 cache")?;
+        self.view = Some(buffer.slice(2, 0, len)?);
+        self.len = len;
+        Ok(())
     }
 
     fn reset(&mut self) {
@@ -847,6 +874,31 @@ out[i] = value * SCALE;",
         self.out.forward(&gated)?.astype(Dtype::Float32)
     }
 
+    /// SPEED-2026-12-04-QWEN4-PCACHE: goes back to `offset` rows, a whole number of blocks. The
+    /// keys, values and block keys of those rows are still in the caches.
+    fn rewind(&mut self, offset: i32) -> Result<()> {
+        let ratio = self.d.ratio;
+        ensure!(
+            offset > 0 && offset <= self.offset && offset % ratio == 0,
+            "invalid QSA rewind"
+        );
+        self.keys.rewind(offset)?;
+        self.values.rewind(offset)?;
+        let count = offset / ratio;
+        let kept = {
+            let blocks = self.blocks.as_ref().context("missing QSA blocks")?;
+            ensure!(
+                blocks.shape()[0] >= count,
+                "QSA blocks end before the rewind position"
+            );
+            blocks.slice(0, 0, count)?
+        };
+        self.blocks = Some(kept);
+        self.index_tail = None;
+        self.offset = offset;
+        Ok(())
+    }
+
     /// One decode row: attend over the top `index_blocks` blocks and the uncompressed tail.
     fn sparse_gather(&self, query: &Array, reduced: &Array, end: i32) -> Result<Array> {
         let d = self.d;
@@ -977,6 +1029,13 @@ impl Layer {
     }
 
     fn forward(&mut self, streams: &Array, tokens: &[u32]) -> Result<Array> {
+        let part = self.mix(streams, tokens)?;
+        let output = profile::stage("moe", self.moe.forward(&part.input)?)?;
+        Hc::write(&part.streams, &output, &part.gate, self.hidden)
+    }
+
+    /// Everything of `forward` ahead of the MoE.
+    fn mix(&mut self, streams: &Array, tokens: &[u32]) -> Result<Mixed> {
         let rows = i32::try_from(tokens.len())?;
         let streams = match &mut self.ple {
             Some(ple) => profile::stage("ple", ple.forward(streams, tokens)?)?,
@@ -1006,14 +1065,12 @@ impl Layer {
             )?,
         )?;
         let (mixed, gate) = self.mlp_hc.read(&streams)?;
-        let mixed = profile::stage("mlp_hc.read", mixed)?;
-        let output = profile::stage("moe", self.moe.forward(&mixed)?)?;
-        Hc::write(
-            &streams,
-            &output,
-            &gate.context("missing MoE injection")?,
-            self.hidden,
-        )
+        let input = profile::stage("mlp_hc.read", mixed)?;
+        Ok(Mixed {
+            streams,
+            input,
+            gate: gate.context("missing MoE injection")?,
+        })
     }
 
     fn reset(&mut self) {
@@ -1024,6 +1081,123 @@ impl Layer {
         if let Some(ple) = &mut self.ple {
             ple.reset();
         }
+    }
+
+    /// SPEED-2026-12-04-QWEN4-PCACHE: the states a rewind of the live caches cannot give back.
+    fn state(&self) -> Result<LayerState> {
+        let gdn = match &self.mixer {
+            Mixer::Gdn(gdn) => {
+                let (conv, recurrent) = gdn.states()?;
+                Some((conv.try_clone()?, recurrent.try_clone()?))
+            }
+            Mixer::Qsa(_) => None,
+        };
+        Ok(LayerState {
+            gdn,
+            ple: self.ple.as_ref().map(Ple::state).transpose()?,
+        })
+    }
+
+    /// Goes back to `state`, taken at `offset`.
+    fn resume(&mut self, state: &LayerState, offset: i32) -> Result<()> {
+        match (&mut self.mixer, &state.gdn) {
+            (Mixer::Gdn(gdn), Some((conv, recurrent))) => {
+                gdn.set_state(Some(conv.try_clone()?), Some(recurrent.try_clone()?))?;
+            }
+            (Mixer::Qsa(qsa), None) => qsa.rewind(offset)?,
+            _ => anyhow::bail!("Qwen4 prefix does not match the layer mixers"),
+        }
+        match (&mut self.ple, &state.ple) {
+            (Some(ple), Some(state)) => ple.set_state(state),
+            (None, None) => Ok(()),
+            _ => anyhow::bail!("Qwen4 prefix does not match the PLE layers"),
+        }
+    }
+}
+
+/// The streams after the mixer, the MoE input read from them and its injection gates.
+struct Mixed {
+    streams: Array,
+    input: Array,
+    gate: Array,
+}
+
+/// One layer of a [`Qwen4Prefix`].
+struct LayerState {
+    /// Convolution and recurrent states of a GDN layer.
+    gdn: Option<(Array, Array)>,
+    ple: Option<PleState>,
+}
+
+impl LayerState {
+    /// Copies every view that keeps storage beyond its own rows (same values), so that the
+    /// prefix counts and retains only what it needs.
+    fn compact(&mut self) -> Result<()> {
+        if let Some((conv, recurrent)) = &mut self.gdn {
+            *conv = conv.compact_exact_for_cache()?;
+            *recurrent = recurrent.compact_exact_for_cache()?;
+        }
+        if let Some((Some(history), _)) = &mut self.ple {
+            *history = history.compact_exact_for_cache()?;
+        }
+        Ok(())
+    }
+}
+
+/// SPEED-2026-12-04-QWEN4-PCACHE: a position of the live caches to resume from. The QSA keys,
+/// values and block keys stay in the model; the GDN and PLE states are kept here.
+pub struct Qwen4Prefix {
+    epoch: u64,
+    offset: i32,
+    layers: Vec<LayerState>,
+}
+
+impl Qwen4Prefix {
+    pub fn offset(&self) -> i32 {
+        self.offset
+    }
+
+    fn arrays(&self) -> impl Iterator<Item = &Array> {
+        self.layers.iter().flat_map(|layer| {
+            let gdn = layer.gdn.iter().flat_map(|(conv, state)| [conv, state]);
+            let ple = layer.ple.iter().filter_map(|(history, _)| history.as_ref());
+            gdn.chain(ple)
+        })
+    }
+
+    pub fn retained_bytes(&self) -> Result<usize> {
+        self.arrays().try_fold(0usize, |total, array| {
+            total
+                .checked_add(array.retained_bytes()?)
+                .context("Qwen4 prefix size overflow")
+        })
+    }
+}
+
+/// SPEED-2026-12-04-QWEN4-PIPE: layers between two starts of a decode row after the first one
+/// (+2 to +5 % decode on the 2.46 bpw build, bit-identical logits).
+const EARLY_PIPELINE_DEFAULT: usize = 4;
+
+/// Strict `MLXL3_QWEN4_PIPELINE_STRIDE` parser: `k` in 1..=64 starts after layer 0 and then every
+/// `k` layers; `0` restores the earlier schedule, every ten layers from layer 10 on.
+fn pipeline_stride_setting(value: &str) -> Option<Option<usize>> {
+    match value.parse::<usize>().ok()? {
+        0 => Some(None),
+        stride @ 1..=64 => Some(Some(stride)),
+        _ => None,
+    }
+}
+
+/// Whether a decode row starts on the GPU after layer `index` of `layers`: every `stride` layers
+/// (D3), or with `early` after the first layer and then every `early` layers (the Qwen3.6
+/// schedule). Never after the last layer, which the head evaluates.
+fn pipeline_point(index: usize, layers: usize, early: Option<usize>, stride: usize) -> bool {
+    if index + 1 >= layers {
+        return false;
+    }
+    match early {
+        Some(early) => index == 0 || index % early == early - 1,
+        None => (index + 1).is_multiple_of(stride),
     }
 }
 
@@ -1071,6 +1245,11 @@ pub struct Qwen4Moe {
     head: Projection,
     dims: Dims,
     offset: i32,
+    /// Bumped by every `reset` and every resumed prefix: a [`Qwen4Prefix`] of an older epoch no
+    /// longer matches the live caches.
+    epoch: u64,
+    /// SPEED-2026-12-04-QWEN4-PIPE: the Qwen3.6 start schedule (`MLXL3_QWEN4_PIPELINE_STRIDE`).
+    early_pipeline: Option<usize>,
 }
 
 impl Qwen4Moe {
@@ -1109,6 +1288,12 @@ impl Qwen4Moe {
             false,
         )?;
         let head = Projection::load(c, "lm_head", dims.hidden, dims.vocab, false)?;
+        let early_pipeline = match std::env::var("MLXL3_QWEN4_PIPELINE_STRIDE") {
+            Ok(value) => pipeline_stride_setting(&value)
+                .context("MLXL3_QWEN4_PIPELINE_STRIDE must be an integer in 0..=64")?,
+            Err(std::env::VarError::NotPresent) => Some(EARLY_PIPELINE_DEFAULT),
+            Err(error) => return Err(error.into()),
+        };
         Ok(Self {
             embeddings,
             layers,
@@ -1116,6 +1301,8 @@ impl Qwen4Moe {
             head,
             dims,
             offset: 0,
+            epoch: 0,
+            early_pipeline,
         })
     }
 
@@ -1187,24 +1374,16 @@ impl Qwen4Moe {
             .checked_add(rows)
             .context("Qwen4-MoE position overflow")?;
         ensure!(end <= self.dims.context, "Qwen4-MoE context is full");
-        let ids = tokens.iter().map(|&t| t as i32).collect::<Vec<_>>();
-        let hidden = self.dims.hidden;
-        let mut streams = self
-            .embeddings
-            .take(&Array::from_i32(&ids, &[rows])?, 0)?
-            .astype(Dtype::Float32)?
-            .reshape(&[rows, 1, hidden])?
-            .broadcast_to(&[rows, STREAMS, hidden])?
-            .reshape(&[rows, STREAMS * hidden])?;
+        let mut streams = self.embed(tokens)?;
         let layers = self.layers.len();
+        let early = self.early_pipeline;
         for (index, layer) in self.layers.iter_mut().enumerate() {
             streams = layer.forward(&streams, tokens)?;
             // SPEED-2026-12-04-QWEN4-D3: a decode row starts on the GPU while later layers are
             // still being built.
             if rows == 1
                 && decode_pipeline()
-                && (index + 1) % pipeline_stride() == 0
-                && index + 1 < layers
+                && pipeline_point(index, layers, early, pipeline_stride())
             {
                 streams.async_eval()?;
             }
@@ -1213,8 +1392,71 @@ impl Qwen4Moe {
         Ok(streams)
     }
 
+    /// The four streams `[T, 4H]` (F32) of `tokens`, each a copy of the token embedding.
+    fn embed(&self, tokens: &[u32]) -> Result<Array> {
+        let rows = i32::try_from(tokens.len())?;
+        let ids = tokens.iter().map(|&t| t as i32).collect::<Vec<_>>();
+        let hidden = self.dims.hidden;
+        self.embeddings
+            .take(&Array::from_i32(&ids, &[rows])?, 0)?
+            .astype(Dtype::Float32)?
+            .reshape(&[rows, 1, hidden])?
+            .broadcast_to(&[rows, STREAMS, hidden])?
+            .reshape(&[rows, STREAMS * hidden])
+    }
+
+    /// SPEED-2026-12-04-QWEN4-PCACHE: the current position, to come back to with
+    /// [`Self::resume_prefix`] while the live caches still hold its rows.
+    pub fn prefix_snapshot(&self) -> Result<Qwen4Prefix> {
+        ensure!(self.offset > 0, "an empty Qwen4-MoE cache has no prefix");
+        let mut prefix = Qwen4Prefix {
+            epoch: self.epoch,
+            offset: self.offset,
+            layers: self
+                .layers
+                .iter()
+                .map(Layer::state)
+                .collect::<Result<Vec<_>>>()?,
+        };
+        // the saved states must not keep the graph of the pass that produced them
+        Array::eval_many(&prefix.arrays().collect::<Vec<_>>())?;
+        // nor the chunk a view was cut from: a PLE history is nine rows of a whole chunk
+        for layer in &mut prefix.layers {
+            layer.compact()?;
+        }
+        Ok(prefix)
+    }
+
+    /// Goes back to `prefix` when the live caches still hold its rows: same epoch (no reset and
+    /// no other resume since), at or before the current position, on a block boundary. Returns
+    /// whether it did; a refusal changes nothing. On error the cache is reset.
+    pub fn resume_prefix(&mut self, prefix: &Qwen4Prefix) -> Result<bool> {
+        if prefix.epoch != self.epoch
+            || prefix.offset <= 0
+            || prefix.offset > self.offset
+            || prefix.offset % self.dims.ratio != 0
+            || prefix.layers.len() != self.layers.len()
+        {
+            return Ok(false);
+        }
+        let result = self
+            .layers
+            .iter_mut()
+            .zip(&prefix.layers)
+            .try_for_each(|(layer, state)| layer.resume(state, prefix.offset));
+        if let Err(error) = result {
+            self.reset();
+            return Err(error.context("Qwen4-MoE prefix resume failed; its cache was reset"));
+        }
+        self.offset = prefix.offset;
+        // rows past the prefix are about to be overwritten: later positions are gone
+        self.epoch = self.epoch.wrapping_add(1);
+        Ok(true)
+    }
+
     pub fn reset(&mut self) {
         self.offset = 0;
+        self.epoch = self.epoch.wrapping_add(1);
         for layer in &mut self.layers {
             layer.reset();
         }

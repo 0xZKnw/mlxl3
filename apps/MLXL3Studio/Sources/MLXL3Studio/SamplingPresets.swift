@@ -90,6 +90,7 @@ enum SamplingPresets {
         "UnstableLlama/Qwen3.6-35B-A3B-exl3-2.49bpw": qwen36,
         "turboderp/Qwen3.8-27B-exl3": qwen38,
         "turboderp/Qwen3.8-Flash-Next-exl3": qwen38,
+        "turboderp/Qwen4-35B-A3B-exl3": qwen38,
         "0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw": qwen38,
         "SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw": qwen38,
         "0xzknw/Inkling-2-Mini-EXL3-3.33bpw": inkling2,

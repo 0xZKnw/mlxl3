@@ -524,6 +524,7 @@ extension StudioModel {
       "0xzknw/LFM2.5-24B-A2B-EXL3-4bpw": [[0.1, 50, 1, 1.05, 0]],
       "UnstableLlama/Qwen3.6-35B-A3B-exl3-2.49bpw": qwen36,
       "turboderp/Qwen3.8-27B-exl3": qwen38, "turboderp/Qwen3.8-Flash-Next-exl3": qwen38,
+      "turboderp/Qwen4-35B-A3B-exl3": qwen38,
       "0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw": qwen38,
       "SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw": qwen38,
       "0xzknw/Inkling-2-Mini-EXL3-3.33bpw": [[1.0, 0, 1, 1, 0]],
@@ -544,8 +545,26 @@ extension StudioModel {
           "Catalog download not matched: " + stem + suffix)
       }
       for other in [stem + "x-1", "x" + stem + "-1", String(stem.dropLast()), stem + "_1"] {
-        try check(SamplingPresets.presets(name: other, path: "/m/" + other).isEmpty, "Foreign model matched " + other)
+        // A foreign name never resolves to this repository. It may only resolve to a catalog
+        // repository whose shorter name it really extends (turboderp/Qwen4-35B-A3B-exl3 is a
+        // prefix of the other Qwen4 repositories, so "Qwen4-35B-A3B-EXL3-2.0bpwx-1" is one of
+        // its variants as far as the download names can tell).
+        let resolved = SamplingPresets.repository(name: other, path: "/m/" + other)
+        let sibling = resolved.map { String($0.split(separator: "/").last!).lowercased() }
+        try check(
+          resolved != repository
+            && (sibling == nil || (sibling!.count < stem.count && other.lowercased().hasPrefix(sibling! + "-"))),
+          "Foreign model matched " + other)
       }
+    }
+    for (folder, repository) in [
+      ("Qwen4-35B-A3B-exl3-da2884d3", "turboderp/Qwen4-35B-A3B-exl3"),
+      ("Qwen4-35B-A3B-EXL3-2.46bpw-0123abcd", "0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw"),
+      ("Qwen4-35B-A3B-EXL3-2.46bpw", "0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw"),
+      ("Qwen4-35B-A3B-EXL3-2.0bpw-0123abcd", "SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw"),
+    ] {
+      try check(SamplingPresets.repository(name: folder, path: "/m/" + folder) == repository,
+        "Qwen4 download resolved to the wrong repository: " + folder)
     }
     // Installs named by older multi-variant catalog repos (`<repo>--<variant>`).
     for (legacy, repository) in [

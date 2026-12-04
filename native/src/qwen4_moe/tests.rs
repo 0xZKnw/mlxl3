@@ -687,6 +687,7 @@ fn profile_pipeline_stride() -> Result<()> {
     };
     let tokens = prompt_tokens(40);
     let mut reference: Option<Vec<Vec<u8>>> = None;
+    model.early_pipeline = None; // the stride applies to the schedule without an early start
     for stride in [10usize, 4, 5, 8, 13, 20, 10, 5, 4] {
         super::PIPELINE_STRIDE_TEST.with(|s| s.set(stride));
         model.reset();
@@ -787,5 +788,344 @@ fn ple_parallel_reads_match_serial() -> Result<()> {
         parallel == serial,
         "parallel PLE rows differ from serial reads"
     );
+    Ok(())
+}
+
+/// SPEED-2026-12-04-QWEN4-PIPE: the start points of a decode row, against explicit lists.
+#[test]
+fn pipeline_points_follow_both_schedules() {
+    let points = |layers, early, stride| {
+        (0..layers)
+            .filter(|&index| pipeline_point(index, layers, early, stride))
+            .collect::<Vec<_>>()
+    };
+    // D3: every ten layers, the head evaluates the last slice
+    assert_eq!(points(40, None, 10), [9, 19, 29]);
+    assert_eq!(points(40, None, 40), [] as [usize; 0]);
+    assert_eq!(points(40, None, 1), (0..39).collect::<Vec<_>>());
+    // the Qwen3.6 schedule: after the first layer, then every `early` layers
+    assert_eq!(
+        points(40, Some(4), 10),
+        [0, 3, 7, 11, 15, 19, 23, 27, 31, 35]
+    );
+    assert_eq!(points(40, Some(1), 10), (0..39).collect::<Vec<_>>());
+    assert_eq!(points(40, Some(64), 10), [0]);
+    for layers in 1..=48 {
+        for width in 1..=64 {
+            for early in [None, Some(width)] {
+                let found = points(layers, early, width);
+                assert!(
+                    found.iter().all(|&index| index + 1 < layers),
+                    "a start after the last layer: {layers} layers, {early:?}, stride {width}"
+                );
+                let expected = match early {
+                    // layer 0, then one start per whole `width` layers before the last one
+                    Some(_) if layers > 1 => 1 + (layers - 1) / width - usize::from(width == 1),
+                    Some(_) => 0,
+                    None => (layers - 1) / width,
+                };
+                assert_eq!(found.len(), expected, "{layers} layers, {early:?}, {width}");
+            }
+        }
+    }
+}
+
+#[test]
+fn qwen4_pipeline_setting_is_strict() {
+    for invalid in [
+        "",
+        "-1",
+        "1.0",
+        " 2",
+        "2 ",
+        "x",
+        "0x2",
+        "18446744073709551616",
+    ] {
+        assert_eq!(pipeline_stride_setting(invalid), None, "{invalid:?}");
+    }
+    // `0` is the earlier schedule (every ten layers), the others start after layer 0
+    assert_eq!(pipeline_stride_setting("0"), Some(None));
+    assert_eq!(pipeline_stride_setting("1"), Some(Some(1)));
+    assert_eq!(pipeline_stride_setting("9"), Some(Some(9)));
+    assert_eq!(pipeline_stride_setting("64"), Some(Some(64)));
+    assert_eq!(pipeline_stride_setting("65"), None);
+    assert!((1..=64).contains(&EARLY_PIPELINE_DEFAULT));
+}
+
+/// SPEED-2026-12-04-QWEN4-PCACHE: a rewound cache is the cache that never went further.
+#[test]
+fn cache_rewind_matches_a_cache_that_stopped_there() -> Result<()> {
+    let rows = |seed, time: i32| -> Result<Array> {
+        Array::from_f32(&noise(seed, (2 * time * 8) as usize), &[1, 2, time, 8])?
+            .astype(Dtype::Float16)
+    };
+    // 1 100 rows cross a buffer growth (capacity 1 024 -> 2 048)
+    let (first, second, third) = (rows(3, 600)?, rows(5, 500)?, rows(7, 70)?);
+    let mut live = Cache::default();
+    live.append(&first)?;
+    live.append(&second)?;
+    assert!(live.rewind(0).is_err() && live.rewind(1101).is_err());
+    assert_eq!(live.len, 1100, "a refused rewind changes nothing");
+    live.rewind(600)?;
+    assert_eq!(live.len, 600);
+    assert_eq!(live.view()?.shape(), [1, 2, 600, 8]);
+    assert_eq!(live.view()?.to_bytes()?, first.to_bytes()?);
+    live.append(&third)?;
+    let mut cold = Cache::default();
+    cold.append(&first)?;
+    cold.append(&third)?;
+    assert_eq!(live.len, cold.len);
+    assert_eq!(live.view()?.to_bytes()?, cold.view()?.to_bytes()?);
+    let expected = Array::concatenate(&[&first, &third], 2)?;
+    assert_eq!(live.view()?.to_bytes()?, expected.to_bytes()?);
+    Ok(())
+}
+
+#[test]
+fn qsa_rewind_goes_back_to_a_block_boundary() -> Result<()> {
+    let d = test_dims(3);
+    let end = 38; // 9 full blocks and a 2-token tail
+    let blocks = Array::from_f32(&noise(11, (9 * d.index_dim) as usize), &[9, d.index_dim])?
+        .astype(Dtype::Float16)?;
+    let mut qsa = bare_qsa(d, &blocks, end);
+    let cache_rows = |seed| -> Result<Array> {
+        Array::from_f32(
+            &noise(seed, (d.kv_heads * end * d.head_dim) as usize),
+            &[1, d.kv_heads, end, d.head_dim],
+        )?
+        .astype(Dtype::Float16)
+    };
+    let (keys, values) = (cache_rows(13)?, cache_rows(17)?);
+    qsa.keys.append(&keys)?;
+    qsa.values.append(&values)?;
+    qsa.index_tail = Some(Array::zeros_dtype(&[2, d.index_dim], Dtype::Float16)?);
+    for invalid in [0, -4, 26, 37, 40] {
+        assert!(qsa.rewind(invalid).is_err(), "rewind to {invalid}");
+        assert_eq!(
+            (qsa.offset, qsa.keys.len),
+            (end, end),
+            "refusal changed the state"
+        );
+        assert!(qsa.index_tail.is_some());
+    }
+    qsa.rewind(24)?;
+    assert_eq!((qsa.offset, qsa.keys.len, qsa.values.len), (24, 24, 24));
+    assert!(qsa.index_tail.is_none());
+    let kept = qsa.blocks.as_ref().context("blocks")?;
+    assert_eq!(kept.shape(), [6, d.index_dim]);
+    assert_eq!(kept.to_bytes()?, blocks.slice(0, 0, 6)?.to_bytes()?);
+    assert_eq!(
+        qsa.keys.view()?.to_bytes()?,
+        keys.slice(2, 0, 24)?.to_bytes()?
+    );
+    assert_eq!(
+        qsa.values.view()?.to_bytes()?,
+        values.slice(2, 0, 24)?.to_bytes()?
+    );
+    // the whole context is a valid position too
+    let mut whole = bare_qsa(d, &blocks, 36);
+    whole.keys.append(&keys.slice(2, 0, 36)?)?;
+    whole.values.append(&values.slice(2, 0, 36)?)?;
+    whole.rewind(36)?;
+    assert_eq!(
+        whole.blocks.as_ref().context("blocks")?.shape(),
+        [9, d.index_dim]
+    );
+    Ok(())
+}
+
+/// Every array of the live state, as bytes: GDN states, PLE histories, QSA rows and block keys.
+fn state_bytes(model: &Qwen4Moe) -> Result<Vec<Vec<u8>>> {
+    let mut out = Vec::new();
+    for layer in &model.layers {
+        match &layer.mixer {
+            Mixer::Gdn(gdn) => {
+                let (conv, recurrent) = gdn.states()?;
+                out.push(conv.to_bytes()?);
+                out.push(recurrent.to_bytes()?);
+            }
+            Mixer::Qsa(qsa) => {
+                out.push(qsa.keys.view()?.to_bytes()?);
+                out.push(qsa.values.view()?.to_bytes()?);
+                out.push(qsa.blocks.as_ref().context("QSA blocks")?.to_bytes()?);
+                out.push(i64::from(qsa.offset).to_le_bytes().to_vec());
+                assert!(qsa.index_tail.is_none() || qsa.offset % qsa.d.ratio != 0);
+            }
+        }
+        if let Some(ple) = &layer.ple {
+            out.push(ple.history.as_ref().context("PLE history")?.to_bytes()?);
+            out.extend(ple.rows.previous.map(|token| token.to_le_bytes().to_vec()));
+        }
+    }
+    assert!(
+        out.iter().all(|bytes| !bytes.is_empty()),
+        "an empty state array"
+    );
+    Ok(out)
+}
+
+/// Index of the first array that differs (a failed `assert_eq!` would print megabytes).
+fn first_difference(left: &[Vec<u8>], right: &[Vec<u8>]) -> Option<usize> {
+    assert_eq!(left.len(), right.len(), "different numbers of arrays");
+    left.iter().zip(right).position(|(a, b)| a != b)
+}
+
+/// Logits of `tail` then of the fixed `decode` tokens, one row at a time, as bytes.
+fn continue_bytes(model: &mut Qwen4Moe, tail: &[u32], decode: &[u32]) -> Result<Vec<Vec<u8>>> {
+    let mut out = Vec::new();
+    if !tail.is_empty() {
+        let logits = model.forward_tokens(tail)?;
+        last_row(&logits)?;
+        out.push(logits.to_bytes()?);
+    }
+    for &token in decode {
+        let logits = model.forward(token)?;
+        last_row(&logits)?;
+        out.push(logits.to_bytes()?);
+    }
+    Ok(out)
+}
+
+/// SPEED-2026-12-04-QWEN4-PCACHE: a resumed prefix gives the bits of a cold prefill, state and
+/// logits, below and above the sparse-attention threshold; a stale prefix is refused.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn prefix_resume_matches_cold_prefill() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let tokens = prompt_tokens(4096);
+    let decode = [279u32, 3974, 13, 576, 916, 11];
+    // (boundary, tail of the first turn, tail of the next turn)
+    for (boundary, first_tail, next_tail) in [
+        (512usize, 40usize, 300usize),
+        (1024, 0, 77),
+        (1024, 20, 1100), // two whole chunks and a tail after the resume, into sparse rows
+        (2560, 130, 511), // 640 blocks: sparse rows on both sides of the boundary
+        (3072, 3, 0),
+    ] {
+        let prefix_tokens = &tokens[..boundary];
+        let next = tokens[boundary..]
+            .iter()
+            .rev()
+            .take(next_tail)
+            .copied()
+            .collect::<Vec<_>>();
+        // cold reference of the next turn
+        model.reset();
+        model.forward_tokens(prefix_tokens)?;
+        let cold_boundary = state_bytes(&model)?;
+        let cold = continue_bytes(&mut model, &next, &decode)?;
+        let cold_state = state_bytes(&model)?;
+        assert!(!cold.is_empty());
+        // first turn: prefill, snapshot at the boundary, tail and a decode that goes further
+        model.reset();
+        let boundary_logits = model.forward_tokens(prefix_tokens)?;
+        last_row(&boundary_logits)?;
+        let prefix = model.prefix_snapshot()?;
+        assert_eq!(prefix.offset() as usize, boundary);
+        assert!(prefix.retained_bytes()? > 0);
+        continue_bytes(
+            &mut model,
+            &tokens[boundary..boundary + first_tail],
+            &[13, 8829, 11, 330, 4086, 1052, 785, 13876],
+        )?;
+        assert!(model.position() as usize > boundary);
+        // next turn
+        assert!(
+            model.resume_prefix(&prefix)?,
+            "boundary {boundary}: refused"
+        );
+        assert_eq!(model.position() as usize, boundary);
+        assert_eq!(
+            first_difference(&state_bytes(&model)?, &cold_boundary),
+            None,
+            "boundary {boundary}: state after the resume"
+        );
+        let again = model.prefix_snapshot()?;
+        let warm = continue_bytes(&mut model, &next, &decode)?;
+        assert_eq!(
+            first_difference(&warm, &cold),
+            None,
+            "boundary {boundary}: logits after the resume"
+        );
+        assert_eq!(
+            first_difference(&state_bytes(&model)?, &cold_state),
+            None,
+            "boundary {boundary}: final state"
+        );
+        // the prefix of before the resume is stale, the one taken after it is not
+        let position = model.position();
+        assert!(
+            !model.resume_prefix(&prefix)?,
+            "a stale prefix was accepted"
+        );
+        assert_eq!(model.position(), position, "a refusal moved the model");
+        assert!(model.resume_prefix(&again)?);
+        assert_eq!(
+            first_difference(&continue_bytes(&mut model, &next, &decode)?, &cold),
+            None,
+            "boundary {boundary}: second resume"
+        );
+        model.reset();
+        assert!(!model.resume_prefix(&again)?, "a prefix survived a reset");
+        assert_eq!(model.position(), 0);
+    }
+    Ok(())
+}
+
+/// SPEED-2026-12-04-QWEN4-PIPE: the Qwen3.6 start schedule gives the bits of an unpipelined row.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn early_pipeline_is_bit_identical() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let tokens = prompt_tokens(72);
+    let run = |model: &mut Qwen4Moe,
+               pipeline: bool,
+               early: Option<usize>|
+     -> Result<(Vec<Vec<u8>>, f64)> {
+        model.early_pipeline = early;
+        super::with_decode_pipeline(pipeline, || {
+            model.reset();
+            model.forward_tokens(&tokens[..8])?;
+            let mut out = Vec::new();
+            let mut times = Vec::new();
+            for &token in &tokens[8..] {
+                let started = std::time::Instant::now();
+                let logits = model.forward(token)?;
+                times.push(started.elapsed().as_secs_f64());
+                out.push(logits.to_bytes()?);
+            }
+            times.sort_by(f64::total_cmp);
+            Ok((out, times[times.len() / 2]))
+        })
+    };
+    let (reference, _) = run(&mut model, false, None)?;
+    assert_eq!(reference.len(), 64);
+    for early in [
+        None,
+        Some(4),
+        Some(1),
+        Some(2),
+        Some(3),
+        Some(8),
+        None,
+        Some(4),
+    ] {
+        let (logits, median) = run(&mut model, true, early)?;
+        assert_eq!(
+            first_difference(&logits, &reference),
+            None,
+            "schedule {early:?}"
+        );
+        eprintln!(
+            "PIPE schedule {early:?}: median step {:.2} ms",
+            median * 1e3
+        );
+    }
+    model.early_pipeline = Some(EARLY_PIPELINE_DEFAULT);
     Ok(())
 }
