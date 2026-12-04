@@ -23,6 +23,16 @@ const MINICPM_OPEN: &str = "<function name=\"";
 const MINICPM_CLOSE: &str = "</function>";
 /// Part of the tool guidelines the MiniCPM5 chat template writes when tools are offered.
 pub const MINICPM_TOOL_GUIDE: &str = "<function name=\"function-name\"><param name=\"param-name\">";
+/// Part of the tool guidelines the Qwen4 chat template writes when tools are offered. Qwen4
+/// renders an assistant turn as its text immediately followed by its calls
+/// (`…text<tool_call>\n<function=NAME>…`), as its official SGLang detector parses it.
+pub const QWEN4_TOOL_GUIDE: &str = "If you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>";
+
+/// Qwen4: the calls of an answer, from its first `<tool_call>` on (empty without one); the text
+/// before it is the visible answer, not part of the calls.
+pub fn qwen4_calls(answer: &str) -> &str {
+    answer.find(JSON_OPEN).map_or("", |start| &answer[start..])
+}
 
 pub fn parse(response: &str) -> Result<Vec<ToolCall>> {
     parse_answer(assistant_context(response))
@@ -681,6 +691,8 @@ pub struct StreamFilter {
     inkling: bool,
     /// MiniCPM5 format: the same, from a `<function name="` that starts a line.
     minicpm: bool,
+    /// Qwen4 format: the same, from a `<tool_call>` anywhere in the text.
+    qwen4: bool,
     /// Whether the held text starts a line (nothing shown yet, or the shown text ended one).
     line_start: bool,
     /// Whether text other than whitespace was shown: whitespace before a first call is not.
@@ -702,6 +714,7 @@ impl StreamFilter {
             passthrough: false,
             inkling: false,
             minicpm: false,
+            qwen4: false,
             line_start: true,
             shown_text: false,
         }
@@ -764,6 +777,35 @@ impl StreamFilter {
         }
     }
 
+    /// Filter for prompts that offer tools in the Qwen4 format (`QWEN4_TOOL_GUIDE`).
+    pub fn qwen4() -> Self {
+        Self {
+            qwen4: true,
+            ..Self::new()
+        }
+    }
+
+    /// Qwen4: show the text up to `<tool_call>`, holding back a trailing part of the marker
+    /// until the next text tells whether a call starts there; from the marker on, nothing.
+    fn feed_qwen4(&mut self, visible: &mut Vec<String>) {
+        if self.inside {
+            self.buffer.clear();
+            return;
+        }
+        if let Some(position) = self.buffer.find(JSON_OPEN) {
+            if position > 0 {
+                visible.push(self.buffer[..position].to_owned());
+            }
+            self.buffer.clear();
+            self.inside = true;
+            return;
+        }
+        let held = marker_suffix_start(self.buffer.as_bytes(), JSON_OPEN.as_bytes());
+        if held > 0 {
+            visible.push(self.buffer.drain(..held).collect());
+        }
+    }
+
     /// Filter for prompts that declare tools in the Inkling 2 format.
     pub fn inkling() -> Self {
         Self {
@@ -809,6 +851,10 @@ impl StreamFilter {
         }
         if self.minicpm {
             self.feed_minicpm(&mut visible);
+            return visible;
+        }
+        if self.qwen4 {
+            self.feed_qwen4(&mut visible);
             return visible;
         }
         loop {
@@ -1406,6 +1452,67 @@ mod tests {
         let mut filter = StreamFilter::minicpm();
         filter.feed("ok\n<function name=\"x");
         assert!(filter.is_preparing_tool());
+    }
+
+    #[test]
+    fn qwen4_filter_shows_text_before_calls_at_every_chunk_boundary() {
+        for (input, shown) in [
+            (
+                "Je regarde le dossier.<tool_call>\n<function=ls>\n</function>\n</tool_call>",
+                "Je regarde le dossier.",
+            ),
+            ("<tool_call>\n<function=ls>\n</function>\n</tool_call>", ""),
+            ("Texte\n\n<tool_call>\n<function=a>", "Texte\n\n"),
+            (
+                "Réponse sans outil, <tool sans appel.",
+                "Réponse sans outil, <tool sans appel.",
+            ),
+            ("fin <tool_ca", "fin <tool_ca"),
+            ("é<tool_call>é", "é"),
+        ] {
+            let boundaries: Vec<usize> = input
+                .char_indices()
+                .map(|(index, _)| index)
+                .chain([input.len()])
+                .collect();
+            for &split in &boundaries {
+                let mut filter = StreamFilter::qwen4();
+                let mut visible = filter.feed(&input[..split]).concat();
+                visible += &filter.feed(&input[split..]).concat();
+                visible += &filter.finish().concat();
+                assert_eq!(visible, shown, "{input:?} split at {split}");
+            }
+            let mut filter = StreamFilter::qwen4();
+            let mut visible = String::new();
+            for character in input.chars() {
+                visible += &filter.feed(&character.to_string()).concat();
+            }
+            visible += &filter.finish().concat();
+            assert_eq!(visible, shown, "{input:?} one character at a time");
+        }
+        let mut filter = StreamFilter::qwen4();
+        filter.feed("ok <tool_call>\n<func");
+        assert!(filter.is_preparing_tool());
+    }
+
+    #[test]
+    fn qwen4_calls_after_text_parse_as_calls() {
+        let answer = "Je liste les fichiers.<tool_call>\n<function=list_files>\n<parameter=path>\nsrc\n</parameter>\n</function>\n</tool_call>";
+        let calls = parse_answer(qwen4_calls(answer)).unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "list_files");
+        assert_eq!(calls[0].arguments, serde_json::json!({"path":"src"}));
+        // the same answer without the cut has no call at its start
+        assert!(parse_answer(answer).map_or(true, |calls| calls.is_empty()));
+        assert_eq!(qwen4_calls("Juste du texte."), "");
+        assert_eq!(qwen4_calls(""), "");
+        let two = "a<tool_call>\n<function=x>\n</function>\n</tool_call><tool_call>\n<function=y>\n</function>\n</tool_call>";
+        let names: Vec<String> = parse_answer(qwen4_calls(two))
+            .unwrap()
+            .into_iter()
+            .map(|call| call.name)
+            .collect();
+        assert_eq!(names, ["x", "y"]);
     }
 
     #[test]

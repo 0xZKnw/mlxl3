@@ -33982,3 +33982,32 @@ Préenregistrement avant prototype ou mesure. Base `43deef5f`, worktree indépen
     - [v2.5.4](https://github.com/0xZKnw/mlxl3/releases/tag/v2.5.4) (latest) : DMG 99 132 305 octets, `c41befe2…`, même binaire moteur.
   - Contrôles : `hdiutil verify` et `codesign --verify` (app, moteur) OK ; `build-info` commit `649efb881`, sans modification suivie ; empreintes téléversées (digests GitHub) égales aux locales ; **smoke test du binaire extrait de l'archive** sur le vrai modèle (même script que ci-dessus) réussi : `build/qwen4-moe-20261204/release-smoke-2.0.48.{json,log}`.
   - CI du commit exact au moment de l'écriture : Homebrew tap et annonce Telegram réussis, `Commit attribution` réussi ; Windows Desktop, Discord, `EXL3 conversion contracts`, `Regression checks`, `Native Rust checks` en cours/en file : **non vérifiés**. App installée de l'utilisateur non remplacée.
+
+### FIX-2026-12-04-QWEN4-AGENT — VALIDÉ (code local ; préenregistré avant la vérification sur le vrai modèle ; signalement utilisateur « wtf » + « surtout pq sa réflexion s'est pas faite dans un bloc de réflexion ») : mode Agent de Qwen4
+
+- **Constat (conversation Agent de l'utilisateur, Desktop 2.5.4 / moteur 2.0.48)** : au 2ᵉ tour, la réflexion de Qwen4 est sortie comme texte de réponse et un `<tool_call>` collé après du texte est resté affiché brut, non exécuté.
+- **Causes identifiées dans le code** :
+  1. Desktop renvoie un tour assistant précédent tel que généré (`cacheContext` = `réflexion</think>réponse`, StudioModel.swift:1756). Les templates Qwen4 et Qwen3.8 ne lisent que `reasoning_content` et ne découpent pas `</think>` eux-mêmes ; ils rendent donc `<think></think>réflexion</think>réponse`, et le modèle imite cette forme (il ferme la réflexion tout de suite et réfléchit dans la réponse).
+  2. Qwen4 écrit `texte<tool_call>…`. Le filtre et le parseur Qwen du moteur n'acceptaient un appel qu'en début de réponse.
+- **Changement (code local, branche `claude/qwen4-moe`, non commité au préenregistrement)** :
+  - `tokenizer.rs` : pour un template qui lit `reasoning_content` sans tester `'</think>' in` lui-même, un tour assistant `[<think>]réflexion</think>réponse` sans `reasoning_content`/`reasoning` est rendu comme `reasoning_content` + `content`. Les autres templates (LFM, Qwen3.5, sans `reasoning_content`) ne changent pas.
+  - `tool_call.rs` / `main.rs` : `StreamFilter::qwen4` (texte affiché jusqu'au premier `<tool_call>`, marqueur partiel retenu entre deux morceaux) et `qwen4_calls`, choisis quand le prompt contient le guide d'outils de Qwen4.
+- **Contrôles déjà faits** :
+  - tests déterministes : filtre à chaque frontière de découpe et caractère par caractère ; appels après texte ; un et deux appels ; rendu du vrai template Qwen4 (fixture `tests/fixtures/qwen4-chat-template.jinja`) avec une histoire brute identique à la forme déjà séparée ; forme Qwen3.8 ; templates non concernés inchangés. Le filtre est ajouté au fuzz de `parser_fuzz_tests.rs`.
+  - mutants temporaires (séparation désactivée ; `qwen4_calls` sans découpe) détectés par 2 et 1 tests, puis restaurés.
+  - `cargo test --no-default-features --features chat` : bibliothèque 699 réussis / 0 échec / 16 ignorés ; clippy `chat` `-D warnings` et `cargo fmt --check` propres.
+- **Protocole prévu (vrai modèle, un seul modèle GPU)** :
+  - binaire release `mlx,chat` de ce code, bridge sur SourceHat Qwen4 2.0 bpw (`models/Qwen4-35B-A3B-EXL3-2.0bpw-SourceHat`), échantillonnage du preset (T 1, top-k 20, top-p 0,95), effort par défaut ;
+  - tour 2 d'une conversation avec outils clients, dont l'historique contient un tour assistant brut `réflexion</think>réponse` comme l'envoie l'app ;
+  - vérifier :
+    - réflexion non vide en phase `reasoning` ;
+    - aucun `</think>` ni `<tool_call>` dans la phase `answer` ;
+    - un appel d'outil client rendu dans l'événement de fin quand le modèle en émet un après du texte ;
+  - même requête sur le binaire 2.0.48 publié comme témoin de l'ancien comportement (non attendu identique : échantillonné).
+- **Résultat (binaire release `mlx,chat` de ce code, `target/release/mlxl3-rs`)** :
+  - 3 générations sur 3 conformes : réflexion de 30 à 73 caractères en phase `reasoning`, réponse vide, appel `list_files {"path":"src"}`, `stop_reason: tool_calls`, 32 à 42 tokens générés. Aucun `</think>`, `<think>`, `<tool_call>` ni `<function=` dans la réponse.
+  - **Témoin 2.0.48 publié : 2 générations sur 2 conformes aussi.** Ce scénario court (un seul tour brut) ne reproduit donc pas l'échec de l'utilisateur. La correction de l'historique est établie au niveau du prompt rendu, par les tests déterministes sur le vrai template, et non par une différence de comportement observée.
+  - Le cas « texte puis `<tool_call>` » ne s'est pas produit dans ces 5 générations ; il n'est couvert que par les tests unitaires.
+  - Preuves : `/private/tmp/claude-501/s/610052678252/scratchpad/qwen4-agent-fix.json` et `qwen4-agent-control-2.0.48.json` (temporaires), script `qwen4_agent_check.py` (même dossier).
+- **Non vérifié** : la conversation réelle de l'utilisateur rejouée dans l'app ; Kani non lancé.
+- **Décision** : gardé dans le code local de `claude/qwen4-moe` ; ni publication ni installation.

@@ -205,6 +205,7 @@ fn tool_call_parsers_never_panic_and_streaming_hides_no_plain_text() {
             tool_call::StreamFilter::new as fn() -> tool_call::StreamFilter,
             tool_call::StreamFilter::minicpm,
             tool_call::StreamFilter::inkling,
+            tool_call::StreamFilter::qwen4,
         ] {
             no_panic("StreamFilter", &text, || {
                 let mut filter = make();

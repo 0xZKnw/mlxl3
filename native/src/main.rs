@@ -6295,11 +6295,15 @@ fn bridge_generate_round(
     let inkling_tools = rendered.contains("<|message_system|>tool_declare<|content_xml|>");
     // MiniCPM5 writes its tool guidelines in the system prompt and may write text before a call.
     let minicpm_tools = rendered.contains(mlxl3_native::tool_call::MINICPM_TOOL_GUIDE);
+    // Qwen4 writes its text, then its calls right after it.
+    let qwen4_tools = rendered.contains(mlxl3_native::tool_call::QWEN4_TOOL_GUIDE);
     let mut filter = (!tools.is_empty()).then(|| {
         if inkling_tools {
             StreamFilter::inkling()
         } else if minicpm_tools {
             StreamFilter::minicpm()
+        } else if qwen4_tools {
+            StreamFilter::qwen4()
         } else {
             StreamFilter::new()
         }
@@ -6976,6 +6980,12 @@ fn bridge_generate_round(
         stats.dflash_block_seconds = seconds;
         stats.dflash_profile = target.dflash2_profile();
     }
+    // Qwen4: only the calls are parsed; the text before them is the answer.
+    let tool_text = if qwen4_tools && !tools.is_empty() {
+        mlxl3_native::tool_call::qwen4_calls(&tool_text).to_owned()
+    } else {
+        tool_text
+    };
     Ok(RoundOutput {
         tool_text,
         stop_reason: mlxl3_native::GenerationStopReason::from_round(

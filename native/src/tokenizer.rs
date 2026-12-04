@@ -69,6 +69,52 @@ pub struct ChatTokenizer {
     eos_ids: Vec<u32>,
     control_tokens: std::collections::BTreeMap<u32, String>,
     markers: Option<MarkerGuard>,
+    /// The template reads `reasoning_content` and never looks for `</think>` in a turn's content.
+    split_reasoning: bool,
+}
+
+/// Whether a chat template reads a turn's thinking from `reasoning_content` only, without
+/// splitting a raw `...</think>answer` content itself (Qwen3.8 and Qwen4 do not; Qwen3.5 and
+/// LFM test `'</think>' in content`).
+fn reads_reasoning_without_split(template: &str) -> bool {
+    template.contains("reasoning_content")
+        && ![
+            "'</think>' in",
+            "\"</think>\" in",
+            "'</think>' not in",
+            "\"</think>\" not in",
+        ]
+        .iter()
+        .any(|test| template.contains(test))
+}
+
+/// A raw assistant turn `[<think>]reasoning</think>answer` (what the engine generated after the
+/// template's `<think>`) as the `reasoning_content` and `content` the template expects. Turns that
+/// carry their reasoning already, or no `</think>`, are returned unchanged.
+fn split_raw_reasoning(message: &Value) -> Option<Value> {
+    let object = message.as_object()?;
+    if object.get("role").and_then(Value::as_str) != Some("assistant")
+        || object.contains_key("reasoning_content")
+        || object.contains_key("reasoning")
+    {
+        return None;
+    }
+    let content = object.get("content")?.as_str()?;
+    let first = content.find("</think>")?;
+    let last = content.rfind("</think>")?;
+    let reasoning = content[..first].trim();
+    let reasoning = reasoning
+        .strip_prefix("<think>")
+        .unwrap_or(reasoning)
+        .trim();
+    let answer = content[last + "</think>".len()..].trim_start();
+    let mut split = object.clone();
+    split.insert(
+        "reasoning_content".into(),
+        Value::String(reasoning.to_owned()),
+    );
+    split.insert("content".into(), Value::String(answer.to_owned()));
+    Some(Value::Object(split))
 }
 
 /// SEC-2026-12-01-MARKERS: the tokenizer splits its added tokens out of any text it encodes, so a
@@ -390,6 +436,7 @@ impl ChatTokenizer {
             Err(error) => return Err(error).context("reading chat_template.jinja"),
         };
         ensure!(!template.trim().is_empty(), "chat template is empty");
+        let split_reasoning = reads_reasoning_without_split(&template);
         let mut environment = Environment::new();
         environment.set_fuel(Some(TEMPLATE_FUEL));
         environment.set_trim_blocks(true);
@@ -439,6 +486,7 @@ impl ChatTokenizer {
         Ok(Self {
             control_tokens,
             markers: MarkerGuard::new(&tokenizer)?,
+            split_reasoning,
             tokenizer,
             environment,
             bos_token,
@@ -566,6 +614,22 @@ impl ChatTokenizer {
                 "chat message requires string content"
             );
         }
+        // Desktop sends an earlier turn back as the engine generated it (`reasoning</think>answer`);
+        // a template that reads only `reasoning_content` would render it after an empty think block.
+        let split: Vec<Value>;
+        let messages = if self.split_reasoning
+            && messages
+                .iter()
+                .any(|message| split_raw_reasoning(message).is_some())
+        {
+            split = messages
+                .iter()
+                .map(|message| split_raw_reasoning(message).unwrap_or_else(|| message.clone()))
+                .collect();
+            &split
+        } else {
+            messages
+        };
         let values = context! {
             messages => messages,
             bos_token => &self.bos_token,
@@ -1475,6 +1539,108 @@ print(json.dumps(t.apply_chat_template(json.loads(sys.argv[2]), tools=json.loads
             "independent of the reasoning level"
         );
         assert!(render(Some("ultra"), false).is_err());
+    }
+
+    #[test]
+    fn raw_assistant_turns_render_their_thinking_in_the_think_block() {
+        // Desktop sends an earlier turn as generated: `reasoning</think>answer`.
+        let root = fixture(include_str!(
+            "../../tests/fixtures/qwen4-chat-template.jinja"
+        ));
+        let tokenizer = ChatTokenizer::load(root.path()).unwrap();
+        assert!(tokenizer.split_reasoning);
+        let history = |assistant: Value| json!([{"role":"user","content":"q1"}, assistant, {"role":"user","content":"q2"}]);
+        let raw = tokenizer
+            .render_values(
+                &history(
+                    json!({"role":"assistant","content":"Je réfléchis.\n</think>\n\nRéponse un."}),
+                ),
+                None,
+            )
+            .unwrap();
+        assert!(
+            raw.contains(
+                "<|im_start|>assistant\n<think>Je réfléchis.</think>Réponse un.<|im_end|>"
+            ),
+            "{raw}"
+        );
+        assert!(!raw.contains("<think></think>"), "{raw}");
+        // the same turn sent already split renders identically
+        let split = tokenizer
+            .render_values(&history(json!({"role":"assistant","content":"Réponse un.","reasoning_content":"Je réfléchis."})), None)
+            .unwrap();
+        assert_eq!(raw, split);
+        // a leading `<think>`, an empty thinking, and calls after the text
+        let tools = json!({"role":"assistant","content":"<think>Plan</think>Je regarde.","tool_calls":[{"function":{"name":"ls","arguments":{"path":"."}}}]});
+        let rendered = tokenizer.render_values(&history(tools), None).unwrap();
+        assert!(
+            rendered.contains("<think>Plan</think>Je regarde.<tool_call>\n<function=ls>\n<parameter=path>\n.\n</parameter>\n</function>\n</tool_call><|im_end|>"),
+            "{rendered}"
+        );
+        let empty = tokenizer
+            .render_values(
+                &history(json!({"role":"assistant","content":"</think>Réponse."})),
+                None,
+            )
+            .unwrap();
+        assert!(
+            empty.contains("<think></think>Réponse.<|im_end|>"),
+            "{empty}"
+        );
+        // reasoning given by the caller wins; content without `</think>` is untouched
+        let given = json!({"role":"assistant","content":"a</think>b","reasoning_content":"r"});
+        assert_eq!(split_raw_reasoning(&given), None);
+        assert_eq!(
+            split_raw_reasoning(&json!({"role":"assistant","content":"plain"})),
+            None
+        );
+        assert_eq!(
+            split_raw_reasoning(&json!({"role":"user","content":"a</think>b"})),
+            None
+        );
+        assert_eq!(
+            split_raw_reasoning(&json!({"role":"assistant","content":"r1</think>x</think>  fin"})),
+            Some(json!({"role":"assistant","content":"fin","reasoning_content":"r1"}))
+        );
+        // a template that splits `</think>` itself, or never reads `reasoning_content`, is left alone
+        assert!(!reads_reasoning_without_split(
+            "{% if '</think>' in content %}{{ message.reasoning_content }}{% endif %}"
+        ));
+        assert!(!reads_reasoning_without_split(
+            "{%- elif keep and \"</think>\" not in content -%}{{ m.reasoning_content }}"
+        ));
+        assert!(!reads_reasoning_without_split("{{ messages[0].content }}"));
+        let plain = fixture("{% for m in messages %}{{ m.content }}|{% endfor %}");
+        let plain = ChatTokenizer::load(plain.path()).unwrap();
+        assert_eq!(
+            plain
+                .render_values(&json!([{"role":"assistant","content":"r</think>a"}]), None)
+                .unwrap(),
+            "r</think>a|"
+        );
+    }
+
+    /// Qwen3.8's assistant framing (turboderp/Qwen3.8-27B-exl3): `reasoning_content` only.
+    #[test]
+    fn qwen38_raw_turns_keep_their_thinking_out_of_the_answer() {
+        let root = fixture(concat!(
+            "{%- for message in messages %}{%- if message.role == 'assistant' %}",
+            "{%- set reasoning_content = '' %}{%- if message.reasoning_content is string %}",
+            "{%- set reasoning_content = message.reasoning_content %}{%- endif %}",
+            "{{- '<|im_start|>assistant\\n<think>\\n' + reasoning_content|trim + '\\n</think>\\n\\n' + message.content }}",
+            "{%- else %}{{- message.content }}{%- endif %};{%- endfor %}",
+        ));
+        let tokenizer = ChatTokenizer::load(root.path()).unwrap();
+        let rendered = tokenizer
+            .render_values(
+                &json!([{"role":"assistant","content":"Hmm.\n</think>\n\nOui."}]),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            rendered,
+            "<|im_start|>assistant\n<think>\nHmm.\n</think>\n\nOui.;"
+        );
     }
 
     #[test]
