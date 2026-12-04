@@ -34011,3 +34011,47 @@ Préenregistrement avant prototype ou mesure. Base `43deef5f`, worktree indépen
   - Preuves : `/private/tmp/claude-501/s/610052678252/scratchpad/qwen4-agent-fix.json` et `qwen4-agent-control-2.0.48.json` (temporaires), script `qwen4_agent_check.py` (même dossier).
 - **Non vérifié** : la conversation réelle de l'utilisateur rejouée dans l'app ; Kani non lancé.
 - **Décision** : gardé dans le code local de `claude/qwen4-moe` ; ni publication ni installation.
+
+### ENGINE-2026-12-04-QWEN4-NGRAM-TRELLIS — VALIDÉ (code local, destiné au moteur 2.0.49 ; préenregistré avant tout code ni mesure ; demande utilisateur « mets aussi mon exl3 de qwen4 en modèles recommandés (tout devant dans la famille qwen) ») : table Engram trellis EXL3 6 bits de `0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw`
+
+- **Constat** : le binaire 2.0.48 refuse ce checkpoint (`missing tensor …ngram_embedding.head_bias`).
+  - `ngram_embedding.safetensors` n'est pas cité par l'index, donc `checkpoint::inspect` ne le lit pas pour `qwen4_moe`.
+  - La table est au format `exl3_ngram_trellis` (K = 6, lignes de 128, 49 mots i16 par ligne, 128 shards de 1 250 028 lignes, `head_bias` [16, 128] F16). Or le loader Qwen4 (`PlainNgrams`) ne lit que des lignes BF16. Le lecteur trellis existant (`flash_ngrams::Ngrams`) est figé à K = 4 et des lignes de 160 (Flash Next).
+- **Changement prévu** :
+  - lire `ngram_embedding.safetensors` pour `qwen4_moe` comme pour `qwen4_exp` ;
+  - un stockage trellis dans `PlainNgrams`, avec K et largeur déduits du nombre de mots. Ligne : mot 0 = échelle f16 ; l'état i est formé des 16 bits du flux circulaire qui finissent au bit (i+1)K−1. Décodage : `f16(decode_mul1(état) × échelle + biais[tête])`, comme Flash.
+- **Oracle indépendant** : `references/exllamav3/exllamav3/modules/quant/exl3_lib/ngram_codec.py` (`unpack_rows` / `dequant_rows`, PyTorch CPU), avec `ROW_DIM` réglé à 128. Il est comparé bit à bit à la sortie Rust sur des lignes réelles du fichier de l'utilisateur, plus des tests synthétiques K ∈ {4, 6}.
+- **Protocole ensuite** : chargement du modèle par le bridge (modèle seul sur le GPU), réponses échantillonnées aux efforts none, low, high et xhigh, appel d'outil client, et décodage glouton court. Mesure tok/s indicative, non comparée à SourceHat (autre quantification).
+- **Résultat** :
+  - **Correction (avant toute vitesse)** :
+    - 160 lignes réelles (shards 0, 1, 63, 64 et 127 ; premières, dernières et 29 lignes tirées par shard ; tête de biais tirée au hasard, graine 20261204) sont identiques bit à bit à `ngram_codec.dequant_rows` (PyTorch CPU, venv `build/inkling2-turboderp-20261130/venv`, codec `references/exllamav3` `ca5270c4` avec `ROW_DIM = 128`) ;
+    - `read_many` (4 fils) est égal à la lecture en série sur 3 tokens, et l'historique est conservé ;
+    - propriété du trellis à K ∈ {1, 2, 3, 4, 6, 8} : chaque état est l'état précédent décalé de K plus ses K bits ; à K = 4 et largeur 160, résultat identique au lecteur Flash Next existant ;
+    - un mutant temporaire (biais ignoré) est détecté par le test oracle, puis restauré.
+  - **Premier essai du filtre de test** : `flash_plain_ngrams` n'a sélectionné aucun test (le module s'appelle `convert_qwen_flash::ngrams`). Relancé avec les noms des tests. Deuxième essai : métadonnées mal nommées (`heads_vocab_sizes` au lieu de `head_vocab_sizes`), corrigé avant le passage au vert.
+  - **Modèle réel** (binaire release `mlx,chat` de ce code ; dossier de liens vers `~/Library/Application Support/io.mlxl3.desktop/Models/Qwen4-35B-A3B-EXL3-2.46bpw` plus le template Qwen4 ; échantillonné T 1, top-k 20, top-p 0,95) :
+    - chargement en 3,75 s ;
+    - effort none : « Hello! » ; low et high : 391 (17 × 23) ; xhigh : 42 (12 + 30). Réflexion en phase `reasoning`, vide pour none ;
+    - serveur : `get_weather {"city":"Paris"}` avec `finish_reason: tool_calls` ;
+    - contrôle Agent (FIX-2026-12-04-QWEN4-AGENT) : 2 sur 2 conformes ;
+    - décodage observé de 29,7 à 31,6 tok/s sur des réponses de 16 à 29 tokens. C'est un smoke test et non un benchmark : réponses très courtes, une seule passe, non comparable aux 27 tok/s de SourceHat mesurés sur 256 tokens.
+  - Preuves : `/private/tmp/claude-501/s/610052678252/scratchpad/q4own-release-check.json`, `q4own-agent.json`, `oracle/trellis-oracle.json` et `oracle/trellis_oracle.py` (temporaires).
+- **Suites données** :
+  - `chat_template.jinja` (template Qwen4 de SourceHat `d97dfcd4`) ajouté au repo HF de l'utilisateur avec son accord, et phrase « not available yet » du README corrigée : révision `92e141bbc3e1e7ac8de1bd162785848c0ec1016f`. Le hub du moteur y voit une variante de 29 954 928 606 octets, `qwen4_moe` pris en charge ;
+  - modèle enregistré dans `~/.config/mlxl3/models.json` ; il ne se chargera dans l'app qu'avec le moteur 2.0.49 ;
+  - SourceHat désinstallé à la demande de l'utilisateur : entrée retirée de `models.json`, dossier (52 Go) mis à la Corbeille.
+- **Non vérifié** : prefill long, longs contextes, mémoire, qualité. Kani non lancé (préférence utilisateur).
+
+### RELEASE-2026-12-04-QWEN4-246 — EN COURS (demandes utilisateur « mets aussi mon exl3 de qwen4 en modèles recommandés (tout devant dans la famille qwen) », « désinstalle celui de sourcehat », « fais une nouvelle release aussi ») : moteur 2.0.49 / Desktop 2.5.5 (build 104)
+
+- **Contenu** :
+  - FIX-2026-12-04-QWEN4-AGENT ;
+  - ENGINE-2026-12-04-QWEN4-NGRAM-TRELLIS ;
+  - catalogue : `0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw` (`92e141bb`) en tête de la famille Qwen, preset Qwen4, listes de tests (13 modèles recommandés).
+- **Contrôles** :
+  - `mlx,chat`, `--lib` filtré sur `checkpoint::`, `convert_qwen_flash::`, `hub::`, `tokenizer::` et `tool_call::` : 89 réussis, 0 échec, 7 ignorés ;
+  - clippy `chat` et `mlx,chat` `-D warnings`, `cargo fmt --check` et `cargo check` de `src-tauri` : propres ;
+  - `scripts/check_native_coverage.py` : voir le log de release.
+- **Non lancé** : `scripts/check-desktop.sh`. Un lancement a été interrompu sur décision de l'utilisateur (« pas besoin, on l'a fait avant et là c'étaient des changements mineurs »), donc les fichiers Swift et de tests modifiés ne sont pas vérifiés par compilation. Kani non lancé.
+- **CI de `main` avant cette release** : `Native Rust checks` et `Regression checks` échouent déjà sur `d8adf145d` et `649efb881`, avec les mêmes jobs (E0061 direct-metal, `base64` absent pour Kani, `test_kani_ci`, `env_inventory`). Ces échecs ne viennent pas de cette release et ne sont pas corrigés.
+- **Résultat** : en cours (build et publication à suivre).
