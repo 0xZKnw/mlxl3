@@ -96,6 +96,23 @@ impl ProjectionBundle {
             Self::Separate(projections) => projections.iter().map(|p| p.forward(x)).collect(),
         }
     }
+
+    /// ENGINE-2026-12-04-QWEN4-MTP: [`Self::forward`] of the rows `[1, inputs]` stacked as
+    /// `[rows, outputs]`, each row with single-row arithmetic ([`Projection::forward_rows`]).
+    pub(crate) fn forward_rows(&self, rows: &[Array]) -> Result<Vec<Array>> {
+        match self {
+            Self::Grouped(group) => {
+                group.forward(&Array::concatenate(&rows.iter().collect::<Vec<_>>(), 0)?)
+            }
+            Self::Separate(projections) => projections
+                .iter()
+                .map(|p| {
+                    let outputs = p.forward_rows(rows)?;
+                    Array::concatenate(&outputs.iter().collect::<Vec<_>>(), 0)
+                })
+                .collect(),
+        }
+    }
 }
 
 fn sanitized_norm(checkpoint: &Checkpoint, name: &str, expected: &[i32]) -> Result<Array> {
@@ -229,6 +246,43 @@ impl Moe {
             .forward(&shared_inputs[0].swiglu(&shared_inputs[1])?)?
             .mul(&multiplier.sigmoid()?)?;
         self.experts.forward(x, &selected, &scores)?.add(&shared)
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-MTP: [`Self::forward`] of 1 to 8 verification rows `[1, hidden]`,
+    /// one output per row. The router and the shared-expert gate keep single-row arithmetic
+    /// (softmax and top-k run per row); the expert and shared-expert weights are read once
+    /// for all rows.
+    pub(crate) fn forward_verification_rows(&self, rows: &[Array]) -> Result<Vec<Array>> {
+        ensure!(
+            !rows.is_empty()
+                && rows.len() <= 8
+                && rows.iter().all(|row| row.shape() == [1, self.hidden]),
+            "invalid Qwen MoE verification rows"
+        );
+        if rows.len() == 1 {
+            return Ok(vec![self.forward(&rows[0])?]);
+        }
+        let count = i32::try_from(rows.len())?;
+        let join = |parts: &[Array]| Array::concatenate(&parts.iter().collect::<Vec<_>>(), 0);
+        let split = |batch: &Array| -> Result<Vec<Array>> {
+            (0..count).map(|row| batch.slice(0, row, row + 1)).collect()
+        };
+        let mut selected = Vec::with_capacity(rows.len());
+        let mut scores = Vec::with_capacity(rows.len());
+        for logits in self.gate.forward_rows(rows)? {
+            let (ids, weights) = router::topk(&logits.softmax_precise()?, self.top_k, true)?;
+            selected.push(ids);
+            scores.push(weights);
+        }
+        let batch = join(rows)?;
+        let routed = self
+            .experts
+            .forward(&batch, &join(&selected)?, &join(&scores)?)?;
+        let shared_inputs = self.shared_inputs.forward_rows(rows)?;
+        let inner = shared_inputs[0].swiglu(&shared_inputs[1])?;
+        let shared = join(&self.shared_down.forward_rows(&split(&inner)?)?)?;
+        let multiplier = join(&self.shared_multiplier.forward_rows(rows)?)?;
+        split(&routed.add(&shared.mul(&multiplier.sigmoid()?)?)?)
     }
 
     fn routed(&self, x: &Array) -> Result<Array> {
@@ -3332,7 +3386,7 @@ impl GatedDelta {
         self.forward_verification_impl(x, false)
     }
 
-    fn forward_verification_dflash(&mut self, x: &Array) -> Result<Array> {
+    pub(crate) fn forward_verification_dflash(&mut self, x: &Array) -> Result<Array> {
         self.forward_verification_impl(x, true)
     }
 
@@ -3617,7 +3671,7 @@ impl GatedDelta {
         Ok(())
     }
 
-    fn commit_verification_prefix(&mut self, retained: i32, total: i32) -> Result<()> {
+    pub(crate) fn commit_verification_prefix(&mut self, retained: i32, total: i32) -> Result<()> {
         ensure!(
             retained > 0 && retained <= total && total <= 8,
             "invalid GDN verification commit"

@@ -20,14 +20,17 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use std::{fs::File, path::Path};
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+};
 
 /// Hyper-connection streams (the GPU mixing kernels assume four).
 const STREAMS: i32 = 4;
 /// Longest supported request, as the SourceHat release card states (262,144 tokens).
 const MAX_CONTEXT: i32 = 262_144;
 /// Prompt rows per batched pass; bounds the QSA mask (`rows x context` halves).
-const PREFILL_CHUNK: usize = 512;
+pub const PREFILL_CHUNK: usize = 512;
 /// Dilation of the PLE causal convolution (taps at t-9, t-6, t-3, t).
 /// Rows from which a PLE batch reads its n-gram rows on [`PLE_READ_THREADS`] threads.
 const PLE_PARALLEL_ROWS: usize = 8;
@@ -349,6 +352,46 @@ impl Hc {
             })
             .transpose()?;
         Ok((mixed, injection))
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-MTP: [`Self::read`] of verification rows `[1, 4H]`, one result
+    /// per row. Norm, activation, mix and gate run on each row alone, as in a decode row; the
+    /// three weight matrices are read once for all rows ([`Projection::forward_rows`]).
+    fn read_rows(&self, rows: &[Array]) -> Result<Vec<(Array, Option<Array>)>> {
+        if let [row] = rows {
+            return Ok(vec![self.read(row)?]);
+        }
+        let normalized = rows
+            .iter()
+            .map(|row| self.norm.forward(row))
+            .collect::<Result<Vec<_>>>()?;
+        let lowrank = self
+            .down
+            .forward_rows(&normalized)?
+            .iter()
+            .map(Array::qwen4_hc_activate)
+            .collect::<Result<Vec<_>>>()?;
+        let weights = self.up.forward_rows(&lowrank)?;
+        let injections = self
+            .inject
+            .as_ref()
+            .map(|p| p.forward_rows(&normalized))
+            .transpose()?;
+        weights
+            .iter()
+            .zip(&normalized)
+            .enumerate()
+            .map(|(index, (weights, normalized))| {
+                let mixed = weights
+                    .qwen4_hc_mix(normalized)?
+                    .reshape(&[1, self.hidden])?;
+                let injection = injections
+                    .as_ref()
+                    .map(|rows| rows[index].qwen4_hc_gate()?.reshape(&[1, STREAMS]))
+                    .transpose()?;
+                Ok((mixed, injection))
+            })
+            .collect()
     }
 
     /// `streams + gate (x) branch`, per stream.
@@ -789,49 +832,97 @@ out[i] = value * SCALE;",
     }
 
     fn forward(&mut self, x: &Array) -> Result<Array> {
-        let d = self.d;
         let rows = x.shape()[0];
         let start = self.offset;
-        let end = start.checked_add(rows).context("QSA offset overflow")?;
-        // Indexer: queries now, block keys into the cache.
-        let qk = self.index.forward(x)?.astype(Dtype::Float16)?.reshape(&[
+        let (index, key, value) = (
+            self.index.forward(x)?,
+            self.k.forward(x)?,
+            self.v.forward(x)?,
+        );
+        let qk = self.store(&index, &key, &value, rows)?;
+        let gated = self.attention(
+            &qk,
+            &self.q.forward(x)?,
             rows,
-            d.index_heads + 1,
-            d.index_dim,
-        ])?;
+            start,
+            self.keys.view()?,
+            self.values.view()?,
+        )?;
+        self.out.forward(&gated)?.astype(Dtype::Float32)
+    }
+
+    /// Cache-writing half of a pass over `rows` rows, from the raw `index`, `key` and `value`
+    /// projections: block keys, K/V rows and offset. Returns the indexer rows
+    /// `[rows, index_heads + 1, index_dim]` (F16) the attention reads its queries from.
+    fn store(&mut self, index: &Array, key: &Array, value: &Array, rows: i32) -> Result<Array> {
+        let start = self.offset;
+        let end = start.checked_add(rows).context("QSA offset overflow")?;
+        let qk = self.index_rows(index, rows)?;
+        self.keys.append(&self.key_rows(key, rows, start)?)?;
+        self.values.append(&self.value_rows(value, rows)?)?;
+        self.offset = end;
+        Ok(qk)
+    }
+
+    /// Indexer rows `[rows, index_heads + 1, index_dim]` (F16) of the raw `index` projection:
+    /// queries for the attention, block keys appended to the cache (rows from `self.offset`).
+    fn index_rows(&mut self, index: &Array, rows: i32) -> Result<Array> {
+        let d = self.d;
+        let qk = index
+            .astype(Dtype::Float16)?
+            .reshape(&[rows, d.index_heads + 1, d.index_dim])?;
         self.append_index(
             &qk.slice(1, d.index_heads, d.index_heads + 1)?
                 .reshape(&[rows, d.index_dim])?,
         )?;
-        // Keys and values.
-        let key = self
-            .k_norm
+        Ok(qk)
+    }
+
+    /// Normalized, rotated cache keys `[1, kv_heads, rows, head_dim]` of rows from `start`.
+    fn key_rows(&self, key: &Array, rows: i32, start: i32) -> Result<Array> {
+        let d = self.d;
+        self.k_norm
             .forward(
-                &self
-                    .k
-                    .forward(x)?
-                    .astype(Dtype::Float16)?
+                &key.astype(Dtype::Float16)?
                     .reshape(&[rows, d.kv_heads, d.head_dim])?,
             )?
             .transpose(&[1, 0, 2])?
             .reshape(&[1, d.kv_heads, rows, d.head_dim])?
-            .rope(d.rope_dims, d.theta, start)?;
-        let value = self
-            .v
-            .forward(x)?
+            .rope(d.rope_dims, d.theta, start)
+    }
+
+    /// Cache values `[1, kv_heads, rows, head_dim]`.
+    fn value_rows(&self, value: &Array, rows: i32) -> Result<Array> {
+        let d = self.d;
+        value
             .astype(Dtype::Float16)?
             .reshape(&[rows, d.kv_heads, d.head_dim])?
             .transpose(&[1, 0, 2])?
-            .reshape(&[1, d.kv_heads, rows, d.head_dim])?;
-        self.keys.append(&key)?;
-        self.values.append(&value)?;
-        self.offset = end;
+            .reshape(&[1, d.kv_heads, rows, d.head_dim])
+    }
+
+    /// Attention half of a pass whose `rows` rows start at `start` and are already stored:
+    /// the gated attention output `[rows, heads * head_dim]` of the raw `query` projection.
+    /// `keys` and `values` are the cache rows up to the last of these rows.
+    fn attention(
+        &self,
+        qk: &Array,
+        query: &Array,
+        rows: i32,
+        start: i32,
+        keys: &Array,
+        values: &Array,
+    ) -> Result<Array> {
+        let d = self.d;
+        let end = start.checked_add(rows).context("QSA offset overflow")?;
+        ensure!(
+            end == self.offset && keys.shape()[2] == end && values.shape()[2] == end,
+            "QSA attention rows are not the stored rows"
+        );
         // Gated queries.
-        let qg =
-            self.q
-                .forward(x)?
-                .astype(Dtype::Float16)?
-                .reshape(&[rows, d.heads, 2 * d.head_dim])?;
+        let qg = query
+            .astype(Dtype::Float16)?
+            .reshape(&[rows, d.heads, 2 * d.head_dim])?;
         let gate = qg
             .slice(2, d.head_dim, 2 * d.head_dim)?
             .reshape(&[rows, d.heads * d.head_dim])?;
@@ -841,8 +932,6 @@ out[i] = value * SCALE;",
             .transpose(&[1, 0, 2])?
             .reshape(&[1, d.heads, rows, d.head_dim])?
             .rope(d.rope_dims, d.theta, start)?;
-        let keys = self.keys.view()?;
-        let values = self.values.view()?;
         let scale = 1. / (d.head_dim as f32).sqrt();
         let visible_last = end / d.ratio;
         let attention = if visible_last <= d.index_blocks {
@@ -867,11 +956,123 @@ out[i] = value * SCALE;",
                 )?
             }
         };
-        let gated = attention
+        attention
             .transpose(&[0, 2, 1, 3])?
             .reshape(&[rows, d.heads * d.head_dim])?
-            .mul(&gate.sigmoid()?)?;
-        self.out.forward(&gated)?.astype(Dtype::Float32)
+            .mul(&gate.sigmoid()?)
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-MTP: verification rows `[1, hidden]` appended with the
+    /// arithmetic of a decode row (norms, RoPE, indexer and attention per row); the five
+    /// projections read their weights once for all rows, and the K/V rows are written in one
+    /// append, each row attending over the cache cut at its own position (appending row by row
+    /// would copy the whole cache for every row still to evaluate). Returns each row's branch
+    /// output and the position after it, for a partial commit.
+    fn verify_rows(&mut self, rows: &[Array]) -> Result<(Vec<Array>, Vec<QsaMark>)> {
+        let count = i32::try_from(rows.len())?;
+        let start = self.offset;
+        start.checked_add(count).context("QSA offset overflow")?;
+        let index = self.index.forward_rows(rows)?;
+        let key = self.k.forward_rows(rows)?;
+        let value = self.v.forward_rows(rows)?;
+        let query = self.q.forward_rows(rows)?;
+        let mut keys = Vec::with_capacity(rows.len());
+        let mut values = Vec::with_capacity(rows.len());
+        for (row, position) in (start..).enumerate().take(rows.len()) {
+            keys.push(self.key_rows(&key[row], 1, position)?);
+            values.push(self.value_rows(&value[row], 1)?);
+        }
+        self.keys
+            .append(&Array::concatenate(&keys.iter().collect::<Vec<_>>(), 2)?)?;
+        self.values
+            .append(&Array::concatenate(&values.iter().collect::<Vec<_>>(), 2)?)?;
+        let mut gated = Vec::with_capacity(rows.len());
+        let mut marks = Vec::with_capacity(rows.len());
+        for (row, position) in (start..).enumerate().take(rows.len()) {
+            let qk = self.index_rows(&index[row], 1)?;
+            self.offset = position + 1;
+            let visible_keys = self.keys.view()?.slice(2, 0, position + 1)?;
+            let visible_values = self.values.view()?.slice(2, 0, position + 1)?;
+            gated.push(self.attention(
+                &qk,
+                &query[row],
+                1,
+                position,
+                &visible_keys,
+                &visible_values,
+            )?);
+            marks.push(self.mark()?);
+        }
+        let outputs = self
+            .out
+            .forward_rows(&gated)?
+            .iter()
+            .map(|output| output.astype(Dtype::Float32))
+            .collect::<Result<Vec<_>>>()?;
+        Ok((outputs, marks))
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-MTP: the cache rows of `x [T, hidden]` without their attention
+    /// output (known history of the MTP head).
+    fn append_cache(&mut self, x: &Array) -> Result<()> {
+        let rows = x.shape()[0];
+        let (index, key, value) = (
+            self.index.forward(x)?,
+            self.k.forward(x)?,
+            self.v.forward(x)?,
+        );
+        self.store(&index, &key, &value, rows)?;
+        Ok(())
+    }
+
+    /// Evaluates the cache rows, block keys and indexer tail.
+    fn eval_cache(&self) -> Result<()> {
+        let arrays = [
+            self.keys.view.as_ref(),
+            self.values.view.as_ref(),
+            self.blocks.as_ref(),
+            self.index_tail.as_ref(),
+        ];
+        Array::eval_many(&arrays.into_iter().flatten().collect::<Vec<_>>())
+    }
+
+    /// The current position: what [`Self::restore`] needs to come back to it.
+    fn mark(&self) -> Result<QsaMark> {
+        Ok(QsaMark {
+            offset: self.offset,
+            blocks: self.blocks.as_ref().map_or(0, |blocks| blocks.shape()[0]),
+            tail: self.index_tail.as_ref().map(Array::try_clone).transpose()?,
+        })
+    }
+
+    /// Goes back to `mark`, a position at or before the current one whose rows are still in
+    /// the caches (any position, not only a block boundary: the mark carries the indexer tail).
+    fn restore(&mut self, mark: &QsaMark) -> Result<()> {
+        let ratio = self.d.ratio;
+        ensure!(
+            qsa_mark_valid(
+                mark.offset,
+                mark.blocks,
+                mark.tail.as_ref().map_or(0, |tail| tail.shape()[0]),
+                self.offset,
+                self.blocks.as_ref().map_or(0, |blocks| blocks.shape()[0]),
+                ratio,
+            ),
+            "invalid QSA mark"
+        );
+        if mark.offset == 0 {
+            self.reset();
+            return Ok(());
+        }
+        self.keys.rewind(mark.offset)?;
+        self.values.rewind(mark.offset)?;
+        self.blocks = match &self.blocks {
+            Some(blocks) if mark.blocks > 0 => Some(blocks.slice(0, 0, mark.blocks)?),
+            _ => None,
+        };
+        self.index_tail = mark.tail.as_ref().map(Array::try_clone).transpose()?;
+        self.offset = mark.offset;
+        Ok(())
     }
 
     /// SPEED-2026-12-04-QWEN4-PCACHE: goes back to `offset` rows, a whole number of blocks. The
@@ -972,6 +1173,32 @@ out[i] = allowed ? half(0.0h) : half(-INFINITY);",
     }
 }
 
+/// ENGINE-2026-12-04-QWEN4-MTP: a position of a QSA cache: rows, complete blocks and the raw
+/// indexer keys of the incomplete block.
+struct QsaMark {
+    offset: i32,
+    blocks: i32,
+    tail: Option<Array>,
+}
+
+/// Whether a mark (`offset` rows, `blocks` block keys, `tail` pending indexer rows) is a
+/// position a cache now holding `live_offset` rows and `live_blocks` block keys can go back to.
+fn qsa_mark_valid(
+    offset: i32,
+    blocks: i32,
+    tail: i32,
+    live_offset: i32,
+    live_blocks: i32,
+    ratio: i32,
+) -> bool {
+    ratio > 0
+        && offset >= 0
+        && offset <= live_offset
+        && blocks == offset / ratio
+        && tail == offset % ratio
+        && blocks <= live_blocks
+}
+
 enum Mixer {
     Gdn(Box<GatedDelta>),
     Qsa(Box<Qsa>),
@@ -988,8 +1215,27 @@ struct Layer {
 
 impl Layer {
     fn load(c: &Checkpoint, index: usize, config: &TextConfig, d: &Dims) -> Result<Self> {
-        let p = format!("model.language_model.layers.{index}");
-        let mixer = if config.layer_types[index] == "linear_attention" {
+        Self::load_at(
+            c,
+            &format!("model.language_model.layers.{index}"),
+            config.layer_types[index] == "linear_attention",
+            config.ple_layer_ids.contains(&(index + 1)),
+            config,
+            d,
+        )
+    }
+
+    /// The layer stored under `p`: a GDN mixer when `linear`, QSA otherwise; `ple` adds the
+    /// n-gram injection ahead of it.
+    fn load_at(
+        c: &Checkpoint,
+        p: &str,
+        linear: bool,
+        ple: bool,
+        config: &TextConfig,
+        d: &Dims,
+    ) -> Result<Self> {
+        let mixer = if linear {
             Mixer::Gdn(Box::new(
                 GatedDelta::load(
                     c,
@@ -1019,9 +1265,7 @@ impl Layer {
                 config.num_experts,
                 config.num_experts_per_tok,
             )?,
-            ple: config
-                .ple_layer_ids
-                .contains(&(index + 1))
+            ple: ple
                 .then(|| Ple::load(c, &format!("{p}.ple"), d, config.heads_per_ngram))
                 .transpose()?,
             hidden: d.hidden,
@@ -1073,6 +1317,112 @@ impl Layer {
         })
     }
 
+    /// ENGINE-2026-12-04-QWEN4-MTP: [`Self::forward`] of 2 to 8 verification rows, each a
+    /// `[1, 4H]` stream array replaced by its output. Every row keeps the arithmetic of a
+    /// decode row; only the weight reads are shared between rows (EXL3 projections batched,
+    /// dense F16 weights through the multi-row GEMV, GDN through its verification pass).
+    /// Returns what a partial commit needs to come back to the state after each row.
+    fn verify(&mut self, rows: &mut [Array], tokens: &[u32]) -> Result<LayerMarks> {
+        ensure!(
+            rows.len() == tokens.len() && (2..=8).contains(&rows.len()),
+            "invalid Qwen4-MoE verification rows"
+        );
+        let count = i32::try_from(rows.len())?;
+        let hidden = self.hidden;
+        let mut marks = LayerMarks::default();
+        if let Some(ple) = &mut self.ple {
+            // the PLE reads one table row per token and keeps a history: one row at a time
+            for (row, &token) in rows.iter_mut().zip(tokens) {
+                *row = ple.forward(row, &[token])?;
+                marks.ple.push(ple.state()?);
+            }
+        }
+        let read = self.attn_hc.read_rows(rows)?;
+        let branches = match &mut self.mixer {
+            Mixer::Gdn(gdn) => {
+                let inputs = read
+                    .iter()
+                    .map(|(mixed, _)| mixed.astype(Dtype::Float16)?.reshape(&[1, 1, hidden]))
+                    .collect::<Result<Vec<_>>>()?;
+                let output = gdn.forward_verification_dflash(&Array::concatenate(
+                    &inputs.iter().collect::<Vec<_>>(),
+                    1,
+                )?)?;
+                (0..count)
+                    .map(|row| output.slice(1, row, row + 1)?.reshape(&[1, hidden]))
+                    .collect::<Result<Vec<_>>>()?
+            }
+            Mixer::Qsa(qsa) => {
+                let inputs = read
+                    .iter()
+                    .map(|(mixed, _)| mixed.try_clone())
+                    .collect::<Result<Vec<_>>>()?;
+                let (outputs, positions) = qsa.verify_rows(&inputs)?;
+                marks.qsa = positions;
+                outputs
+            }
+        };
+        let mut streams = Vec::with_capacity(rows.len());
+        for ((row, branch), (_, gate)) in rows.iter().zip(&branches).zip(&read) {
+            streams.push(Hc::write(
+                row,
+                branch,
+                gate.as_ref().context("missing attention injection")?,
+                hidden,
+            )?);
+        }
+        let read = self.mlp_hc.read_rows(&streams)?;
+        let inputs = read
+            .iter()
+            .map(|(mixed, _)| mixed.try_clone())
+            .collect::<Result<Vec<_>>>()?;
+        let outputs = self.moe.forward_verification_rows(&inputs)?;
+        for (((row, streams), output), (_, gate)) in
+            rows.iter_mut().zip(&streams).zip(&outputs).zip(&read)
+        {
+            *row = Hc::write(
+                streams,
+                output,
+                gate.as_ref().context("missing MoE injection")?,
+                hidden,
+            )?;
+        }
+        Ok(marks)
+    }
+
+    /// Keeps the first `retained` of the `total` rows of the last [`Self::verify`].
+    fn commit(&mut self, marks: &LayerMarks, retained: i32, total: i32) -> Result<()> {
+        ensure!(
+            retained > 0 && retained <= total,
+            "invalid Qwen4-MoE verification commit"
+        );
+        let kept = usize::try_from(retained - 1)?;
+        match &mut self.mixer {
+            // always called: it also drops the tape of the verification
+            Mixer::Gdn(gdn) => gdn.commit_verification_prefix(retained, total)?,
+            Mixer::Qsa(qsa) if retained < total => {
+                qsa.restore(
+                    marks
+                        .qsa
+                        .get(kept)
+                        .context("missing QSA verification mark")?,
+                )?;
+            }
+            Mixer::Qsa(_) => {}
+        }
+        if retained < total
+            && let Some(ple) = &mut self.ple
+        {
+            ple.set_state(
+                marks
+                    .ple
+                    .get(kept)
+                    .context("missing PLE verification state")?,
+            )?;
+        }
+        Ok(())
+    }
+
     fn reset(&mut self) {
         match &mut self.mixer {
             Mixer::Gdn(gdn) => gdn.reset(),
@@ -1115,6 +1465,35 @@ impl Layer {
     }
 }
 
+/// ENGINE-2026-12-04-QWEN4-MTP: the states of one layer after each row of a verification
+/// (empty for what the layer does not have; a GDN keeps its own tape).
+#[derive(Default)]
+struct LayerMarks {
+    qsa: Vec<QsaMark>,
+    ple: Vec<PleState>,
+}
+
+/// A verification pass waiting for [`Qwen4Moe::commit_verified`].
+struct Verification {
+    /// Position before the pass.
+    base: i32,
+    layers: Vec<LayerMarks>,
+    /// Output streams `[1, 4H]` of every row.
+    hidden: Vec<Array>,
+}
+
+/// Most rows of one verification: the anchor and three drafts.
+pub const MAX_VERIFY_ROWS: usize = 4;
+
+/// Position after keeping `retained` of the `total` rows verified from `base`, when the cache
+/// is still where that verification left it (`offset`).
+fn verified_offset(base: i32, total: usize, retained: usize, offset: i32) -> Option<i32> {
+    let total = i32::try_from(total).ok()?;
+    let retained = i32::try_from(retained).ok()?;
+    (base > 0 && retained >= 1 && retained <= total && base.checked_add(total)? == offset)
+        .then(|| base + retained)
+}
+
 /// The streams after the mixer, the MoE input read from them and its injection gates.
 struct Mixed {
     streams: Array,
@@ -1150,6 +1529,11 @@ pub struct Qwen4Prefix {
     epoch: u64,
     offset: i32,
     layers: Vec<LayerState>,
+    /// ENGINE-2026-12-04-QWEN4-MTP: output streams `[1, 4H]` of the prefix's last row, which the
+    /// MTP head pairs with the next token.
+    hidden: Option<Array>,
+    /// ENGINE-2026-12-04-QWEN4-MTP: where the MTP head's own cache was at this position.
+    head: Option<mtp::Qwen4MtpPrefix>,
 }
 
 impl Qwen4Prefix {
@@ -1158,11 +1542,25 @@ impl Qwen4Prefix {
     }
 
     fn arrays(&self) -> impl Iterator<Item = &Array> {
-        self.layers.iter().flat_map(|layer| {
-            let gdn = layer.gdn.iter().flat_map(|(conv, state)| [conv, state]);
-            let ple = layer.ple.iter().filter_map(|(history, _)| history.as_ref());
-            gdn.chain(ple)
-        })
+        self.layers
+            .iter()
+            .flat_map(|layer| {
+                let gdn = layer.gdn.iter().flat_map(|(conv, state)| [conv, state]);
+                let ple = layer.ple.iter().filter_map(|(history, _)| history.as_ref());
+                gdn.chain(ple)
+            })
+            .chain(&self.hidden)
+            .chain(self.head.iter().filter_map(mtp::Qwen4MtpPrefix::tail))
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-MTP: keeps the MTP head's position with this prefix.
+    pub fn set_head(&mut self, head: mtp::Qwen4MtpPrefix) {
+        self.head = Some(head);
+    }
+
+    /// The MTP head's position saved with this prefix, if any.
+    pub fn head(&self) -> Option<&mtp::Qwen4MtpPrefix> {
+        self.head.as_ref()
     }
 
     pub fn retained_bytes(&self) -> Result<usize> {
@@ -1250,6 +1648,15 @@ pub struct Qwen4Moe {
     epoch: u64,
     /// SPEED-2026-12-04-QWEN4-PIPE: the Qwen3.6 start schedule (`MLXL3_QWEN4_PIPELINE_STRIDE`).
     early_pipeline: Option<usize>,
+    /// ENGINE-2026-12-04-QWEN4-MTP: output streams `[1, 4H]` (F32) of the last committed row,
+    /// which the MTP head pairs with the next token.
+    last_hidden: Option<Array>,
+    /// ENGINE-2026-12-04-QWEN4-MTP: verification rows waiting for [`Self::commit_verified`].
+    pending: Option<Verification>,
+    /// The checkpoint directory, where the integrated MTP head is read from.
+    path: PathBuf,
+    /// Whether that checkpoint carries the `mtp.*` head.
+    mtp_head: bool,
 }
 
 const EMBEDDINGS: &str = "model.language_model.embed_tokens";
@@ -1346,7 +1753,21 @@ impl Qwen4Moe {
             offset: 0,
             epoch: 0,
             early_pipeline,
+            last_hidden: None,
+            pending: None,
+            path: c.path.clone(),
+            mtp_head: c.tensors.contains_key(mtp::HEAD_MARKER),
         })
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-MTP: the checkpoint directory this model was loaded from.
+    pub fn checkpoint_path(&self) -> &Path {
+        &self.path
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-MTP: whether the checkpoint carries the integrated MTP head.
+    pub fn has_mtp_head(&self) -> bool {
+        self.mtp_head
     }
 
     pub fn context_limit(&self) -> i32 {
@@ -1364,6 +1785,22 @@ impl Qwen4Moe {
     /// Logits `[1, 1, vocab]` of the last of `tokens` after appending all of them, in chunks of
     /// at most `PREFILL_CHUNK` rows. On error the cache is reset.
     pub fn forward_tokens(&mut self, tokens: &[u32]) -> Result<Array> {
+        Ok(self.forward_chunks(tokens)?.0)
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-MTP: [`Self::forward_tokens`] of one prompt chunk (at most
+    /// [`PREFILL_CHUNK`] tokens), with the output streams `[T, 4H]` (F32) of its rows: the
+    /// hidden states an MTP head pairs with the following tokens. Same pass, same logits.
+    pub fn forward_chunk_hidden(&mut self, tokens: &[u32]) -> Result<(Array, Array)> {
+        ensure!(
+            tokens.len() <= PREFILL_CHUNK,
+            "Qwen4-MoE prompt chunk is longer than {PREFILL_CHUNK} tokens"
+        );
+        self.forward_chunks(tokens)
+    }
+
+    /// [`Self::forward_tokens`], with the output streams of the last chunk.
+    fn forward_chunks(&mut self, tokens: &[u32]) -> Result<(Array, Array)> {
         // SPEED-2026-12-04-QWEN4-D1: single-row F32 projections read their F16 weights in place.
         let result = crate::lfm2::with_mixed_gemv(|| {
             ensure!(!tokens.is_empty(), "empty Qwen4-MoE token batch");
@@ -1379,7 +1816,8 @@ impl Qwen4Moe {
             }
             let streams = streams.context("empty Qwen4-MoE token batch")?;
             let last = streams.shape()[0];
-            self.logits(&streams.slice(0, last - 1, last)?)
+            let logits = self.logits(&streams.slice(0, last - 1, last)?)?;
+            Ok((logits, streams))
         });
         if result.is_err() {
             self.reset();
@@ -1411,6 +1849,10 @@ impl Qwen4Moe {
             !tokens.is_empty() && tokens.iter().all(|&t| t < self.dims.vocab as u32),
             "Qwen4-MoE token batch is empty or outside vocabulary"
         );
+        ensure!(
+            self.pending.is_none(),
+            "Qwen4-MoE has an uncommitted verification"
+        );
         let rows = i32::try_from(tokens.len())?;
         let end = self
             .offset
@@ -1432,7 +1874,141 @@ impl Qwen4Moe {
             }
         }
         self.offset = end;
+        // ENGINE-2026-12-04-QWEN4-MTP: a view of the pass, evaluated with it
+        self.last_hidden = Some(streams.slice(0, rows - 1, rows)?);
         Ok(streams)
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-MTP: output streams `[1, 4H]` (F32) of the last committed row.
+    pub fn mtp_hidden(&self) -> Result<&Array> {
+        ensure!(
+            self.pending.is_none(),
+            "Qwen4-MoE has an uncommitted verification"
+        );
+        self.last_hidden
+            .as_ref()
+            .context("Qwen4-MoE has no committed row")
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-MTP: the F16/BF16 embedding rows `[T, H]` of `tokens`.
+    fn embedding_rows(&self, tokens: &[u32]) -> Result<Array> {
+        ensure!(
+            !tokens.is_empty() && tokens.iter().all(|&t| t < self.dims.vocab as u32),
+            "Qwen4-MoE token batch is empty or outside vocabulary"
+        );
+        let ids = tokens.iter().map(|&t| t as i32).collect::<Vec<_>>();
+        self.embeddings
+            .take(&Array::from_i32(&ids, &[i32::try_from(ids.len())?])?, 0)
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-MTP: logits `[1, R, vocab]` of `tokens` (2 to
+    /// [`MAX_VERIFY_ROWS`]: an anchor and its draft continuation) appended after the current
+    /// position. Each row is computed with the arithmetic of a decode row and only the weight
+    /// reads are shared, so row `r` is meant to equal the logits [`Self::forward`] gives after
+    /// `tokens[..=r]` (to be checked bit for bit on a GPU: `verify_rows_match_serial_decode`).
+    /// The rows stay pending until [`Self::commit_verified`] keeps a prefix of them. On error
+    /// the cache is reset.
+    pub fn verify_rows(&mut self, tokens: &[u32]) -> Result<Array> {
+        let result = crate::lfm2::with_mixed_gemv(|| self.verify_rows_inner(tokens));
+        if result.is_err() {
+            self.reset();
+        }
+        result
+    }
+
+    fn verify_rows_inner(&mut self, tokens: &[u32]) -> Result<Array> {
+        ensure!(
+            self.pending.is_none(),
+            "Qwen4-MoE has an uncommitted verification"
+        );
+        ensure!(
+            (2..=MAX_VERIFY_ROWS).contains(&tokens.len())
+                && tokens.iter().all(|&t| t < self.dims.vocab as u32),
+            "invalid Qwen4-MoE verification tokens"
+        );
+        let base = self.offset;
+        ensure!(base > 0, "Qwen4-MoE verification needs a prefilled cache");
+        let count = i32::try_from(tokens.len())?;
+        let end = base
+            .checked_add(count)
+            .context("Qwen4-MoE position overflow")?;
+        ensure!(end <= self.dims.context, "Qwen4-MoE context is full");
+        let mut rows = tokens
+            .iter()
+            .map(|&token| self.embed(&[token]))
+            .collect::<Result<Vec<_>>>()?;
+        let layers = self.layers.len();
+        let early = self.early_pipeline;
+        let mut marks = Vec::with_capacity(layers);
+        for (index, layer) in self.layers.iter_mut().enumerate() {
+            marks.push(layer.verify(&mut rows, tokens)?);
+            if decode_pipeline() && pipeline_point(index, layers, early, pipeline_stride()) {
+                Array::async_eval_all(&rows.iter().collect::<Vec<_>>())?;
+            }
+        }
+        let inputs = self
+            .mixer
+            .read_rows(&rows)?
+            .iter()
+            .map(|(mixed, _)| mixed.astype(Dtype::Float16))
+            .collect::<Result<Vec<_>>>()?;
+        let outputs = self.head.forward_rows(&inputs)?;
+        let logits = Array::concatenate(&outputs.iter().collect::<Vec<_>>(), 0)?.reshape(&[
+            1,
+            count,
+            self.dims.vocab,
+        ])?;
+        logits.eval()?;
+        self.offset = end;
+        self.pending = Some(Verification {
+            base,
+            layers: marks,
+            hidden: rows,
+        });
+        Ok(logits)
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-MTP: keeps the first `retained` rows of the pending verification
+    /// (the anchor and the accepted drafts) and takes the others out of every cache. Returns
+    /// the output streams `[1, 4H]` of the retained rows; the last one is the new
+    /// [`Self::mtp_hidden`]. On error the cache is reset.
+    pub fn commit_verified(&mut self, retained: usize) -> Result<Vec<Array>> {
+        let result = self.commit_verified_inner(retained);
+        if result.is_err() {
+            self.reset();
+        }
+        result
+    }
+
+    fn commit_verified_inner(&mut self, retained: usize) -> Result<Vec<Array>> {
+        let Verification {
+            base,
+            layers,
+            mut hidden,
+        } = self
+            .pending
+            .take()
+            .context("Qwen4-MoE has no pending verification")?;
+        let total = hidden.len();
+        let offset = verified_offset(base, total, retained, self.offset)
+            .context("invalid Qwen4-MoE verification commit")?;
+        ensure!(
+            layers.len() == self.layers.len(),
+            "Qwen4-MoE verification does not match the layers"
+        );
+        let (kept, rows) = (i32::try_from(retained)?, i32::try_from(total)?);
+        for (layer, marks) in self.layers.iter_mut().zip(&layers) {
+            layer.commit(marks, kept, rows)?;
+        }
+        self.offset = offset;
+        hidden.truncate(retained);
+        self.last_hidden = Some(
+            hidden
+                .last()
+                .context("empty Qwen4-MoE verification")?
+                .try_clone()?,
+        );
+        Ok(hidden)
     }
 
     /// The four streams `[T, 4H]` (F32) of `tokens`, each a copy of the token embedding.
@@ -1452,6 +2028,10 @@ impl Qwen4Moe {
     /// [`Self::resume_prefix`] while the live caches still hold its rows.
     pub fn prefix_snapshot(&self) -> Result<Qwen4Prefix> {
         ensure!(self.offset > 0, "an empty Qwen4-MoE cache has no prefix");
+        ensure!(
+            self.pending.is_none(),
+            "Qwen4-MoE has an uncommitted verification"
+        );
         let mut prefix = Qwen4Prefix {
             epoch: self.epoch,
             offset: self.offset,
@@ -1460,12 +2040,22 @@ impl Qwen4Moe {
                 .iter()
                 .map(Layer::state)
                 .collect::<Result<Vec<_>>>()?,
+            hidden: self
+                .last_hidden
+                .as_ref()
+                .map(Array::try_clone)
+                .transpose()?,
+            head: None,
         };
         // the saved states must not keep the graph of the pass that produced them
         Array::eval_many(&prefix.arrays().collect::<Vec<_>>())?;
         // nor the chunk a view was cut from: a PLE history is nine rows of a whole chunk
         for layer in &mut prefix.layers {
             layer.compact()?;
+        }
+        // the last row is a view of its whole prompt chunk
+        if let Some(hidden) = &mut prefix.hidden {
+            *hidden = hidden.compact_exact_for_cache()?;
         }
         Ok(prefix)
     }
@@ -1474,7 +2064,8 @@ impl Qwen4Moe {
     /// no other resume since), at or before the current position, on a block boundary. Returns
     /// whether it did; a refusal changes nothing. On error the cache is reset.
     pub fn resume_prefix(&mut self, prefix: &Qwen4Prefix) -> Result<bool> {
-        if prefix.epoch != self.epoch
+        if self.pending.is_some()
+            || prefix.epoch != self.epoch
             || prefix.offset <= 0
             || prefix.offset > self.offset
             || prefix.offset % self.dims.ratio != 0
@@ -1492,6 +2083,7 @@ impl Qwen4Moe {
             return Err(error.context("Qwen4-MoE prefix resume failed; its cache was reset"));
         }
         self.offset = prefix.offset;
+        self.last_hidden = prefix.hidden.as_ref().map(Array::try_clone).transpose()?;
         // rows past the prefix are about to be overwritten: later positions are gone
         self.epoch = self.epoch.wrapping_add(1);
         Ok(true)
@@ -1500,11 +2092,16 @@ impl Qwen4Moe {
     pub fn reset(&mut self) {
         self.offset = 0;
         self.epoch = self.epoch.wrapping_add(1);
+        self.last_hidden = None;
+        self.pending = None;
         for layer in &mut self.layers {
             layer.reset();
         }
     }
 }
+
+mod mtp;
+pub use mtp::{Qwen4MtpHead, Qwen4MtpPrefix, Qwen4MtpSession};
 
 #[cfg(test)]
 mod tests;

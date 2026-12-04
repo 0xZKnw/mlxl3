@@ -3099,6 +3099,8 @@ fn default_mtp_depth() -> usize {
 enum ChatMtpHead {
     Qwen(Box<mlxl3_native::mtp::Head>),
     Flash(Box<mlxl3_native::qwen4::FlashMtpHead>),
+    /// ENGINE-2026-12-04-QWEN4-MTP: the head stored in the Qwen4-MoE checkpoint itself.
+    Qwen4(Box<mlxl3_native::qwen4_moe::Qwen4MtpHead>),
 }
 #[cfg(all(feature = "mlx", feature = "chat"))]
 impl ChatMtpHead {
@@ -3114,6 +3116,9 @@ impl ChatMtpHead {
             NativeChatModel::Flash(target) => Ok(Self::Flash(Box::new(
                 mlxl3_native::qwen4::FlashMtpHead::load(&checkpoint::inspect(path)?, target)?,
             ))),
+            NativeChatModel::Qwen4(target) => Ok(Self::Qwen4(Box::new(
+                mlxl3_native::qwen4_moe::Qwen4MtpHead::load(path, target)?,
+            ))),
             _ => bail!("MTP requires a supported Qwen target"),
         }
     }
@@ -3124,13 +3129,29 @@ impl ChatMtpHead {
                 head.reset();
                 Ok(())
             }
+            Self::Qwen4(head) => {
+                head.reset();
+                Ok(())
+            }
         }
+    }
+}
+
+/// Whether `model` can decode with an MTP head: Qwen3.5-family targets with a separate head,
+/// Flash Next and (ENGINE-2026-12-04-QWEN4-MTP) Qwen4-MoE checkpoints that carry their own.
+#[cfg(all(feature = "mlx", feature = "chat"))]
+fn mtp_target(model: &NativeChatModel) -> bool {
+    match model {
+        NativeChatModel::Qwen(_) | NativeChatModel::Flash(_) => true,
+        NativeChatModel::Qwen4(target) => target.has_mtp_head(),
+        _ => false,
     }
 }
 #[cfg(all(feature = "mlx", feature = "chat"))]
 enum ChatMtpSession {
     Qwen(Box<mlxl3_native::mtp::Session>),
     Flash(mlxl3_native::qwen4::FlashMtpSession),
+    Qwen4(mlxl3_native::qwen4_moe::Qwen4MtpSession),
 }
 #[cfg(all(feature = "mlx", feature = "chat"))]
 impl ChatMtpSession {
@@ -3143,6 +3164,9 @@ impl ChatMtpSession {
                 anyhow::ensure!(depth == 1, "Flash MTP supports depth 1");
                 Ok(Self::Flash(Default::default()))
             }
+            ChatMtpHead::Qwen4(_) => Ok(Self::Qwen4(
+                mlxl3_native::qwen4_moe::Qwen4MtpSession::new(depth)?,
+            )),
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -3171,6 +3195,9 @@ impl ChatMtpSession {
             (Self::Flash(session), NativeChatModel::Flash(target), ChatMtpHead::Flash(head)) => {
                 session.advance_sampled(target, head, anchor, context, remaining, Some(draw))
             }
+            (Self::Qwen4(session), NativeChatModel::Qwen4(target), ChatMtpHead::Qwen4(head)) => {
+                session.advance_sampled(target, head, anchor, context, remaining, Some(draw))
+            }
             _ => bail!("MTP head and target do not match"),
         }
     }
@@ -3194,13 +3221,16 @@ impl ChatMtpSession {
                 s.depth_blocks,
             ),
             Self::Flash(s) => (s.proposed, s.accepted, s.blocks, 0, [0, s.blocks, 0, 0]),
+            Self::Qwen4(s) => (s.proposed, s.accepted, s.blocks, 0, s.depth_blocks),
         }
     }
-    /// Head and prompt-lookup cycles by width and accepted prefix (Qwen only).
+    /// Head and prompt-lookup cycles by width and accepted prefix (none for Flash; Qwen4 has
+    /// no prompt lookup).
     fn accept_histograms(&self) -> Option<[mlxl3_native::speculative::AcceptHistogram; 2]> {
         match self {
             Self::Qwen(s) => Some([s.accept_histogram, s.lookup_accept_histogram]),
             Self::Flash(_) => None,
+            Self::Qwen4(s) => Some([s.accept_histogram, Default::default()]),
         }
     }
 }
@@ -3218,6 +3248,113 @@ fn prefill_flash_mtp(
     };
     *cache = None;
     Ok((target.prefill_mtp(head, tokens, cancelled)?, None, 0))
+}
+
+/// ENGINE-2026-12-04-QWEN4-MTP: the Qwen4 prefill with its integrated MTP head. The trunk
+/// reads the same chunks as the plain prefill (same logits); the head caches the pair (output
+/// streams of token `i`, token `i + 1`) for every prompt token but the last, whose pair is the
+/// first decode cycle's. The prompt cache keeps working: the trunk prefix carries the head's
+/// position, and both go back to it when their live caches still hold its rows.
+#[cfg(all(feature = "mlx", feature = "chat"))]
+fn prefill_qwen4_mtp(
+    model: &mut NativeChatModel,
+    head: &mut mlxl3_native::qwen4_moe::Qwen4MtpHead,
+    tokens: &[u32],
+    cache: &mut Option<PromptCache>,
+    conversation: &str,
+    reuse: bool,
+    cancelled: &AtomicBool,
+) -> Result<(mlxl3_native::array::Array, Option<DFlashChat>, usize)> {
+    use mlxl3_native::qwen4_moe::PREFILL_CHUNK as CHUNK;
+    let result = (|| {
+        let checkpoint = tokens.len() / CHUNK * CHUNK;
+        let previous = cache.take().filter(|saved| {
+            reuse
+                && qwen4_prompt_cache()
+                && saved.conversation == conversation
+                && mlxl3_native::reusable_prefix_len(&saved.tokens, tokens, CHUNK) > 0
+        });
+        let mut cached = 0;
+        let mut logits = None;
+        {
+            let NativeChatModel::Qwen4(target) = &mut *model else {
+                bail!("Qwen4 MTP requires a Qwen4-MoE target");
+            };
+            if let Some(PromptCache {
+                tokens: saved_tokens,
+                state: CacheState::Qwen4(prefix),
+                logits: saved_logits,
+                ..
+            }) = previous
+                && usize::try_from(prefix.offset()).ok() == Some(saved_tokens.len())
+                && let Some(position) = prefix.head()
+                && head.can_resume(position, prefix.offset())
+                && target.resume_prefix(&prefix)?
+                && head.resume(position, prefix.offset())?
+            {
+                cached = saved_tokens.len();
+                logits = Some(saved_logits);
+            }
+            if cached == 0 {
+                // a prefix saved without the head, or one the caches no longer hold
+                target.reset();
+                head.reset();
+            }
+        }
+        // a resumed prefix is a new epoch of both caches: save it again where it still is
+        // this prompt's boundary
+        let mut capture = |model: &NativeChatModel,
+                           head: &mlxl3_native::qwen4_moe::Qwen4MtpHead,
+                           end: usize,
+                           logits: &mlxl3_native::array::Array|
+         -> Result<()> {
+            let mut saved =
+                PromptCache::capture(conversation, &tokens[..end], model, logits, None)?;
+            if let Some(PromptCache {
+                state: CacheState::Qwen4(prefix),
+                ..
+            }) = &mut saved
+            {
+                prefix.set_head(head.prefix()?);
+            }
+            *cache = saved.map(PromptCache::within_budget).transpose()?.flatten();
+            Ok(())
+        };
+        if reuse && cached > 0 && checkpoint == cached {
+            capture(
+                model,
+                head,
+                cached,
+                logits.as_ref().context("missing prefix logits")?,
+            )?;
+        }
+        let mut start = cached;
+        while start < tokens.len() {
+            if cancelled.load(Ordering::Relaxed) {
+                bail!("generation cancelled");
+            }
+            let end = start.saturating_add(CHUNK).min(tokens.len());
+            report_prefill_progress(start, tokens.len())?;
+            let NativeChatModel::Qwen4(target) = &mut *model else {
+                bail!("Qwen4 MTP requires a Qwen4-MoE target");
+            };
+            let output = head.prefill_chunk(target, tokens, start, end)?;
+            start = end;
+            if reuse && end == checkpoint {
+                capture(model, head, end, &output)?;
+            }
+            logits = Some(output);
+        }
+        let logits = logits.context("empty Qwen4 MTP prefill")?;
+        logits.eval()?;
+        Ok((logits, None, cached))
+    })();
+    if result.is_err() {
+        // the trunk and the head must never be left one without the other
+        model.reset();
+        head.reset();
+    }
+    result
 }
 
 #[cfg(all(feature = "mlx", feature = "chat"))]
@@ -6184,6 +6321,15 @@ fn bridge_generate_round(
                     ChatMtpHead::Flash(head) => {
                         prefill_flash_mtp(model, head, &tokens, cache, cancelled)?
                     }
+                    ChatMtpHead::Qwen4(head) => prefill_qwen4_mtp(
+                        model,
+                        head,
+                        &tokens,
+                        cache,
+                        conversation,
+                        reuse,
+                        cancelled,
+                    )?,
                 }
             } else {
                 prefill_round(
@@ -7535,11 +7681,21 @@ fn load_mtp_head(
     if let NativeChatModel::Flash(target) = &mut *model {
         target.configure_dflash2(None, 1)?;
     }
-    anyhow::ensure!(
-        !requested.trim().is_empty(),
-        "MTP head folder is not configured"
-    );
-    let path = registry::expand_home(&PathBuf::from(requested))?.canonicalize()?;
+    // ENGINE-2026-12-04-QWEN4-MTP: a Qwen4-MoE head is part of the model's own checkpoint, the
+    // only folder it can come from; a path given for another family's head is not used.
+    let path = if let NativeChatModel::Qwen4(target) = &*model {
+        anyhow::ensure!(
+            target.has_mtp_head(),
+            "this Qwen4 checkpoint has no MTP head"
+        );
+        target.checkpoint_path().canonicalize()?
+    } else {
+        anyhow::ensure!(
+            !requested.trim().is_empty(),
+            "MTP head folder is not configured"
+        );
+        registry::expand_home(&PathBuf::from(requested))?.canonicalize()?
+    };
     let next_revision = mtp_tune::artifact_key(&path)?;
     if head.as_ref().map(|(p, _)| p) == Some(&path) && revision.as_ref() == Some(&next_revision) {
         return Ok(false);
@@ -7567,19 +7723,25 @@ fn release_bridge_idle_state(
     // Inkling 2, MiniCPM5 and Qwen4 with a saved prefix (SPEED-2026-11-23-INK2M-MAYA PC,
     // SPEED-2026-12-03-MCPM5-PC, SPEED-2026-12-04-QWEN4-PCACHE): their full-attention rows
     // resume from the rows the live state still holds.
-    if !(keep_inkling
+    let keep = keep_inkling
         && !memory_saver
         && matches!(
             model,
             NativeChatModel::Inkling(..) | NativeChatModel::MiniCpm5(_) | NativeChatModel::Qwen4(_)
-        ))
-    {
+        );
+    if !keep {
         model.reset();
     }
     if memory_saver && let NativeChatModel::Inkling(target, ..) = model {
         target.release_idle_vision();
     }
-    let reset = head.map_or(Ok(()), ChatMtpHead::reset);
+    // ENGINE-2026-12-04-QWEN4-MTP: a Qwen4 head follows its trunk: its rows are what the saved
+    // prefix resumes from, and they are only dropped with the trunk's.
+    let reset = match head {
+        Some(ChatMtpHead::Qwen4(_)) if keep => Ok(()),
+        Some(head) => head.reset(),
+        None => Ok(()),
+    };
     let released = mlxl3_native::array::release_idle_cache_with_policy(memory_saver);
     reset?;
     released?;
@@ -7762,6 +7924,7 @@ fn native_bridge(
     });
     let flash_speculative =
         matches!(&model, NativeChatModel::Flash(target) if target.request_memory_limit().is_none());
+    let qwen4_mtp = matches!(&model, NativeChatModel::Qwen4(target) if target.has_mtp_head());
     let dflash_supported = (dflash_family.is_some()
         && mlxl3_native::array::supports_packed_dflash_q4()?)
         || flash_speculative;
@@ -7800,7 +7963,8 @@ fn native_bridge(
         "dflash_sampling_supported":dflash_supported && matches!(&model, NativeChatModel::Qwen(_)),
         "dflash_tune_supported":dflash_family.is_some() && dflash_supported, "dflash_configure_supported":true,
         "dflash_tuning_key":dflash_tuning_key,
-        "mtp_supported":matches!(&model, NativeChatModel::Qwen(_)) || flash_speculative,
+        "mtp_supported":matches!(&model, NativeChatModel::Qwen(_)) || flash_speculative
+            || qwen4_mtp,
         "dspark_supported":inkling_has_drafter(&model),
         "mtp_sampling_supported":true,
         "mtp_auto_download_supported":mtp_auto_download_supported,
@@ -7842,6 +8006,9 @@ fn native_bridge(
     let agent_yield = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGUSR2, Arc::clone(&agent_yield))?;
     ready["agent_yield_supported"] = json!(true);
+    // ENGINE-2026-12-04-QWEN4-MTP: the MTP head is in the model's own checkpoint: no folder to
+    // choose or download.
+    ready["mtp_builtin"] = json!(flash_speculative || qwen4_mtp);
     // AGENT-2026-12-03-STATUS-LINE: the request field `agent_status` is understood.
     ready["agent_status_supported"] = json!(true);
     emit_event(ready)?;
@@ -7902,10 +8069,7 @@ fn native_bridge(
                 model.reset();
                 let result = (|| -> Result<()> {
                     if request.enabled {
-                        anyhow::ensure!(
-                            matches!(&model, NativeChatModel::Qwen(_) | NativeChatModel::Flash(_)),
-                            "MTP requires a supported Qwen target"
-                        );
+                        anyhow::ensure!(mtp_target(&model), "MTP requires a supported Qwen target");
                         load_mtp_head(
                             &mut mtp_head,
                             &mut mtp_head_revision,
@@ -8121,10 +8285,7 @@ fn native_bridge(
                             (1..=3).contains(&request.mtp_depth),
                             "MTP depth must be 1, 2 or 3"
                         );
-                        anyhow::ensure!(
-                            matches!(&model, NativeChatModel::Qwen(_) | NativeChatModel::Flash(_)),
-                            "MTP requires a supported Qwen target"
-                        );
+                        anyhow::ensure!(mtp_target(&model), "MTP requires a supported Qwen target");
                         anyhow::ensure!(
                             !matches!(&model, NativeChatModel::Flash(_)) || request.mtp_depth == 1,
                             "Flash MTP supports depth 1"

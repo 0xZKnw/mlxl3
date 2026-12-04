@@ -304,6 +304,94 @@ pub(crate) fn mixed_gemv(
     .remove(0))
 }
 
+/// Most rows [`mixed_gemv_rows`] takes: an MTP verification is the anchor and three drafts.
+pub(crate) const MIXED_GEMV_MAX_ROWS: i32 = 4;
+
+/// Geometry of [`mixed_gemv_rows`] for `rows` rows of `k` inputs: grid and threadgroup widths.
+/// `None` when a single-row [`mixed_gemv`] would refuse the same `(k, n, bm, bn)` or the row
+/// count is not one the multi-row kernel is written for.
+pub(crate) fn mixed_gemv_rows_launch(rows: i32, n: i32, bm: i32, bn: i32) -> Option<[i32; 2]> {
+    if !(2..=MIXED_GEMV_MAX_ROWS).contains(&rows) || bm <= 0 || bn <= 0 || n <= 0 {
+        return None;
+    }
+    let group = bm.checked_mul(bn)?.checked_mul(32)?;
+    let tile = bm.checked_mul(4)?;
+    if group > 1024 || n % tile != 0 {
+        return None;
+    }
+    Some([(n / tile).checked_mul(group)?, group])
+}
+
+/// ENGINE-2026-12-04-QWEN4-MTP: [`mixed_gemv`] for 2 to [`MIXED_GEMV_MAX_ROWS`] F32 rows `[rows,
+/// k]` in one launch. Each row keeps the single-row kernel's geometry, `fma` order and
+/// reductions, so its bits are those of [`mixed_gemv`] on that row alone; the half weight is read
+/// once for all rows.
+pub(crate) fn mixed_gemv_rows(
+    x: &Array,
+    weight: &Array,
+    k: i32,
+    n: i32,
+    bm: i32,
+    bn: i32,
+) -> Result<Array> {
+    let rows = *x.shape().first().context("mixed GEMV rows rank")?;
+    let launch = mixed_gemv_rows_launch(rows, n, bm, bn);
+    ensure!(
+        x.dtype() == Dtype::Float32
+            && weight.dtype() == Dtype::Float16
+            && weight.shape() == [n, k]
+            && x.shape() == [rows, k]
+            && launch.is_some(),
+        "invalid multi-row mixed GEMV input"
+    );
+    let [grid, group] = launch.context("multi-row mixed GEMV launch")?;
+    Ok(array::metal_kernel(
+        &format!("mlxl3_flash_hc_gemv_rows{rows}_{k}_{n}_{bm}_{bn}"),
+        &["x", "weight"],
+        &["out"],
+        &format!(
+            "#define ROWS {rows}\n#define K {k}\n#define N {n}\n#define BM {bm}\n#define BN {bn}\n"
+        ),
+        include_str!("../shaders/flash_hc_gemv_rows.metal"),
+        &[x, weight],
+        &[vec![rows, n]],
+        &[Dtype::Float32],
+        [grid, 1, 1],
+        [group, 1, 1],
+    )?
+    .remove(0))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test switch: `false` makes [`Projection::forward_rows`] run dense rows one at a time.
+    static ROWS_GEMV_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Runs `run` with the multi-row GEMV of [`Projection::forward_rows`] on or off (oracle checks).
+#[cfg(test)]
+pub(crate) fn with_rows_gemv<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ROWS_GEMV_TEST.with(|flag| flag.set(self.0));
+        }
+    }
+    let _restore = Restore(ROWS_GEMV_TEST.with(|flag| flag.replace(enabled)));
+    run()
+}
+
+fn rows_gemv_enabled() -> bool {
+    #[cfg(test)]
+    {
+        ROWS_GEMV_TEST.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
+}
+
 pub(crate) struct Projection {
     weights: ProjectionWeights,
     bias: Option<Array>,
@@ -468,6 +556,56 @@ impl Projection {
         match &self.bias {
             Some(bias) => value.add(bias),
             None => Ok(value),
+        }
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-MTP: one output per input row `[1, inputs]`, each meant to carry
+    /// the bits of [`Self::forward`] on that row alone, with the weights read once where a
+    /// kernel allows it: EXL3 rows go through one batched call, dense F16 weights with F32
+    /// rows through [`mixed_gemv_rows`] inside [`with_mixed_gemv`]; anything else runs row by
+    /// row, which is exact by construction.
+    pub(crate) fn forward_rows(&self, rows: &[Array]) -> Result<Vec<Array>> {
+        ensure!(
+            !rows.is_empty()
+                && rows
+                    .iter()
+                    .all(|row| row.shape() == [1, self.logical_input]),
+            "projection rows must be [1, {}]",
+            self.logical_input
+        );
+        if rows.len() == 1 {
+            return Ok(vec![self.forward(&rows[0])?]);
+        }
+        let count = i32::try_from(rows.len())?;
+        let split = |batch: Array| -> Result<Vec<Array>> {
+            (0..count).map(|row| batch.slice(0, row, row + 1)).collect()
+        };
+        match &self.weights {
+            ProjectionWeights::Exl3(_) => {
+                split(self.forward(&Array::concatenate(&rows.iter().collect::<Vec<_>>(), 0)?)?)
+            }
+            ProjectionWeights::Dense(weight)
+                if self.bias.is_none() && count <= MIXED_GEMV_MAX_ROWS && rows_gemv_enabled() =>
+            {
+                let geometry = mixed_gemv_geometry(self, &rows[0], weight);
+                let Some((bm, bn)) = geometry.filter(|_| {
+                    rows.iter()
+                        .all(|row| mixed_gemv_geometry(self, row, weight) == geometry)
+                }) else {
+                    return rows.iter().map(|row| self.forward(row)).collect();
+                };
+                let batch = Array::concatenate(&rows.iter().collect::<Vec<_>>(), 0)?;
+                crate::calibration_capture::observe(&self.name, &batch)?;
+                split(mixed_gemv_rows(
+                    &batch,
+                    weight,
+                    self.logical_input,
+                    self.logical_output,
+                    bm,
+                    bn,
+                )?)
+            }
+            _ => rows.iter().map(|row| self.forward(row)).collect(),
         }
     }
 
@@ -2551,6 +2689,55 @@ impl Lfm2 {
                 Operator::Conv(conv) => conv.state = None,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod rows_gemv_tests {
+    use super::*;
+
+    /// ENGINE-2026-12-04-QWEN4-MTP: the multi-row launch covers every output exactly once with
+    /// the single-row kernel's threadgroups, and refuses what that kernel refuses.
+    #[test]
+    fn multi_row_launch_keeps_the_single_row_geometry() {
+        let shapes = [
+            (8192, 256),
+            (8192, 4),
+            (256, 8192),
+            (2048, 8192),
+            (2048, 512),
+            (2048, 640),
+            (2048, 256),
+            (2048, 1024),
+            (2048, 2048),
+            (4096, 2048),
+            (512, 2048),
+        ];
+        for (k, n) in shapes {
+            let (bm, bn) = mixed_gemv_table(k, n).expect("shape of the verified table");
+            for rows in 2..=MIXED_GEMV_MAX_ROWS {
+                let [grid, group] = mixed_gemv_rows_launch(rows, n, bm, bn)
+                    .unwrap_or_else(|| panic!("{k}x{n} rows {rows} refused"));
+                // one threadgroup of `bm * bn` simdgroups writes `bm * 4` outputs
+                assert_eq!(group, bm * bn * 32, "{k}x{n}");
+                assert!(group <= 1024 && grid % group == 0, "{k}x{n}");
+                assert_eq!(grid / group * bm * 4, n, "{k}x{n}: outputs covered once");
+            }
+            for rows in [i32::MIN, -1, 0, 1, MIXED_GEMV_MAX_ROWS + 1, i32::MAX] {
+                assert_eq!(mixed_gemv_rows_launch(rows, n, bm, bn), None, "rows {rows}");
+            }
+        }
+        // outputs that are not whole tiles, threadgroups past Metal's limit, empty geometry
+        assert_eq!(mixed_gemv_rows_launch(2, 30, 8, 1), None);
+        assert_eq!(mixed_gemv_rows_launch(2, 8192, 8, 8), None);
+        assert_eq!(mixed_gemv_rows_launch(2, 8192, 0, 1), None);
+        assert_eq!(mixed_gemv_rows_launch(2, 8192, 1, -1), None);
+        assert_eq!(mixed_gemv_rows_launch(2, 0, 1, 8), None);
+        assert_eq!(
+            mixed_gemv_rows_launch(2, i32::MAX, i32::MAX, i32::MAX),
+            None
+        );
+        assert_eq!(mixed_gemv_rows_launch(2, 4, 1, 8), Some([256, 256]));
     }
 }
 
