@@ -7,6 +7,44 @@ files. Search the journal and reports by identifier, model, or date before
 interpreting results; they may be negative, incomplete, or interrupted. A raw
 file alone does not establish validation.
 
+## Archived raw evidence
+
+On 2026-12-04 the bulky raw evidence (logs, JSON/CSV captures, traces,
+`.tar.gz` source snapshots, screenshots: 20,004 files, about 911 MiB) left the
+working tree to keep clones and the GitHub view light; `docs/` went from
+1,010 MiB / 25,915 files to about 100 MiB / 5,912 files. Reports (`.md`),
+scripts and drivers (`.py`, `.txt`, `.rs`, `.sh`, patches) and every file read
+by code, tests, `scripts/check-python-tools.sh` or CI stay here. Nothing was
+deleted from history, so a link from a report or from `opti.md` that now 404s
+still resolves in one of two ways:
+
+- **From git** (exact bytes): the tag `measurements-archive-2026-12-04` points
+  at `b644e6ed8039ea95153af02345dc14305dbca95d`, the last commit with the full
+  tree.
+
+  ```bash
+  git fetch origin tag measurements-archive-2026-12-04
+  git restore --source=measurements-archive-2026-12-04 -- docs/measurements/<campaign>/
+  ```
+
+- **From the release asset** (no history needed):
+  [`mlxl3-measurements-archive-2026-12-04.tar.zst`](https://github.com/0xZKnw/mlxl3/releases/tag/measurements-archive-2026-12-04)
+  (316,530,544 bytes, SHA-256
+  `089932829e1b6d95d0a5fcb3e782cd30b9fa1c28fc50eb75dc589b4f6b8bb8ea`). It
+  extracts at the repository root (`zstd -dc … | tar -xf -`).
+
+[`ARCHIVE-index.tsv.gz`](ARCHIVE-index.tsv.gz) lists every archived path with
+its type, size, SHA-256 and git blob id (`gzip -dc ARCHIVE-index.tsv.gz | grep
+<campaign>`). The archive was extracted and all 20,008 entries were checked
+against this index before the files were removed. The archive also holds four
+files that stayed in the tree because the Flash guards in
+`scripts/check-python-tools.sh` read them (`opt-18-hc/speed/1-*-baseline-H/report.json`,
+`opt-32-les-async/mtp-screen/*-counters.json`). Four entries are symlinks
+to absolute paths on the original Mac, archived as links.
+
+New raw output larger than a few hundred KiB belongs in a release asset or a
+local archive with an index committed here, not in the tree.
+
 ## Campaigns by name
 
 ### A
