@@ -575,6 +575,7 @@ impl ChatTokenizer {
             tools => tools,
             documents => Option::<bool>::None,
         };
+        let template = self.environment.get_template("chat")?;
         let values = if let Some(thinking) = thinking {
             // Inkling 2 reads `reasoning_effort` (0 = no thinking, default 0.9); Qwen3.8 reads
             // low/medium/xhigh; other templates ignore it
@@ -583,15 +584,18 @@ impl ChatTokenizer {
             } else if thinking {
                 context! { enable_thinking => thinking, ..values }
             } else {
-                context! { enable_thinking => thinking, reasoning_effort => 0.0, ..values }
+                let numeric = context! { enable_thinking => thinking, reasoning_effort => 0.0, ..values.clone() };
+                match template.render(numeric) {
+                    Ok(text) => return Ok(text),
+                    // Qwen4 accepts only named efforts and takes `enable_thinking = false`
+                    // alone as `off`.
+                    Err(_) => context! { enable_thinking => thinking, ..values },
+                }
             }
         } else {
             values
         };
-        self.environment
-            .get_template("chat")?
-            .render(values)
-            .context("rendering chat template")
+        template.render(values).context("rendering chat template")
     }
 
     /// SEC-2026-12-01-MARKERS: `messages` and `tools` with the chat markers of their text made
@@ -1471,6 +1475,49 @@ print(json.dumps(t.apply_chat_template(json.loads(sys.argv[2]), tools=json.loads
             "independent of the reasoning level"
         );
         assert!(render(Some("ultra"), false).is_err());
+    }
+
+    #[test]
+    fn qwen4_named_efforts_turn_thinking_off_without_a_numeric_effort() {
+        // The guards of SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw chat_template.jinja (d97dfcd4).
+        let root = fixture(concat!(
+            "{%- set enable_thinking = enable_thinking | default(none) -%}",
+            "{%- set reasoning_effort = reasoning_effort | default(none) -%}",
+            "{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}",
+            "{{- raise_exception('Unexpected reasoning effort ' ~ reasoning_effort) -}}{%- endif -%}",
+            "{%- if enable_thinking is none -%}",
+            "{%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}",
+            "{%- elif enable_thinking -%}",
+            "{%- if reasoning_effort == 'off' -%}{{- raise_exception('Conflicting') -}}{%- endif -%}",
+            "{%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}",
+            "{%- else -%}",
+            "{%- if reasoning_effort is not none and reasoning_effort != 'off' -%}{{- raise_exception('Conflicting') -}}{%- endif -%}",
+            "{%- set effort = 'off' -%}",
+            "{%- endif -%}{{ effort }}|{{ messages[0].content }}",
+        ));
+        let tokenizer = ChatTokenizer::load(root.path()).unwrap();
+        let messages = json!([{"role":"user","content":"hi"}]);
+        let render = |effort| tokenizer.render_values_with_effort(&messages, None, effort);
+        assert_eq!(render(None).unwrap(), "high|hi");
+        assert_eq!(render(Some("none")).unwrap(), "off|hi");
+        for level in ["low", "high", "xhigh"] {
+            assert_eq!(render(Some(level)).unwrap(), format!("{level}|hi"));
+        }
+        for unsupported in ["minimal", "medium", "max"] {
+            assert!(render(Some(unsupported)).is_err(), "{unsupported}");
+        }
+        assert_eq!(
+            tokenizer.reasoning_efforts_rendered().unwrap(),
+            ["none", "low", "high", "xhigh"]
+        );
+        // A template that fails for another reason still fails with thinking off.
+        let broken = fixture("{{- raise_exception('always') -}}");
+        let broken = ChatTokenizer::load(broken.path()).unwrap();
+        assert!(
+            broken
+                .render_values_with_effort(&messages, None, Some("none"))
+                .is_err()
+        );
     }
 
     #[test]
