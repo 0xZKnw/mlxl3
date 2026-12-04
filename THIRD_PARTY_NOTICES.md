@@ -301,7 +301,9 @@ License. The dense verification gate in `native/src/lfm2.rs` reproduces MLX's
 GEMV reduction geometry so multi-row verification remains bit-exact; MLX is
 also licensed under the MIT License. The mixed HC GEMV in
 `native/shaders/flash_hc_gemv.metal` adapts the same MLX 0.32.2 GEMV
-geometry and accumulation order, with FP16 weight loads and FP32 outputs.
+geometry and accumulation order, with FP16 weight loads and FP32 outputs;
+`native/shaders/flash_hc_gemv_rows.metal` is the same body for two to four
+input rows per launch (Qwen4 MTP verification).
 
 Copyright © 2023 Apple Inc.
 

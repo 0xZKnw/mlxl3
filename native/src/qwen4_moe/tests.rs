@@ -1129,3 +1129,510 @@ fn early_pipeline_is_bit_identical() -> Result<()> {
     model.early_pipeline = Some(EARLY_PIPELINE_DEFAULT);
     Ok(())
 }
+
+/// ENGINE-2026-12-04-QWEN4-MTP: the marks a cache can go back to are exactly the positions it
+/// went through, each with its own block count and indexer tail.
+#[test]
+fn qsa_marks_name_only_positions_the_cache_holds() {
+    assert!(qsa_mark_valid(0, 0, 0, 0, 0, 4));
+    assert!(qsa_mark_valid(511, 127, 3, 600, 150, 4));
+    assert!(qsa_mark_valid(512, 128, 0, 512, 128, 4));
+    // ahead of the cache
+    assert!(!qsa_mark_valid(513, 128, 1, 512, 128, 4));
+    // a tail or a block count of another position
+    assert!(!qsa_mark_valid(511, 127, 2, 600, 150, 4));
+    assert!(!qsa_mark_valid(511, 128, 3, 600, 150, 4));
+    assert!(!qsa_mark_valid(512, 127, 4, 600, 150, 4));
+    // a cache that lost block keys it should have
+    assert!(!qsa_mark_valid(512, 128, 0, 600, 127, 4));
+    assert!(!qsa_mark_valid(-4, -1, 0, 600, 150, 4));
+    assert!(!qsa_mark_valid(0, 0, 0, 0, 0, 0));
+    assert!(!qsa_mark_valid(4, 0, 0, 8, 2, -4));
+    for ratio in 1..=5 {
+        for live in 0..=23 {
+            let live_blocks = live / ratio;
+            let mut valid = 0;
+            for offset in -2..=26 {
+                for blocks in -1..=27 {
+                    for tail in -1..=5 {
+                        if qsa_mark_valid(offset, blocks, tail, live, live_blocks, ratio) {
+                            valid += 1;
+                            assert!((0..=live).contains(&offset));
+                            assert_eq!(blocks * ratio + tail, offset);
+                            assert!((0..ratio).contains(&tail));
+                        }
+                    }
+                }
+            }
+            assert_eq!(valid, live + 1, "ratio {ratio}, {live} rows");
+        }
+    }
+}
+
+/// ENGINE-2026-12-04-QWEN4-MTP: a commit keeps 1..=total rows of the verification the cache
+/// is still at the end of.
+#[test]
+fn verified_offsets_keep_a_prefix_of_the_pending_rows() {
+    assert_eq!(verified_offset(100, 4, 1, 104), Some(101));
+    assert_eq!(verified_offset(100, 4, 3, 104), Some(103));
+    assert_eq!(verified_offset(100, 4, 4, 104), Some(104));
+    assert_eq!(verified_offset(1, 2, 2, 3), Some(3));
+    // nothing kept, more than was verified
+    assert_eq!(verified_offset(100, 4, 0, 104), None);
+    assert_eq!(verified_offset(100, 4, 5, 104), None);
+    // the cache is not where the verification left it
+    assert_eq!(verified_offset(100, 4, 2, 103), None);
+    assert_eq!(verified_offset(100, 4, 2, 105), None);
+    // no verification from an empty cache, no overflow
+    assert_eq!(verified_offset(0, 2, 1, 2), None);
+    assert_eq!(verified_offset(i32::MAX - 1, 4, 1, i32::MAX), None);
+    assert_eq!(verified_offset(100, usize::MAX, 1, 104), None);
+    assert_eq!(verified_offset(100, 4, usize::MAX, 104), None);
+    for base in 1..40 {
+        for total in 0..=MAX_VERIFY_ROWS + 1 {
+            for retained in 0..=MAX_VERIFY_ROWS + 2 {
+                let kept = verified_offset(base, total, retained, base + total as i32);
+                assert_eq!(kept.is_some(), (1..=total).contains(&retained));
+                if let Some(offset) = kept {
+                    assert!(offset > base && offset <= base + total as i32);
+                    assert_eq!((offset - base) as usize, retained);
+                }
+            }
+        }
+    }
+}
+
+/// ENGINE-2026-12-04-QWEN4-MTP, hypothesis B: 2 to 4 F32 rows through the multi-row GEMV give
+/// the bytes of each row through the single-row kernel, on every shape of the table, through
+/// the production `Projection::forward_rows` gate; a wrong geometry is detected.
+#[test]
+#[ignore = "physical Apple GPU"]
+fn mixed_gemv_rows_match_single_rows_bit_for_bit() -> Result<()> {
+    let shapes = [
+        (8192, 256),
+        (256, 8192),
+        (8192, 4),
+        (2048, 8192),
+        (2048, 512),
+        (2048, 640),
+        (4096, 2048),
+        (512, 2048),
+        (2048, 256),
+        (2048, 2048),
+        (2048, 1024),
+    ];
+    for (k, n) in shapes {
+        let (bm, bn) = crate::lfm2::mixed_gemv_table(k, n).context("table shape")?;
+        let weight = Array::from_f32(&noise(k as u64 * 37 + n as u64, (k * n) as usize), &[n, k])?
+            .astype(Dtype::Float16)?;
+        let projection = Projection::tied("test", weight.try_clone()?)?;
+        for count in 2..=crate::lfm2::MIXED_GEMV_MAX_ROWS {
+            let rows = (0..count)
+                .map(|row| Array::from_f32(&noise(41 + row as u64 * 7, k as usize), &[1, k]))
+                .collect::<Result<Vec<_>>>()?;
+            let (single, shared, serial) = crate::lfm2::with_mixed_gemv(|| -> Result<_> {
+                let single = rows
+                    .iter()
+                    .map(|row| projection.forward(row))
+                    .collect::<Result<Vec<_>>>()?;
+                let shared = projection.forward_rows(&rows)?;
+                let serial = crate::lfm2::with_rows_gemv(false, || projection.forward_rows(&rows))?;
+                Ok((single, shared, serial))
+            })?;
+            assert_eq!(shared.len(), rows.len());
+            for (row, ((single, shared), serial)) in
+                single.iter().zip(&shared).zip(&serial).enumerate()
+            {
+                assert_eq!(shared.shape(), [1, n]);
+                assert_eq!(shared.dtype(), Dtype::Float32);
+                let values = shared.to_f32()?;
+                assert!(values.len() == n as usize && values.iter().all(|v| v.is_finite()));
+                assert!(values.iter().any(|&v| v != 0.), "{k}x{n}: empty row {row}");
+                assert_eq!(
+                    shared.to_bytes()?,
+                    single.to_bytes()?,
+                    "{k}x{n} rows {count} row {row}"
+                );
+                assert_eq!(serial.to_bytes()?, single.to_bytes()?);
+            }
+            // rows differ from each other: a kernel that mixed them up would be seen
+            assert_ne!(shared[0].to_bytes()?, shared[1].to_bytes()?);
+            // a wrong geometry changes the rounding (non-vacuous oracle)
+            let wrong = if bn == 8 { (1, 1) } else { (1, 8) };
+            if (bm, bn) != wrong && n % (wrong.0 * 4) == 0 {
+                let batch = Array::concatenate(&rows.iter().collect::<Vec<_>>(), 0)?;
+                let other = crate::lfm2::mixed_gemv_rows(&batch, &weight, k, n, wrong.0, wrong.1)?;
+                assert_ne!(
+                    other.slice(0, 0, 1)?.to_bytes()?,
+                    single[0].to_bytes()?,
+                    "{k}x{n}: geometry must matter"
+                );
+            }
+        }
+        // outside the scope, and for F16 rows, every row keeps `forward`
+        let rows = (0..2)
+            .map(|row| Array::from_f32(&noise(53 + row, k as usize), &[1, k]))
+            .collect::<Result<Vec<_>>>()?;
+        for (row, output) in rows.iter().zip(projection.forward_rows(&rows)?) {
+            assert_eq!(output.to_bytes()?, projection.forward(row)?.to_bytes()?);
+        }
+    }
+    Ok(())
+}
+
+/// One row of a serial reference: logit bytes, live state and hidden row after it.
+struct SerialRow {
+    logits: Vec<u8>,
+    state: Vec<Vec<u8>>,
+    hidden: Vec<u8>,
+}
+
+/// Serial reference of a verification: each of `rows` decoded alone.
+fn serial_rows(model: &mut Qwen4Moe, rows: &[u32]) -> Result<Vec<SerialRow>> {
+    rows.iter()
+        .map(|&token| {
+            let logits = model.forward(token)?;
+            last_row(&logits)?;
+            Ok(SerialRow {
+                logits: logits.to_bytes()?,
+                state: state_bytes(model)?,
+                hidden: model.mtp_hidden()?.to_bytes()?,
+            })
+        })
+        .collect()
+}
+
+/// ENGINE-2026-12-04-QWEN4-MTP, the exactness contract of the verification: every row of
+/// `verify_rows` has the logit bytes of the same row decoded alone, and after keeping any
+/// prefix of the rows the live state (GDN, QSA rows and blocks, PLE) and the hidden row are
+/// the bytes of a model that decoded only those rows, as are the next decode steps. Checked
+/// below and above the sparse-attention threshold and at every alignment of the QSA blocks.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn verify_rows_match_serial_decode() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let tokens = prompt_tokens(4096);
+    let drafts = [279u32, 3974, 13, 576, 916, 11, 330, 8829];
+    let after = [1052u32, 785];
+    // back to the boundary (`prefix_resume_matches_cold_prefill` is the oracle of that), then
+    // `lead` decoded rows
+    fn rewind(model: &mut Qwen4Moe, prefix: &mut Qwen4Prefix, lead: &[u32]) -> Result<()> {
+        ensure!(model.resume_prefix(prefix)?, "prefix refused");
+        *prefix = model.prefix_snapshot()?;
+        continue_bytes(model, &[], lead)?;
+        Ok(())
+    }
+    let mut checked = 0;
+    for boundary in [512usize, 2560] {
+        model.reset();
+        model.forward_tokens(&tokens[..boundary])?;
+        let mut prefix = model.prefix_snapshot()?;
+        // 0 to 3 decoded rows first: the verification starts anywhere inside a QSA block
+        for shift in 0..4usize {
+            let lead = &tokens[boundary..boundary + shift];
+            for count in 2..=MAX_VERIFY_ROWS {
+                let rows = &drafts[shift..shift + count];
+                rewind(&mut model, &mut prefix, lead)?;
+                let serial = serial_rows(&mut model, rows)?;
+                for retained in 1..=count {
+                    let label =
+                        format!("boundary {boundary} shift {shift} rows {count} kept {retained}");
+                    // serial continuation after `retained` rows
+                    rewind(&mut model, &mut prefix, lead)?;
+                    serial_rows(&mut model, &rows[..retained])?;
+                    let expected_next = continue_bytes(&mut model, &[], &after)?;
+                    // the verification
+                    rewind(&mut model, &mut prefix, lead)?;
+                    let base = model.position();
+                    let logits = model.verify_rows(rows)?;
+                    assert_eq!(logits.shape(), [1, count as i32, model.dims.vocab]);
+                    assert_eq!(model.position(), base + count as i32);
+                    for (row, expected) in serial.iter().enumerate() {
+                        let got = logits.slice(1, row as i32, row as i32 + 1)?;
+                        last_row(&got)?;
+                        assert_eq!(
+                            got.to_bytes()?,
+                            expected.logits,
+                            "{label}: logits of row {row}"
+                        );
+                    }
+                    let hidden = model.commit_verified(retained)?;
+                    assert_eq!(hidden.len(), retained);
+                    assert_eq!(model.position(), base + retained as i32);
+                    for (row, kept) in hidden.iter().enumerate() {
+                        assert_eq!(
+                            kept.to_bytes()?,
+                            serial[row].hidden,
+                            "{label}: hidden {row}"
+                        );
+                    }
+                    assert_eq!(
+                        model.mtp_hidden()?.to_bytes()?,
+                        serial[retained - 1].hidden,
+                        "{label}: last hidden"
+                    );
+                    assert_eq!(
+                        first_difference(&state_bytes(&model)?, &serial[retained - 1].state),
+                        None,
+                        "{label}: state"
+                    );
+                    assert_eq!(
+                        first_difference(&continue_bytes(&mut model, &[], &after)?, &expected_next),
+                        None,
+                        "{label}: next decode steps"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        // pending rows refuse everything but their commit, and an error resets the caches
+        rewind(&mut model, &mut prefix, &[])?;
+        model.verify_rows(&drafts[..2])?;
+        assert!(
+            model.mtp_hidden().is_err(),
+            "pending rows have no hidden row yet"
+        );
+        assert!(model.prefix_snapshot().is_err());
+        let position = model.position();
+        assert!(!model.resume_prefix(&prefix)?, "resumed over pending rows");
+        assert_eq!(model.position(), position, "a refusal moved the model");
+        assert!(model.forward(13).is_err(), "decoded over pending rows");
+        assert_eq!(model.position(), 0);
+    }
+    assert_eq!(checked, 2 * 4 * (2 + 3 + 4));
+    assert!(model.commit_verified(1).is_err(), "nothing to commit");
+    assert!(
+        model.verify_rows(&[13, 11]).is_err(),
+        "verification of an empty cache"
+    );
+    for retained in [0usize, 3] {
+        model.forward_tokens(&tokens[..8])?;
+        model.verify_rows(&[13, 11])?;
+        assert!(
+            model.commit_verified(retained).is_err(),
+            "kept {retained} of 2"
+        );
+        assert_eq!(model.position(), 0, "a refused commit resets");
+    }
+    for invalid in [&[13u32][..], &[13, 11, 13, 11, 13], &[13, u32::MAX]] {
+        model.forward_tokens(&tokens[..8])?;
+        assert!(model.verify_rows(invalid).is_err());
+        assert_eq!(model.position(), 0, "a refused verification resets");
+    }
+    Ok(())
+}
+
+/// The head of the test model, with the prompt read by both.
+fn mtp_prefill(model: &mut Qwen4Moe, head: &mut Qwen4MtpHead, tokens: &[u32]) -> Result<Array> {
+    let mut logits = None;
+    let mut start = usize::try_from(model.position())?;
+    while start < tokens.len() {
+        let end = (start + PREFILL_CHUNK).min(tokens.len());
+        logits = Some(head.prefill_chunk(model, tokens, start, end)?);
+        start = end;
+    }
+    logits.context("empty prompt")
+}
+
+fn greedy(logits: &Array) -> Result<u32> {
+    logits
+        .chat_greedy_ids()?
+        .last()
+        .copied()
+        .context("no greedy token")
+}
+
+/// ENGINE-2026-12-04-QWEN4-MTP end to end: at depths 1, 2 and 3 the greedy MTP session emits
+/// the tokens of the plain greedy decode, the head's prefill leaves the trunk logits
+/// untouched, and the head does draft (accepted and rejected cycles both counted).
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn mtp_greedy_session_matches_greedy_decode() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    assert!(model.has_mtp_head(), "the test checkpoint must carry mtp.*");
+    let path = model.checkpoint_path().to_path_buf();
+    let mut head = Qwen4MtpHead::load(&path, &model)?;
+    const STEPS: usize = 96;
+    for prompt in [600usize, 2600] {
+        let tokens = prompt_tokens(prompt);
+        model.reset();
+        let plain = model.forward_tokens(&tokens)?;
+        let mut reference = vec![greedy(&plain)?];
+        while reference.len() <= STEPS {
+            let logits = model.forward(*reference.last().context("anchor")?)?;
+            reference.push(greedy(&logits)?);
+        }
+        for depth in 1..=3 {
+            model.reset();
+            head.reset();
+            let logits = mtp_prefill(&mut model, &mut head, &tokens)?;
+            assert_eq!(
+                logits.to_bytes()?,
+                plain.to_bytes()?,
+                "prefill logits with the head"
+            );
+            assert_eq!(head.position(), model.position() - 1);
+            let mut session = Qwen4MtpSession::new(depth)?;
+            let limit = model.context_limit() as usize;
+            let mut emitted = vec![greedy(&logits)?];
+            while emitted.len() <= STEPS {
+                let anchor = *emitted.last().context("anchor")?;
+                let next = session.advance_sampled(
+                    &mut model,
+                    &mut head,
+                    anchor,
+                    limit,
+                    STEPS + 1 - emitted.len(),
+                    None,
+                )?;
+                emitted.push(next);
+            }
+            assert_eq!(emitted, reference, "prompt {prompt} depth {depth}");
+            assert!(session.blocks > 0 && session.proposed >= session.blocks);
+            assert!(session.accepted <= session.proposed);
+            assert_eq!(
+                head.position(),
+                model.position() - 1,
+                "head follows the trunk"
+            );
+            eprintln!(
+                "qwen4 mtp prompt {prompt} depth {depth}: {} cycles, {}/{} drafts accepted",
+                session.blocks, session.accepted, session.proposed
+            );
+        }
+    }
+    Ok(())
+}
+
+/// ENGINE-2026-12-04-QWEN4-MTP with the prompt cache: a trunk prefix that carries the head's
+/// position brings both back, and the next turn then drafts and decodes as after a cold
+/// prefill; a prefix without the head, or of a head that was reset, is refused by the head.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn mtp_prefix_resume_matches_cold_prefill() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let path = model.checkpoint_path().to_path_buf();
+    let mut head = Qwen4MtpHead::load(&path, &model)?;
+    let tokens = prompt_tokens(1400);
+    let boundary = 1024;
+    let turn = |model: &mut Qwen4Moe, head: &mut Qwen4MtpHead| -> Result<(Vec<u8>, Vec<u32>)> {
+        let logits = mtp_prefill(model, head, &tokens)?;
+        let mut session = Qwen4MtpSession::new(2)?;
+        let mut emitted = vec![greedy(&logits)?];
+        while emitted.len() <= 40 {
+            let anchor = *emitted.last().context("anchor")?;
+            let limit = model.context_limit() as usize;
+            emitted.push(session.advance_sampled(
+                model,
+                head,
+                anchor,
+                limit,
+                41 - emitted.len(),
+                None,
+            )?);
+        }
+        Ok((logits.to_bytes()?, emitted))
+    };
+    // cold reference
+    model.reset();
+    head.reset();
+    let cold = turn(&mut model, &mut head)?;
+    // first turn up to the boundary, prefix with the head, then further
+    model.reset();
+    head.reset();
+    mtp_prefill(&mut model, &mut head, &tokens[..boundary])?;
+    let bare = model.prefix_snapshot()?;
+    assert!(bare.head().is_none());
+    let mut prefix = model.prefix_snapshot()?;
+    prefix.set_head(head.prefix()?);
+    assert!(
+        prefix.retained_bytes()? > bare.retained_bytes()?,
+        "the head tail is counted"
+    );
+    turn(&mut model, &mut head)?;
+    assert!(model.position() as usize > tokens.len());
+    // next turn: both go back
+    let position = prefix.head().context("head position")?;
+    assert!(
+        !head.can_resume(position, prefix.offset() + 1),
+        "another trunk position"
+    );
+    assert!(head.can_resume(position, prefix.offset()));
+    assert!(model.resume_prefix(&prefix)?);
+    assert!(head.resume(position, prefix.offset())?);
+    assert_eq!(
+        (model.position() as usize, head.position() as usize),
+        (boundary, boundary - 1)
+    );
+    assert_eq!(turn(&mut model, &mut head)?, cold, "turn after the resume");
+    // the head's epoch moved on: the same position is stale now, as after a reset
+    assert!(!head.can_resume(position, prefix.offset()));
+    assert!(!head.resume(position, prefix.offset())?);
+    let fresh = head.prefix()?;
+    head.reset();
+    assert!(!head.can_resume(&fresh, model.position()));
+    Ok(())
+}
+
+/// ENGINE-2026-12-04-QWEN4-MTP: digests of the plain AR path (prompt logits, greedy decode
+/// logits, final layer states) to compare between two builds of the engine. The same test
+/// body is appended to a checkout of the base commit; equal lines mean equal bytes.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn ar_digest_for_cross_build_comparison() -> Result<()> {
+    use std::hash::{Hash, Hasher};
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    for prompt in [37usize, 600, 2600] {
+        let tokens = prompt_tokens(prompt);
+        model.reset();
+        let mut digest = std::collections::hash_map::DefaultHasher::new();
+        let mut logits = model.forward_tokens(&tokens)?;
+        let mut bytes = 0usize;
+        let mut emitted = Vec::new();
+        for _ in 0..24 {
+            last_row(&logits)?;
+            let raw = logits.to_bytes()?;
+            bytes += raw.len();
+            raw.hash(&mut digest);
+            let next = *logits.chat_greedy_ids()?.last().context("greedy token")?;
+            emitted.push(next);
+            logits = model.forward(next)?;
+        }
+        let mut state = Vec::new();
+        for layer in &model.layers {
+            match &layer.mixer {
+                Mixer::Gdn(gdn) => {
+                    let (conv, recurrent) = gdn.states()?;
+                    state.push(conv.to_bytes()?);
+                    state.push(recurrent.to_bytes()?);
+                }
+                Mixer::Qsa(qsa) => {
+                    state.push(qsa.keys.view()?.to_bytes()?);
+                    state.push(qsa.values.view()?.to_bytes()?);
+                    state.push(qsa.blocks.as_ref().context("QSA blocks")?.to_bytes()?);
+                    state.push(i64::from(qsa.offset).to_le_bytes().to_vec());
+                }
+            }
+            if let Some(ple) = &layer.ple {
+                state.push(ple.history.as_ref().context("PLE history")?.to_bytes()?);
+            }
+        }
+        state.hash(&mut digest);
+        let state_len = state.iter().map(Vec::len).sum::<usize>();
+        assert!(bytes > 0 && state_len > 0);
+        eprintln!(
+            "AR-DIGEST prompt={prompt} logits_bytes={bytes} arrays={} state_bytes={state_len} digest={:016x} tokens={emitted:?}",
+            state.len(),
+            digest.finish()
+        );
+    }
+    Ok(())
+}

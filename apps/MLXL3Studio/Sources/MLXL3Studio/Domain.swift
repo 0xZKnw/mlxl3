@@ -192,6 +192,8 @@ struct BridgeEvent: Decodable {
     var dflashSamplingSupported: Bool? = nil
     var mtpAutoDownloadSupported: Bool? = nil
     var mtpConfigureSupported: Bool? = nil
+    /// The MTP head is part of the model's own checkpoint: no folder to choose or download.
+    var mtpBuiltin: Bool? = nil
     var mtpActive: Bool? = nil
     var mtpReason: String? = nil
     var mtpMaxDepth: Int? = nil
@@ -282,6 +284,7 @@ struct BridgeEvent: Decodable {
         case dflashSamplingSupported = "dflash_sampling_supported"
         case mtpAutoDownloadSupported = "mtp_auto_download_supported"
         case mtpConfigureSupported = "mtp_configure_supported"
+        case mtpBuiltin = "mtp_builtin"
         case mtpActive = "mtp_active"
         case mtpReason = "mtp_reason"
         case mtpMaxDepth = "mtp_max_depth", mtpTuneSupported = "mtp_tune_supported", mtpTuningKey = "mtp_tuning_key"

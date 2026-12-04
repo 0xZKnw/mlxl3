@@ -235,6 +235,13 @@ jobs:
             lfm2::prefill_tests::microblock_eligibility_requires_v2_config_and_every_mapped_projection
             linear::tests::lane_order_override_restores_and_stays_thread_local
             linear::tests::q36_head_lane_override_restores_and_counts_only_its_scope
+            lfm2::rows_gemv_tests::multi_row_launch_keeps_the_single_row_geometry
+            qwen4_moe::tests::qsa_marks_name_only_positions_the_cache_holds
+            qwen4_moe::tests::verified_offsets_keep_a_prefix_of_the_pending_rows
+            qwen4_moe::mtp::tests::shipped_head_configuration_is_supported
+            qwen4_moe::mtp::tests::every_unsupported_head_shape_is_refused
+            qwen4_moe::mtp::tests::prefill_pairs_cover_every_row_but_the_last_once
+            qwen4_moe::mtp::tests::session_depth_is_bounded_by_the_verification_width
           )
           for test_name in "${lib_tests[@]}"; do
             run_exact --lib --features mlx,chat "$test_name"

@@ -110,8 +110,10 @@ struct MTPTuningControls: View {
             }
             Text(dflash && studio.selectedModel?.modelType == "qwen4_exp" && !supported
                  ? L("Les modes Auto, 2 et 7 restent sélectionnables. Tune n’est pas disponible pour Flash Next.", "Auto, 2 and 7 remain selectable. Tune is not available for Flash Next.")
-                 : !dflash && studio.mtpBuiltIn
+                 : !dflash && studio.selectedModel?.modelType == "qwen4_exp"
                  ? L("Flash Next utilise MTP1. Chaque proposition est vérifiée par le modèle cible.", "Flash Next uses MTP1. The target verifies every proposal.")
+                 : !dflash && studio.mtpBuiltIn
+                 ? L("La tête MTP fait partie du modèle. Chaque proposition est vérifiée par le modèle cible.", "The MTP head is part of the model. The target verifies every proposal.")
                  : supported
                  ? artifact.isEmpty
                     ? L("Active le mode une fois pour préparer le draft, puis lance Tune.", "Enable the mode once to prepare the draft, then run Tune.")

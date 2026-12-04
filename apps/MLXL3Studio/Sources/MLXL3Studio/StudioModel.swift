@@ -222,6 +222,8 @@ final class StudioModel: ObservableObject {
     @Published private(set) var mtpActive: Bool?
     @Published private(set) var mtpDepth = 1
     @Published private(set) var mtpMaxDepth = 1
+    /// The engine said the loaded model carries its own MTP head (Qwen4 35B).
+    @Published private(set) var mtpBuiltInReported = false
     @Published private(set) var mtpTuneSupported = false
     @Published private(set) var isTuningMTP = false {
         didSet { updateModelIdleUnload() }
@@ -555,7 +557,7 @@ final class StudioModel: ObservableObject {
             .last { $0.role == .assistant && $0.stats?.dsparkAcceptance != nil }?
             .stats?.dsparkAcceptance
     }
-    var mtpBuiltIn: Bool { selectedModel?.modelType == "qwen4_exp" }
+    var mtpBuiltIn: Bool { selectedModel?.modelType == "qwen4_exp" || mtpBuiltInReported }
     var mtpEffectiveHeadPath: String { mtpBuiltIn ? selectedModel?.path ?? "" : mtpHeadPath }
     // Saved intent can survive an incompatible model; applicability is not engine activity.
     var mtpApplicable: Bool { mtpEnabled && mtpAvailable }
@@ -640,7 +642,7 @@ final class StudioModel: ObservableObject {
         return rows
     }
 
-    var mtpUsesModelCheckpoint: Bool { selectedModel?.modelType == "qwen4_exp" && mtpConfigureSupported }
+    var mtpUsesModelCheckpoint: Bool { mtpBuiltIn && mtpConfigureSupported }
 
     private func rememberMTP(_ enabled: Bool) {
         mtpRememberedEnabled = enabled
@@ -978,6 +980,7 @@ final class StudioModel: ObservableObject {
         dflashSamplingSupported = nil
         mtpAutoDownloadSupported = nil
         mtpConfigureSupported = false
+        mtpBuiltInReported = false
     }
 
     private func cancelDSparkDrafter() {
@@ -2117,7 +2120,8 @@ final class StudioModel: ObservableObject {
         rememberMTP(true)
         if mtpBuiltIn {
             mtpError = nil
-            mtpDepth = 1
+            // Flash Next drafts one token; Qwen4 35B keeps the depth chosen for it (1 to 3).
+            mtpDepth = min(max(1, mtpDepth), mtpMaxDepth)
             mtpHeadPath = model.path
             preferences.set(model.path, forKey: "studio.mtpHeadPath")
             preferences.set(model.path, forKey: "studio.mtpHead.\(model.path)")
@@ -2769,6 +2773,7 @@ final class StudioModel: ObservableObject {
             dflashSamplingSupported = event.dflashSamplingSupported
             mtpAutoDownloadSupported = event.mtpAutoDownloadSupported
             mtpConfigureSupported = event.mtpConfigureSupported == true
+            mtpBuiltInReported = event.mtpBuiltin == true
             mtpMaxDepth = min(3, max(1, event.mtpMaxDepth ?? 1))
             mtpTuneSupported = event.mtpTuneSupported == true && mtpMaxDepth == 3
             mtpTuningKey = event.mtpTuningKey
