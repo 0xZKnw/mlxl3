@@ -52,7 +52,14 @@ Requires **Apple Silicon and macOS 26.2+**. Download the DMG below, check for up
 
 ## Source and download
 
-To be completed after the build.
+- Source: [`649efb881`](https://github.com/0xZKnw/mlxl3/commit/649efb881fe2eba3c2fb8aae581dc84ef8ccc799) (tag `v2.5.4`).
+- `MLXL3-Desktop-v2.5.4-b103-Apple-Silicon.dmg`: 99,132,305 bytes, SHA-256 `c41befe21454ec27e893adcc84f09ef9af964f9aae1202ae1b84bdbfffbb8ebc`.
+- `MLXL3-Desktop-v2.5.4-b103-Apple-Silicon.dmg.sha256`: 110 bytes.
+- Checks on the DMG and app:
+  - `hdiutil verify` reports it valid, and `codesign --verify --deep --strict` passes.
+  - Version 2.5.4, build 103.
+  - `build-info.json` names commit `649efb881`, with no tracked changes, engine 2.0.48 and the macOS 27.2 SDK.
+- Bundled engine: `runtime-info` 2.0.48, commit `649efb881fe2`, SHA-256 `c1cb95f1907f7d3020f9f900c188019763febab9f783605ae7e6677053fc294f`. It is identical to the binary in the engine 2.0.48 archive, which passed the Qwen4 smoke test.
 
 ## Acknowledgements
 

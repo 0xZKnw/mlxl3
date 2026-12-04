@@ -87,7 +87,15 @@ Details: `opti.md`, entries `ENGINE-2026-12-04-QWEN4-MOE`, `SPEED-2026-12-04-QWE
 
 ## Artifacts
 
-To be completed after the build.
+- Source: [`649efb881`](https://github.com/0xZKnw/mlxl3/commit/649efb881fe2eba3c2fb8aae581dc84ef8ccc799) (tag `engine-v2.0.48`).
+- `MLXL3-Engine-v2.0.48-arm64.tar.gz`: 69,717,580 bytes, SHA-256 `ff7bd9bc8f5a2706178dd81e79435397a15a7a8ddbe0e7b7daf49b4d59c7497c`.
+- `MLXL3-Engine-v2.0.48-arm64.tar.gz.sha256`: 100 bytes.
+- Extracted into a fresh folder:
+  - `mlxl3` passes `codesign --verify --strict`; 16,359,456 bytes, SHA-256 `c1cb95f1907f7d3020f9f900c188019763febab9f783605ae7e6677053fc294f`;
+  - `runtime-info`: 2.0.48, commit `649efb881fe2`, bridge protocol 1, MLX and chat enabled;
+  - the binary is identical to the runtime bundled in Desktop 2.5.4.
+- **Smoke test on this binary** (SourceHat Qwen4 2.0 bpw, real bridge and server, sampled). It ran the same checks as above and all passed: the four reasoning levels and the `get_weather` tool call.
+- CI: when this was written, the GitHub runs of `main` for this source had not finished; no CI result is claimed here.
 
 ## Acknowledgements
 
