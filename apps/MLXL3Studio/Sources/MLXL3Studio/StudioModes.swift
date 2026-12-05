@@ -93,7 +93,10 @@ final class LocalServer: ObservableObject {
     start(model: modelPath, port: port, context: 0, host: host, executable: executable, decision: true)
   }
 
-  func start(model: String, port: Int, context: Int, host: String = "127.0.0.1", executable: URL? = nil, decision: Bool = false) {
+  /// `arguments` follow the serve options (speculative decoding); `environment` replaces the
+  /// inherited one; `readiness` bounds the model load.
+  func start(model: String, port: Int, context: Int, host: String = "127.0.0.1", executable: URL? = nil, decision: Bool = false,
+             arguments: [String] = [], environment: [String: String]? = nil, readiness: Duration = .seconds(180)) {
     guard !active else { return }
     let launchTicket = UUID()
     ticket = launchTicket
@@ -106,11 +109,13 @@ final class LocalServer: ObservableObject {
       }.value
       guard !Task.isCancelled, let self, self.ticket == launchTicket else { return }
       self.resolution = nil
-      self.launch(model: model, port: port, context: context, host: host, executable: resolved, decision: decision)
+      self.launch(model: model, port: port, context: context, host: host, executable: resolved, decision: decision,
+        arguments: arguments, environment: environment, readiness: readiness)
     }
   }
 
-  private func launch(model: String, port: Int, context: Int, host: String, executable: URL?, decision: Bool) {
+  private func launch(model: String, port: Int, context: Int, host: String, executable: URL?, decision: Bool,
+                      arguments: [String], environment: [String: String]?, readiness: Duration) {
     guard (1024...65535).contains(port), (0...Int(Int32.max)).contains(context),
       ["127.0.0.1", "0.0.0.0"].contains(host), let executable else {
       busy = false
@@ -139,7 +144,8 @@ final class LocalServer: ObservableObject {
       : [
         "serve", model, "--host", host, "--port", String(port), "--api-key-stdin",
         "--context-length", String(context),
-      ]
+      ] + arguments
+    if let environment { process.environment = environment }
     process.currentDirectoryURL = CLIResolver.workingDirectory(for: executable)
     process.standardInput = secret
     process.standardOutput = output
@@ -169,10 +175,11 @@ final class LocalServer: ObservableObject {
       await self?.exited(ticket: ticket, status: process.terminationStatus)
     }
     watchdog = Task { [weak self] in
-      try? await Task.sleep(for: .seconds(180))
+      try? await Task.sleep(for: readiness)
       guard !Task.isCancelled, let self, self.ticket == ticket, !self.running else { return }
+      let seconds = readiness.components.seconds
       self.error = L(
-        "Le serveur n’a pas répondu dans les 180 s.", "Server readiness timed out after 180 s.")
+        "Le serveur n’a pas répondu dans les \(seconds) s.", "Server readiness timed out after \(seconds) s.")
       self.stop()
     }
   }

@@ -1278,13 +1278,12 @@ private struct ReasoningMenu: View {
     }
 }
 
-/// Agent: the task's folder and its Internet switch as icons beside Tools, in the
-/// composer itself rather than in a second bar under it.
+/// Agent: the task's folder as an icon beside Tools, in the composer itself rather than in a
+/// second bar under it. The Agent always has Internet access (pi runs commands as the user).
 private struct ComposerAgentControls: View {
     @EnvironmentObject private var studio: StudioModel
 
     var body: some View {
-        let internet = studio.agentPermissions.internet
         HStack(spacing: 2) {
             if let folder = studio.agentDisplayFolder {
                 Button {
@@ -1313,20 +1312,6 @@ private struct ComposerAgentControls: View {
                 .accessibilityLabel(L("Dossier de la tâche", "Task folder"))
             }
 
-            Button { studio.setAgentInternet(!internet) } label: {
-                Image(systemName: internet ? "globe" : "network.slash")
-                    .foregroundStyle(internet ? StudioTheme.ink : StudioTheme.quiet)
-                    .frame(width: 28, height: 28)
-            }
-            .buttonStyle(WorkspaceControlStyle(selected: internet))
-            .disabled(studio.isGenerating || studio.agentStudioBusy)
-            .help(internet
-                ? L("Internet activé pour cette tâche : commandes (pip, npm, git clone), fetch et recherche web. Cliquer pour le couper.",
-                    "Internet is on for this task: commands (pip, npm, git clone), fetch and web search. Click to turn it off.")
-                : L("Internet coupé pour cette tâche. Cliquer pour l’activer.", "Internet is off for this task. Click to turn it on."))
-            .accessibilityLabel("Internet")
-            .accessibilityValue(internet ? L("activé", "on") : L("coupé", "off"))
-            .accessibilityIdentifier("agent.composer.internet")
         }
         .font(StudioFonts.ui(13))
     }

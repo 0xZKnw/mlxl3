@@ -295,6 +295,7 @@ queue_after_preferences() {
     queue_app_check svg-vectorizer tests/svg-vectorizer-check.swift
     queue_app_check workspace-features tests/workspace-features-check.swift
     queue_app_check memories tests/memories-check.swift
+    queue_app_check pi-agent tests/pi-agent-check.swift
     combine RecommendedModelsCombined.swift "${app_sources}/ModelManager.swift" tests/recommended-models-ui-check.swift
     queue_compile recommendations "${(@)sources:#*/ModelManager.swift}" "${math_objects[@]}" \
         "${test_dir}/RecommendedModelsCombined.swift" -o "${test_dir}/recommendations-check"
@@ -453,6 +454,13 @@ run_after_preferences() {
     await_compile memories
     run_fixture_check "${test_dir}/memories-check" "$PWD/tests/fake-desktop-engine.py" | tee "${test_dir}/memories.log"
     grep -q '^Memories checks passed:' "${test_dir}/memories.log"
+    # Agent mode through pi: one real turn of the pinned pi release against a fake server.
+    scripts/fetch-pi.sh
+    await_compile pi-agent
+    MLXL3_PI="$PWD/build/pi/pi/pi" MLXL3_TEST_PYTHON="${test_python}" MLXL3_PI_FAKE_SERVER="$PWD/tests/pi-fake-openai.py" \
+        run_fixture_check "${test_dir}/pi-agent-check" | tee "${test_dir}/pi-agent.log"
+    grep -q '^Real pi turn checked' "${test_dir}/pi-agent.log"
+    grep -q '^pi agent check passed' "${test_dir}/pi-agent.log"
     await_compile recommendations
     run_fixture_check "${test_dir}/recommendations-check"
     await_compile responsiveness

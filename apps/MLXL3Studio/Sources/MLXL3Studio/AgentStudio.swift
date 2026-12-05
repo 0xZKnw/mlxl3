@@ -148,9 +148,12 @@ struct AgentStudioView: View {
       Button {
         permissions.toggle()
       } label: {
-        Label("Sandbox", systemImage: "lock.shield")
+        if studio.piAgentActive { Label(L("Accès", "Access"), systemImage: "terminal") }
+        else { Label("Sandbox", systemImage: "lock.shield") }
       }
-      .buttonStyle(.studio).popover(isPresented: $permissions, arrowEdge: .bottom) { permissionControls }
+      .buttonStyle(.studio).popover(isPresented: $permissions, arrowEdge: .bottom) {
+        if studio.piAgentActive { piAccessNotice } else { permissionControls }
+      }
       .help(L("Ce que l’agent peut lire, écrire et lancer", "What the Agent may read, write and run"))
       if model.state.source != nil {
         Button {
@@ -594,6 +597,18 @@ struct AgentStudioView: View {
       }.padding(24).frame(maxWidth: 920, alignment: .leading).frame(
         maxWidth: .infinity, alignment: .topLeading)
     }
+  }
+
+  /// Agent tasks run in pi: none of the sandbox switches apply, so none is shown.
+  private var piAccessNotice: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Label(L("Accès de l’agent", "Agent access"), systemImage: "terminal").font(StudioFonts.ui(14, weight: .semibold))
+      Text(
+        L(
+          "L’agent (pi) travaille dans ce dossier et lance ses commandes avec vos droits, Internet compris : il peut lire et modifier vos fichiers ailleurs sur le Mac. Il ne demande pas de confirmation avant de supprimer. Les fichiers de la tâche restent restaurables depuis l’historique de l’app.",
+          "The Agent (pi) works in this folder and runs its commands with your rights, Internet included: it can read and change your files elsewhere on the Mac. It does not ask before deleting. The task’s files can still be restored from the app’s history.")
+      ).font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.secondary).fixedSize(horizontal: false, vertical: true)
+    }.padding(18).frame(width: 320).foregroundStyle(StudioTheme.ink)
   }
 
   private var permissionControls: some View {

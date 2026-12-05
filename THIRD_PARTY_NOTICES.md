@@ -359,6 +359,19 @@ Apache License 2.0). Model weights remain subject to the separate LFM Open
 License v1.0 distributed with each checkpoint. The EXL3 loading conventions also
 follow [ExLlamaV3](https://github.com/turboderp-org/exllamav3) (MIT).
 
+## pi coding agent
+
+Desktop's Agent mode runs [pi](https://github.com/earendil-works/pi) 1.8.0, the
+coding agent by Earendil Inc. and Mario Zechner, over its RPC protocol. The app
+ships the unmodified official `pi-darwin-arm64.tar.gz` build of release
+[`v1.8.0`](https://github.com/earendil-works/pi/releases/tag/v1.8.0)
+(SHA-256 `d5e34f47eea56ec0aad6ef1a3bebb7256dc33392cae5b642f51a35a8443604c4`,
+fetched and verified by `scripts/fetch-pi.sh`) in
+`MLXL3 Desktop.app/Contents/Resources/pi`. Copyright (c) 2026 Earendil Inc.;
+MIT license. The complete license is in `LICENSES/pi-MIT.txt` and is included
+with the desktop app. The packages bundled inside that build keep their own
+licenses, listed by the pi project.
+
 ## Marked
 
 Model cards use [Marked 18.0.14](https://github.com/markedjs/marked/tree/v18.0.14)
