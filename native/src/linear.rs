@@ -233,6 +233,45 @@ fn lane_order_indices(
     Ok(Some(indices))
 }
 
+thread_local! {
+    static VERIFY_MB3: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// SPEED-2026-12-06-QWEN4-VERIFY-MB: runs `run` with the stock 3-row batch QMV decoding each
+/// tile once for its three rows (MB 3, one group) instead of once per row. Per-row values are
+/// unchanged bit for bit (`qwen4_moe` test `verify_rows_match_serial_decode`); only the Qwen4
+/// verification enters this scope, other models keep their measured layouts. Restored on exit
+/// and on panic.
+pub(crate) fn with_verify_mb3<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            VERIFY_MB3.with(|flag| flag.set(self.0));
+        }
+    }
+    let _restore = Restore(VERIFY_MB3.with(|flag| flag.replace(true)));
+    run()
+}
+
+/// `(mb, groups)` replacing the stock layout of a small batch QMV: `MLXL3_QMV_SMALL_MB=<mb3>,<mb4>`
+/// (diagnostic, read once; `1,2` restores the stock layouts) or MB 3 for three rows inside
+/// [`with_verify_mb3`].
+fn small_mb_override(matrix_rows: i32) -> Option<(i32, i32)> {
+    static SETTING: std::sync::OnceLock<Option<(i32, i32)>> = std::sync::OnceLock::new();
+    let setting = *SETTING.get_or_init(|| {
+        let value = std::env::var("MLXL3_QMV_SMALL_MB").ok()?;
+        let (a, b) = value.split_once(',')?;
+        let (a, b) = (a.parse().ok()?, b.parse().ok()?);
+        ((1..=3).contains(&a) && matches!(b, 1 | 2 | 4)).then_some((a, b))
+    });
+    match (setting, matrix_rows) {
+        (Some((mb3, _)), 3) => Some((mb3, (3 + mb3 - 1) / mb3)),
+        (Some((_, mb4)), 4) => Some((mb4, 4 / mb4)),
+        (None, 3) if VERIFY_MB3.with(std::cell::Cell::get) => Some((3, 1)),
+        _ => None,
+    }
+}
+
 fn lane_order_selected(indices: Option<&Array>, matrix_rows: i32) -> bool {
     indices.is_some()
         && lane_order_enabled()
@@ -1099,13 +1138,15 @@ impl Exl3Linear {
             nt = 1;
             (matrix_rows, 1)
         } else {
-            crate::contracts::qmv_batch_layout(matrix_rows, false, output_tiles >= 1024)
-                .context("invalid batch QMV rows")?
+            let stock =
+                crate::contracts::qmv_batch_layout(matrix_rows, false, output_tiles >= 1024)
+                    .context("invalid batch QMV rows")?;
+            small_mb_override(matrix_rows).unwrap_or(stock)
         };
         if mb == 2 {
             nt = nt.min(2);
         }
-        if mb == 3 {
+        if mb >= 3 {
             nt = 1;
         }
         #[cfg(test)]
@@ -2759,7 +2800,7 @@ impl Exl3Group {
         let (mb, batch_groups) = if shared {
             (matrix_rows, 1)
         } else {
-            (mb, batch_groups)
+            small_mb_override(matrix_rows).unwrap_or((mb, batch_groups))
         };
         if mb == 2 {
             nt = nt.min(2);

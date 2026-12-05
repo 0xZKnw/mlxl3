@@ -85,13 +85,20 @@ struct ModelStorageInventory: Sendable {
         return !reserved.contains(root) && URL(fileURLWithPath: root).pathComponents.count >= 3
     }
 
+    /// A checkpoint folder: its config with the EXL3 descriptor, or, for releases that ship none
+    /// (Mia-AiLab's Qwen4 builds keep it inside config.json), with the shard index.
+    static func isCheckpoint(_ folder: URL, isFile: (String) -> Bool) -> Bool {
+        isFile(folder.appendingPathComponent("config.json").path)
+            && ["quantization_config.json", "model.safetensors.index.json"].contains {
+                isFile(folder.appendingPathComponent($0).path)
+            }
+    }
+
     private static func ownedInstallation(_ model: LocalModel, at path: URL, root: String) -> Bool {
         guard model.path.hasPrefix("/"), path.deletingLastPathComponent().path == root,
               !path.lastPathComponent.hasPrefix("."), let data = metadata(model.path), type(data) == S_IFDIR else { return false }
         guard metadata(path.appendingPathComponent(".git").path) == nil, errno == ENOENT,
-              ["config.json", "quantization_config.json"].allSatisfy({ name in
-                  metadata(path.appendingPathComponent(name).path).map { type($0) == S_IFREG } == true
-              }) else { return false }
+              isCheckpoint(path, isFile: { metadata($0).map { type($0) == S_IFREG } == true }) else { return false }
         let receipt = path.appendingPathComponent(".mlxl3-install.json")
         if model.installationID == nil {
             // Older hub installations used the repository name and eight hex characters from the download ID.

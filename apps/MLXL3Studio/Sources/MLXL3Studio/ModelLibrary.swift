@@ -119,15 +119,19 @@ final class ModelLibrary: ObservableObject {
       ]),
       .init(id: "Decision", models: decisionModels),
       .init(id: "Qwen", models: [
-        // Qwen4 MoE by turboderp, branch 2.65bpw_h4_ng8: EXL3 2.65 bits, head 4 bits, token embeddings EXL3 trellis 6 bits, Engram n-gram table EXL3 8 bits (20.8 GB) read from the SSD.
-        .init(id: "turboderp/Qwen4-35B-A3B-exl3", title: "Qwen4", parameters: "35B · A3B", quantization: "2.65 bpw · Engram SSD", symbol: "sparkle", revision: "195bf3c911d4f5b1dc40de5bac4fb10fadaba5a8", preferredVariant: ""),
-        // Qwen4 MoE by 0xzknw: experts EXL3 2/3 bits, Engram n-gram table EXL3 6 bits (15.7 GB) read from the SSD.
-        .init(id: "0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw", title: "Qwen4", parameters: "35B · A3B", quantization: "2.46 bpw · Engram SSD", symbol: "sparkle", revision: "92e141bbc3e1e7ac8de1bd162785848c0ec1016f", preferredVariant: ""),
+        // Qwen4 MoE by Mia-AiLab: one card, six EXL3 `mcg` builds picked in the header selector (experts 2 to 4 bits,
+        // 11.2 to 19.9 GB in RAM; the BF16 Engram n-gram table, 41 GB, is read from the SSD). No quantization_config.json.
+        .init(id: "Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw", title: "Qwen4", parameters: "35B · A3B", quantization: "6 quants mcg · Engram SSD", symbol: "sparkle", revision: "6d9443886679227410c938d8654bedc0a6cfd12c", preferredVariant: "", choices: [
+            .init(id: "Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw", label: "2.0 bpw", revision: "6d9443886679227410c938d8654bedc0a6cfd12c"),
+            .init(id: "Mia-AiLab/Qwen4-35B-A3B-EXL3-2.5bpw", label: "2.5 bpw", revision: "4b07b1e7bfd866da9dfba015050ce1fc77465528"),
+            .init(id: "Mia-AiLab/Qwen4-35B-A3B-EXL3-16GB", label: "16 GB", revision: "7bcdef51fda6862f8fbf13c7f3f2928d0b5c5ad5"),
+            .init(id: "Mia-AiLab/Qwen4-35B-A3B-EXL3-3.0bpw", label: "3.0 bpw", revision: "4a31d1e49db5238f681422d20cdde046bf132a46"),
+            .init(id: "Mia-AiLab/Qwen4-35B-A3B-EXL3-3.5bpw", label: "3.5 bpw", revision: "df3d72290f7ea7bacfc71d673806552536b80e21"),
+            .init(id: "Mia-AiLab/Qwen4-35B-A3B-EXL3-24GB", label: "24 GB", revision: "9db95bc0262e15e2eb0d1efe5330fbe5aebd86b1"),
+        ]),
         .init(id: "UnstableLlama/Qwen3.6-35B-A3B-exl3-2.49bpw", title: "Qwen3.6", parameters: "35B · A3B", quantization: "2.49 bpw", symbol: "sparkles", revision: "91a4efc46c1fece6426ece167f127d29d075f392", preferredVariant: nil),
         .init(id: "turboderp/Qwen3.8-27B-exl3", title: "Qwen3.8", parameters: "27B", quantization: "2.00 bpw", symbol: "square.stack.3d.up", revision: "e5e1f4b37c77641e465e24adf5f44d01bdd48de2", preferredVariant: nil),
         .init(id: "turboderp/Qwen3.8-Flash-Next-exl3", title: "Qwen3.8", parameters: "Flash Next", quantization: "2.05 bpw · SSD", symbol: "bolt", revision: "65c895314393431c09050b2e04e250836b3a6eb4", preferredVariant: nil),
-        // Qwen4 MoE: experts EXL3 2 bits in RAM, Engram n-gram table (41 GB BF16) read from the SSD.
-        .init(id: "SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw", title: "Qwen4", parameters: "35B · A3B", quantization: "2.0 bpw · Engram SSD", symbol: "sparkle", revision: "d97dfcd4ec0c31c7466bfaa417773a690ea52ec2", preferredVariant: ""),
       ]),
       // Thinking Machines Inkling 2 Mini: looped MoE, experts EXL3 3/4 bits, DSpark drafter and vision encoder in the same repo.
       .init(id: "Inkling", models: [

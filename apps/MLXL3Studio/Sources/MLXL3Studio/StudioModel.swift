@@ -1451,8 +1451,7 @@ final class StudioModel: ObservableObject {
                     let shared = fresh.contains { $0.name != model.name && ($0.path == source.path || $0.path.hasPrefix(source.path + "/")) }
                     guard !protected.contains(source.path), !home.path.hasPrefix(source.path + "/"), !shared,
                           !FileManager.default.fileExists(atPath: source.appendingPathComponent(".git").path),
-                          FileManager.default.fileExists(atPath: source.appendingPathComponent("config.json").path),
-                          FileManager.default.fileExists(atPath: source.appendingPathComponent("quantization_config.json").path) else {
+                          ModelStorageInventory.isCheckpoint(source, isFile: FileManager.default.fileExists(atPath:)) else {
                         throw MLXL3BridgeError.commandFailed(L("Ce dossier ne peut pas être supprimé depuis l’app. Retire seulement l’entrée de la bibliothèque.", "This folder cannot be deleted from the app. Remove only its library entry."))
                     }
                 }

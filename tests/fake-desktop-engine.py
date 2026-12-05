@@ -68,8 +68,9 @@ if len(sys.argv) > 1 and sys.argv[1] == 'hub':
             variants = [{'id': '', 'label': 'Root', 'size_bytes': 128,
                          'preview': {'model_type': 'minicpm5_moe',
                                      'architecture_supported': True, 'maximum_context': 524288}}]
-        elif query in ('SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw', '0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw',
-                       'turboderp/Qwen4-35B-A3B-exl3'):
+        elif query.startswith('Mia-AiLab/Qwen4-35B-A3B-EXL3-') or query in (
+                'SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw', '0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw',
+                'turboderp/Qwen4-35B-A3B-exl3'):
             variants = [{'id': '', 'label': 'Root', 'size_bytes': 128,
                          'preview': {'model_type': 'qwen4_moe', 'architecture_supported': True,
                                      'maximum_context': 1048576, 'kv_bytes_per_token': 20480,

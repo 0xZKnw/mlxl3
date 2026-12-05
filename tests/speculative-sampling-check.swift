@@ -506,7 +506,11 @@ extension StudioModel {
       .subtracting(decisionCatalog)
     try check(!decisionCatalog.isEmpty && decisionCatalog.isDisjoint(with: SamplingPresets.byRepository.keys),
       "Decision models must not get sampling presets")
-    try check(catalog == Set(SamplingPresets.byRepository.keys), "Presets do not cover exactly the catalog")
+    // Qwen4 builds retired from the catalog keep their presets for existing installations.
+    let retired: Set = ["turboderp/Qwen4-35B-A3B-exl3", "0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw"]
+    try check(
+      catalog.isDisjoint(with: retired) && catalog.union(retired) == Set(SamplingPresets.byRepository.keys),
+      "Presets do not cover exactly the catalog")
     func values(_ preset: SamplingPreset) -> [Double] {
       [preset.temperature, Double(preset.topK), preset.topP, preset.repetitionPenalty, preset.presencePenalty]
     }
@@ -526,7 +530,13 @@ extension StudioModel {
       "turboderp/Qwen3.8-27B-exl3": qwen38, "turboderp/Qwen3.8-Flash-Next-exl3": qwen38,
       "turboderp/Qwen4-35B-A3B-exl3": qwen38,
       "0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw": qwen38,
-      "SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw": qwen38,
+      // SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw installs share the 2.0bpw folder name below.
+      "Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw": qwen38,
+      "Mia-AiLab/Qwen4-35B-A3B-EXL3-2.5bpw": qwen38,
+      "Mia-AiLab/Qwen4-35B-A3B-EXL3-16GB": qwen38,
+      "Mia-AiLab/Qwen4-35B-A3B-EXL3-3.0bpw": qwen38,
+      "Mia-AiLab/Qwen4-35B-A3B-EXL3-3.5bpw": qwen38,
+      "Mia-AiLab/Qwen4-35B-A3B-EXL3-24GB": qwen38,
       "0xzknw/Inkling-2-Mini-EXL3-3.33bpw": [[1.0, 0, 1, 1, 0]],
       "0xzknw/MiniCPM5-15B-A2.5B-EXL3-4.55bpw": [[1.0, 0, 0.95, 1, 0], [0.7, 20, 0.8, 1, 1.5], [0.7, 0, 0.95, 1.05, 0]],
     ]
@@ -561,7 +571,8 @@ extension StudioModel {
       ("Qwen4-35B-A3B-exl3-1819ceb6", "turboderp/Qwen4-35B-A3B-exl3"),
       ("Qwen4-35B-A3B-EXL3-2.46bpw-0123abcd", "0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw"),
       ("Qwen4-35B-A3B-EXL3-2.46bpw", "0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw"),
-      ("Qwen4-35B-A3B-EXL3-2.0bpw-0123abcd", "SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw"),
+      ("Qwen4-35B-A3B-EXL3-2.0bpw-0123abcd", "Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw"),
+      ("Qwen4-35B-A3B-EXL3-16GB-0123abcd", "Mia-AiLab/Qwen4-35B-A3B-EXL3-16GB"),
     ] {
       try check(SamplingPresets.repository(name: folder, path: "/m/" + folder) == repository,
         "Qwen4 download resolved to the wrong repository: " + folder)

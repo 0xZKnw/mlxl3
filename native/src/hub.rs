@@ -325,6 +325,12 @@ fn model_type_supported(model_type: Option<&str>) -> bool {
     )
 }
 
+/// Whether a `config.json` carries the quantizer's own EXL3 summary: the only EXL3 marker of a
+/// release that ships no `quantization_config.json` (Mia-AiLab's Qwen4 builds).
+fn embedded_exl3(config: &Value) -> bool {
+    config["quantization_config"]["quant_method"] == "exl3"
+}
+
 fn model_preview(config: &Value) -> ModelPreview {
     let text = config.get("text_config").unwrap_or(config);
     let model_type = config["model_type"].as_str().map(str::to_owned);
@@ -1343,9 +1349,28 @@ pub fn variants(files: &BTreeMap<String, u64>) -> Vec<Variant> {
         .keys()
         .filter_map(|name| descriptor_label(name).map(|label| (name, label)))
         .collect();
+    // ENGINE-2026-12-06-EXL3-NO-DESCRIPTOR: a repository without any descriptor (Mia-AiLab's
+    // Qwen4 builds) is one variant per folder that holds a config and a shard index;
+    // `checkpoint::inspect` then finds the EXL3 modules in the tensors themselves.
+    let mut anchors: Vec<(&str, Option<&String>, &Option<String>)> = descriptors
+        .iter()
+        .map(|(descriptor, label)| (parent(descriptor), Some(*descriptor), label))
+        .collect();
+    if descriptors.is_empty() {
+        anchors = files
+            .keys()
+            .filter(|name| base(name) == "model.safetensors.index.json")
+            .map(|name| parent(name))
+            .filter(|folder| {
+                files
+                    .keys()
+                    .any(|name| parent(name) == *folder && base(name) == "config.json")
+            })
+            .map(|folder| (folder, None, &None))
+            .collect();
+    }
     let mut result = Vec::new();
-    for (descriptor, quant_label) in &descriptors {
-        let folder = parent(descriptor);
+    for (folder, descriptor, quant_label) in anchors {
         let mut weights: Vec<_> = files
             .keys()
             .filter(|name| {
@@ -1442,7 +1467,9 @@ pub fn variants(files: &BTreeMap<String, u64>) -> Vec<Variant> {
                 selected.insert("config.json".into(), name.clone());
             }
         }
-        selected.insert("quantization_config.json".into(), (*descriptor).clone());
+        if let Some(descriptor) = descriptor {
+            selected.insert("quantization_config.json".into(), descriptor.clone());
+        }
         if !selected.contains_key("config.json") {
             continue;
         }
@@ -1451,9 +1478,9 @@ pub fn variants(files: &BTreeMap<String, u64>) -> Vec<Variant> {
         } else {
             folder.to_owned()
         };
-        let id = match quant_label {
-            Some(_) => format!("{identity}#{}", base(descriptor)),
-            None => identity,
+        let id = match (quant_label, descriptor) {
+            (Some(_), Some(descriptor)) => format!("{identity}#{}", base(descriptor)),
+            _ => identity,
         };
         result.push(Variant {
             id,
@@ -1523,6 +1550,7 @@ pub fn details(repo: &str, revision: Option<&str>) -> Result<Details> {
         choices = variants(&files);
     }
     let mut previews = BTreeMap::new();
+    let mut undescribed_dense = false;
     for variant in choices.iter_mut().take(8) {
         if let Some(path) = variant.files.get("config.json") {
             if !previews.contains_key(path) {
@@ -1535,12 +1563,21 @@ pub fn details(repo: &str, revision: Option<&str>) -> Result<Details> {
                     ),
                     1024 * 1024,
                 )
-                .ok()
-                .map(|config| model_preview(&config));
-                previews.insert(path.clone(), preview);
+                .ok();
+                previews.insert(
+                    path.clone(),
+                    preview.map(|config| (model_preview(&config), embedded_exl3(&config))),
+                );
             }
-            variant.preview = previews.get(path).cloned().flatten();
+            let known = previews.get(path).cloned().flatten();
+            // Without a descriptor only the config can tell an EXL3 release from dense weights.
+            undescribed_dense |= !variant.files.contains_key("quantization_config.json")
+                && !known.as_ref().is_some_and(|(_, exl3)| *exl3);
+            variant.preview = known.map(|(preview, _)| preview);
         }
+    }
+    if undescribed_dense {
+        choices.clear();
     }
     let readme = if files
         .get("README.md")
@@ -2179,6 +2216,77 @@ mod tests {
             !model_preview(&serde_json::json!({"model_type":"qwen4_moe_text"}))
                 .architecture_supported
         );
+    }
+
+    #[test]
+    fn embedded_summary_marks_exl3_only() {
+        for (config, expected) in [
+            (
+                r#"{"quantization_config":{"quant_method":"exl3","bits":2}}"#,
+                true,
+            ),
+            (r#"{"quantization_config":{"quant_method":"gptq"}}"#, false),
+            (r#"{"quantization_config":"exl3"}"#, false),
+            (r#"{"model_type":"qwen4_moe"}"#, false),
+        ] {
+            let config: Value = serde_json::from_str(config).unwrap();
+            assert_eq!(embedded_exl3(&config), expected, "{config}");
+        }
+    }
+
+    #[test]
+    fn repositories_without_a_descriptor_offer_their_indexed_checkpoint() {
+        // Mia-AiLab Qwen4 layout at 6d944388 (sizes shortened, 12 shards reduced to 2).
+        let mia = BTreeMap::from([
+            ("README.md".into(), 9_000),
+            ("assets/kl.png".into(), 9_000),
+            ("config.json".into(), 1),
+            ("generation_config.json".into(), 2),
+            ("chat_template.jinja".into(), 3),
+            ("tokenizer.json".into(), 4),
+            ("tokenizer_config.json".into(), 5),
+            ("preprocessor_config.json".into(), 6),
+            ("model.safetensors.index.json".into(), 8),
+            ("model-00001-of-00012.safetensors".into(), 400),
+            ("model-00012-of-00012.safetensors".into(), 800),
+        ]);
+        let choices = variants(&mia);
+        assert_eq!(choices.len(), 1);
+        let root = &choices[0];
+        assert!(root.id.is_empty());
+        assert!(!root.label.is_empty());
+        for file in [
+            "config.json",
+            "model.safetensors.index.json",
+            "model-00001-of-00012.safetensors",
+            "model-00012-of-00012.safetensors",
+            "tokenizer.json",
+            "chat_template.jinja",
+        ] {
+            assert!(root.files.contains_key(file), "{file} must download");
+        }
+        assert!(!root.files.contains_key("quantization_config.json"));
+        assert!(!root.files.contains_key("kl.png"));
+        assert_eq!(root.size_bytes, 9_000 + 1 + 2 + 3 + 4 + 5 + 6 + 8 + 1200);
+
+        // An index or a config alone does not name a checkpoint.
+        for missing in ["config.json", "model.safetensors.index.json"] {
+            let mut partial = mia.clone();
+            partial.remove(missing);
+            assert!(variants(&partial).is_empty(), "without {missing}");
+        }
+        // No weights, no variant.
+        let mut empty = mia.clone();
+        empty.retain(|name, _| !name.ends_with(".safetensors"));
+        assert!(variants(&empty).is_empty());
+        // A descriptor anywhere keeps the descriptor-driven selection.
+        let mut described = mia;
+        described.insert("4bpw/quantization_config.json".into(), 7);
+        described.insert("4bpw/config.json".into(), 1);
+        described.insert("4bpw/model.safetensors".into(), 70);
+        let choices = variants(&described);
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].id, "4bpw");
     }
 
     #[test]

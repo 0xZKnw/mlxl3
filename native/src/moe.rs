@@ -1440,6 +1440,66 @@ impl Exl3SwitchGlu {
         finish_and_reduce(&down, &self.down_svh.take(selected, 0)?, scores)
     }
 
+    /// SPEED-2026-12-05-QWEN4-EXPERTS-K25 (test only): stage `stage` (0..5) of [`Self::forward_half`] below the
+    /// segmented threshold, from the previous stage outputs `prev` (`prev[i]` = output of stage `i`): 0 inputs
+    /// (suh + Hadamard), 1 gate/up trellis, 2 GLU + down input, 3 down trellis, 4 finish and reduce. `selected` is
+    /// `[rows, top_k]` as in [`Self::forward`].
+    #[cfg(test)]
+    pub(crate) fn half_stage(
+        &self,
+        stage: usize,
+        x: &Array,
+        selected: &Array,
+        scores: &Array,
+        prev: &[Array],
+    ) -> Result<Array> {
+        ensure!(self.half || self.down_half, "not a half-integer bank");
+        let rows = x.shape()[0];
+        let selected = selected.reshape(&[rows * self.top_k])?;
+        Ok(match stage {
+            0 => routed_inputs_small(
+                x,
+                &self.gu_suh,
+                &selected,
+                rows,
+                self.top_k,
+                self.input,
+                false,
+            )?,
+            1 => expert_raw_rate(
+                &prev[0],
+                &self.gu_trellis,
+                &selected,
+                self.hidden,
+                2,
+                self.experts * self.hidden / 16,
+                (self.k, self.half),
+                self.cb,
+            )?,
+            2 => glu_down_input(
+                &prev[1],
+                &self.gu_svh,
+                &self.down_suh,
+                &selected,
+                self.activation,
+                self.logical_hidden,
+                false,
+            )?,
+            3 => expert_raw_rate(
+                &prev[2],
+                &self.down_trellis,
+                &selected,
+                self.input,
+                1,
+                0,
+                (self.down_k, self.down_half),
+                self.cb,
+            )?,
+            4 => finish_and_reduce(&prev[3], &self.down_svh.take(&selected, 0)?, scores)?,
+            other => anyhow::bail!("unknown expert stage {other}"),
+        })
+    }
+
     /// L3-3: `forward` with the experts chosen by several rows read once for those rows (grouped on the GPU by
     /// member count, one launch per count; the other routes on the per-route kernel; inputs in lane order): every
     /// route has the bits of the per-route kernel.

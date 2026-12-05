@@ -217,6 +217,22 @@ pub(crate) fn flash_expert_records(c: &Checkpoint, prefix: &str) -> Result<Vec<T
     Ok(records)
 }
 
+/// The `tensor_storage` of a release that ships no `quantization_config.json`: one EXL3 module
+/// per `<prefix>.trellis` tensor. `inspect` then applies to it the checks of a declared module
+/// (trellis dtype, rank and width, scales present with the trellis dimensions).
+fn derived_storage(tensors: &BTreeMap<String, TensorInfo>) -> serde_json::Map<String, Value> {
+    tensors
+        .keys()
+        .filter_map(|name| name.strip_suffix(".trellis"))
+        .map(|prefix| {
+            (
+                prefix.to_owned(),
+                serde_json::json!({"quant_format": "exl3"}),
+            )
+        })
+        .collect()
+}
+
 pub fn inspect(path: &Path) -> Result<Checkpoint> {
     let path = path
         .canonicalize()
@@ -224,16 +240,29 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
     let config: Value =
         serde_json::from_reader(BufReader::new(File::open(path.join("config.json"))?))?;
     ensure!(config.is_object(), "model config must be an object");
-    let quant: Value = serde_json::from_reader(BufReader::new(File::open(
-        path.join("quantization_config.json"),
-    )?))?;
-    ensure!(
-        quant["quant_method"] == "exl3",
-        "expected quant_method='exl3'"
-    );
-    let storage = quant["tensor_storage"]
-        .as_object()
-        .context("invalid EXL3 tensor_storage")?;
+    // ENGINE-2026-12-06-EXL3-NO-DESCRIPTOR: a release without `quantization_config.json`
+    // (Mia-AiLab's Qwen4 builds) is described by its own tensors, see `derived_storage`.
+    let descriptor = path.join("quantization_config.json");
+    let quant: Option<Value> = if descriptor.exists() {
+        let quant: Value = serde_json::from_reader(BufReader::new(File::open(descriptor)?))?;
+        ensure!(
+            quant["quant_method"] == "exl3",
+            "expected quant_method='exl3'"
+        );
+        Some(quant)
+    } else {
+        // Such releases keep the quantizer's summary inside `config.json`.
+        let embedded = config
+            .get("quantization_config")
+            .filter(|quant| quant.is_object());
+        if let Some(embedded) = embedded {
+            ensure!(
+                embedded["quant_method"] == "exl3",
+                "expected quant_method='exl3'"
+            );
+        }
+        None
+    };
     let mut tensors = BTreeMap::new();
     let mut size_bytes = 0u64;
     let mut tokenizer = false;
@@ -279,6 +308,16 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
         .as_str()
         .unwrap_or("unknown")
         .to_owned();
+    let derived;
+    let storage = match &quant {
+        Some(quant) => quant["tensor_storage"]
+            .as_object()
+            .context("invalid EXL3 tensor_storage")?,
+        None => {
+            derived = derived_storage(&tensors);
+            &derived
+        }
+    };
     let mut modules = Vec::new();
     for (prefix, metadata) in storage {
         ensure!(
@@ -367,7 +406,7 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
     Ok(Checkpoint {
         path,
         model_type,
-        bits: quant["bits"].as_f64(),
+        bits: quant.as_ref().unwrap_or(&config["quantization_config"])["bits"].as_f64(),
         size_bytes,
         modules,
         tensors,
@@ -457,6 +496,103 @@ mod dense_tests {
         bytes.extend_from_slice(header.as_bytes());
         bytes.extend_from_slice(&[0, 60, 0, 60]);
         fs::write(path, bytes).unwrap();
+    }
+
+    /// A safetensors file of zeroed tensors `(name, dtype, shape)`.
+    fn zeroed(path: &Path, tensors: &[(&str, &str, &[usize])]) {
+        let mut entries = Vec::new();
+        let mut offset = 0usize;
+        for (name, dtype, shape) in tensors {
+            let width = if *dtype == "I32" { 4 } else { 2 };
+            let bytes = shape.iter().product::<usize>() * width;
+            entries.push(format!(
+                r#""{name}":{{"dtype":"{dtype}","shape":{shape:?},"data_offsets":[{offset},{}]}}"#,
+                offset + bytes
+            ));
+            offset += bytes;
+        }
+        let header = format!("{{{}}}", entries.join(","));
+        let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(header.as_bytes());
+        bytes.resize(bytes.len() + offset, 0);
+        fs::write(path, bytes).unwrap();
+    }
+
+    /// ENGINE-2026-12-06-EXL3-NO-DESCRIPTOR: without `quantization_config.json` the EXL3
+    /// modules are the `.trellis` tensors, held to the checks of declared modules.
+    #[test]
+    fn exl3_checkpoints_without_a_descriptor_are_described_by_their_tensors() {
+        let folder = |tensors: &[(&str, &str, &[usize])]| {
+            let root = tempfile::tempdir().unwrap();
+            fs::write(
+                root.path().join("config.json"),
+                r#"{"model_type":"qwen4_moe"}"#,
+            )
+            .unwrap();
+            fs::write(root.path().join("tokenizer.json"), "{}").unwrap();
+            zeroed(
+                &root.path().join("model-00001-of-00001.safetensors"),
+                tensors,
+            );
+            root
+        };
+        let module: [(&str, &str, &[usize]); 5] = [
+            ("a.proj.trellis", "I16", &[8, 16, 32]),
+            ("a.proj.suh", "F16", &[128]),
+            ("a.proj.svh", "F16", &[256]),
+            ("a.proj.mcg", "I32", &[]),
+            ("a.norm.weight", "BF16", &[4]),
+        ];
+        let root = folder(&module);
+        let checkpoint = inspect(root.path()).unwrap();
+        assert_eq!(checkpoint.model_type, "qwen4_moe");
+        assert_eq!(checkpoint.modules, ["a.proj"]);
+        assert_eq!(checkpoint.bits, None);
+        assert_eq!(checkpoint.tensors.len(), 5);
+        // the summary embedded in config.json gives the width, and must be EXL3
+        let embedded = |quant: &str| {
+            fs::write(
+                root.path().join("config.json"),
+                format!(r#"{{"model_type":"qwen4_moe","quantization_config":{quant}}}"#),
+            )
+            .unwrap();
+            inspect(root.path())
+        };
+        assert_eq!(
+            embedded(r#"{"quant_method":"exl3","bits":2}"#)
+                .unwrap()
+                .bits,
+            Some(2.0)
+        );
+        assert!(embedded(r#"{"quant_method":"gptq","bits":4}"#).is_err());
+        assert!(embedded(r#"{"bits":4}"#).is_err());
+        // a declared descriptor still wins, and a wrong one is still refused
+        fs::write(
+            root.path().join("quantization_config.json"),
+            r#"{"quant_method":"gguf"}"#,
+        )
+        .unwrap();
+        assert!(inspect(root.path()).is_err());
+        // a module without its scale, with a scale of the wrong length, or a half-integer
+        // width without mul1 is refused as a declared one would be
+        assert!(inspect(folder(&[module[0], module[1], module[3]]).path()).is_err());
+        assert!(
+            inspect(folder(&[module[0], module[1], ("a.proj.svh", "F16", &[128])]).path()).is_err()
+        );
+        assert!(
+            inspect(
+                folder(&[
+                    ("a.proj.trellis", "I16", &[8, 16, 40]),
+                    module[1],
+                    module[2],
+                    module[3]
+                ])
+                .path()
+            )
+            .is_err()
+        );
+        // no trellis at all: not an EXL3 checkpoint
+        assert!(inspect(folder(&[module[4]]).path()).is_err());
     }
 
     #[test]

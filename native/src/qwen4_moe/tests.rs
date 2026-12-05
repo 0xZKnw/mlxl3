@@ -2413,3 +2413,800 @@ fn the_indexer_takes_the_attention_rope_width() {
     config["indexer_head_dim"] = 32.into();
     assert!(parse(&config).is_err());
 }
+
+/// MEASURE-2026-12-05-QWEN4-MOE-PARTS: GPU time of each part of the decode MoE over the 40
+/// real layers, one graph per part (independent layers, each with its own `[1, hidden]` F32
+/// row), inside the decode GEMV scope. Checks first that `full` = `routed + shared` bit for
+/// bit, so the timed parts are those of the real path. A measurement: prints `MOEPART` lines.
+#[test]
+#[ignore = "profiling; needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU; run alone"]
+fn profile_moe_decode_parts() -> Result<()> {
+    let Some(model) = test_model() else {
+        return Ok(());
+    };
+    let hidden = model.dims.hidden;
+    let inputs = (0..model.layers.len())
+        .map(|i| Array::from_f32(&noise(1000 + i as u64, hidden as usize), &[1, hidden]))
+        .collect::<Result<Vec<_>>>()?;
+    Array::eval_many(&inputs.iter().collect::<Vec<_>>())?;
+    crate::lfm2::with_mixed_gemv(|| -> Result<()> {
+        // routes fixed ahead for the experts-only part
+        let routes = model
+            .layers
+            .iter()
+            .zip(&inputs)
+            .map(|(layer, x)| layer.moe.profile_routes(x))
+            .collect::<Result<Vec<_>>>()?;
+        for (selected, scores) in &routes {
+            Array::eval_many(&[selected, scores])?;
+        }
+        // correctness of the decomposition, per layer
+        for (index, (layer, x)) in model.layers.iter().zip(&inputs).enumerate() {
+            let full = layer.moe.profile_part("full", x, None)?.remove(0);
+            let routed = layer.moe.profile_part("routed", x, None)?.remove(0);
+            let shared = layer.moe.profile_part("shared", x, None)?.remove(0);
+            let experts = layer
+                .moe
+                .profile_part("experts", x, Some(&routes[index]))?
+                .remove(0);
+            let sum = routed.add(&shared)?;
+            Array::eval_many(&[&full, &sum, &experts, &routed])?;
+            assert_eq!(full.shape(), [1, hidden]);
+            let values = full.to_f32()?;
+            assert!(values.len() == hidden as usize && values.iter().all(|v| v.is_finite()));
+            assert_eq!(
+                full.to_bytes()?,
+                sum.to_bytes()?,
+                "layer {index}: full != routed + shared"
+            );
+            assert_eq!(
+                experts.to_bytes()?,
+                routed.to_bytes()?,
+                "layer {index}: experts with fixed routes != routed"
+            );
+        }
+        let parts = [
+            "full",
+            "router_proj",
+            "router",
+            "experts",
+            "routed",
+            "shared",
+            "shared_proj",
+            "shared_gate",
+        ];
+        let mut times = std::collections::BTreeMap::<&str, Vec<f64>>::new();
+        let run = |part: &'static str| -> Result<f64> {
+            let mut outs = Vec::new();
+            let t0 = std::time::Instant::now();
+            for (index, (layer, x)) in model.layers.iter().zip(&inputs).enumerate() {
+                outs.extend(layer.moe.profile_part(part, x, Some(&routes[index]))?);
+            }
+            Array::eval_many(&outs.iter().collect::<Vec<_>>())?;
+            Ok(t0.elapsed().as_secs_f64() * 1e3)
+        };
+        for part in parts {
+            for _ in 0..3 {
+                run(part)?; // warmup
+            }
+        }
+        for round in 0..3 {
+            for offset in 0..parts.len() {
+                let part = parts[(offset + round * 3) % parts.len()];
+                for _ in 0..12 {
+                    let ms = run(part)?;
+                    times.entry(part).or_default().push(ms);
+                }
+            }
+        }
+        for part in parts {
+            let mut values = times.remove(part).unwrap_or_default();
+            values.sort_by(f64::total_cmp);
+            eprintln!(
+                "MOEPART {part}: 40 layers median {:.2} ms, best {:.2} ms ({} runs)",
+                values[values.len() / 2],
+                values[0],
+                values.len()
+            );
+        }
+        Ok(())
+    })
+}
+
+/// SPEED-2026-12-05-QWEN4-EXPERTS-K25 (step 1): GPU time of each stage of the decode routed experts (half-integer
+/// K) over the 40 real layers, one graph per stage from precomputed inputs; then `forward` with NT forced to
+/// 1/2/4/8, each required to give the production bytes. A measurement: prints `EXPSTAGE` / `EXPNT` lines.
+#[test]
+#[ignore = "profiling; needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU; run alone"]
+fn profile_expert_half_stages() -> Result<()> {
+    let Some(model) = test_model() else {
+        return Ok(());
+    };
+    let hidden = model.dims.hidden;
+    let inputs = (0..model.layers.len())
+        .map(|i| Array::from_f32(&noise(2000 + i as u64, hidden as usize), &[1, hidden]))
+        .collect::<Result<Vec<_>>>()?;
+    Array::eval_many(&inputs.iter().collect::<Vec<_>>())?;
+    let median_best = |mut values: Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        (values[values.len() / 2], values[0], values.len())
+    };
+    crate::lfm2::with_mixed_gemv(|| -> Result<()> {
+        let routes = model
+            .layers
+            .iter()
+            .zip(&inputs)
+            .map(|(layer, x)| layer.moe.profile_routes(x))
+            .collect::<Result<Vec<_>>>()?;
+        for (selected, scores) in &routes {
+            Array::eval_many(&[selected, scores])?;
+        }
+        // stage outputs per layer, and the chain against `forward`
+        let mut chains = Vec::new();
+        let mut reference = Vec::new();
+        for ((layer, x), (selected, scores)) in model.layers.iter().zip(&inputs).zip(&routes) {
+            let experts = layer.moe.profile_experts();
+            let mut prev: Vec<Array> = Vec::new();
+            for stage in 0..5 {
+                let out = experts.half_stage(stage, x, selected, scores, &prev)?;
+                out.eval()?;
+                prev.push(out);
+            }
+            let full = experts.forward(x, selected, scores)?;
+            full.eval()?;
+            assert_eq!(full.shape(), [1, hidden]);
+            assert!(full.to_f32()?.iter().all(|v| v.is_finite()));
+            assert_eq!(
+                prev[4].to_bytes()?,
+                full.to_bytes()?,
+                "stage chain != forward"
+            );
+            reference.push(full.to_bytes()?);
+            chains.push(prev);
+        }
+        let stage = |index: usize| -> Result<f64> {
+            let mut outs = Vec::new();
+            let t0 = std::time::Instant::now();
+            for (((layer, x), (selected, scores)), prev) in
+                model.layers.iter().zip(&inputs).zip(&routes).zip(&chains)
+            {
+                outs.push(
+                    layer
+                        .moe
+                        .profile_experts()
+                        .half_stage(index, x, selected, scores, prev)?,
+                );
+            }
+            Array::eval_many(&outs.iter().collect::<Vec<_>>())?;
+            Ok(t0.elapsed().as_secs_f64() * 1e3)
+        };
+        let forward = |nt: Option<i32>, check: bool| -> Result<f64> {
+            crate::linear::with_expert_nt(nt, || -> Result<f64> {
+                let mut outs = Vec::new();
+                let t0 = std::time::Instant::now();
+                for ((layer, x), (selected, scores)) in
+                    model.layers.iter().zip(&inputs).zip(&routes)
+                {
+                    outs.push(layer.moe.profile_experts().forward(x, selected, scores)?);
+                }
+                Array::eval_many(&outs.iter().collect::<Vec<_>>())?;
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                if check {
+                    for (index, out) in outs.iter().enumerate() {
+                        assert_eq!(
+                            out.to_bytes()?,
+                            reference[index],
+                            "NT {nt:?}: layer {index} differs"
+                        );
+                    }
+                }
+                Ok(ms)
+            })
+        };
+        // NT variants: bytes first
+        let nts = [None, Some(1), Some(2), Some(4), Some(8)];
+        for nt in nts {
+            forward(nt, true)?;
+        }
+        let labels = ["inputs", "gate_up", "glu_down_input", "down", "finish"];
+        for index in 0..5 {
+            for _ in 0..3 {
+                stage(index)?;
+            }
+        }
+        let mut stage_times: Vec<Vec<f64>> = vec![Vec::new(); 5];
+        let mut nt_times: Vec<Vec<f64>> = vec![Vec::new(); nts.len()];
+        for round in 0..3 {
+            for offset in 0..5 {
+                let index = (offset + round * 2) % 5;
+                for _ in 0..12 {
+                    stage_times[index].push(stage(index)?);
+                }
+            }
+            for offset in 0..nts.len() {
+                let index = (offset + round * 2) % nts.len();
+                for _ in 0..12 {
+                    nt_times[index].push(forward(nts[index], false)?);
+                }
+            }
+        }
+        for (index, times) in stage_times.into_iter().enumerate() {
+            let (median, best, n) = median_best(times);
+            eprintln!(
+                "EXPSTAGE {}: 40 layers median {median:.3} ms, best {best:.3} ms ({n} runs)",
+                labels[index]
+            );
+        }
+        for (index, times) in nt_times.into_iter().enumerate() {
+            let (median, best, n) = median_best(times);
+            eprintln!(
+                "EXPNT {:?}: forward 40 layers median {median:.3} ms, best {best:.3} ms ({n} runs, bytes = production)",
+                nts[index]
+            );
+        }
+        Ok(())
+    })
+}
+
+/// SPEED-2026-12-05-QWEN4-EXPERTS-K25 (step 1b): speed of the per-route expert trellis kernel on random banks at the
+/// decode shapes of Qwen4 (8 routes of 256 experts; gate/up 16 x 2048 -> 512, down 8 x 512 -> 2048), for K2 mul1,
+/// K2 mcg and K2.5 mul1: is the mul1 decode ALU the limit? Speed only (codebooks give other values by design).
+#[test]
+#[ignore = "profiling; physical Apple GPU; run alone"]
+fn profile_expert_codebook_cost() -> Result<()> {
+    use crate::codec::Codebook;
+    let experts = 256i32;
+    let routes: Vec<u32> = (0..8u32).map(|i| (i * 37 + 11) % 256).collect();
+    let selected = Array::from_u32(&routes, &[8])?;
+    let words_of = |k: usize, half: bool| 16 * k as i32 + if half { 8 } else { 0 };
+    let bank = |tiles_k: i32, tiles_n: i32, words: i32, seed: u32| -> Result<Array> {
+        let count = (tiles_k * tiles_n * words) as usize;
+        let mut state = seed.wrapping_mul(2_654_435_761).max(1);
+        let data: Vec<u16> = (0..count)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u16
+            })
+            .collect();
+        let array = Array::from_u16(&data, &[tiles_k, tiles_n, words])?;
+        array.eval()?;
+        Ok(array)
+    };
+    let x_gu = Array::from_f32(&noise(5, 16 * 2048), &[16, 2048])?.astype(Dtype::Float16)?;
+    let x_down = Array::from_f32(&noise(6, 8 * 512), &[8, 512])?.astype(Dtype::Float16)?;
+    Array::eval_many(&[&x_gu, &x_down])?;
+    let variants = [
+        ("K2 mul1", 2usize, false, Codebook::Mul1),
+        ("K2 mcg", 2, false, Codebook::Mcg),
+        ("K2.5 mul1", 2, true, Codebook::Mul1),
+    ];
+    let mut banks = Vec::new();
+    for (index, &(_, k, half, _)) in variants.iter().enumerate() {
+        let w = words_of(k, half);
+        // 4 distinct banks per variant so 40 calls do not all hit the same cache lines
+        let gu = (0..4)
+            .map(|s| bank(128, experts * 512 * 2 / 16, w, 10 * index as u32 + s))
+            .collect::<Result<Vec<_>>>()?;
+        let down = (0..4)
+            .map(|s| bank(32, experts * 2048 / 16, w, 100 + 10 * index as u32 + s))
+            .collect::<Result<Vec<_>>>()?;
+        banks.push((gu, down));
+    }
+    let call = |variant: usize, gate_up: bool| -> Result<f64> {
+        let (_, k, half, cb) = variants[variant];
+        let (gu, down) = &banks[variant];
+        let mut outs = Vec::new();
+        for i in 0..40 {
+            let (x, b, width, projections, stride) = if gate_up {
+                (&x_gu, &gu[i % 4], 512, 2, experts * 512 / 16)
+            } else {
+                (&x_down, &down[i % 4], 2048, 1, 0)
+            };
+            outs.push(if half {
+                crate::linear::prepared_expert_raw_half(
+                    x,
+                    b,
+                    &selected,
+                    width,
+                    projections,
+                    stride,
+                    k,
+                    cb,
+                )?
+            } else {
+                crate::linear::prepared_expert_raw(
+                    x,
+                    b,
+                    &selected,
+                    width,
+                    projections,
+                    stride,
+                    k,
+                    cb,
+                    false,
+                )?
+            });
+        }
+        let t0 = std::time::Instant::now();
+        Array::eval_many(&outs.iter().collect::<Vec<_>>())?;
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        for out in &outs {
+            assert!(
+                out.to_f32()?.iter().all(|v| v.is_finite()),
+                "non-finite output"
+            );
+        }
+        Ok(ms)
+    };
+    for variant in 0..variants.len() {
+        for gate_up in [true, false] {
+            for _ in 0..3 {
+                call(variant, gate_up)?;
+            }
+        }
+    }
+    let mut times: Vec<[Vec<f64>; 2]> = vec![[Vec::new(), Vec::new()]; variants.len()];
+    for round in 0..3 {
+        for offset in 0..variants.len() {
+            let variant = (offset + round) % variants.len();
+            for (slot, gate_up) in [true, false].into_iter().enumerate() {
+                for _ in 0..12 {
+                    times[variant][slot].push(call(variant, gate_up)?);
+                }
+            }
+        }
+    }
+    for (variant, [gu, down]) in times.into_iter().enumerate() {
+        let med = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        let (name, k, half, _) = variants[variant];
+        let bits = k as f64 + if half { 0.5 } else { 0. };
+        let gu_bytes = 40. * 16. * 2048. * 512. * bits / 8.;
+        let down_bytes = 40. * 8. * 512. * 2048. * bits / 8.;
+        let (gu, down) = (med(gu), med(down));
+        eprintln!(
+            "EXPCB {name}: gate_up 40 calls {gu:.3} ms ({:.0} GB/s, {:.0} Gweights/s), down {down:.3} ms ({:.0} GB/s)",
+            gu_bytes / gu / 1e6,
+            40. * 16. * 2048. * 512. / gu / 1e6,
+            down_bytes / down / 1e6
+        );
+    }
+    Ok(())
+}
+
+/// SPEED-2026-12-05-QWEN4-SHARED-GLUE: the opt-in fused QMV glue (`linear::with_qmv_fused_glue`)
+/// on the Qwen4 decode. Bits first (40 real MoE layers: `shared`, `shared_proj`, `full`; then
+/// prompt + 16 real decode steps, logits), then component and real-step times in alternated
+/// order. A measurement: prints `GLUE` lines.
+#[test]
+#[ignore = "profiling; needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU; run alone"]
+fn profile_shared_glue_decode() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let hidden = model.dims.hidden;
+    let inputs = (0..model.layers.len())
+        .map(|i| Array::from_f32(&noise(3000 + i as u64, hidden as usize), &[1, hidden]))
+        .collect::<Result<Vec<_>>>()?;
+    Array::eval_many(&inputs.iter().collect::<Vec<_>>())?;
+    let parts = ["shared", "shared_proj", "full"];
+    // (a) bits, component level
+    let component = |model: &Qwen4Moe, fused: bool, part: &str| -> Result<Vec<Vec<u8>>> {
+        crate::linear::with_qmv_fused_glue(fused, || {
+            crate::lfm2::with_mixed_gemv(|| {
+                let mut outs = Vec::new();
+                for (layer, x) in model.layers.iter().zip(&inputs) {
+                    let out = layer.moe.profile_part(part, x, None)?.remove(0);
+                    out.eval()?;
+                    assert_eq!(out.shape(), [1, hidden]);
+                    let values = out.to_f32()?;
+                    assert!(
+                        values.len() == hidden as usize && values.iter().all(|v| v.is_finite())
+                    );
+                    outs.push(out.to_bytes()?);
+                }
+                Ok(outs)
+            })
+        })
+    };
+    for part in parts {
+        let reference = component(&model, false, part)?;
+        let fused = component(&model, true, part)?;
+        assert_eq!(reference.len(), fused.len());
+        for (index, (a, b)) in reference.iter().zip(&fused).enumerate() {
+            assert_eq!(a, b, "{part}: layer {index} differs with the fused glue");
+        }
+        eprintln!("GLUE bits {part}: 40 layers identical");
+    }
+    // (a) bits, real decode
+    let tokens = prompt_tokens(80);
+    let decode = |model: &mut Qwen4Moe, fused: bool| -> Result<Vec<Vec<u8>>> {
+        crate::linear::with_qmv_fused_glue(fused, || {
+            model.reset();
+            let mut out = vec![model.forward_tokens(&tokens[..64])?.to_bytes()?];
+            for &token in &tokens[64..] {
+                out.push(model.forward(token)?.to_bytes()?);
+            }
+            Ok(out)
+        })
+    };
+    let reference = decode(&mut model, false)?;
+    let fused = decode(&mut model, true)?;
+    assert_eq!(reference.len(), 17);
+    assert_eq!(reference.len(), fused.len());
+    for (step, (a, b)) in reference.iter().zip(&fused).enumerate() {
+        assert!(!a.is_empty());
+        assert_eq!(
+            a, b,
+            "decode step {step} (0 = prompt) differs with the fused glue"
+        );
+    }
+    eprintln!("GLUE bits decode: prompt + 16 steps identical");
+    // (b) component times
+    let timed = |model: &Qwen4Moe, fused: bool, part: &str| -> Result<f64> {
+        crate::linear::with_qmv_fused_glue(fused, || {
+            crate::lfm2::with_mixed_gemv(|| {
+                let mut outs = Vec::new();
+                let t0 = std::time::Instant::now();
+                for (layer, x) in model.layers.iter().zip(&inputs) {
+                    outs.extend(layer.moe.profile_part(part, x, None)?);
+                }
+                Array::eval_many(&outs.iter().collect::<Vec<_>>())?;
+                Ok(t0.elapsed().as_secs_f64() * 1e3)
+            })
+        })
+    };
+    for part in parts {
+        let mut times = [Vec::new(), Vec::new()];
+        for fused in [false, true] {
+            for _ in 0..3 {
+                timed(&model, fused, part)?;
+            }
+        }
+        for _ in 0..3 {
+            for fused in [false, true, true, false] {
+                for _ in 0..12 {
+                    times[usize::from(fused)].push(timed(&model, fused, part)?);
+                }
+            }
+        }
+        let [mut mlx, mut glue] = times;
+        mlx.sort_by(f64::total_cmp);
+        glue.sort_by(f64::total_cmp);
+        eprintln!(
+            "GLUE part {part}: mlx median {:.3} ms (best {:.3}), fused median {:.3} ms (best {:.3}), {} runs each",
+            mlx[mlx.len() / 2],
+            mlx[0],
+            glue[glue.len() / 2],
+            glue[0],
+            mlx.len()
+        );
+    }
+    // (c) real decode step, blocks A B B A x 2
+    let block = |model: &mut Qwen4Moe, fused: bool| -> Result<Vec<f64>> {
+        crate::linear::with_qmv_fused_glue(fused, || {
+            model.reset();
+            model.forward_tokens(&tokens[..64])?.eval()?;
+            let mut times = Vec::new();
+            for step in 0..28 {
+                let token = tokens[step % tokens.len()];
+                let t0 = std::time::Instant::now();
+                let logits = model.forward(token)?;
+                logits.eval()?;
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                if step >= 4 {
+                    times.push(ms);
+                }
+            }
+            Ok(times)
+        })
+    };
+    block(&mut model, false)?;
+    block(&mut model, true)?;
+    let mut steps = [Vec::new(), Vec::new()];
+    for (index, fused) in [false, true, true, false, false, true, true, false]
+        .into_iter()
+        .enumerate()
+    {
+        let mut times = block(&mut model, fused)?;
+        let mut sorted = times.clone();
+        sorted.sort_by(f64::total_cmp);
+        eprintln!(
+            "GLUE block {index} fused={fused}: median step {:.3} ms",
+            sorted[sorted.len() / 2]
+        );
+        steps[usize::from(fused)].append(&mut times);
+    }
+    let [mut mlx, mut glue] = steps;
+    mlx.sort_by(f64::total_cmp);
+    glue.sort_by(f64::total_cmp);
+    eprintln!(
+        "GLUE step: mlx median {:.3} ms, fused median {:.3} ms ({} steps each)",
+        mlx[mlx.len() / 2],
+        glue[glue.len() / 2],
+        mlx.len()
+    );
+    Ok(())
+}
+
+/// MEASURE-2026-12-05-QWEN4-TRACE: decode windows separated by idle gaps, to be recorded under
+/// a Metal System Trace: W1 AR steps, W2/W3/W4 verifications of 2/3/4 rows, W5 MTP depth-1
+/// cycles. Prints `TRACEWIN` lines (wall medians and window bounds since the process start).
+#[test]
+#[ignore = "profiling; needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU; run alone"]
+fn trace_decode_windows() -> Result<()> {
+    let origin = std::time::Instant::now();
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let path = model.checkpoint_path().to_path_buf();
+    let mut head = Qwen4MtpHead::load(&path, &model)?;
+    let tokens = prompt_tokens(600);
+    let drafts = [279u32, 3974, 13, 576];
+    let median = |values: &[f64]| -> f64 {
+        let mut sorted = values.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        sorted[sorted.len() / 2]
+    };
+    let gap = |seconds: f64| std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
+    let since = |at: std::time::Instant| (at - origin).as_secs_f64() * 1e3;
+    let unix = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    };
+    // warmup of every shape (kernels compiled before the windows)
+    model.reset();
+    let mut token = greedy(&model.forward_tokens(&tokens)?)?;
+    for _ in 0..8 {
+        token = greedy(&model.forward(token)?)?;
+    }
+    for rows in 2..=4usize {
+        for _ in 0..2 {
+            model.verify_rows(&drafts[..rows])?;
+            model.commit_verified(rows)?;
+        }
+    }
+    mtp_greedy_tokens(&mut model, &mut head, &tokens, 1, 8, false)?;
+    // W1: AR
+    model.reset();
+    let mut token = greedy(&model.forward_tokens(&tokens)?)?;
+    for _ in 0..4 {
+        token = greedy(&model.forward(token)?)?;
+    }
+    gap(3.0);
+    let start = std::time::Instant::now();
+    eprintln!(
+        "TRACEWIN unix_ms_at_w1 {} origin_ms {:.1}",
+        unix(),
+        since(start)
+    );
+    let mut times = Vec::new();
+    for _ in 0..32 {
+        let t0 = std::time::Instant::now();
+        token = greedy(&model.forward(token)?)?;
+        times.push(t0.elapsed().as_secs_f64() * 1e3);
+    }
+    eprintln!(
+        "TRACEWIN W1 ar: 32 steps, median {:.2} ms, window {:.1}..{:.1} ms",
+        median(&times),
+        since(start),
+        since(std::time::Instant::now())
+    );
+    // W2..W4: verification of 2, 3, 4 rows, all kept
+    for rows in 2..=4usize {
+        gap(1.5);
+        let start = std::time::Instant::now();
+        let mut times = Vec::new();
+        for _ in 0..24 {
+            let t0 = std::time::Instant::now();
+            let logits = model.verify_rows(&drafts[..rows])?;
+            logits.eval()?;
+            model.commit_verified(rows)?;
+            times.push(t0.elapsed().as_secs_f64() * 1e3);
+        }
+        eprintln!(
+            "TRACEWIN W{rows} verify {rows} rows: 24 verifications, median {:.2} ms, window {:.1}..{:.1} ms",
+            median(&times),
+            since(start),
+            since(std::time::Instant::now())
+        );
+    }
+    // W5: MTP depth 1 (prefill inside the window start, then cycles)
+    gap(1.5);
+    let start = std::time::Instant::now();
+    super::mtp::cycle_trace::start();
+    mtp_greedy_tokens(&mut model, &mut head, &tokens, 1, 48, false)?;
+    let trace = super::mtp::cycle_trace::take();
+    let mut cycles = Vec::new();
+    let mut first_cycle = None;
+    let mut cycle_start = None;
+    for &(label, at) in &trace.marks {
+        match label {
+            "cycle_start" => {
+                cycle_start = Some(at);
+                first_cycle.get_or_insert(at);
+            }
+            "cycle_end" => {
+                if let Some(s) = cycle_start.take() {
+                    cycles.push((at - s).as_secs_f64() * 1e3);
+                }
+            }
+            _ => {}
+        }
+    }
+    eprintln!(
+        "TRACEWIN W5 mtp1: {} cycles, median {:.2} ms, window {:.1}..{:.1} ms (first cycle at {:.1} ms)",
+        cycles.len(),
+        median(&cycles),
+        since(start),
+        since(std::time::Instant::now()),
+        first_cycle.map(since).unwrap_or(f64::NAN)
+    );
+    gap(1.5);
+    Ok(())
+}
+
+/// MEASURE-2026-12-05-QWEN4-VERIFY-ROWS: per-stage time of a verification of 2, 3 and 4 rows
+/// against the decode step (1 row), every stage evaluated alone (so the sum exceeds a real
+/// verification by one synchronisation per stage call). Prints `VSTAGE` lines.
+#[test]
+#[ignore = "profiling; needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU; run alone"]
+fn profile_verify_rows_stages() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let tokens = prompt_tokens(600);
+    let drafts = [279u32, 3974, 13, 576];
+    type Sums = std::collections::BTreeMap<&'static str, Vec<f64>>;
+    let report = |name: &str, sums: Sums, calls: usize, totals: &mut [f64]| {
+        totals.sort_by(f64::total_cmp);
+        eprintln!(
+            "VSTAGE {name}: total median {:.2} ms, {calls} stage calls per iteration",
+            totals[totals.len() / 2]
+        );
+        for (label, mut values) in sums {
+            values.sort_by(f64::total_cmp);
+            eprintln!("VSTAGE {name} {label}: {:.2} ms", values[values.len() / 2]);
+        }
+    };
+    let start_profile = || {
+        super::profile::TIMES
+            .with(|t| *t.borrow_mut() = Some((std::time::Instant::now(), Vec::new())));
+    };
+    let take_profile = || {
+        super::profile::TIMES
+            .with(|t| t.borrow_mut().take())
+            .map(|(_, times)| times)
+            .unwrap_or_default()
+    };
+    let fold = |times: Vec<(&'static str, f64)>, sums: &mut Sums| -> usize {
+        let mut one = std::collections::BTreeMap::<&'static str, f64>::new();
+        let calls = times.len();
+        for (label, seconds) in times {
+            *one.entry(label).or_default() += seconds * 1e3;
+        }
+        for (label, ms) in one {
+            sums.entry(label).or_default().push(ms);
+        }
+        calls
+    };
+    model.reset();
+    model.forward_tokens(&tokens)?.eval()?;
+    // one row: the decode step
+    let (mut sums, mut totals, mut calls) = (Sums::new(), Vec::new(), 0);
+    for (step, &token) in tokens.iter().enumerate().take(14) {
+        start_profile();
+        let t0 = std::time::Instant::now();
+        crate::lfm2::with_mixed_gemv(|| -> Result<()> {
+            let streams = model.run_rows(&[token])?;
+            streams.eval()?;
+            model.logits(&streams)?.eval()?;
+            Ok(())
+        })?;
+        let total = t0.elapsed().as_secs_f64() * 1e3;
+        let times = take_profile();
+        if step >= 2 {
+            let staged: f64 = times.iter().map(|(_, s)| s * 1e3).sum();
+            calls = fold(times, &mut sums);
+            sums.entry("rest (writes, head)")
+                .or_default()
+                .push(total - staged);
+            totals.push(total);
+        }
+    }
+    report("rows=1", sums, calls, &mut totals);
+    for rows in 2..=4usize {
+        let (mut sums, mut totals, mut calls) = (Sums::new(), Vec::new(), 0);
+        for step in 0..14usize {
+            start_profile();
+            let t0 = std::time::Instant::now();
+            let logits = model.verify_rows(&drafts[..rows])?;
+            logits.eval()?;
+            let total = t0.elapsed().as_secs_f64() * 1e3;
+            let times = take_profile();
+            model.commit_verified(rows)?;
+            if step >= 2 {
+                let staged: f64 = times.iter().map(|(_, s)| s * 1e3).sum();
+                calls = fold(times, &mut sums);
+                sums.entry("rest").or_default().push(total - staged);
+                totals.push(total);
+            }
+        }
+        let name: &'static str = ["", "", "rows=2", "rows=3", "rows=4"][rows];
+        report(name, sums, calls, &mut totals);
+    }
+    Ok(())
+}
+
+/// SPEED-2026-12-06-QWEN4-VERIFY-MB: greedy decode throughput at MTP depth 0 (plain AR) to 3 on
+/// real text (`MLXL3_KL_TEXT`), three prompts of 400 tokens, 128 emitted tokens each, prefill
+/// excluded. Every depth must emit the AR tokens. Prints `MTPTP` lines.
+#[test]
+#[ignore = "profiling; needs MLXL3_QWEN4_TEST_MODEL, MLXL3_KL_TEXT and a physical Apple GPU"]
+fn mtp_depth_throughput() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let path = model.checkpoint_path().to_path_buf();
+    let mut head = Qwen4MtpHead::load(&path, &model)?;
+    let text = std::fs::read_to_string(std::env::var("MLXL3_KL_TEXT")?)?;
+    let all = crate::tokenizer::ChatTokenizer::load(&path)?.encode(&text)?;
+    assert!(all.len() >= 2000, "text has only {} tokens", all.len());
+    let steps = 128usize;
+    let limit = model.context_limit() as usize;
+    for round in 0..2 {
+        for (index, start) in [0usize, 700, 1400].into_iter().enumerate() {
+            let prompt = &all[start..start + 400];
+            let mut reference: Option<Vec<u32>> = None;
+            for depth in 0..=3usize {
+                model.reset();
+                head.reset();
+                let mut emitted;
+                let seconds = if depth == 0 {
+                    emitted = vec![greedy(&model.forward_tokens(prompt)?)?];
+                    let t0 = std::time::Instant::now();
+                    while emitted.len() <= steps {
+                        let next = greedy(&model.forward(*emitted.last().unwrap())?)?;
+                        emitted.push(next);
+                    }
+                    t0.elapsed().as_secs_f64()
+                } else {
+                    let logits = mtp_prefill(&mut model, &mut head, prompt)?;
+                    let mut session = Qwen4MtpSession::new(depth)?;
+                    emitted = vec![greedy(&logits)?];
+                    let t0 = std::time::Instant::now();
+                    while emitted.len() <= steps {
+                        let anchor = *emitted.last().context("anchor")?;
+                        let next = session.advance_sampled(
+                            &mut model,
+                            &mut head,
+                            anchor,
+                            limit,
+                            steps + 1 - emitted.len(),
+                            |_| true,
+                            None,
+                        )?;
+                        emitted.push(next);
+                    }
+                    t0.elapsed().as_secs_f64()
+                };
+                match &reference {
+                    None => reference = Some(emitted.clone()),
+                    Some(ar) => assert_eq!(&emitted, ar, "depth {depth} left the AR tokens"),
+                }
+                eprintln!(
+                    "MTPTP round {round} prompt {index} depth {depth}: {:.2} tok/s ({:.2} ms/token)",
+                    steps as f64 / seconds,
+                    seconds * 1e3 / steps as f64
+                );
+            }
+        }
+    }
+    Ok(())
+}

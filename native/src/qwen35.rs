@@ -302,6 +302,47 @@ impl Moe {
             .forward(&shared_inputs[0].swiglu(&shared_inputs[1])?)?;
         shared.mul(&self.shared_multiplier.forward(x)?.sigmoid()?)
     }
+
+    /// MEASURE-2026-12-05-QWEN4-MOE-PARTS (test only): the graph of one part of
+    /// [`Self::forward`] on `x`, built from the same calls. `experts` takes fixed routes.
+    #[cfg(test)]
+    pub(crate) fn profile_part(
+        &self,
+        part: &str,
+        x: &Array,
+        routes: Option<&(Array, Array)>,
+    ) -> Result<Vec<Array>> {
+        Ok(match part {
+            "full" => vec![self.forward(x)?],
+            "router_proj" => vec![self.gate.forward(x)?],
+            "router" => {
+                let (selected, scores) = self.routes(x)?;
+                vec![selected, scores]
+            }
+            "experts" => {
+                let (selected, scores) = routes.ok_or_else(|| anyhow::anyhow!("routes"))?;
+                vec![self.experts.forward(x, selected, scores)?]
+            }
+            "routed" => vec![self.routed(x)?],
+            "shared" => vec![self.shared(x)?],
+            "shared_proj" => {
+                let inputs = self.shared_inputs.forward(x)?;
+                vec![self.shared_down.forward(&inputs[0].swiglu(&inputs[1])?)?]
+            }
+            "shared_gate" => vec![self.shared_multiplier.forward(x)?.sigmoid()?],
+            other => anyhow::bail!("unknown MoE part {other}"),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn profile_routes(&self, x: &Array) -> Result<(Array, Array)> {
+        self.routes(x)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn profile_experts(&self) -> &Exl3SwitchGlu {
+        &self.experts
+    }
 }
 
 struct DenseMlp {

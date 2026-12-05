@@ -446,6 +446,29 @@ mod profile {
     pub(super) fn stage(_label: &'static str, value: Array) -> Result<Array> {
         Ok(value)
     }
+
+    /// [`stage`] for a group of arrays (the rows of a verification).
+    #[cfg(test)]
+    pub(super) fn stage_all(label: &'static str, values: &[&Array]) -> Result<()> {
+        let on = TIMES.with(|t| t.borrow().is_some());
+        if on {
+            Array::eval_many(values)?;
+            TIMES.with(|t| {
+                if let Some((last, times)) = t.borrow_mut().as_mut() {
+                    let now = std::time::Instant::now();
+                    times.push((label, (now - *last).as_secs_f64()));
+                    *last = now;
+                }
+            });
+        }
+        Ok(())
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub(super) fn stage_all(_label: &'static str, _values: &[&Array]) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Hashed n-gram embedding injected into the streams ahead of one layer.
@@ -1562,8 +1585,14 @@ impl Layer {
                 *row = ple.forward(row, &[token])?;
                 marks.ple.push(ple.state()?);
             }
+            profile::stage_all("v.ple", &rows.iter().collect::<Vec<_>>())?;
         }
         let read = self.attn_hc.read_rows(rows)?;
+        profile::stage_all(
+            "v.attn_hc.read",
+            &read.iter().map(|(mixed, _)| mixed).collect::<Vec<_>>(),
+        )?;
+        let gdn_layer = matches!(self.mixer, Mixer::Gdn(_));
         let branches = match &mut self.mixer {
             Mixer::Gdn(gdn) => {
                 let inputs = read
@@ -1588,6 +1617,10 @@ impl Layer {
                 outputs
             }
         };
+        profile::stage_all(
+            if gdn_layer { "v.gdn" } else { "v.qsa" },
+            &branches.iter().collect::<Vec<_>>(),
+        )?;
         let mut streams = Vec::with_capacity(rows.len());
         for ((row, branch), (_, gate)) in rows.iter().zip(&branches).zip(&read) {
             streams.push(Hc::write(
@@ -1597,12 +1630,15 @@ impl Layer {
                 hidden,
             )?);
         }
+        profile::stage_all("v.attn_hc.write", &streams.iter().collect::<Vec<_>>())?;
         let read = self.mlp_hc.read_rows(&streams)?;
         let inputs = read
             .iter()
             .map(|(mixed, _)| mixed.try_clone())
             .collect::<Result<Vec<_>>>()?;
+        profile::stage_all("v.mlp_hc.read", &inputs.iter().collect::<Vec<_>>())?;
         let outputs = self.moe.forward_verification_rows(&inputs)?;
+        profile::stage_all("v.moe", &outputs.iter().collect::<Vec<_>>())?;
         for (((row, streams), output), (_, gate)) in
             rows.iter_mut().zip(&streams).zip(&outputs).zip(&read)
         {
@@ -1613,6 +1649,7 @@ impl Layer {
                 hidden,
             )?;
         }
+        profile::stage_all("v.mlp_hc.write", &rows.iter().collect::<Vec<_>>())?;
         Ok(marks)
     }
 
@@ -2330,7 +2367,10 @@ impl Qwen4Moe {
     /// The rows stay pending until [`Self::commit_verified`] keeps a prefix of them. On error
     /// the cache is reset.
     pub fn verify_rows(&mut self, tokens: &[u32]) -> Result<Array> {
-        let result = crate::lfm2::with_mixed_gemv(|| self.verify_rows_inner(tokens));
+        // SPEED-2026-12-06-QWEN4-VERIFY-MB: three verified rows share each decoded tile.
+        let result = crate::linear::with_verify_mb3(|| {
+            crate::lfm2::with_mixed_gemv(|| self.verify_rows_inner(tokens))
+        });
         if result.is_err() {
             self.reset();
         }
@@ -2380,6 +2420,7 @@ impl Qwen4Moe {
             self.dims.vocab,
         ])?;
         logits.eval()?;
+        profile::stage_all("v.head", &[&logits])?;
         self.offset = end;
         self.pending = Some(Verification {
             base,

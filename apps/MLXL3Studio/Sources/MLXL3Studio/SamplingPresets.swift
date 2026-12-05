@@ -92,7 +92,13 @@ enum SamplingPresets {
         "turboderp/Qwen3.8-Flash-Next-exl3": qwen38,
         "turboderp/Qwen4-35B-A3B-exl3": qwen38,
         "0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw": qwen38,
-        "SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw": qwen38,
+        // SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw installs share the 2.0bpw folder name below.
+        "Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw": qwen38,
+        "Mia-AiLab/Qwen4-35B-A3B-EXL3-2.5bpw": qwen38,
+        "Mia-AiLab/Qwen4-35B-A3B-EXL3-16GB": qwen38,
+        "Mia-AiLab/Qwen4-35B-A3B-EXL3-3.0bpw": qwen38,
+        "Mia-AiLab/Qwen4-35B-A3B-EXL3-3.5bpw": qwen38,
+        "Mia-AiLab/Qwen4-35B-A3B-EXL3-24GB": qwen38,
         "0xzknw/Inkling-2-Mini-EXL3-3.33bpw": inkling2,
         "0xzknw/MiniCPM5-15B-A2.5B-EXL3-4.55bpw": miniCPM5,
     ]
