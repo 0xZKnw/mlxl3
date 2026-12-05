@@ -17,7 +17,7 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_ALLOCATOR_CACHE_MIB` | `native/src/array.rs:426`, `native/src/array.rs:500`, `native/src/flash_draft.rs:164`, `native/src/mtp_tune.rs:62` |
 | `MLXL3_AR_FIXTURE_DIR` | `native/src/qwen4/profile.rs:423` |
 | `MLXL3_AR_FIXTURE_MODE` | `native/src/qwen4/profile.rs:424` |
-| `MLXL3_BUILD_PROFILE` | `native/src/direct_bridge.rs:178`, `native/src/hybrid_main.rs:67`, `native/src/main.rs:1777`, `native/src/main.rs:7980` (+1) |
+| `MLXL3_BUILD_PROFILE` | `native/src/direct_bridge.rs:178`, `native/src/hybrid_main.rs:67`, `native/src/main.rs:1777`, `native/src/main.rs:7991` (+1) |
 | `MLXL3_BUILD_REVISION` | `native/src/convert_model.rs:1717`, `native/src/direct_bridge.rs:178`, `native/src/hybrid_main.rs:66`, `native/src/main.rs:1776` (+2) |
 | `MLXL3_CACHE_COMPACTION` | `native/src/inkling2.rs:4566` |
 | `MLXL3_CURRENT_POOL_CAPTURE` | `native/src/flash_cache_profile/shared/current.rs:289`, `native/src/flash_cache_profile/shared/current.rs:299`, `native/src/flash_cache_profile/shared/current.rs:508` |
@@ -33,22 +33,22 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_DENSE_TENSOR_BLOCK` | `native/src/linear.rs:172` |
 | `MLXL3_DENSE_TENSOR_KERNEL` | `native/src/linear.rs:1908` |
 | `MLXL3_DENSE_TENSOR_ROWS` | `native/src/linear.rs:137` |
-| `MLXL3_DFLASH_35B` | `native/src/main.rs:7944` |
-| `MLXL3_DFLASH_CONTEXT_COPY` | `native/src/main.rs:5439`, `native/src/main.rs:9064` |
+| `MLXL3_DFLASH_35B` | `native/src/main.rs:7955` |
+| `MLXL3_DFLASH_CONTEXT_COPY` | `native/src/main.rs:5449`, `native/src/main.rs:9075` |
 | `MLXL3_DFLASH_EDGE_SCALE` | `native/src/dflash.rs:1146` |
-| `MLXL3_DFLASH_PROFILE` | `native/src/main.rs:5240` |
-| `MLXL3_DFLASH_PROFILE_REPORT` | `native/src/main.rs:9789`, `native/src/main.rs:9935`, `native/src/main.rs:10041` |
-| `MLXL3_DFLASH_PROFILE_TOKENS` | `native/src/main.rs:9804`, `native/src/main.rs:9950`, `native/src/main.rs:10056` |
+| `MLXL3_DFLASH_PROFILE` | `native/src/main.rs:5250` |
+| `MLXL3_DFLASH_PROFILE_REPORT` | `native/src/main.rs:9800`, `native/src/main.rs:9946`, `native/src/main.rs:10052` |
+| `MLXL3_DFLASH_PROFILE_TOKENS` | `native/src/main.rs:9815`, `native/src/main.rs:9961`, `native/src/main.rs:10067` |
 | `MLXL3_DFLASH_Q4_GROUPS` | `native/src/dflash.rs:952` |
-| `MLXL3_DFLASH_RELAX_CURVE` | `native/src/main.rs:5288` |
-| `MLXL3_DFLASH_RELAX_KL` | `native/src/main.rs:5080` |
-| `MLXL3_DFLASH_RELAX_LOG` | `native/src/main.rs:5318` |
-| `MLXL3_DFLASH_TEST_DRAFT` | `native/src/main.rs:9691` |
-| `MLXL3_DFLASH_TEST_MODEL` | `native/src/main.rs:9688` |
-| `MLXL3_DFLASH_TREE` | `native/src/main.rs:5072` |
+| `MLXL3_DFLASH_RELAX_CURVE` | `native/src/main.rs:5298` |
+| `MLXL3_DFLASH_RELAX_KL` | `native/src/main.rs:5090` |
+| `MLXL3_DFLASH_RELAX_LOG` | `native/src/main.rs:5328` |
+| `MLXL3_DFLASH_TEST_DRAFT` | `native/src/main.rs:9702` |
+| `MLXL3_DFLASH_TEST_MODEL` | `native/src/main.rs:9699` |
+| `MLXL3_DFLASH_TREE` | `native/src/main.rs:5082` |
 | `MLXL3_DFLASH_TREE_BATCHED_GDN` | `native/src/qwen35.rs:454` |
-| `MLXL3_DFLASH_TREE_NODES` | `native/src/main.rs:5073` |
-| `MLXL3_DFLASH_TREE_SAMPLED` | `native/src/main.rs:5079` |
+| `MLXL3_DFLASH_TREE_NODES` | `native/src/main.rs:5083` |
+| `MLXL3_DFLASH_TREE_SAMPLED` | `native/src/main.rs:5089` |
 | `MLXL3_DISABLE_TENSOR_OPS` | `native/src/array.rs:608`, `native/src/gpu/projection.rs:219`, `native/src/gpu/projection.rs:2579` |
 | `MLXL3_EMBEDDINGS_PACKED` | `native/src/mtp_tune.rs:108`, `native/src/qwen35.rs:1785` |
 | `MLXL3_EXL3_LANE_ORDER` | `native/src/linear.rs:91`, `native/src/mtp_tune.rs:18` |
@@ -56,7 +56,7 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_EXPERIMENTAL_GROUPED_MB3` | `native/src/linear.rs:35`, `native/src/mtp_tune.rs:15` |
 | `MLXL3_EXPERT_FUSED_REDUCE` | `native/src/moe.rs:860` |
 | `MLXL3_EXPERT_QMM_SHARED` | `native/src/moe.rs:592` |
-| `MLXL3_FLASH_COLD_PREFILL` | `native/src/main.rs:8768` |
+| `MLXL3_FLASH_COLD_PREFILL` | `native/src/main.rs:8779` |
 | `MLXL3_FLASH_DEC_ONE` | `native/src/linear.rs:490` |
 | `MLXL3_FLASH_DENSE_EPILOGUE` | `native/src/linear.rs:456` |
 | `MLXL3_FLASH_DRAFT` | `native/src/qwen4/profile.rs:183` |
@@ -80,14 +80,14 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_FLASH_MTP_STOCK_PARTS` | `native/src/qwen4/direct_gdn_oracle.rs:235` |
 | `MLXL3_FLASH_MULTI_TOKEN` | `native/src/flash_support.rs:556` |
 | `MLXL3_FLASH_NATIVE_PREPARE` | `native/src/ssd_moe/policy.rs:38` |
-| `MLXL3_FLASH_PREFILL_EXPERT4` | `native/src/main.rs:8767`, `native/src/main.rs:8770` |
+| `MLXL3_FLASH_PREFILL_EXPERT4` | `native/src/main.rs:8778`, `native/src/main.rs:8781` |
 | `MLXL3_FLASH_PREFILL_HEADS` | `native/src/gpu/flash.rs:264` |
-| `MLXL3_FLASH_PREFILL_SERIAL_TAIL` | `native/src/main.rs:8771`, `native/src/main.rs:8777` |
+| `MLXL3_FLASH_PREFILL_SERIAL_TAIL` | `native/src/main.rs:8782`, `native/src/main.rs:8788` |
 | `MLXL3_FLASH_PREFIX_PROFILE` | `native/src/flash_draft.rs:179`, `native/src/flash_draft.rs:2254` |
 | `MLXL3_FLASH_PROFILE_MTP` | `native/src/qwen4/profile.rs:83` |
 | `MLXL3_FLASH_PROFILE_PROMPT` | `native/src/qwen4/profile.rs:89` |
 | `MLXL3_FLASH_PROMPT` | `native/src/flash_draft.rs:1946` |
-| `MLXL3_FLASH_PROMPT_FINAL_HEAD` | `native/src/main.rs:8772`, `native/src/main.rs:8780` |
+| `MLXL3_FLASH_PROMPT_FINAL_HEAD` | `native/src/main.rs:8783`, `native/src/main.rs:8791` |
 | `MLXL3_FLASH_REFERENCE` | `native/src/ssd_moe/grouped_micro.rs:12` |
 | `MLXL3_FLASH_REFERENCE_MB34` | `native/src/linear.rs:467` |
 | `MLXL3_FLASH_REFERENCE_MB34_ROLES` | `native/src/linear.rs:478` |
@@ -111,53 +111,53 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_INKLING_DFLASH2_BATCH_CONTEXT` | `native/src/inkling2_dflash2.rs:558` |
 | `MLXL3_INKLING_DFLASH2_BITS` | `native/src/inkling2_dflash2.rs:493` |
 | `MLXL3_INKLING_DFLASH2_CONV` | `native/src/inkling2_dflash2.rs:278` |
-| `MLXL3_INKLING_DFLASH2_COSTS` | `native/src/main.rs:6238` |
-| `MLXL3_INKLING_DFLASH2_DEFAULT` | `native/src/main.rs:8023`, `native/src/main.rs:8402` |
+| `MLXL3_INKLING_DFLASH2_COSTS` | `native/src/main.rs:6248` |
+| `MLXL3_INKLING_DFLASH2_DEFAULT` | `native/src/main.rs:8034`, `native/src/main.rs:8413` |
 | `MLXL3_INKLING_DFLASH2_FULL_BLOCK` | `native/src/inkling2_dflash2.rs:564` |
 | `MLXL3_INKLING_DFLASH2_HOST` | `native/src/inkling2_dflash2.rs:1304` |
-| `MLXL3_INKLING_DFLASH2_PROBE` | `native/src/main.rs:6255` |
+| `MLXL3_INKLING_DFLASH2_PROBE` | `native/src/main.rs:6265` |
 | `MLXL3_INKLING_DFLASH2_RING` | `native/src/inkling2_dflash2.rs:556` |
-| `MLXL3_INKLING_DFLASH2_STREAK` | `native/src/main.rs:6247` |
+| `MLXL3_INKLING_DFLASH2_STREAK` | `native/src/main.rs:6257` |
 | `MLXL3_INKLING_DFLASH2_WARMUP` | `native/src/main.rs:2888` |
 | `MLXL3_INKLING_DRAFT_RATIO` | `native/src/inkling2_draft.rs:1431` |
 | `MLXL3_INKLING_DSPARK` | `native/src/main.rs:2605` |
-| `MLXL3_INKLING_DSPARK_ADAPTIVE` | `native/src/main.rs:6233` |
+| `MLXL3_INKLING_DSPARK_ADAPTIVE` | `native/src/main.rs:6243` |
 | `MLXL3_INKLING_DSPARK_BITS` | `native/src/inkling2_draft.rs:375` |
 | `MLXL3_INKLING_DSPARK_COUPLE` | `native/src/inkling2_draft.rs:1430` |
 | `MLXL3_INKLING_DSPARK_DEVICE` | `native/src/inkling2_draft.rs:1423` |
 | `MLXL3_INKLING_DSPARK_HEAD_BITS` | `native/src/inkling2_draft.rs:376` |
 | `MLXL3_INKLING_DSPARK_OVERLAP` | `native/src/inkling2_draft.rs:1425` |
-| `MLXL3_INKLING_DSPARK_POLICY` | `native/src/main.rs:6262` |
+| `MLXL3_INKLING_DSPARK_POLICY` | `native/src/main.rs:6272` |
 | `MLXL3_INKLING_DSPARK_SAMPLED` | `native/src/main.rs:2460` |
 | `MLXL3_INKLING_DSPARK_TRACE` | `native/src/inkling2_draft.rs:1689` |
 | `MLXL3_INKLING_EMBED_BITS` | `native/src/inkling2.rs:546`, `native/src/inkling2.rs:547` |
 | `MLXL3_INKLING_EXPERT_PANEL` | `native/src/moe.rs:296` |
 | `MLXL3_INKLING_EXPERT_TENSOR` | `native/src/moe.rs:330` |
-| `MLXL3_INKLING_GPU_DRAW` | `native/src/main.rs:6212`, `native/src/main.rs:6282`, `native/src/main.rs:6481` |
+| `MLXL3_INKLING_GPU_DRAW` | `native/src/main.rs:6222`, `native/src/main.rs:6292`, `native/src/main.rs:6492` |
 | `MLXL3_INKLING_GRAPH_STATS` | `native/src/inkling2.rs:5082` |
 | `MLXL3_INKLING_HEAD_BITS` | `native/src/inkling2.rs:315` |
-| `MLXL3_INKLING_IMAGE_MAX_PIXELS` | `native/src/vision_input.rs:255` |
+| `MLXL3_INKLING_IMAGE_MAX_PIXELS` | `native/src/vision_input.rs:263` |
 | `MLXL3_INKLING_INVARIANT` | `native/src/inkling2.rs:71` |
 | `MLXL3_INKLING_KV_INPLACE` | `native/src/inkling2.rs:1776` |
-| `MLXL3_INKLING_LOOKUP` | `native/src/main.rs:6224`, `native/src/main.rs:6294` |
+| `MLXL3_INKLING_LOOKUP` | `native/src/main.rs:6234`, `native/src/main.rs:6304` |
 | `MLXL3_INKLING_MODEL` | `native/src/inkling2_vision.rs:712` |
 | `MLXL3_INKLING_MOE_GROUP` | `native/src/inkling2.rs:5465` |
 | `MLXL3_INKLING_P17_OFF` | `native/src/inkling2.rs:838` |
 | `MLXL3_INKLING_P4_OFF` | `native/src/inkling2.rs:768` |
-| `MLXL3_INKLING_PIPELINE` | `native/src/main.rs:6213`, `native/src/main.rs:6283`, `native/src/main.rs:6482` |
-| `MLXL3_INKLING_PROMPT_CACHE` | `native/src/main.rs:4258` |
-| `MLXL3_INKLING_STRAY_CALLS` | `native/src/main.rs:6540` |
+| `MLXL3_INKLING_PIPELINE` | `native/src/main.rs:6223`, `native/src/main.rs:6293`, `native/src/main.rs:6493` |
+| `MLXL3_INKLING_PROMPT_CACHE` | `native/src/main.rs:4268` |
+| `MLXL3_INKLING_STRAY_CALLS` | `native/src/main.rs:6551` |
 | `MLXL3_INKLING_UNFUSED` | `native/src/inkling2.rs:761` |
 | `MLXL3_INKLING_VISION` | `native/src/inkling2.rs:4439` |
 | `MLXL3_INKLING_VISION_ORACLE` | `native/src/inkling2_vision.rs:714` |
 | `MLXL3_INKLING_WARMUP` | `native/src/main.rs:2577` |
 | `MLXL3_LDLQ_PROFILE` | `native/src/gpu/ldlq.rs:260` |
-| `MLXL3_LFM3_CERT_CHECK` | `native/src/main.rs:6420` |
-| `MLXL3_LFM3_CERT_HEAD` | `native/src/main.rs:6400`, `native/src/main.rs:6435` |
-| `MLXL3_LFM3_CERT_SAMPLE` | `native/src/main.rs:6446` |
-| `MLXL3_LFM3_CERT_SCREEN` | `native/src/main.rs:6441` |
+| `MLXL3_LFM3_CERT_CHECK` | `native/src/main.rs:6431` |
+| `MLXL3_LFM3_CERT_HEAD` | `native/src/main.rs:6411`, `native/src/main.rs:6446` |
+| `MLXL3_LFM3_CERT_SAMPLE` | `native/src/main.rs:6457` |
+| `MLXL3_LFM3_CERT_SCREEN` | `native/src/main.rs:6452` |
 | `MLXL3_LFM3_EMBED_LAZY` | `native/src/lfm2.rs:2056` |
-| `MLXL3_LFM3_LOOKUP` | `native/src/main.rs:6386` |
+| `MLXL3_LFM3_LOOKUP` | `native/src/main.rs:6397` |
 | `MLXL3_LFM_MOE_PREFILL` | `native/src/lfm2.rs:2111` |
 | `MLXL3_LFM_PREFILL_TRACE` | `native/src/main.rs:2692` |
 | `MLXL3_LOAD_THREADS` | `native/src/moe.rs:11` |
@@ -166,27 +166,27 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_METAL_CAPTURE_REQUEST` | `native/src/array.rs:560` |
 | `MLXL3_METAL_HELPER` | `build.rs:10`, `native/src/hybrid_main.rs:23` |
 | `MLXL3_METAL_HELPER_SHA256` | `native/src/hybrid_main.rs:24` |
-| `MLXL3_MINICPM5_PROMPT_CACHE` | `native/src/main.rs:4264` |
+| `MLXL3_MINICPM5_PROMPT_CACHE` | `native/src/main.rs:4274` |
 | `MLXL3_MLX_BUILD_ROOT` | `native/src/array.rs:417` |
 | `MLXL3_MLX_HELPER` | `build.rs:10`, `native/src/hybrid_main.rs:19` |
 | `MLXL3_MLX_HELPER_SHA256` | `native/src/hybrid_main.rs:20` |
 | `MLXL3_MLX_ROOT` | `build.rs:142`, `native/src/array.rs:406` |
-| `MLXL3_MLX_VERSION` | `native/src/main.rs:7814`, `native/src/main.rs:7981`, `native/src/mtp_tune.rs:105`, `native/src/qwen35.rs:1841` |
+| `MLXL3_MLX_VERSION` | `native/src/main.rs:7825`, `native/src/main.rs:7992`, `native/src/mtp_tune.rs:105`, `native/src/qwen35.rs:1841` |
 | `MLXL3_MODELS_DIR` (set by the apps) | `native/src/hub.rs:703` |
 | `MLXL3_MOE_CHECKPOINT` | `native/src/ssd_moe/row_oracle.rs:19` |
 | `MLXL3_MOE_FIXTURES` | `native/src/ssd_moe/row_oracle.rs:17` |
-| `MLXL3_MTP_ADAPTIVE` | `native/src/main.rs:6372`, `native/src/mtp_tune.rs:107` |
+| `MLXL3_MTP_ADAPTIVE` | `native/src/main.rs:6383`, `native/src/mtp_tune.rs:107` |
 | `MLXL3_MTP_CAMPAIGN_OUTPUT` | `native/src/gpu/mtp_campaign.rs:127` |
 | `MLXL3_MTP_CAMPAIGN_SMOKE` | `native/src/gpu/mtp_campaign.rs:128` |
 | `MLXL3_MTP_EVICT` | `native/src/mtp.rs:430`, `native/src/mtp_tune.rs:42` |
 | `MLXL3_MTP_FUSED_NORM` | `native/src/mtp.rs:803` |
-| `MLXL3_MTP_LOOKUP` | `native/src/main.rs:6377`, `native/src/main.rs:9240`, `native/src/mtp_tune.rs:109`, `native/src/mtp_tune.rs:384` |
+| `MLXL3_MTP_LOOKUP` | `native/src/main.rs:6388`, `native/src/main.rs:9251`, `native/src/mtp_tune.rs:109`, `native/src/mtp_tune.rs:384` |
 | `MLXL3_MTP_NORM_CAPTURE` | `native/src/qwen4/direct_gdn_oracle.rs:247` |
 | `MLXL3_MTP_POST_NORM` | `native/src/mtp.rs:416`, `native/src/mtp_tune.rs:31` |
 | `MLXL3_MTP_SAMPLED_DRAFT` | `native/src/sampling.rs:26` |
-| `MLXL3_MTP_TEST_COPY_BUDGET` | `native/src/main.rs:9266` |
-| `MLXL3_MTP_TEST_HEAD` | `native/src/main.rs:9254`, `native/src/main.rs:9406` |
-| `MLXL3_MTP_TEST_MODEL` | `native/src/main.rs:9244`, `native/src/main.rs:9396` |
+| `MLXL3_MTP_TEST_COPY_BUDGET` | `native/src/main.rs:9277` |
+| `MLXL3_MTP_TEST_HEAD` | `native/src/main.rs:9265`, `native/src/main.rs:9417` |
+| `MLXL3_MTP_TEST_MODEL` | `native/src/main.rs:9255`, `native/src/main.rs:9407` |
 | `MLXL3_NATIVE_AR_HC_CHAIN` | `native/src/gpu.rs:635` |
 | `MLXL3_NATIVE_AR_HC_GATE_CHAIN` | `native/src/gpu.rs:643` |
 | `MLXL3_NATIVE_CACHED_CAPS` | `native/src/gpu.rs:556` |
@@ -279,8 +279,8 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_PROFILE_KIND` | `native/src/qwen4/profile.rs:82` |
 | `MLXL3_PROFILE_OUTPUT` | `native/src/qwen4/profile.rs:81` |
 | `MLXL3_PROFILE_PROMPT_FILE` | `native/src/qwen4/profile.rs:92` |
-| `MLXL3_PROMPT_CACHE_MIB` | `native/src/main.rs:4278` |
-| `MLXL3_PROMPT_CACHE_TRACE` | `native/src/main.rs:3449`, `native/src/main.rs:4463`, `native/src/main.rs:4590`, `native/src/main.rs:6957` |
+| `MLXL3_PROMPT_CACHE_MIB` | `native/src/main.rs:4288` |
+| `MLXL3_PROMPT_CACHE_TRACE` | `native/src/main.rs:3459`, `native/src/main.rs:4473`, `native/src/main.rs:4600`, `native/src/main.rs:6968` |
 | `MLXL3_Q27_ANATOMY` | `native/src/qwen35_q27_anatomy.rs:81` |
 | `MLXL3_Q27_KERNEL_LAB` | `native/src/linear/q27_kernel_lab.rs:319`, `native/src/linear/q27_kernel_lab.rs:682`, `native/src/linear/q27_kernel_lab.rs:777`, `native/src/linear/q27_kernel_lab.rs:1036` (+20) |
 | `MLXL3_Q27_LAB_CALLS` | `native/src/linear/q27_kernel_lab.rs:1721` |
@@ -304,27 +304,27 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_Q27_TREE_QUALITY` | `native/src/qwen35_q27_anatomy.rs:1212` |
 | `MLXL3_Q36_AR_REPLAY` | `native/src/qwen35.rs:1842` |
 | `MLXL3_Q36_HEAD_LANE` | `native/src/linear.rs:294`, `native/src/mtp_tune.rs:53` |
-| `MLXL3_Q36_MOE_GROUP` | `native/src/main.rs:4528` |
+| `MLXL3_Q36_MOE_GROUP` | `native/src/main.rs:4538` |
 | `MLXL3_QMV_FUSED_GLUE` | `native/src/linear.rs:252` |
 | `MLXL3_QSA_MODEL` | `native/src/qwen4/direct_gdn_oracle.rs:145`, `native/src/qwen4/direct_gdn_oracle.rs:187` |
 | `MLXL3_QSA_ORACLE_DIR` | `native/src/qwen4/direct_gdn_oracle.rs:146`, `native/src/qwen4/direct_gdn_oracle.rs:188` |
 | `MLXL3_QUANT_KERNEL` | `native/src/gpu/quantize.rs:125` |
-| `MLXL3_QWEN4_CACHE_TRIM` | `native/src/qwen4_moe.rs:1942` |
-| `MLXL3_QWEN4_EMBED_LAZY` | `native/src/qwen4_moe.rs:1935` |
+| `MLXL3_QWEN4_CACHE_TRIM` | `native/src/qwen4_moe.rs:2017` |
+| `MLXL3_QWEN4_EMBED_LAZY` | `native/src/qwen4_moe.rs:2010` |
 | `MLXL3_QWEN4_MTP_COMPACT` | `native/src/qwen4_moe/mtp.rs:246` |
 | `MLXL3_QWEN4_MTP_EVICT` | `native/src/qwen4_moe/mtp.rs:245` |
-| `MLXL3_QWEN4_PIPELINE_STRIDE` | `native/src/qwen4_moe.rs:1962` |
-| `MLXL3_QWEN4_PROFILE_CONTEXT` | `native/src/qwen4_moe/tests.rs:726` |
-| `MLXL3_QWEN4_PROMPT_CACHE` | `native/src/main.rs:4270` |
-| `MLXL3_QWEN4_QSA_SLICE_MIB` | `native/src/qwen4_moe.rs:754` |
-| `MLXL3_QWEN4_TEST_MODEL` | `native/src/main.rs:10698`, `native/src/qwen4_moe/tests.rs:236` |
+| `MLXL3_QWEN4_PIPELINE_STRIDE` | `native/src/qwen4_moe.rs:2037` |
+| `MLXL3_QWEN4_PROFILE_CONTEXT` | `native/src/qwen4_moe/tests.rs:727` |
+| `MLXL3_QWEN4_PROMPT_CACHE` | `native/src/main.rs:4280` |
+| `MLXL3_QWEN4_QSA_SLICE_MIB` | `native/src/qwen4_moe.rs:802` |
+| `MLXL3_QWEN4_TEST_MODEL` | `native/src/main.rs:10709`, `native/src/qwen4_moe/tests.rs:237` |
 | `MLXL3_QWEN_FUSED_NORM` | `native/src/qwen35.rs:52` |
 | `MLXL3_QWEN_KV_INPLACE` | `native/src/qwen35.rs:623` |
 | `MLXL3_QWEN_NATIVE_MODEL` | `native/src/gpu/qwen_gdn.rs:320` |
 | `MLXL3_QWEN_PIPELINE` | `native/src/mtp_tune.rs:94`, `native/src/qwen35.rs:1827` |
 | `MLXL3_QWEN_PIPELINE_STRIDE` | `native/src/mtp_tune.rs:95`, `native/src/qwen35.rs:1828` |
 | `MLXL3_QWEN_TEST_MODEL` | `native/src/linear/q27_kernel_lab.rs:322`, `native/src/linear/q27_kernel_lab.rs:685`, `native/src/linear/q27_kernel_lab.rs:780`, `native/src/linear/q27_kernel_lab.rs:1040` (+26) |
-| `MLXL3_RETAIN_LOAD_CACHE` | `native/src/main.rs:7926` |
+| `MLXL3_RETAIN_LOAD_CACHE` | `native/src/main.rs:7937` |
 | `MLXL3_SSD_CACHE_GIB` | `native/src/flash_config.rs:94`, `native/src/flash_draft.rs:163`, `native/src/gpu/mtp_campaign.rs:122` |
 | `MLXL3_SSD_CACHE_POLICY` | `native/src/gpu/moe.rs:197`, `native/src/ssd_moe/policy.rs:42` |
 | `MLXL3_SSD_COLD_PRIORITY` | `native/src/ssd_moe/policy.rs:86` |
