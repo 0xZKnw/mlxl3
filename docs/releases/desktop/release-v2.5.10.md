@@ -28,7 +28,7 @@ Desktop **2.5.10 / build 109** bundles MLXL3 engine **[2.0.54](https://github.co
 
 Requires **Apple Silicon and macOS 26.2+**. Download the DMG below, check for updates in Settings, or use Homebrew (`brew install --cask 0xzknw/mlxl3/mlxl3-desktop`). The DMG is ad-hoc signed, so first launch may require approval in System Settings → Privacy & Security.
 
-**Windows:** no new Windows build in this release. The tool-call key repair is ported to the Windows engine source.
+**Windows:** the Windows installer is built and attached to this release by the CI after publication. Its only change is the repair of slipped keys in XML tool calls, ported from the engine; the `screenshot` tool and Qwen4 images are Mac only.
 
 ## Verification and limits
 
