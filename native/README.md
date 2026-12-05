@@ -78,6 +78,39 @@ The Desktop bridge provides the broader sampling/MCP controls. Chat templates
 and tokenization use local model files; unsupported layouts fail explicitly.
 The offline PonyExl3 conversion workflow remains separate and Python-based.
 
+### LoRA adapters on top of EXL3
+
+`--lora <folder>` applies a LoRA adapter at run time on top of the EXL3 weights,
+which are never modified or requantized: each adapted projection computes
+`W_exl3·x + s·(x·A)·B` in F16. It works with `run`, `bridge` and `serve` (which
+forwards it to its bridge); `--lora-scale` multiplies the adapter's own scale.
+
+```sh
+./target/release/mlxl3-rs run /path/to/exl3-model --lora /path/to/adapter --prompt 'Bonjour !'
+./target/release/mlxl3-rs serve /path/to/exl3-model --lora /path/to/adapter --lora-scale 0.8
+```
+
+- Formats: PEFT (`adapter_config.json` + `adapter_model.safetensors`, scale
+  `lora_alpha / r`, or `/ √r` with rsLoRA) and mlx-lm (`adapters.safetensors`,
+  `lora_parameters.scale`). Pickled `.bin` files are not read.
+- Adapter module names match the checkpoint by dotted suffix that keeps the
+  layer index (`base_model.model.model.layers.3.self_attn.q_proj` and
+  `model.layers.3.self_attn.q_proj` both find
+  `model.language_model.layers.3.self_attn.q_proj`).
+- Supported targets: the dense EXL3 projections (attention, linear attention,
+  dense MLP, shared expert) of Qwen 3.5/3.6/3.8, LFM2/LFM3, Gemma 4, Ling and
+  MiniCPM5. Routed experts, the output head, embeddings, DoRA, `modules_to_save`,
+  bias training, `rank_pattern`/`alpha_pattern` and Flash Next are refused at
+  load, never skipped silently; so is any module the model never built.
+  Physically checked on Qwen3.6-35B-A3B; the other families build their dense
+  projections through the same `Exl3Linear`/`Exl3Group` types but have not yet
+  run with an adapter.
+- The bridge `ready` event reports the adapter under `lora` (folder, format,
+  rank, scale, module count) and folds it into the MTP/DFlash tuning keys.
+  MTP heads and DFlash2 drafters stay unadapted: proposals are still verified by
+  the adapted target, but their acceptance may drop.
+- Without `--lora` the quantized path is unchanged.
+
 `scripts/build-macos-app.sh` builds Rust with `mlx,chat`, builds Swift, bundles
 `mlxl3`, `libmlx.dylib`, `libjaccl.dylib` and `mlx.metallib`, and signs local
 artifacts ad-hoc. `scripts/build-macos-dmg.sh` packages that app. Neither command
