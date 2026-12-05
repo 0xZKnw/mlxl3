@@ -1668,7 +1668,11 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
     let mut request = json!({"type":"generate","request_id":NEXT_REQUEST.fetch_add(1, Ordering::Relaxed).to_string(),
         "messages":messages,"max_tokens":max_tokens,"temperature":temperature,
         "top_k":top_k,"repetition_penalty":penalty,"top_p":top_p,"presence_penalty":presence_penalty,
-        "response_schema":response_schema});
+        "response_schema":response_schema,
+        // SPEED-2026-12-05-SERVE-PCACHE: one stable key, so the bridge resumes its prompt cache from
+        // one request to the next (it still requires the same leading tokens). Without it the bridge
+        // keys the cache by the request id and never resumes it.
+        "conversation_id":SERVE_CONVERSATION});
     if let Some(preserve) = preserve_thinking {
         // Absent stays absent: the bridge then renders with its default (`true`), as before.
         request["preserve_thinking"] = json!(preserve);
@@ -2308,9 +2312,13 @@ async fn generate(
     }
 }
 
+/// SPEED-2026-12-05-SERVE-PCACHE: the prompt-cache key of every HTTP request.
+pub(crate) const SERVE_CONVERSATION: &str = "openai-serve";
+
 fn usage(stats: &TokenUsage) -> Value {
     json!({"prompt_tokens":stats.prompt,"completion_tokens":stats.completion,
-        "total_tokens":total_tokens(stats.prompt, stats.completion)})
+        "total_tokens":total_tokens(stats.prompt, stats.completion),
+        "prompt_tokens_details":{"cached_tokens":stats.cached}})
 }
 
 fn total_tokens(prompt: u64, completion: u64) -> u64 {

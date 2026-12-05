@@ -74,7 +74,7 @@ for line in sys.stdin:
    'reasoning_effort':request.get('reasoning_effort'),'mtp':request.get('mtp'),
    'dflash2':request.get('dflash2'),'client_tools':request.get('client_tools'),
    'max_tokens':request.get('max_tokens'),'temperature':request.get('temperature'),
-   'response_schema':request.get('response_schema')})
+   'response_schema':request.get('response_schema'),'conversation_id':request.get('conversation_id')})
  if mode.startswith('think'):
   emit('delta',text='pondering',phase='thinking')
   emit('delta',text='Answer.',phase='answer')
@@ -2683,5 +2683,46 @@ async fn claude_code_shaped_requests_are_accepted_with_omitted_thinking() {
         assert_eq!(json_of(&text)["error"]["type"], "invalid_request_error");
         formatted.as_object_mut().unwrap().remove(key);
     }
+    fixture.finish().await;
+}
+
+/// SPEED-2026-12-05-SERVE-PCACHE: every HTTP request reaches the bridge under one prompt-cache key
+/// (a per-request key would never be resumed), and usage reports the tokens the cache held.
+#[tokio::test]
+async fn serve_resumes_one_prompt_cache_and_reports_cached_tokens() {
+    let fixture = Fixture::new().await;
+    for content in ["echo-first", "echo-second"] {
+        let body = json!({"max_tokens":1,"messages":[{"role":"user","content":content}]});
+        let (status, whole) = send(&fixture, post("/v1/chat/completions", body, BEARER)).await;
+        assert_eq!(status, StatusCode::OK, "{whole}");
+    }
+    let keys = recorded(&fixture, "conversation_id");
+    assert_eq!(
+        keys,
+        vec![json!(SERVE_CONVERSATION), json!(SERVE_CONVERSATION)]
+    );
+    assert_eq!(SERVE_CONVERSATION, "openai-serve");
+
+    let body = json!({"max_tokens":4,"messages":[{"role":"user","content":"think"}]});
+    let (status, whole) = send(&fixture, post("/v1/chat/completions", body, BEARER)).await;
+    assert_eq!(status, StatusCode::OK, "{whole}");
+    let usage = &json_of(&whole)["usage"];
+    assert_eq!(usage["prompt_tokens"], 2);
+    assert_eq!(usage["prompt_tokens_details"], json!({"cached_tokens":1}));
+
+    let body = json!({"max_tokens":4,"stream":true,"stream_options":{"include_usage":true},
+        "messages":[{"role":"user","content":"think"}]});
+    let (status, whole) = send(&fixture, post("/v1/chat/completions", body, BEARER)).await;
+    assert_eq!(status, StatusCode::OK, "{whole}");
+    let last_usage = whole
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+        .rfind(|chunk| chunk["usage"].is_object())
+        .expect("a usage chunk");
+    assert_eq!(
+        last_usage["usage"]["prompt_tokens_details"]["cached_tokens"],
+        1
+    );
     fixture.finish().await;
 }
