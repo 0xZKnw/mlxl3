@@ -10,7 +10,7 @@
     {
       "windows": "apps/MLXL3Windows/core/src/tool_call.rs",
       "native": "native/src/tool_call.rs",
-      "reviewed_blob": "010d00318e6a296d640e19c3d60c1cdde53d00ce",
+      "reviewed_blob": "e9fadbd6b2ead569a7c769468d70a9a8e86c8dc3",
       "not_ported": "Inkling 2 and MiniCPM5 call formats (Mac MLX models with no EXL3 path in the app), OpenAI client tools of the native HTTP server (a9a8e1d3c), reasoning-level template probe. Qwen4 call format and its stream filter (the Windows engine has no Qwen4 path yet); `preparing_call_name`, the early call announcement of the native HTTP server's streams, which Windows does not ship."
     },
     {

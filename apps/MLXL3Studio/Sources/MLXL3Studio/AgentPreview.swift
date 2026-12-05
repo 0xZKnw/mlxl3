@@ -176,6 +176,55 @@ enum AgentPreview {
     exit(1)
   }
 
+  /// AGENT-2026-12-05-MINECRAFT-FIXES: `--agent-screenshot <root> <file> <steps JSON or ""> <wait or "">
+  /// <picture folder>`, run by pi's `screenshot` tool for a model that reads images. Same page,
+  /// window and steps as `preview` (the steps are checked here), with Internet; each snapshot is
+  /// also written to the folder as `snapshot-N.png` (960×640) and the reply lists them in
+  /// `pictures`. The report names the pictures instead of drawing them in text.
+  nonisolated static func screenshotMode(arguments: [String]) -> Never {
+    guard arguments.count == 7 else { finish(["ok": false, "error": "invalid screenshot arguments"]) }
+    let root = URL(fileURLWithPath: arguments[2], isDirectory: true)
+    let file = arguments[3], pictures = URL(fileURLWithPath: arguments[6], isDirectory: true)
+    let steps: [[String: Any]]
+    do {
+      steps = try AgentPreviewSteps.parse(
+        arguments[4].isEmpty ? nil : arguments[4], wait: arguments[5].isEmpty ? nil : AgentPreviewSteps.number(arguments[5]),
+        defaultWait: screenshotWait)
+    } catch let error as AgentPreviewSteps.Invalid {
+      finish(["ok": false, "error": error.text])
+    } catch { finish(["ok": false, "error": "the steps are invalid"]) }
+    // Loading (6 s at most), the steps, then the report.
+    let budget = AgentPreviewSteps.duration(steps) + 9
+    guard budget <= screenshotLongest else {
+      finish(["ok": false, "error": "these steps last about \(AgentPreviewSteps.text(budget - 9)) s; keep them under \(Int(screenshotLongest - 9)) s"])
+    }
+    let deadline = ProcessInfo.processInfo.systemUptime + budget
+    nonisolated(unsafe) let unsafeSteps = steps
+    MainActor.assumeIsolated {
+      let application = NSApplication.shared
+      application.setActivationPolicy(.prohibited)
+      DispatchQueue.main.asyncAfter(deadline: .now() + budget + 1) {
+        finish(["ok": false, "error": "the page did not answer in time"])
+      }
+      Task { @MainActor in
+        do {
+          var files: [String] = []
+          let value = try await report(
+            root: root, file: file, steps: unsafeSteps, deadline: deadline, network: true, pictures: pictures, written: &files)
+          finish(["ok": true, "value": value, "pictures": files])
+        } catch {
+          finish(["ok": false, "error": "screenshot failed: \(error.localizedDescription)"])
+        }
+      }
+      application.run()
+    }
+    exit(1)
+  }
+
+  /// Seconds a screenshot waits after loading when it has no steps, and the longest call.
+  nonisolated static let screenshotWait = 1.5
+  nonisolated static let screenshotLongest = 60.0
+
   nonisolated static func finish(_ reply: [String: Any]) -> Never {
     if let data = try? JSONSerialization.data(withJSONObject: reply) {
       FileHandle.standardOutput.write(data + Data("\n".utf8))
@@ -188,10 +237,20 @@ enum AgentPreview {
     let seconds: Double
     let frames: Int
     let picture: AgentImage.Pixels?
+    var file: String? = nil
   }
 
   static func report(
     root: URL, file: String, steps: [[String: Any]], deadline: Double, network: Bool
+  ) async throws -> String {
+    var none: [String] = []
+    return try await report(root: root, file: file, steps: steps, deadline: deadline, network: network, pictures: nil, written: &none)
+  }
+
+  /// `pictures`: a folder each snapshot is also written to as a PNG (paths in `written`).
+  static func report(
+    root: URL, file: String, steps: [[String: Any]], deadline: Double, network: Bool, pictures: URL?,
+    written: inout [String]
   ) async throws -> String {
     func now() -> Double { ProcessInfo.processInfo.systemUptime }
     let workspace = try AgentSandbox.canonicalRoot(root)
@@ -279,8 +338,17 @@ enum AgentPreview {
         let frames =
           (try? await view.evaluateJavaScript("window.__mlxl3Preview ? window.__mlxl3Preview.frames : -1")) as? Int ?? -1
         let picture = try? await snapshot(view)
+        var saved: String?
+        if let pictures {
+          let target = pictures.appendingPathComponent("snapshot-\(snapshots.count + 1).png")
+          if (try? await savePNG(view, to: target)) != nil {
+            saved = target.path
+            written.append(target.path)
+          }
+        }
         snapshots.append(
-          Snapshot(label: step["label"] as? String ?? "", seconds: now() - start, frames: frames, picture: picture))
+          Snapshot(
+            label: step["label"] as? String ?? "", seconds: now() - start, frames: frames, picture: picture, file: saved))
         log.append(stamp() + "snapshot \(snapshots.count)")
       default: break
       }
@@ -296,6 +364,22 @@ enum AgentPreview {
     let image = try await view.takeSnapshot(configuration: nil)
     guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
     return AgentImage.scaled(cgImage)
+  }
+
+  /// The page as a 960×640 PNG at `url`, whatever the screen's scale.
+  static func savePNG(_ view: WKWebView, to url: URL) async throws {
+    let image = try await view.takeSnapshot(configuration: nil)
+    guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+      let context = CGContext(
+        data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    else { throw CocoaError(.fileWriteUnknown) }
+    context.interpolationQuality = .high
+    context.draw(source, in: CGRect(origin: .zero, size: size))
+    guard let scaled = context.makeImage(),
+      let data = NSBitmapImageRep(cgImage: scaled).representation(using: .png, properties: [:])
+    else { throw CocoaError(.fileWriteUnknown) }
+    try data.write(to: url, options: .atomic)
   }
 
   /// The text the model reads.
@@ -350,7 +434,10 @@ enum AgentPreview {
           ? "; nothing changed since the previous snapshot"
           : "; \(max(1, Int((share * 100).rounded())))% of the picture changed since the previous snapshot"
       }
-      if let picture = shot.picture {
+      if shot.file != nil {
+        let number = snapshots[...index].filter { $0.file != nil }.count
+        lines.append(title + ": image \(number) below.")
+      } else if let picture = shot.picture {
         lines.append(title + ":\n" + AgentImage.describe(picture, size: (Int(size.width), Int(size.height)), columns: columns))
       } else {
         lines.append(title + ": the page could not be captured.")

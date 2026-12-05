@@ -170,6 +170,79 @@ fn tool_from_json(value: Value) -> Result<ToolCall> {
     })
 }
 
+/// A `<parameter=…>` value: JSON when it is JSON, else the text. AGENT-2026-12-05-MINECRAFT-FIXES:
+/// Qwen4 at 2.65 bpw sometimes writes an object key as `"newText "` where `"newText":"` was
+/// meant, and pi then refuses the whole call ("expected object, got string"); an array or
+/// object that becomes valid JSON once that one slip is mended is read mended.
+fn parameter_value(raw: &str) -> Value {
+    if let Ok(value) = serde_json::from_str(raw) {
+        return value;
+    }
+    if raw.starts_with(['[', '{'])
+        && let Some(mended) = mend_spaced_keys(raw)
+        && let Ok(value) = serde_json::from_str::<Value>(&mended)
+        && (value.is_array() || value.is_object())
+    {
+        return value;
+    }
+    Value::String(raw.into())
+}
+
+/// `raw` with every `"key "` that stands where an object key goes (after `{` or `,`, outside
+/// strings) and is not followed by `:` rewritten to `"key":"`; `None` when there is none.
+fn mend_spaced_keys(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len() + 8);
+    let (mut index, mut copied, mut in_string, mut key_slot, mut mended) =
+        (0, 0, false, false, false);
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_string {
+            match byte {
+                b'\\' => index += 1,
+                b'"' => in_string = false,
+                _ => {}
+            }
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'{' | b',' => key_slot = true,
+            b'"' if key_slot => {
+                key_slot = false;
+                let name = bytes[index + 1..]
+                    .iter()
+                    .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+                    .count();
+                let close = index + 1 + name;
+                let after = bytes.get(close + 2).copied();
+                if name > 0
+                    && bytes.get(close) == Some(&b' ')
+                    && bytes.get(close + 1) == Some(&b'"')
+                    && !matches!(after, Some(b':' | b' ' | b'\n' | b'\t' | b'\r') | None)
+                {
+                    out.push_str(&raw[copied..close]);
+                    out.push_str("\":\"");
+                    copied = close + 2;
+                    index = close + 2;
+                    in_string = true;
+                    mended = true;
+                    continue;
+                }
+                in_string = true;
+            }
+            b'"' => in_string = true,
+            b' ' | b'\n' | b'\t' | b'\r' => {}
+            _ => key_slot = false,
+        }
+        index += 1;
+    }
+    mended.then(|| {
+        out.push_str(&raw[copied..]);
+        out
+    })
+}
+
 fn parse_xml_call(body: &str) -> Result<Vec<ToolCall>> {
     let (name, rest) = body
         .split_once('>')
@@ -190,10 +263,7 @@ fn parse_xml_call(body: &str) -> Result<Vec<ToolCall>> {
             .find("</parameter>")
             .context("unfinished function parameter")?;
         let raw = value[..end].trim();
-        arguments.insert(
-            key.trim().into(),
-            serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.into())),
-        );
+        arguments.insert(key.trim().into(), parameter_value(raw));
         remaining = value[end + "</parameter>".len()..].trim();
     }
     Ok(vec![ToolCall {
@@ -554,6 +624,83 @@ fn marker_suffix_start(text: &[u8], marker: &[u8]) -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_spaced_key_in_an_xml_parameter_is_mended_and_nothing_else_is() {
+        let call = |value: &str| {
+            let answer = format!(
+                "<tool_call>\n<function=edit>\n<parameter=path>\na.html\n</parameter>\n<parameter=edits>\n{value}\n</parameter>\n</function>\n</tool_call>"
+            );
+            super::parse(&answer).unwrap().remove(0).arguments["edits"].clone()
+        };
+        use serde_json::json;
+        // The slip of the Minecraft session: `"newText "` for `"newText":"`, in two objects.
+        let slipped = r#"[{"newText":"a\nb, {\"q \"z","oldText":"x"},{"newText "function f(){return ',';}\n", "oldText":"g(){}"},{"newText "h", "oldText": "k"}]"#;
+        assert_eq!(
+            call(slipped),
+            json!([
+                {"newText": "a\nb, {\"q \"z", "oldText": "x"},
+                {"newText": "function f(){return ',';}\n", "oldText": "g(){}"},
+                {"newText": "h", "oldText": "k"}
+            ])
+        );
+        // Unreadable even mended, or not that slip: kept as the text it was.
+        for raw in [
+            r##"[{"newText "#cross": "", "oldText": ""}]"##,
+            r#"[{"newText ":", "oldText": ""}]"#,
+            r#"[{"a "b"}"#,
+            r#"{"text": "say "hi" now"}"#,
+        ] {
+            assert_eq!(call(raw), json!(raw), "{raw}");
+        }
+        // A string value that only looks like the slip is left alone, and valid JSON is unchanged.
+        assert_eq!(call(r#"["x "y"]"#), json!(r#"["x "y"]"#));
+        assert_eq!(
+            call(r#"[{"newText": "a ", "b": 1}]"#),
+            json!([{"newText": "a ", "b": 1}])
+        );
+        assert_eq!(call("plain words"), json!("plain words"));
+        assert_eq!(super::mend_spaced_keys(r#"{"k": "v "w"}"#), None);
+
+        // Random edits whose texts hold quotes, braces, commas and spaces: one key slipped, the
+        // value read back is the original.
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        let alphabet = [
+            'a', ' ', '"', '{', '}', ',', ':', '[', ']', '\\', '\n', '\'',
+        ];
+        for case in 0..500 {
+            let edits = (0..1 + next(3))
+                .map(|_| {
+                    let text = |next: &mut dyn FnMut(u64) -> u64| {
+                        (0..next(12))
+                            .map(|_| alphabet[next(alphabet.len() as u64) as usize])
+                            .collect::<String>()
+                    };
+                    let new_text = format!("n{}", text(&mut next));
+                    json!({"newText": new_text, "oldText": text(&mut next)})
+                })
+                .collect::<Vec<_>>();
+            let edits = Value::Array(edits);
+            let encoded = edits.to_string();
+            let slips = encoded
+                .match_indices("{\"newText\":\"")
+                .map(|(at, _)| at)
+                .collect::<Vec<_>>();
+            let at = slips[next(slips.len() as u64) as usize];
+            let slipped = format!("{}{{\"newText \"{}", &encoded[..at], &encoded[at + 12..]);
+            assert_eq!(
+                super::parameter_value(&slipped),
+                edits,
+                "case {case}: {slipped}"
+            );
+        }
+    }
+
     use super::*;
     use serde_json::json;
 

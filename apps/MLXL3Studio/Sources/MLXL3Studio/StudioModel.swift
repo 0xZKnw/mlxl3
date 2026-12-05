@@ -4090,7 +4090,9 @@ extension StudioModel {
                 let process = PiProcess(
                     executable: runtime.url, workingDirectory: workspace, sessionID: conversationID.uuidString.lowercased(),
                     key: key, agentDirectory: PiRuntime.agentDirectory, sessionDirectory: sessions, thinking: thinking,
-                    appendSystemPrompt: instructions.isEmpty ? nil : instructionsFile.path)
+                    appendSystemPrompt: instructions.isEmpty ? nil : instructionsFile.path,
+                    // Only a model that reads images gets `screenshot`.
+                    extensions: configuration.images ? [try PiScreenshot.install(in: PiRuntime.agentDirectory)] : [])
                 process.onRecord = { [weak self, weak process] record in
                     guard let self, let process else { return }
                     self.handlePiRecord(record, from: process)

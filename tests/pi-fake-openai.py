@@ -9,6 +9,7 @@ the check instead of passing silently.
 
 import http.server
 import json
+import os
 import sys
 import threading
 
@@ -67,10 +68,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if step == 1:
             send(chunk({"role": "assistant", "reasoning_content": "I should write the file."}))
             call = {"command": "echo hello > a.txt && ls"}
+            name = "bash"
+            # PI_FAKE_CALL='{"name": …, "arguments": {…}}' asks for another tool.
+            if os.environ.get("PI_FAKE_CALL"):
+                wanted = json.loads(os.environ["PI_FAKE_CALL"])
+                name, call = wanted["name"], wanted["arguments"]
             # As `mlxl3 serve` streams a call (AGENT-2026-12-05-PI-TOOLCALL-TIMEOUT): announced by
             # its name while written, a sign of life, an SSE comment, then its arguments only.
             send(chunk({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
-                                        "function": {"name": "bash", "arguments": ""}}]}))
+                                        "function": {"name": name, "arguments": ""}}]}))
             send(chunk({"tool_calls": [{"index": 0, "function": {"arguments": ""}}]}))
             self.wfile.write(b": working\n\n")
             self.wfile.flush()
@@ -91,6 +97,5 @@ class Handler(http.server.BaseHTTPRequestHandler):
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 with open(port_file + ".tmp", "w") as handle:
     handle.write(str(server.server_address[1]))
-import os
 os.replace(port_file + ".tmp", port_file)
 server.serve_forever()

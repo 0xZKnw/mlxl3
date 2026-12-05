@@ -31,6 +31,9 @@ struct MLXL3StudioApp: App {
         if arguments.count == 7, arguments[1] == "--agent-preview" {
             AgentPreview.mode(arguments: arguments)
         }
+        if arguments.count == 7, arguments[1] == "--agent-screenshot" {
+            AgentPreview.screenshotMode(arguments: arguments)
+        }
         if (3...5).contains(arguments.count), arguments[1] == "--agent-tools" {
             AgentSandbox.serve(root: arguments[2], permissionsPath: arguments.count >= 4 ? arguments[3] : nil,
                                longCalls: arguments.count == 5 && arguments[4] == "long-calls")

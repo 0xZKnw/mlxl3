@@ -368,7 +368,8 @@ final class PiProcess {
   let sessionID: String
 
   init(executable: URL, workingDirectory: URL, sessionID: String, key: String,
-       agentDirectory: URL, sessionDirectory: URL, thinking: String?, appendSystemPrompt: String?) {
+       agentDirectory: URL, sessionDirectory: URL, thinking: String?, appendSystemPrompt: String?,
+       extensions: [URL] = []) {
     self.workingDirectory = workingDirectory
     self.sessionID = sessionID
     process.executableURL = executable
@@ -377,12 +378,15 @@ final class PiProcess {
       "--no-approve", "--offline"]
     if let thinking { arguments += ["--thinking", thinking] }
     if let appendSystemPrompt, !appendSystemPrompt.isEmpty { arguments += ["--append-system-prompt", appendSystemPrompt] }
+    for url in extensions { arguments += ["--extension", url.path] }
     process.arguments = arguments
     process.currentDirectoryURL = workingDirectory
     var environment = ProcessInfo.processInfo.environment
     environment["PI_OFFLINE"] = "1"
     environment["PI_SKIP_VERSION_CHECK"] = "1"
     environment["MLXL3_PI_KEY"] = key
+    // The `screenshot` extension runs the app itself as its helper.
+    if let helper = Bundle.main.executablePath { environment[PiScreenshot.executableVariable] = helper }
     // Commands find the user's toolchains as in a terminal.
     environment["PATH"] = PiProcess.searchPath(environment["PATH"])
     process.environment = environment
