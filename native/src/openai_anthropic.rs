@@ -511,6 +511,12 @@ impl Stream {
         out
     }
 
+    /// AGENT-2026-12-05-PI-TOOLCALL-TIMEOUT: a sign of life while the engine reads the prompt
+    /// or writes a call (Anthropic streams carry `ping` events; clients ignore them).
+    pub(super) fn ping() -> String {
+        event("ping", json!({"type":"ping"}))
+    }
+
     pub(super) fn tool_calls(&mut self, calls: &[Value]) -> String {
         let mut out = self.close();
         for call in calls {

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 // AGENT-2026-12-05-PI-HARNESS: Agent mode through pi. Pure parts (the configuration pi reads,
@@ -55,6 +56,91 @@ import Foundation
     check(smallModel?["samplingParams"] == nil, "top_k 0 and missing values are not sent")
     check(smallModel?["input"] as? [String] == ["text"] && smallModel?["maxTokens"] as? Int == 2048, "text only, small budget")
     check(((small.settingsJSON()["compaction"] as? [String: Any])?["reserveTokens"]) as? Int == 2048, "small window reserve")
+  }
+
+  /// pi's per-token text is joined for display like the bridge's; order and every byte are kept.
+  static func checkDeltaBuffer() {
+    func delta(_ text: String, _ phase: String = "answer", _ request: String = "r") -> [String: Any] {
+      ["type": "delta", "request_id": request, "phase": phase, "text": text]
+    }
+    func describe(_ events: [[String: Any]]) -> [String] {
+      events.map { "\($0["type"] as? String ?? "?"):\($0["phase"] as? String ?? ""):\($0["text"] as? String ?? "")" }
+    }
+    var buffer = PiDeltaBuffer()
+    check(buffer.add(delta("Hel")).isEmpty && buffer.add(delta("lo")).isEmpty, "text of one phase is held")
+    check(describe(buffer.add(delta("Hmm", "thinking"))) == ["delta:answer:Hello"], "a new phase releases the joined text")
+    check(describe(buffer.add(["type": "tool_start", "tool_call_id": "t"])) == ["delta:thinking:Hmm", "tool_start::"],
+          "any other event comes after the text held before it")
+    check(buffer.pending == nil && buffer.flush() == nil, "nothing is held after another event")
+    check(buffer.add(delta("")).isEmpty && buffer.pending == nil, "empty text is dropped")
+    _ = buffer.add(delta("a", "answer", "r1"))
+    check(describe(buffer.add(delta("b", "answer", "r2"))) == ["delta:answer:a"], "another request releases the text")
+    check(describe(buffer.flush().map { [$0] } ?? []) == ["delta:answer:b"], "flush releases the last text")
+
+    // Deterministic random streams: the joined output carries the same text, in the same
+    // order, and never two adjacent deltas of one request and phase.
+    var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
+    func next(_ bound: Int) -> Int {
+      seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+      return Int((seed >> 33) % UInt64(bound))
+    }
+    var ok = true
+    for _ in 0..<300 {
+      var buffer = PiDeltaBuffer()
+      var input: [[String: Any]] = [], output: [[String: Any]] = []
+      for _ in 0..<(1 + next(40)) {
+        let event: [String: Any]
+        switch next(10) {
+        case 0: event = ["type": "tool_result", "tool_call_id": "t\(next(3))"]
+        case 1: event = ["type": "generation_status", "phase": "prefill"]
+        default:
+          let text = ["", "a", "é", "🙂", "word ", "\n", "```"][next(7)]
+          event = delta(text, next(3) == 0 ? "thinking" : "answer", next(5) == 0 ? "r2" : "r1")
+        }
+        input.append(event)
+        output += buffer.add(event)
+      }
+      output += buffer.flush().map { [$0] } ?? []
+      func flat(_ events: [[String: Any]]) -> [String] {
+        events.flatMap { event -> [String] in
+          guard event["type"] as? String == "delta" else { return ["<\(event["type"] as? String ?? "")>"] }
+          let key = "\(event["request_id"] as? String ?? "")/\(event["phase"] as? String ?? "")"
+          return (event["text"] as? String ?? "").map { "\(key):\($0)" }
+        }
+      }
+      if flat(input) != flat(output) { ok = false }
+      for (a, b) in zip(output, output.dropFirst()) where a["type"] as? String == "delta" && b["type"] as? String == "delta"
+        && a["request_id"] as? String == b["request_id"] as? String && a["phase"] as? String == b["phase"] as? String {
+        ok = false
+      }
+      if output.contains(where: { $0["type"] as? String == "delta" && ($0["text"] as? String ?? "").isEmpty }) { ok = false }
+    }
+    check(ok, "300 random streams keep every character, its order and the other events")
+  }
+
+  /// The menu bar's engine memory under pi: `mlxl3 serve` keeps the model in a child bridge,
+  /// so the memory of the server's whole process tree is counted, not the server alone.
+  static func checkTreeMemory(python: String) async throws {
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: "/bin/sh")
+    // The child leaves as soon as the shell is gone (and after 60 s at most).
+    let script = "import os, time\nb = bytearray(300 << 20)\nend = time.time() + 60\n"
+      + "while os.getppid() != 1 and time.time() < end: time.sleep(0.1)"
+    child.arguments = ["-c", "'\(python)' -c '\(script)' & wait"]
+    try child.run()
+    defer { kill(child.processIdentifier, SIGKILL) }
+    var tree: UInt64 = 0
+    let deadline = Date().addingTimeInterval(20)
+    while Date() < deadline {
+      tree = MLXL3Bridge.treeMemoryFootprintBytes(for: child.processIdentifier) ?? 0
+      if tree >= 280 << 20 { break }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    let own = MLXL3Bridge.memoryFootprintBytes(for: child.processIdentifier) ?? .max
+    check(tree >= 280 << 20 && own < 64 << 20,
+          "a process tree's memory includes its child: tree \(tree >> 20) MiB, parent \(own >> 20) MiB")
+    check(MLXL3Bridge.treeMemoryFootprintBytes(for: child.processIdentifier, depth: 0) == own,
+          "depth 0 counts only the process itself")
   }
 
   static func checkTranslator() {
@@ -123,6 +209,81 @@ import Foundation
     let user = empty.translate(["type": "message_end", "message": ["role": "user", "usage": ["output": 99]]], now: start)
     check(user.isEmpty, "user messages do not count as output")
     check(empty.translate(["type": "agent_settled"], now: start).compactMap(decode).first?.type == "complete", "a turn without text still completes")
+  }
+
+  /// AGENT-2026-12-05-PI-TOOLCALL-TIMEOUT: a call the engine announces while the model writes it
+  /// shows as a running row at once, and becomes the same row when pi runs it; a call cut off
+  /// while written ends as failed instead of staying "Writing…".
+  @MainActor static func checkAnnouncedCalls() {
+    let start = Date(timeIntervalSince1970: 1000)
+    // As pi 1.8.0's RPC mode writes it (recorded): the call's id and name in the event itself.
+    func streaming(_ index: Int, _ id: String, _ name: String) -> [String: Any] {
+      ["type": "message_update", "usage": [String: Any](),
+       "assistantMessageEvent": ["type": "toolcall_start", "contentIndex": index, "id": id, "toolName": name]]
+    }
+    var translator = PiEventTranslator(requestID: "r", startedAt: start)
+    var events: [[String: Any]] = []
+    func feed(_ record: [String: Any]) { events += translator.translate(record, now: start) }
+    feed(["type": "turn_start"])
+    feed(["type": "message_update", "assistantMessageEvent": ["type": "text_delta", "delta": "Je l'écris."]])
+    feed(streaming(1, "call_c_0", "write"))
+    feed(streaming(1, "call_c_0", "write"))
+    feed(["type": "message_update", "assistantMessageEvent": ["type": "toolcall_delta", "contentIndex": 1, "delta": ""]])
+    feed(["type": "message_end", "message": ["role": "assistant", "stopReason": "toolUse"]])
+    feed(["type": "tool_execution_start", "toolCallId": "call_c_0", "toolName": "write", "args": ["path": "a.py", "content": "x"]])
+    feed(["type": "tool_execution_end", "toolCallId": "call_c_0", "isError": false, "result": ["content": [["type": "text", "text": "ok"]]]])
+    feed(["type": "agent_settled", "aborted": false])
+    let decoded = events.compactMap(decode)
+    check(decoded.count == events.count, "announced call events decode")
+    check(decoded.map(\.type) == ["generation_status", "delta", "tool_start", "tool_start", "tool_result", "complete"],
+          "announced call: one start while written, one when run: \(decoded.map(\.type))")
+    check(decoded[2].toolCallID == "call_c_0" && decoded[2].toolName == "write" && decoded[2].arguments == nil,
+          "the row appears by name, before its arguments")
+    check(decoded[3].toolCallID == "call_c_0" && decoded[3].arguments?.text.contains("a.py") == true, "the run fills the arguments")
+    check(decoded.last?.stats?.toolRounds == 1, "an announced call counts once")
+
+    // The timeline: one row, "Writing" while written and run, then done.
+    let message = ChatMessage(role: .assistant, content: "", isStreaming: true)
+    message.startTool(id: "call_c_0", serverName: "pi", toolName: "write")
+    let writing = ToolCallPresentation(message.toolActivities[0])
+    message.startTool(id: "call_c_0", serverName: "pi", toolName: "write", arguments: #"{"path":"a.py"}"#)
+    check(message.toolActivities.count == 1 && message.parts.filter { $0.kind == .tool }.count == 1,
+          "running an announced call keeps one row (\(message.toolActivities.count) activities)")
+    check(message.toolActivities[0].arguments == #"{"path":"a.py"}"#, "the row gets the run's arguments")
+    check(writing.title == L("Écriture", "Writing") && message.toolActivities[0].state == .running, "an announced write shows as Writing")
+    message.finishTool(id: "call_c_0", result: "ok", isError: false)
+    check(message.toolActivities[0].state == .complete, "then completes")
+
+    // Cut off while written (the request timed out): the row fails, the turn reports the error.
+    var cut = PiEventTranslator(requestID: "r", startedAt: start)
+    var cutEvents: [[String: Any]] = []
+    for record in [streaming(0, "call_d_0", "edit"),
+                   ["type": "message_end", "message": ["role": "assistant", "stopReason": "error",
+                    "errorMessage": "The operation timed out."]] as [String: Any],
+                   ["type": "agent_settled", "aborted": false]] {
+      cutEvents += cut.translate(record, now: start)
+    }
+    let cutDecoded = cutEvents.compactMap(decode)
+    check(cutDecoded.map(\.type) == ["tool_start", "tool_result", "error"], "cut-off call: \(cutDecoded.map(\.type))")
+    check(cutDecoded[1].toolCallID == "call_d_0" && cutDecoded[1].isError == true
+          && cutDecoded[1].text?.contains("The operation timed out.") == true, "the cut-off row fails with the reason")
+
+    // Stopped while written: the row fails, the turn is cancelled.
+    var stopped = PiEventTranslator(requestID: "r", startedAt: start)
+    _ = stopped.translate(streaming(0, "call_e_0", "bash"), now: start)
+    let stop = stopped.translate(["type": "agent_settled", "aborted": true], now: start).compactMap(decode)
+    check(stop.map(\.type) == ["tool_result", "cancelled"] && stop.first?.isError == true, "stopped call: \(stop.map(\.type))")
+
+    // The same call found in the message being written (pi's in-process event form).
+    var inline = PiEventTranslator(requestID: "r", startedAt: start)
+    let found = inline.translate(["type": "message_update", "assistantMessageEvent": ["type": "toolcall_start", "contentIndex": 1],
+      "message": ["content": [["type": "text", "text": "a"], ["type": "toolCall", "id": "call_f_0", "name": "read"]]]], now: start).compactMap(decode)
+    check(found.first?.type == "tool_start" && found.first?.toolCallID == "call_f_0", "call found in the partial message")
+    // A call without its name or id yet: the old "Preparing tool call" status.
+    var bare = PiEventTranslator(requestID: "r", startedAt: start)
+    let status = bare.translate(["type": "message_update", "assistantMessageEvent": ["type": "toolcall_start", "contentIndex": 0],
+      "message": ["content": [["type": "toolCall", "id": "", "name": ""]]]], now: start).compactMap(decode)
+    check(status.first?.phase == "tool_preparation", "no name: preparing status")
   }
 
   /// A fake pi: answers each command line with records, in chunks, with CRLF and U+2028.
@@ -234,6 +395,13 @@ import Foundation
     let types = events.map(\.type)
     check(types.contains("tool_start") && types.contains("tool_result") && types.last == "complete", "timeline: \(types)")
     check(events.first { $0.type == "tool_start" }?.toolName == "bash", "bash tool call shown")
+    // The call streamed as the engine announces it: its row while written, then the same row run.
+    let starts = events.filter { $0.type == "tool_start" }
+    check(starts.count == 2 && starts.allSatisfy { $0.toolCallID == "call_1" } && starts[0].arguments == nil
+          && starts[1].arguments?.text.contains("echo hello") == true,
+          "announced call: row by name, then the same row with its arguments: \(starts.map { ($0.toolCallID ?? "", $0.arguments?.text ?? "nil") })")
+    check(events.firstIndex { $0.type == "tool_start" }! < events.firstIndex { $0.type == "context_usage" } ?? .max,
+          "the row appears before the model's reply ends")
     check(events.first { $0.type == "tool_result" }?.text?.contains("a.txt") == true, "tool output shown")
     check(events.last?.assistantContext == "Done: a.txt written.", "final answer")
     // The server's cached prompt tokens (OpenAI `prompt_tokens_details.cached_tokens`) reach the stats.
@@ -402,6 +570,9 @@ import Foundation
     check(studio.piAgentActive && studio.piServer.running, "Agent mode runs the model server")
     let port = studio.piServer.port
     print("App identity: \(studio.runtimeIdentity ?? "")")
+    let engineBytes = studio.engineMemoryFootprintBytes ?? 0
+    print("Engine memory: \(engineBytes) bytes")
+    check(engineBytes > 1 << 30, "the model server's memory is shown: \(engineBytes) bytes")
     check(studio.runtimeIdentity?.contains("MTP") == true, "the server runs with the model's MTP head")
 
     func send(_ text: String, stopAfterFirstText: Bool = false) async throws -> ChatMessage? {
@@ -432,6 +603,25 @@ import Foundation
     check(first?.stats?.generatedTokens ?? 0 > 0, "statistics kept: \(String(describing: first?.stats))")
     check(((try? String(contentsOf: workspace.appendingPathComponent("hello.py"), encoding: .utf8)) ?? "").contains("hello from pi"),
           "hello.py written in the task's folder \(workspace.path)")
+    // Streaming text reaches the view joined like the bridge's (about every 50 ms), not token
+    // by token: token-sized updates restart the response view's fade and make it stutter.
+    final class Times { var values: [Double] = [] }
+    let times = Times()
+    studio.draft = "Write about 250 words about rivers, in plain prose. Do not use any tool."
+    _ = try await wait(120) { studio.canSend }
+    let count = studio.currentConversation?.messages.count ?? 0
+    studio.send()
+    _ = try await wait(30) { (studio.currentConversation?.messages.count ?? 0) >= count + 2 }
+    let subscription = studio.currentConversation?.messages.last?.revisionChanged.sink {
+      times.values.append(ProcessInfo.processInfo.systemUptime)
+    }
+    let prose = try await wait(600) { !studio.isGenerating && studio.currentConversation?.messages.last?.isStreaming == false }
+    subscription?.cancel()
+    let gaps = zip(times.values.dropFirst(), times.values).map { $0 - $1 }
+    let quick = gaps.filter { $0 < 0.03 }.count
+    print("Streaming updates: \(times.values.count), under 30 ms apart: \(quick)")
+    check(prose && times.values.count > 20 && Double(quick) <= 0.2 * Double(gaps.count),
+          "streamed text arrives in joined batches: \(times.values.count) updates, \(quick) under 30 ms apart")
     let second = try await send("Change that file so it prints exactly: bonjour. Run it again.")
     check(second?.error == nil, "second answer: \(second?.error ?? "")")
     check(((try? String(contentsOf: workspace.appendingPathComponent("hello.py"), encoding: .utf8)) ?? "").contains("bonjour"),
@@ -457,12 +647,15 @@ import Foundation
       try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
       try checkConfiguration()
       checkTranslator()
+      checkAnnouncedCalls()
+      checkDeltaBuffer()
       try await checkProcess(root: root.appendingPathComponent("process"))
       let environment = ProcessInfo.processInfo.environment
       if let piPath = environment["MLXL3_PI"], let python = environment["MLXL3_TEST_PYTHON"], let server = environment["MLXL3_PI_FAKE_SERVER"],
          FileManager.default.isExecutableFile(atPath: piPath) {
         let real = root.appendingPathComponent("real")
         try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try await checkTreeMemory(python: python)
         _ = try await checkRealPi(root: real, pi: URL(fileURLWithPath: piPath), python: python, server: URL(fileURLWithPath: server))
         print("Real pi turn checked with \(piPath)")
       } else {

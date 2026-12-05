@@ -1315,19 +1315,59 @@ impl Wire {
         }
     }
 
-    fn tool_calls(&mut self, ctx: &Ctx, calls: &[Value]) -> String {
+    /// AGENT-2026-12-05-PI-TOOLCALL-TIMEOUT: the first call, by its name and final id, while the
+    /// model still writes it, so a client shows it at once ("Writing…"). Its arguments follow
+    /// in `tool_calls` (clients join `tool_calls` deltas by index). Only OpenAI streams announce.
+    fn announce_call(&mut self, ctx: &Ctx, id: &str, name: &str) -> Option<String> {
+        match self {
+            Self::OpenAi { .. } => Some(Self::openai_chunk(
+                ctx,
+                json!({"tool_calls":[{"index":0,"id":id,"type":"function",
+                    "function":{"name":name,"arguments":""}}]}),
+                Value::Null,
+            )),
+            Self::Anthropic(_) | Self::Ollama(_) => None,
+        }
+    }
+
+    /// A sign of life while the engine reads the prompt or writes a call, so a stream is never
+    /// silent for minutes: an empty argument delta of the announced call or an SSE comment
+    /// (OpenAI), a `ping` event (Anthropic), nothing (Ollama).
+    fn keepalive(&mut self, ctx: &Ctx, announced: bool) -> String {
+        match self {
+            Self::OpenAi { .. } if announced => Self::openai_chunk(
+                ctx,
+                json!({"tool_calls":[{"index":0,"function":{"arguments":""}}]}),
+                Value::Null,
+            ),
+            Self::OpenAi { .. } => ": working\n\n".to_owned(),
+            Self::Anthropic(_) => anthropic::Stream::ping(),
+            Self::Ollama(_) => String::new(),
+        }
+    }
+
+    /// `announced`: the first call went out by `announce_call`; it now gets only its
+    /// arguments (`{}` if the model's calls turned out unreadable).
+    fn tool_calls(&mut self, ctx: &Ctx, calls: &[Value], announced: bool) -> String {
         match self {
             Self::OpenAi { .. } => {
                 // Each call whole, in one chunk: clients join `tool_calls` deltas by index.
-                let calls: Vec<_> = calls
+                let mut calls: Vec<_> = calls
                     .iter()
                     .enumerate()
                     .map(|(index, call)| {
+                        if announced && index == 0 {
+                            return json!({"index":0,
+                                "function":{"arguments":call["function"]["arguments"]}});
+                        }
                         let mut call = call.clone();
                         call["index"] = json!(index);
                         call
                     })
                     .collect();
+                if announced && calls.is_empty() {
+                    calls.push(json!({"index":0,"function":{"arguments":"{}"}}));
+                }
                 Self::openai_chunk(ctx, json!({"tool_calls":calls}), Value::Null)
             }
             Self::Anthropic(stream) => stream.tool_calls(calls),
@@ -1925,7 +1965,6 @@ fn bridge_tool_calls(
     if calls.is_empty() {
         return None;
     }
-    let base = id.strip_prefix("chatcmpl-").unwrap_or(id);
     let calls = calls
         .iter()
         .take(if parallel { calls.len() } else { 1 })
@@ -1933,13 +1972,19 @@ fn bridge_tool_calls(
         .map(|(index, call)| {
             let name = call["name"].as_str().filter(|name| !name.is_empty())?;
             let arguments = call.get("arguments").filter(|value| !value.is_null())?;
-            Some(
-                json!({"id":format!("call_{base}_{index}"), "type":"function",
-                "function":{"name":name, "arguments":arguments.to_string()}}),
-            )
+            Some(json!({"id":call_id(id, index), "type":"function",
+                "function":{"name":name, "arguments":arguments.to_string()}}))
         })
         .collect::<Option<Vec<_>>>()?;
     Some((mlxl3_native::GenerationStopReason::Eos, calls))
+}
+
+/// The id of call `index` of a reply: the same when it is announced and when it ends.
+fn call_id(id: &str, index: usize) -> String {
+    format!(
+        "call_{}_{index}",
+        id.strip_prefix("chatcmpl-").unwrap_or(id)
+    )
 }
 
 struct TokenUsage {
@@ -2171,6 +2216,8 @@ async fn generate(
     // Bytes of `answer` already sent; after a stop sequence, `answer` ends there.
     let mut shown = 0usize;
     let mut stop_sequence: Option<String> = None;
+    // AGENT-2026-12-05-PI-TOOLCALL-TIMEOUT: the first call went out by its name while written
+    let mut announced = false;
     let mut line = Vec::new();
     loop {
         if Instant::now() >= deadline {
@@ -2254,6 +2301,27 @@ async fn generate(
                     }
                 }
             }
+            Some("generation_status") => {
+                let Some(sink) = sink.as_mut() else { continue };
+                let name = event["tool_name"].as_str().filter(|_| {
+                    event["phase"] == "tool_preparation" && !announced && schema.is_none()
+                });
+                let bytes = match name
+                    .and_then(|name| sink.wire.announce_call(ctx, &call_id(&tool_id, 0), name))
+                {
+                    Some(bytes) => {
+                        announced = true;
+                        bytes
+                    }
+                    None => sink.wire.keepalive(ctx, announced),
+                };
+                if !bytes.is_empty()
+                    && let Err(err) = sink.send(bytes, state.limits.send).await
+                {
+                    cancel_and_drain(state, &mut bridge, &request["request_id"], &mut line).await;
+                    return Err(err);
+                }
+            }
             Some("complete") => {
                 let Some((reason, tool_calls)) = bridge_tool_calls(&event, &tool_id, parallel)
                 else {
@@ -2283,8 +2351,11 @@ async fn generate(
                     let bytes = sink.wire.delta(ctx, &rest, false);
                     sink.send(bytes, state.limits.send).await?;
                 }
-                if let Some(sink) = sink.as_mut().filter(|_| !tool_calls.is_empty()) {
-                    let bytes = sink.wire.tool_calls(ctx, &tool_calls);
+                if let Some(sink) = sink
+                    .as_mut()
+                    .filter(|_| !tool_calls.is_empty() || announced)
+                {
+                    let bytes = sink.wire.tool_calls(ctx, &tool_calls, announced);
                     sink.send(bytes, state.limits.send).await?;
                 }
                 return Ok(Output {

@@ -34,6 +34,37 @@ pub fn qwen4_calls(answer: &str) -> &str {
     answer.find(JSON_OPEN).map_or("", |start| &answer[start..])
 }
 
+/// AGENT-2026-12-05-PI-TOOLCALL-TIMEOUT: the name of the first call of `answer` (the answer
+/// text so far, any text before the call included) as soon as the model has written it whole,
+/// long before the call ends: `<tool_call>` then `<function=NAME>` (Qwen4 and the other XML
+/// calls) or `{"name": "NAME"` (JSON calls), or a MiniCPM5 `<function name="NAME">` that starts
+/// a line. None while the name is unfinished, for the other formats, and for a name that is
+/// not a tool name: then nothing is announced and the call arrives whole, as before.
+pub fn preparing_call_name(answer: &str) -> Option<&str> {
+    let name = if let Some(start) = answer.find(JSON_OPEN) {
+        let body = answer[start + JSON_OPEN.len()..].trim_start();
+        if let Some(rest) = body.strip_prefix("<function=") {
+            &rest[..rest.find('>')?]
+        } else {
+            let rest = body
+                .strip_prefix('{')?
+                .trim_start()
+                .strip_prefix("\"name\"")?
+                .trim_start()
+                .strip_prefix(':')?
+                .trim_start()
+                .strip_prefix('"')?;
+            &rest[..rest.find('"')?]
+        }
+    } else {
+        let rest = &answer[minicpm_call_start(answer)? + MINICPM_OPEN.len()..];
+        let end = rest.find('"')?;
+        rest[end..].starts_with("\">").then_some(&rest[..end])?
+    };
+    (!name.is_empty() && name.len() <= 256 && name.chars().all(|c| tool_name_char(c) || c == ':'))
+        .then_some(name)
+}
+
 pub fn parse(response: &str) -> Result<Vec<ToolCall>> {
     parse_answer(assistant_context(response))
 }
@@ -1493,6 +1524,63 @@ mod tests {
         let mut filter = StreamFilter::qwen4();
         filter.feed("ok <tool_call>\n<func");
         assert!(filter.is_preparing_tool());
+    }
+
+    /// AGENT-2026-12-05-PI-TOOLCALL-TIMEOUT: every prefix of a call gives no name until the
+    /// name is whole (its terminator written), then exactly the name the parser reads.
+    #[test]
+    fn preparing_call_name_appears_once_the_name_is_whole_in_every_prefix() {
+        let cases = [
+            (
+                "Je l'écris.<tool_call>\n<function=write>\n<parameter=path>\na.py\n</parameter>\n</function>\n</tool_call>",
+                "write",
+                "<function=write>",
+            ),
+            (
+                "<tool_call>\n{\"name\": \"edit\", \"arguments\": {\"path\": \"b.rs\"}}\n</tool_call>",
+                "edit",
+                "\"edit\"",
+            ),
+            (
+                "<tool_call>{\"name\":\"sandbox.javascript\",\"arguments\":{\"code\":\"1\"}}</tool_call>",
+                "sandbox.javascript",
+                "\"sandbox.javascript\"",
+            ),
+            (
+                "Texte.\n<function name=\"bash\"><param name=\"command\">ls</param></function>",
+                "bash",
+                "<function name=\"bash\">",
+            ),
+        ];
+        for (text, name, whole) in cases {
+            let parsed = parse_answer(qwen4_calls(text))
+                .ok()
+                .filter(|calls| !calls.is_empty())
+                .or_else(|| parse_answer(text).ok())
+                .unwrap();
+            assert_eq!(parsed[0].name, name, "{text}");
+            let ready = text.find(whole).unwrap() + whole.len();
+            for end in (0..=text.len()).filter(|&end| text.is_char_boundary(end)) {
+                let expected = (end >= ready).then_some(name);
+                assert_eq!(
+                    preparing_call_name(&text[..end]),
+                    expected,
+                    "{:?}",
+                    &text[..end]
+                );
+            }
+        }
+        for text in [
+            "plain text with no call",
+            "<tool_call>\n{\"arguments\": {}, \"name\": \"late\"}",
+            "<tool_call>\n<function=bad name>",
+            "<tool_call>\n<function=>",
+            "<tool_call>\n{\"name\": \"a\\\"b\"}",
+            "Say <function name=\"inline\"> mid-sentence",
+            "<|tool_call>call:x{}<tool_call|>",
+        ] {
+            assert_eq!(preparing_call_name(text), None, "{text}");
+        }
     }
 
     #[test]

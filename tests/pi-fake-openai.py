@@ -67,8 +67,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if step == 1:
             send(chunk({"role": "assistant", "reasoning_content": "I should write the file."}))
             call = {"command": "echo hello > a.txt && ls"}
+            # As `mlxl3 serve` streams a call (AGENT-2026-12-05-PI-TOOLCALL-TIMEOUT): announced by
+            # its name while written, a sign of life, an SSE comment, then its arguments only.
             send(chunk({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
-                                        "function": {"name": "bash", "arguments": json.dumps(call)}}]}))
+                                        "function": {"name": "bash", "arguments": ""}}]}))
+            send(chunk({"tool_calls": [{"index": 0, "function": {"arguments": ""}}]}))
+            self.wfile.write(b": working\n\n")
+            self.wfile.flush()
+            send(chunk({"tool_calls": [{"index": 0, "function": {"arguments": json.dumps(call)}}]}))
             send(chunk({}, "tool_calls"))
             usage = {"prompt_tokens": 1200, "completion_tokens": 30, "total_tokens": 1230}
         else:

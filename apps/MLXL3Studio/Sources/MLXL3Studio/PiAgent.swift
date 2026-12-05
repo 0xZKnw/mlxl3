@@ -123,6 +123,37 @@ struct PiModelConfiguration: Equatable {
 
 /// Turns pi RPC events into the bridge events the chat already shows (`delta`, `tool_start`,
 /// `tool_result`, `generation_status`, `complete`, `cancelled`, `error`). Pure: the clock comes in.
+/// Joins pi's per-token text the way the bridge does before display (`MLXL3Bridge`'s
+/// 50 ms flush): consecutive `delta` events of one request and phase become one, and any
+/// other event first releases the text held before it, so order is kept. Showing every
+/// token on its own restarts the response view's fade and makes the text stutter.
+struct PiDeltaBuffer {
+  static let interval: Duration = .milliseconds(50)
+  private(set) var pending: [String: Any]?
+
+  /// The events to hand to the app now, in order; text may stay held for `flush()`.
+  mutating func add(_ event: [String: Any]) -> [[String: Any]] {
+    guard event["type"] as? String == "delta", let text = event["text"] as? String else {
+      return flush().map { [$0, event] } ?? [event]
+    }
+    if text.isEmpty { return [] }
+    if var held = pending, held["request_id"] as? String == event["request_id"] as? String,
+       held["phase"] as? String == event["phase"] as? String {
+      held["text"] = (held["text"] as? String ?? "") + text
+      pending = held
+      return []
+    }
+    let released = flush()
+    pending = event
+    return released.map { [$0] } ?? []
+  }
+
+  mutating func flush() -> [String: Any]? {
+    defer { pending = nil }
+    return pending
+  }
+}
+
 struct PiEventTranslator {
   let requestID: String
   let startedAt: Date
@@ -149,6 +180,9 @@ struct PiEventTranslator {
   private var timedRequests = 0
   private var lastError: String?
   private var toolCalls = 0
+  /// AGENT-2026-12-05-PI-TOOLCALL-TIMEOUT: calls shown while the model writes them (the engine
+  /// announces a call by its name), not yet run by pi.
+  private var announcedCalls: [String] = []
 
   init(requestID: String, startedAt: Date, contextLimit: Int? = nil) {
     self.requestID = requestID
@@ -206,6 +240,15 @@ struct PiEventTranslator {
         if kind == "text_delta" { answer += delta }
         return [event("delta", ["text": delta, "phase": kind == "thinking_delta" ? "thinking" : "answer"])]
       case "toolcall_start":
+        // The call's row appears while the model writes it ("Writing…", "Editing…"); pi runs it
+        // later under the same id, which then fills its arguments.
+        if let call = Self.streamedCall(record, update), let id = call["id"] as? String, !id.isEmpty,
+          let name = call["name"] as? String, !name.isEmpty {
+          if announcedCalls.contains(id) { return [] }
+          announcedCalls.append(id)
+          return [event("tool_start", ["tool_call_id": id, "tool_name": name, "server_name": "pi",
+            "arguments": NSNull()])]
+        }
         return [status(L("Préparation de l’appel d’outil", "Preparing tool call"), "tool_preparation")]
       default:
         return []
@@ -219,10 +262,13 @@ struct PiEventTranslator {
       }
       requestStart = nil
       requestFirstPiece = nil
+      var unfinished: [[String: Any]] = []
       if message["stopReason"] as? String == "error" || message["stopReason"] as? String == "aborted" {
         lastError = (message["errorMessage"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? lastError
+        // A call cut off while written never runs: its row ends as failed.
+        unfinished = closeAnnouncedCalls(lastError)
       }
-      guard let usage = message["usage"] as? [String: Any] else { return [] }
+      guard let usage = message["usage"] as? [String: Any] else { return unfinished }
       let input = usage["input"] as? Int ?? 0, cached = usage["cacheRead"] as? Int ?? 0
       let output = usage["output"] as? Int ?? 0
       outputTokens += output
@@ -230,10 +276,11 @@ struct PiEventTranslator {
       if measured { timedOutputTokens += output; timedPromptTokens += input; timedRequests += 1 }
       promptTokens = input + cached
       cachedTokens += cached
-      guard let contextLimit, contextLimit > 0, promptTokens + output > 0 else { return [] }
-      return [event("context_usage", ["used_tokens": promptTokens + output, "context_limit": contextLimit])]
+      guard let contextLimit, contextLimit > 0, promptTokens + output > 0 else { return unfinished }
+      return unfinished + [event("context_usage", ["used_tokens": promptTokens + output, "context_limit": contextLimit])]
     case "tool_execution_start":
       guard let id = record["toolCallId"] as? String, let name = record["toolName"] as? String else { return [] }
+      announcedCalls.removeAll { $0 == id }
       toolCalls += 1
       return [event("tool_start", ["tool_call_id": id, "tool_name": name, "server_name": "pi",
         "arguments": Self.arguments(record["args"])])]
@@ -250,7 +297,12 @@ struct PiEventTranslator {
       return [status(L("Nouvel essai", "Retrying") + (reason.isEmpty ? "" : " · " + reason), "retry")]
     case "agent_settled":
       finished = true
-      if record["aborted"] as? Bool == true { return [event("cancelled")] }
+      let unfinished = closeAnnouncedCalls(record["aborted"] as? Bool == true ? nil : lastError)
+      if record["aborted"] as? Bool == true { return unfinished + [event("cancelled")] }
+      if !unfinished.isEmpty {
+        return unfinished + (answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && lastError != nil
+          ? [event("error", ["message": lastError!])] : [event("complete", completion(now: now))])
+      }
       if answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let lastError {
         return [event("error", ["message": lastError])]
       }
@@ -258,6 +310,27 @@ struct PiEventTranslator {
     default:
       return []
     }
+  }
+
+  /// The call pi is streaming (`toolcall_start`): its id and name, which pi's RPC mode puts in the
+  /// event (`id`, `toolName`), else its block in the message being written.
+  private static func streamedCall(_ record: [String: Any], _ update: [String: Any]) -> [String: Any]? {
+    if let id = update["id"] as? String, let name = update["toolName"] as? String { return ["id": id, "name": name] }
+    guard let index = update["contentIndex"] as? Int, index >= 0 else { return nil }
+    for message in [record["message"], update["partial"]] {
+      if let content = (message as? [String: Any])?["content"] as? [[String: Any]], index < content.count,
+        content[index]["type"] as? String == "toolCall" {
+        return content[index]
+      }
+    }
+    return nil
+  }
+
+  /// Rows of announced calls that will not run end as failed, with `reason`.
+  private mutating func closeAnnouncedCalls(_ reason: String?) -> [[String: Any]] {
+    defer { announcedCalls.removeAll() }
+    let text = L("L’appel d’outil n’a pas abouti", "The tool call did not finish") + (reason.map { " · " + $0 } ?? "")
+    return announcedCalls.map { event("tool_result", ["tool_call_id": $0, "text": text, "is_error": true]) }
   }
 
   func completion(now: Date) -> [String: Any] {

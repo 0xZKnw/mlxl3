@@ -568,6 +568,17 @@ final class ChatMessage: ObservableObject, Identifiable {
     }
 
     func startTool(id: String, serverName: String?, toolName: String, arguments: String? = nil) {
+        // AGENT-2026-12-05-PI-TOOLCALL-TIMEOUT: a call shown while the model wrote it starts
+        // running under the same id: its row gets the arguments, no second row.
+        if let index = toolActivities.firstIndex(where: { $0.id == id }) {
+            objectWillChange.send()
+            toolActivities[index] = ToolActivity(
+                id: id, serverName: serverName, toolName: toolName, state: .running, result: nil,
+                arguments: arguments ?? toolActivities[index].arguments
+            )
+            streamRevision &+= 1
+            return
+        }
         objectWillChange.send()
         endProcessing()
         endThinking()

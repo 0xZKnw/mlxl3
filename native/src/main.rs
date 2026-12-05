@@ -6679,10 +6679,15 @@ fn bridge_generate_round(
             && last_tool_progress
                 .is_none_or(|last| last.elapsed() >= std::time::Duration::from_millis(500))
         {
-            emit_event(json!({
+            let mut status = json!({
                 "type":"generation_status", "request_id":request_id, "phase":"tool_preparation",
                 "text":format!("Preparing tool call · {} tokens", generated.len())
-            }))?;
+            });
+            // AGENT-2026-12-05-PI-TOOLCALL-TIMEOUT: the server announces the call by this name
+            if let Some(name) = mlxl3_native::tool_call::preparing_call_name(&tool_text) {
+                status["tool_name"] = json!(name);
+            }
+            emit_event(status)?;
             last_tool_progress = Some(Instant::now());
         }
         if generated.len() < budget {

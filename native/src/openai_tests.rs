@@ -67,6 +67,13 @@ for line in sys.stdin:
   if mode!='tools-only': emit('delta',text='Checking.',phase='answer')
   calls=[{'name':'bash','arguments':{'command':'ls'}},{'name':'read','arguments':{'path':'a.rs'}}]
   if mode=='tools-without-calls': calls=[]
+  if mode.startswith('tools-announce'):
+   emit('generation_status',phase='prefill',text='Reading context')
+   emit('generation_status',phase='tool_preparation',text='Preparing tool call · 3 tokens')
+   for n in (9,20): emit('generation_status',phase='tool_preparation',text=f'Preparing tool call · {n} tokens',tool_name='bash')
+  if mode=='tools-announce-unreadable':
+   emit('complete',stop_reason='eos',stats={'prompt_tokens':2,'generated_tokens':1})
+   continue
   emit('complete',stop_reason='tool_calls',tool_calls=calls,stats={'prompt_tokens':2,'generated_tokens':1})
   continue
  if mode.startswith('echo'):
@@ -843,6 +850,142 @@ async fn tool_calls_reach_openai_clients_streamed_and_whole() {
         serde_json::from_slice(&to_bytes(response.into_body()).await.unwrap()).unwrap();
     assert_eq!(value["choices"][0]["finish_reason"], "stop");
     assert!(value["choices"][0]["message"].get("tool_calls").is_none());
+    fixture.released().await;
+    fixture.finish().await;
+}
+
+/// AGENT-2026-12-05-PI-TOOLCALL-TIMEOUT: while the model writes a call, the stream announces it
+/// by its name and final id, then shows signs of life; at the end the announced call gets only
+/// its arguments. A client joining `tool_calls` deltas by index gets the same calls as before.
+#[tokio::test]
+async fn a_call_being_written_is_announced_and_the_stream_is_never_silent() {
+    let fixture = Fixture::new().await;
+    let response = handle(
+        tool_request("tools-announce", true, json!({})),
+        fixture.state.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = String::from_utf8(to_bytes(response.into_body()).await.unwrap().to_vec()).unwrap();
+    assert!(body.ends_with("data: [DONE]\n\n"), "{body}");
+    // The prompt read and the call before its name: SSE comments, which clients ignore.
+    assert_eq!(
+        body.split("\n\n")
+            .filter(|event| *event == ": working")
+            .count(),
+        2,
+        "{body}"
+    );
+    let comment = body.find(": working").unwrap();
+    let deltas: Vec<Value> = sse_values(&body)
+        .iter()
+        .filter_map(|value| value["choices"].get(0).cloned())
+        .collect();
+    assert_eq!(deltas[1]["delta"], json!({"content":"Checking."}));
+    let announce = &deltas[2]["delta"]["tool_calls"];
+    let id = announce[0]["id"].as_str().unwrap().to_owned();
+    assert!(id.starts_with("call_") && id.ends_with("_0"), "{id}");
+    assert_eq!(
+        announce,
+        &json!([{"index":0,"id":id,"type":"function","function":{"name":"bash","arguments":""}}])
+    );
+    assert!(comment < body.find("\"name\":\"bash\"").unwrap());
+    assert_eq!(
+        deltas[3]["delta"]["tool_calls"],
+        json!([{"index":0,"function":{"arguments":""}}])
+    );
+    let last = &deltas[4]["delta"]["tool_calls"];
+    assert_eq!(
+        last[0],
+        json!({"index":0,"function":{"arguments":"{\"command\":\"ls\"}"}})
+    );
+    assert_eq!(last[1]["index"], 1);
+    assert_eq!(last[1]["function"]["name"], "read");
+    assert_ne!(last[1]["id"], json!(id));
+    assert_eq!(deltas[5]["finish_reason"], "tool_calls");
+    assert_eq!(deltas.len(), 6, "{body}");
+    // Joined by index, as clients do: each call once, with its name once and whole arguments.
+    let mut joined: Vec<(String, String, String)> = Vec::new();
+    for delta in &deltas {
+        for call in delta["delta"]["tool_calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let index = call["index"].as_u64().unwrap() as usize;
+            if joined.len() <= index {
+                joined.resize(index + 1, Default::default());
+            }
+            joined[index].0 += call["id"].as_str().unwrap_or("");
+            joined[index].1 += call["function"]["name"].as_str().unwrap_or("");
+            joined[index].2 += call["function"]["arguments"].as_str().unwrap();
+        }
+    }
+    assert_eq!(
+        joined[0],
+        (id, "bash".into(), "{\"command\":\"ls\"}".into())
+    );
+    assert_eq!(joined[1].1, "read");
+    assert_eq!(json_of(&joined[1].2), json!({"path":"a.rs"}));
+    fixture.released().await;
+
+    // Calls that turn out unreadable: the announced call closes with empty arguments.
+    let response = handle(
+        tool_request("tools-announce-unreadable", true, json!({})),
+        fixture.state.clone(),
+    )
+    .await
+    .unwrap();
+    let body = String::from_utf8(to_bytes(response.into_body()).await.unwrap().to_vec()).unwrap();
+    let deltas: Vec<Value> = sse_values(&body)
+        .iter()
+        .filter_map(|value| value["choices"].get(0).cloned())
+        .collect();
+    assert_eq!(
+        deltas[deltas.len() - 2]["delta"]["tool_calls"],
+        json!([{"index":0,"function":{"arguments":"{}"}}]),
+        "{body}"
+    );
+    assert_eq!(deltas.last().unwrap()["finish_reason"], "stop");
+    fixture.released().await;
+
+    // Whole: unchanged, no announcement.
+    let response = handle(
+        tool_request("tools-announce", false, json!({})),
+        fixture.state.clone(),
+    )
+    .await
+    .unwrap();
+    let value: Value =
+        serde_json::from_slice(&to_bytes(response.into_body()).await.unwrap()).unwrap();
+    assert_eq!(value["choices"][0]["finish_reason"], "tool_calls");
+    assert_eq!(
+        value["choices"][0]["message"]["tool_calls"][0]["function"],
+        json!({"name":"bash","arguments":"{\"command\":\"ls\"}"})
+    );
+    fixture.released().await;
+
+    // Anthropic: `ping` events while waiting, then the tool_use blocks as before.
+    let streamed = json!({"model":"m","max_tokens":64,"stream":true,
+        "messages":[{"role":"user","content":"tools-announce"}],
+        "tools":[{"name":"bash","input_schema":{"type":"object","properties":{"command":{"type":"string"}}}}]});
+    let (status, sse) = send(&fixture, post("/v1/messages", streamed, X_API_KEY)).await;
+    assert_eq!(status, StatusCode::OK, "{sse}");
+    let events = anthropic_events(&sse);
+    assert_eq!(
+        events.iter().filter(|(name, _)| name == "ping").count(),
+        4,
+        "{sse}"
+    );
+    let tools: Vec<&Value> = events
+        .iter()
+        .filter(|(name, data)| {
+            name == "content_block_start" && data["content_block"]["type"] == "tool_use"
+        })
+        .map(|(_, data)| &data["content_block"]["name"])
+        .collect();
+    assert_eq!(tools, [&json!("bash"), &json!("read")]);
     fixture.released().await;
     fixture.finish().await;
 }
