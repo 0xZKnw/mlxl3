@@ -10,14 +10,14 @@
     {
       "windows": "apps/MLXL3Windows/core/src/tool_call.rs",
       "native": "native/src/tool_call.rs",
-      "reviewed_blob": "beef014e4da9e9ec1d8afac18d67080159b54f96",
-      "not_ported": "Inkling 2 and MiniCPM5 call formats (Mac MLX models with no EXL3 path in the app), OpenAI client tools of the native HTTP server (a9a8e1d3c), reasoning-level template probe."
+      "reviewed_blob": "010d00318e6a296d640e19c3d60c1cdde53d00ce",
+      "not_ported": "Inkling 2 and MiniCPM5 call formats (Mac MLX models with no EXL3 path in the app), OpenAI client tools of the native HTTP server (a9a8e1d3c), reasoning-level template probe. Qwen4 call format and its stream filter (the Windows engine has no Qwen4 path yet); `preparing_call_name`, the early call announcement of the native HTTP server's streams, which Windows does not ship."
     },
     {
       "windows": "apps/MLXL3Windows/core/src/hub.rs",
       "native": "native/src/hub.rs",
-      "reviewed_blob": "07d2be6aeec6586b0aaed9b971bd90f4283c1277",
-      "not_ported": "The Mac catalog itself (MLX models, MTP heads, DFlash/DSpark drafters, d1, MiniCPM5); Windows lists EXL3 repositories. Download staging, pinning and file-name checks are the shared part."
+      "reviewed_blob": "330956813fd20ae79774e6dd180f8e3168d69ec5",
+      "not_ported": "The Mac catalog itself (MLX models, MTP heads, DFlash/DSpark drafters, d1, MiniCPM5); Windows lists EXL3 repositories. Download staging, pinning and file-name checks are the shared part. qwen4_moe in the Mac model types and cache preview; shards listed by an index under other names than model* (SourceHat Qwen4 MLX checkpoints, Mac only; EXL3 repositories name their shards model-*)."
     }
   ]
 }

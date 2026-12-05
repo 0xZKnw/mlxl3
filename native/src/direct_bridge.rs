@@ -322,7 +322,14 @@ pub(super) fn run(registry_path: Option<&Path>, name: &str, requested: i32) -> R
                             mlxl3_native::agent_loop::reasoning_budget(request.reasoning_budget)
                                 .map(|budget| (rounds, budget))
                         });
-                    let result = rounds.and_then(|(rounds, reasoning_budget)| {
+                    // As the MLX bridge: the request's stop sequences and seed (HTTP `stop`, `seed`).
+                    // The guard lives until the generation ends (it clears the sequences on drop).
+                    let rounds = StopRequest::set(request.stop)
+                        .and_then(|stop| rounds.map(|rounds| (stop, rounds)));
+                    if let Some(seed) = request.seed {
+                        random = mlxl3_native::sampling::seeded_state(seed);
+                    }
+                    let result = rounds.and_then(|(_stop, (rounds, reasoning_budget))| {
                         bridge_generate(
                             &mut model,
                             &tokenizer,
@@ -354,6 +361,7 @@ pub(super) fn run(registry_path: Option<&Path>, name: &str, requested: i32) -> R
                             rounds,
                             reasoning_budget,
                             request.client_tools,
+                            request.agent_status,
                         )
                     });
                     if result.is_err() || cancelled.load(Ordering::Relaxed) || request.memory_saver

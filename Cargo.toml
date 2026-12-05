@@ -12,7 +12,7 @@ direct-metal = ["dep:metal", "dep:objc"]
 # MLX uses the Metal device query without enabling the standalone native engine.
 mlx = ["dep:metal"]
 hybrid-dispatch = ["chat"]
-chat = ["dep:tokenizers", "dep:minijinja", "dep:minijinja-contrib", "dep:image", "dep:base64", "dep:fancy-regex", "dep:regex", "dep:unicode-normalization"]
+chat = ["dep:tokenizers", "dep:minijinja", "dep:minijinja-contrib", "dep:image", "dep:fancy-regex", "dep:regex", "dep:unicode-normalization"]
 
 [lib]
 path = "native/src/lib.rs"
@@ -36,7 +36,7 @@ path = "native/tests/runtime_gpu.rs"
 
 [dependencies]
 image = { version = "0.25.8", default-features = false, features = ["png", "jpeg", "webp"], optional = true }
-base64 = { version = "0.22", optional = true }
+base64 = "0.22"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 fs2 = "0.4"
