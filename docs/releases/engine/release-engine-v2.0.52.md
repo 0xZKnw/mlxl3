@@ -34,7 +34,14 @@ Details: `opti.md`, entry `SPEED-2026-12-05-SERVE-PCACHE`.
 
 ## Artifacts
 
-Recorded after the build.
+- Source: [`0f24a4b30`](https://github.com/0xZKnw/mlxl3/commit/0f24a4b30e453318e7d65dcfcef9f9c3caba1bf1) (tag `engine-v2.0.52`).
+- `MLXL3-Engine-v2.0.52-arm64.tar.gz`: 69,787,149 bytes, SHA-256 `4ea16f8b36f1007092b74a1c3aae7c74427f0322c5eacb8b4d4d3a8291477bf2`.
+- `MLXL3-Engine-v2.0.52-arm64.tar.gz.sha256`: 100 bytes.
+- Extracted into a fresh folder:
+  - `mlxl3` passes `codesign --verify --strict`; 16,515,216 bytes, SHA-256 `996aa9b88b614e04432c7cd9397cf572cbf29784f73b013a4dee189bb36f7099`;
+  - `runtime-info`: 2.0.52, commit `0f24a4b30e45`, bridge protocol 1, MLX and chat enabled; `engine.json` names `engine-v2.0.52`;
+  - the binary is identical to the runtime bundled in Desktop 2.5.8.
+- GPU smoke: the binary from Desktop 2.5.8 (identical to this archive's) served pi 1.8.0 with Qwen4-35B-A3B 2.65 bpw and MTP: four turns (file creation, edit, stop, answer after the stop) passed 67 checks, and the edit turn reused 7,680 cached prompt tokens.
 
 ## Acknowledgements
 

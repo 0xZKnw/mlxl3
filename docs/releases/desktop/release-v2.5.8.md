@@ -45,6 +45,7 @@ Requires **Apple Silicon and macOS 26.2+**. Download the DMG below, check for up
   - Two temporary changes (cache warming turned on, tool errors forced) made the check fail; they were removed.
 - **GPU trial** (Qwen4-35B-A3B 2.65 bpw, MTP on, the engine's `serve` and pi, same code as the app; one run on engine 2.0.51, two on 2.0.52): pi created and ran `hello.py`, edited it and ran it again, a long answer was stopped (pi settled in 0.06 s), and the model answered normally right after. 86 checks passed in each run.
 - **End-to-end GPU trial through the app's model** (same model, engine 2.0.52, one run, the app's default sampling): Agent mode loaded the model in the server with MTP, pi created `hello.py` in the task's folder with tool rows and statistics in the timeline, a second turn of the same task edited the file (the pi session continued), a long answer was stopped and the model stayed loaded, the next turn answered normally, a new task reused the loaded model, and eject stopped the server. A first run failed only because the test sent its second message while the app was still saving the task's files, when the composer is disabled; the test now waits like a user would.
+- **`scripts/check-desktop.sh`** on this source: every unit passed, among them the pi check above, the old agent sandbox (722 checks), its protocol (161) and preview (12) checks, and Studio modes (2,631). One exception: the main response-UI fixture ran all its checks but then hung while quitting, inside AppKit's saved-window-state wait. The same test app built from the previous release's source hangs the same way on this Mac, so it comes from this machine's environment, not this release. Its two other fixtures (long replies and scroll following) passed, and this job passes in CI on the previous release's commit.
 - **Not verified:**
   - The app's window itself (views) was not driven: the trial drives the app's model directly.
   - Images sent to pi, long tasks with context compaction, and pi's retries.
@@ -52,7 +53,16 @@ Requires **Apple Silicon and macOS 26.2+**. Download the DMG below, check for up
 
 ## Source and download
 
-Recorded after the build.
+- Source: [`0f24a4b30`](https://github.com/0xZKnw/mlxl3/commit/0f24a4b30e453318e7d65dcfcef9f9c3caba1bf1) (tag `v2.5.8`).
+- `MLXL3-Desktop-v2.5.8-b107-Apple-Silicon.dmg`: 146,644,066 bytes, SHA-256 `79cfa7355c505a72891e6f62044455eb7f94941ed98d45eeb4edf712c7cc2d59`.
+- `MLXL3-Desktop-v2.5.8-b107-Apple-Silicon.dmg.sha256`: 110 bytes.
+- Checks on the DMG and app:
+  - `hdiutil verify` reports it valid, and `codesign --verify --deep --strict` passes on the app inside the DMG;
+  - version 2.5.8, build 107;
+  - `build-info.json` names commit `0f24a4b30`, with no tracked changes, engine 2.0.52 and the macOS 27.2 SDK;
+  - `Contents/Resources/pi/pi --version` prints 1.8.0, and `LICENSES/pi-MIT.txt` is present.
+- Bundled engine: `runtime-info` 2.0.52, commit `0f24a4b30e45`, SHA-256 `996aa9b88b614e04432c7cd9397cf572cbf29784f73b013a4dee189bb36f7099`. It is identical to the binary in the engine 2.0.52 archive.
+- GPU smoke with the engine and pi taken from this DMG: the test program drove pi 1.8.0 against `mlxl3 serve` with Qwen4-35B-A3B 2.65 bpw (MTP on, default context, one model at a time, MacBook Pro M5 24 GB). pi created and ran `hello.py` (28.9 s, first turn on a cold cache), edited it and ran it again (5.4 s, 7,680 prompt tokens reused), a long answer was stopped (pi settled in 0.06 s) and the next turn answered normally. 67 checks passed (one run; the times are an order of magnitude, not a measurement).
 
 ## Acknowledgements
 
