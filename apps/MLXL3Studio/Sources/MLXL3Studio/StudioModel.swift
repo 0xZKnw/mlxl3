@@ -39,6 +39,8 @@ final class StudioModel: ObservableObject {
     private var piProcess: PiProcess?
     private var piProcessSignature: String?
     private var piTranslator: PiEventTranslator?
+    private var piDeltas = PiDeltaBuffer()
+    private var piDeltaFlush: Task<Void, Never>?
     /// The loaded model runs behind `piServer` for pi rather than in the bridge.
     @Published private(set) var piAgentActive = false
     private var piObservations: [AnyCancellable] = []
@@ -1049,7 +1051,7 @@ final class StudioModel: ObservableObject {
     var recommendedContextLength: Int? {
         guard let profile = contextMemory, let maximum = modelContextLimit,
               let resident = modelResidentBytes else { return nil }
-        let observed = bridge.engineMemoryFootprintBytes().map(Double.init) ?? 0
+        let observed = engineMemoryFootprintBytes.map(Double.init) ?? 0
         return profile.recommendedTokens(maximum: maximum,
             physicalBytes: Double(ProcessInfo.processInfo.physicalMemory),
             residentBytes: max(resident, observed))
@@ -1329,8 +1331,14 @@ final class StudioModel: ObservableObject {
         return currentConversation?.messages.reversed().compactMap(\.stats).first
     }
 
+    /// The process holding the model: the bridge, or in Agent mode the model server with the
+    /// bridge it starts for the model.
     var engineMemoryFootprintBytes: UInt64? {
-        bridge.engineMemoryFootprintBytes()
+        if piAgentActive {
+            guard let pid = piServer.processIdentifier else { return 0 }
+            return MLXL3Bridge.treeMemoryFootprintBytes(for: pid)
+        }
+        return bridge.engineMemoryFootprintBytes()
     }
 
     var interfaceMemoryFootprintBytes: UInt64? {
@@ -4025,6 +4033,7 @@ extension StudioModel {
         piProcess = nil
         piProcessSignature = nil
         piTranslator = nil
+        flushPiDeltas()
         piServer.stop()
         piAgentActive = false
     }
@@ -4042,6 +4051,7 @@ extension StudioModel {
         piProcessSignature = nil
         if piTranslator != nil {
             piTranslator = nil
+            flushPiDeltas()
             failActiveTurn(error)
         }
         readyInfo = nil
@@ -4163,7 +4173,26 @@ extension StudioModel {
         dispatchPiEvent(["type": "cancelled", "request_id": request])
     }
 
+    /// pi's events reach the app in order, with text joined for display like the bridge's.
     fileprivate func dispatchPiEvent(_ value: [String: Any]) {
+        for event in piDeltas.add(value) { deliverPiEvent(event) }
+        guard piDeltas.pending != nil, piDeltaFlush == nil else { return }
+        piDeltaFlush = Task { [weak self] in
+            try? await Task.sleep(for: PiDeltaBuffer.interval)
+            guard !Task.isCancelled, let self else { return }
+            self.piDeltaFlush = nil
+            self.flushPiDeltas()
+        }
+    }
+
+    /// Shows the text still held, before anything that ends or replaces the turn.
+    fileprivate func flushPiDeltas() {
+        piDeltaFlush?.cancel()
+        piDeltaFlush = nil
+        if let event = piDeltas.flush() { deliverPiEvent(event) }
+    }
+
+    private func deliverPiEvent(_ value: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: value),
               let event = try? JSONDecoder().decode(BridgeEvent.self, from: data) else { return }
         handle(event)

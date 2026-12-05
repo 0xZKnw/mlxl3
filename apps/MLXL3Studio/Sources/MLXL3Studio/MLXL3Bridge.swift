@@ -529,6 +529,22 @@ final class MLXL3Bridge: @unchecked Sendable {
         }
     }
 
+    /// A process and its descendants (`mlxl3 serve` keeps the model in a child bridge).
+    static func treeMemoryFootprintBytes(for pid: pid_t, depth: Int = 3) -> UInt64? {
+        guard let own = memoryFootprintBytes(for: pid) else { return nil }
+        guard depth > 0 else { return own }
+        let capacity = proc_listchildpids(pid, nil, 0)
+        guard capacity > 0 else { return own }
+        var children = [pid_t](repeating: 0, count: Int(capacity) + 8)
+        let count = children.withUnsafeMutableBytes { buffer in
+            proc_listchildpids(pid, buffer.baseAddress, Int32(buffer.count))
+        }
+        return children.prefix(Int(max(0, min(count, Int32(children.count))))).reduce(own) { total, child in
+            guard child > 0, let bytes = treeMemoryFootprintBytes(for: child, depth: depth - 1) else { return total }
+            return total.addingReportingOverflow(bytes).overflow ? UInt64.max : total + bytes
+        }
+    }
+
     static func memoryFootprintBytes(for pid: pid_t) -> UInt64? {
         var info = rusage_info_v0()
         let result = withUnsafeMutablePointer(to: &info) { pointer in

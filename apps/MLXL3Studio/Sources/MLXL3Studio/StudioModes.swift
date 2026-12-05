@@ -87,6 +87,8 @@ final class LocalServer: ObservableObject {
   private var watchdog: Task<Void, Never>?
   private var resolution: Task<Void, Never>?
   var active: Bool { process != nil || resolution != nil }
+  /// The running server's process, for its memory use.
+  var processIdentifier: pid_t? { process?.isRunning == true ? process?.processIdentifier : nil }
 
   /// `mlxl3 decide-serve`: a d1 decision model on `POST /v1/decide`, same readiness and key handling.
   func startDecision(modelPath: String, port: Int, host: String = "127.0.0.1", executable: URL? = nil) {
