@@ -3151,7 +3151,7 @@ fn mtp_target(model: &NativeChatModel) -> bool {
 enum ChatMtpSession {
     Qwen(Box<mlxl3_native::mtp::Session>),
     Flash(mlxl3_native::qwen4::FlashMtpSession),
-    Qwen4(mlxl3_native::qwen4_moe::Qwen4MtpSession),
+    Qwen4(Box<mlxl3_native::qwen4_moe::Qwen4MtpSession>),
 }
 #[cfg(all(feature = "mlx", feature = "chat"))]
 impl ChatMtpSession {
@@ -3164,9 +3164,9 @@ impl ChatMtpSession {
                 anyhow::ensure!(depth == 1, "Flash MTP supports depth 1");
                 Ok(Self::Flash(Default::default()))
             }
-            ChatMtpHead::Qwen4(_) => Ok(Self::Qwen4(
+            ChatMtpHead::Qwen4(_) => Ok(Self::Qwen4(Box::new(
                 mlxl3_native::qwen4_moe::Qwen4MtpSession::new(depth)?,
-            )),
+            ))),
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -3196,7 +3196,15 @@ impl ChatMtpSession {
                 session.advance_sampled(target, head, anchor, context, remaining, Some(draw))
             }
             (Self::Qwen4(session), NativeChatModel::Qwen4(target), ChatMtpHead::Qwen4(head)) => {
-                session.advance_sampled(target, head, anchor, context, remaining, Some(draw))
+                session.advance_sampled(
+                    target,
+                    head,
+                    anchor,
+                    context,
+                    remaining,
+                    allow_lookup,
+                    Some(draw),
+                )
             }
             _ => bail!("MTP head and target do not match"),
         }
@@ -3207,8 +3215,11 @@ impl ChatMtpSession {
         }
     }
     fn enable_prompt_lookup(&mut self, tokens: &[u32]) {
-        if let Self::Qwen(session) = self {
-            session.enable_prompt_lookup(tokens);
+        match self {
+            Self::Qwen(session) => session.enable_prompt_lookup(tokens),
+            // ENGINE-2026-12-04-QWEN4-MTP-BOOSTS (Q4M-LOOKUP)
+            Self::Qwen4(session) => session.enable_prompt_lookup(tokens),
+            Self::Flash(_) => {}
         }
     }
     fn stats(&self) -> (usize, usize, usize, usize, [usize; 4]) {
@@ -3221,16 +3232,21 @@ impl ChatMtpSession {
                 s.depth_blocks,
             ),
             Self::Flash(s) => (s.proposed, s.accepted, s.blocks, 0, [0, s.blocks, 0, 0]),
-            Self::Qwen4(s) => (s.proposed, s.accepted, s.blocks, 0, s.depth_blocks),
+            Self::Qwen4(s) => (
+                s.proposed,
+                s.accepted,
+                s.blocks,
+                s.lookup_blocks,
+                s.depth_blocks,
+            ),
         }
     }
-    /// Head and prompt-lookup cycles by width and accepted prefix (none for Flash; Qwen4 has
-    /// no prompt lookup).
+    /// Head and prompt-lookup cycles by width and accepted prefix (none for Flash).
     fn accept_histograms(&self) -> Option<[mlxl3_native::speculative::AcceptHistogram; 2]> {
         match self {
             Self::Qwen(s) => Some([s.accept_histogram, s.lookup_accept_histogram]),
             Self::Flash(_) => None,
-            Self::Qwen4(s) => Some([s.accept_histogram, Default::default()]),
+            Self::Qwen4(s) => Some([s.accept_histogram, s.lookup_accept_histogram]),
         }
     }
 }

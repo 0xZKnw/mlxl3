@@ -242,6 +242,10 @@ jobs:
             qwen4_moe::mtp::tests::every_unsupported_head_shape_is_refused
             qwen4_moe::mtp::tests::prefill_pairs_cover_every_row_but_the_last_once
             qwen4_moe::mtp::tests::session_depth_is_bounded_by_the_verification_width
+            qwen4_moe::mtp::tests::draft_transfer_splits_proposals_and_confidences
+            qwen4_moe::mtp::tests::evict_keeps_a_prefix_and_refuses_non_finite_confidence
+            qwen4_moe::mtp::tests::commit_extension_pairs_rows_with_their_next_token
+            qwen4_moe::mtp::tests::lookup_history_keeps_the_window_and_stays_off_until_seeded
           )
           for test_name in "${lib_tests[@]}"; do
             run_exact --lib --features mlx,chat "$test_name"

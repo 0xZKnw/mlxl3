@@ -5,7 +5,7 @@
 mod ngrams;
 pub use ngrams::PlainNgrams;
 #[cfg(feature = "mlx")]
-pub(crate) use ngrams::{EMBEDDING_GROUP, TrellisEmbedding};
+pub(crate) use ngrams::{EmbeddingRows, TrellisEmbedding};
 
 use crate::checkpoint::TensorInfo;
 use anyhow::{Context, Result, ensure};

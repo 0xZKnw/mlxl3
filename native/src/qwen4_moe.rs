@@ -13,7 +13,7 @@
 use crate::{
     array::{self, Array, Dtype},
     checkpoint::Checkpoint,
-    convert_qwen_flash::PlainNgrams,
+    convert_qwen_flash::{EmbeddingRows, PlainNgrams, TrellisEmbedding},
     lfm2::{Projection, half_weight},
     linear::checkpoint_array,
     qwen35::{GatedDelta, Moe},
@@ -593,6 +593,29 @@ impl Ple {
 /// What a prefix keeps of a PLE layer: its last normalized rows and the two previous tokens.
 type PleState = (Option<Array>, [u32; 2]);
 
+thread_local! {
+    /// SPEED-2026-12-05-QWEN4-CACHE-TRIM: a [`Cache`] of this thread left a smaller buffer behind
+    /// since the last [`Qwen4Moe::trim_allocator`].
+    static CACHE_GREW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// SPEED-2026-12-05-QWEN4-CACHE-TRIM: whether the allocator's free buffers are returned after a
+/// pass of `rows` rows: after a prompt (its temporaries are not the sizes decoding reuses) and
+/// after a cache grew (its former buffer has a size nothing asks for again).
+fn trim_after(enabled: bool, rows: usize, grew: bool) -> bool {
+    enabled && (rows > 1 || grew)
+}
+
+/// Strict `MLXL3_QWEN4_CACHE_TRIM` parser: unset or `1` trims, `0` leaves the allocator cache
+/// to its limit as before.
+fn cache_trim_setting(value: Option<&str>) -> Option<bool> {
+    match value {
+        None | Some("1") => Some(true),
+        Some("0") => Some(false),
+        Some(_) => None,
+    }
+}
+
 /// Grow-in-place `[1, heads, capacity, dim]` cache; `view` is its `[0, len)` prefix.
 #[derive(Default)]
 struct Cache {
@@ -620,6 +643,7 @@ impl Cache {
             let mut grown = Array::zeros_dtype(&[1, heads, capacity, dim], value.dtype())?;
             if let Some(prefix) = self.view.take() {
                 grown = grown.slice_update(&prefix, &[0, 0, 0, 0])?;
+                CACHE_GREW.with(|grew| grew.set(true));
             }
             self.buffer = Some(grown);
         }
@@ -652,6 +676,53 @@ impl Cache {
     }
 }
 
+/// SPEED-2026-12-05-QWEN4-QSA-SLICES: bytes of one F16 score matrix a masked prompt attention
+/// may hold; larger passes are cut in row slices.
+const QSA_SLICE_BUDGET_DEFAULT: u64 = 256 << 20;
+
+/// Row slices are 256, 128 or 64 rows: multiples of the 64-row GEMM tile, never the few rows
+/// MLX gives to another attention kernel.
+const QSA_SLICE_ROWS: [i32; 3] = [256, 128, 64];
+
+/// Strict `MLXL3_QWEN4_QSA_SLICE_MIB` parser: the score budget in MiB, 1 to 4096; `0` keeps
+/// every prompt chunk in one pass, as before.
+fn qsa_slice_setting(value: &str) -> Option<u64> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match value.parse::<u64>().ok()? {
+        0 => Some(0),
+        mib @ 1..=4096 => Some(mib << 20),
+        _ => None,
+    }
+}
+
+/// SPEED-2026-12-05-QWEN4-QSA-SLICES: the row ranges `[from, to)` a masked attention of `rows`
+/// prompt rows over `keys` keys runs in. One range while its F16 scores (`heads * rows * keys`
+/// values) fit `budget` bytes, or with a zero budget; otherwise slices of the largest of
+/// [`QSA_SLICE_ROWS`] that fits (64 when none does), the last one taking a remainder shorter
+/// than half a slice. The ranges cover `[0, rows)` in order.
+fn qsa_row_slices(rows: i32, keys: i32, heads: i32, budget: u64) -> Vec<(i32, i32)> {
+    let per_row =
+        2 * u64::from(heads.max(0).unsigned_abs()) * u64::from(keys.max(0).unsigned_abs());
+    if budget == 0 || rows <= 0 || per_row.saturating_mul(u64::from(rows.unsigned_abs())) <= budget
+    {
+        return vec![(0, rows.max(0))];
+    }
+    let slice = QSA_SLICE_ROWS
+        .into_iter()
+        .find(|&slice| per_row.saturating_mul(u64::from(slice.unsigned_abs())) <= budget)
+        .unwrap_or(QSA_SLICE_ROWS[QSA_SLICE_ROWS.len() - 1]);
+    let mut slices = Vec::new();
+    let mut from = 0;
+    while rows - from >= slice + slice / 2 {
+        slices.push((from, from + slice));
+        from += slice;
+    }
+    slices.push((from, rows));
+    slices
+}
+
 /// QSA full attention: gated GQA whose keys are restricted, once the context holds more than
 /// `index_blocks` compressed blocks, to the top-scoring blocks plus the uncompressed tail.
 struct Qsa {
@@ -673,11 +744,19 @@ struct Qsa {
     /// Pooled, normalized and rotated block keys `[blocks, index_dim]` (F16).
     blocks: Option<Array>,
     offset: i32,
+    /// SPEED-2026-12-05-QWEN4-QSA-SLICES: score bytes of one masked prompt pass (0: no slices).
+    slice_budget: u64,
     d: Dims,
 }
 
 impl Qsa {
     fn load(c: &Checkpoint, p: &str, d: &Dims) -> Result<Self> {
+        let slice_budget = match std::env::var("MLXL3_QWEN4_QSA_SLICE_MIB") {
+            Ok(value) => qsa_slice_setting(&value)
+                .context("MLXL3_QWEN4_QSA_SLICE_MIB must be an integer in 0..=4096")?,
+            Err(std::env::VarError::NotPresent) => QSA_SLICE_BUDGET_DEFAULT,
+            Err(error) => return Err(error.into()),
+        };
         let proj = |name: &str, output| {
             Projection::load(c, &format!("{p}.{name}"), d.hidden, output, false)
         };
@@ -721,6 +800,7 @@ impl Qsa {
             index_tail: None,
             blocks: None,
             offset: 0,
+            slice_budget,
             d: *d,
         })
     }
@@ -952,7 +1032,7 @@ out[i] = value * SCALE;",
                     profile::stage("qsa.mask", self.sparse_mask(&reduced, rows, start, end)?)?;
                 profile::stage(
                     "qsa.sdpa",
-                    Array::sdpa_mask(&query, keys, values, scale, &mask)?,
+                    self.masked_attention(&query, keys, values, scale, &mask)?,
                 )?
             }
         };
@@ -960,6 +1040,39 @@ out[i] = value * SCALE;",
             .transpose(&[0, 2, 1, 3])?
             .reshape(&[rows, d.heads * d.head_dim])?
             .mul(&gate.sigmoid()?)
+    }
+
+    /// SPEED-2026-12-05-QWEN4-QSA-SLICES: the masked attention of prompt rows, `query
+    /// [1, heads, T, head_dim]` against all the keys under `mask [1, 1, T, keys]`. MLX
+    /// materializes the `[heads, T, keys]` scores of such a pass; past the budget the rows go
+    /// through in slices, each with its own rows of the mask and the same keys and values, so
+    /// that only one slice of scores exists at a time. A row's result depends on no other row.
+    fn masked_attention(
+        &self,
+        query: &Array,
+        keys: &Array,
+        values: &Array,
+        scale: f32,
+        mask: &Array,
+    ) -> Result<Array> {
+        let rows = query.shape()[2];
+        let slices = qsa_row_slices(rows, keys.shape()[2], self.d.heads, self.slice_budget);
+        if slices.len() == 1 {
+            return Array::sdpa_mask(query, keys, values, scale, mask);
+        }
+        let parts = slices
+            .into_iter()
+            .map(|(from, to)| {
+                Array::sdpa_mask(
+                    &query.slice(2, from, to)?,
+                    keys,
+                    values,
+                    scale,
+                    &mask.slice(2, from, to)?,
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Array::concatenate(&parts.iter().collect::<Vec<_>>(), 2)
     }
 
     /// ENGINE-2026-12-04-QWEN4-MTP: verification rows `[1, hidden]` appended with the
@@ -1022,6 +1135,39 @@ out[i] = value * SCALE;",
             self.v.forward(x)?,
         );
         self.store(&index, &key, &value, rows)?;
+        Ok(())
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-MTP-BOOSTS (Q4M-CHAIN): [`Self::append_cache`] of rows
+    /// `[1, hidden]`, one after the other, with the arithmetic of [`Self::verify_rows`]: the
+    /// three projections read their weights once, norms and RoPE run per row and the K/V rows
+    /// go in with one append. Meant to leave the bits of one `append_cache` per row (checked on
+    /// a GPU: `mtp_batched_extend_matches_row_extend`).
+    fn append_cache_rows(&mut self, rows: &[Array]) -> Result<()> {
+        if let [row] = rows {
+            return self.append_cache(row);
+        }
+        ensure!(!rows.is_empty(), "empty QSA cache rows");
+        let count = i32::try_from(rows.len())?;
+        let start = self.offset;
+        start.checked_add(count).context("QSA offset overflow")?;
+        let index = self.index.forward_rows(rows)?;
+        let key = self.k.forward_rows(rows)?;
+        let value = self.v.forward_rows(rows)?;
+        let mut keys = Vec::with_capacity(rows.len());
+        let mut values = Vec::with_capacity(rows.len());
+        for (row, position) in (start..).enumerate().take(rows.len()) {
+            keys.push(self.key_rows(&key[row], 1, position)?);
+            values.push(self.value_rows(&value[row], 1)?);
+        }
+        self.keys
+            .append(&Array::concatenate(&keys.iter().collect::<Vec<_>>(), 2)?)?;
+        self.values
+            .append(&Array::concatenate(&values.iter().collect::<Vec<_>>(), 2)?)?;
+        for (row, position) in (start..).enumerate().take(rows.len()) {
+            self.index_rows(&index[row], 1)?;
+            self.offset = position + 1;
+        }
         Ok(())
     }
 
@@ -1276,6 +1422,18 @@ impl Layer {
         let part = self.mix(streams, tokens)?;
         let output = profile::stage("moe", self.moe.forward(&part.input)?)?;
         Hc::write(&part.streams, &output, &part.gate, self.hidden)
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-MTP-BOOSTS (Q4M-CHAIN): [`Self::forward`] of a layer without
+    /// PLE, where tokens only count rows: the MTP head's draft rows, whose token stays on the
+    /// device. The placeholder IDs are never read.
+    fn forward_without_ple(&mut self, streams: &Array) -> Result<Array> {
+        ensure!(
+            self.ple.is_none() && streams.shape().len() == 2,
+            "only a layer without PLE runs without its tokens"
+        );
+        let rows = usize::try_from(streams.shape()[0])?;
+        self.forward(streams, &vec![0; rows])
     }
 
     /// Everything of `forward` ahead of the MoE.
@@ -1636,8 +1794,7 @@ fn with_decode_pipeline<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
 }
 
 pub struct Qwen4Moe {
-    /// BF16 `[vocab, hidden]` token embedding.
-    embeddings: Array,
+    embeddings: Embeddings,
     layers: Vec<Layer>,
     mixer: Hc,
     head: Projection,
@@ -1653,6 +1810,9 @@ pub struct Qwen4Moe {
     last_hidden: Option<Array>,
     /// ENGINE-2026-12-04-QWEN4-MTP: verification rows waiting for [`Self::commit_verified`].
     pending: Option<Verification>,
+    /// SPEED-2026-12-05-QWEN4-CACHE-TRIM: return the allocator's free buffers after a prompt
+    /// and after a cache grew (`MLXL3_QWEN4_CACHE_TRIM`).
+    trim_cache: bool,
     /// The checkpoint directory, where the integrated MTP head is read from.
     path: PathBuf,
     /// Whether that checkpoint carries the `mtp.*` head.
@@ -1661,45 +1821,100 @@ pub struct Qwen4Moe {
 
 const EMBEDDINGS: &str = "model.language_model.embed_tokens";
 
-/// The token embedding table: BF16/F16 `.weight`, or (ENGINE-2026-12-04-QWEN4-EMBED-TRELLIS,
-/// turboderp's EXL3 builds) `.trellis` rows with their `.signs`, decoded once to F16 like
-/// ExLlamaV3's `TableEmbedding`.
-fn token_embeddings(c: &Checkpoint, dims: &Dims) -> Result<Array> {
-    let Some(trellis) = c.tensors.get(&format!("{EMBEDDINGS}.trellis")) else {
-        return checkpoint_array(c, &format!("{EMBEDDINGS}.weight"));
-    };
-    let vocab = usize::try_from(dims.vocab)?;
-    let hidden = usize::try_from(dims.hidden)?;
-    let name = format!("{EMBEDDINGS}.signs");
-    let signs = c
-        .tensors
-        .get(&name)
-        .with_context(|| format!("missing tensor {name}"))?;
-    ensure!(
-        matches!(trellis.dtype.as_str(), "I16" | "U16")
-            && trellis.shape.len() == 2
-            && trellis.shape[0] == vocab
-            && signs.dtype == "F16"
-            && signs.shape.len() == 2
-            && signs.shape[1] == crate::convert_qwen_flash::EMBEDDING_GROUP,
-        "unsupported Qwen4-MoE trellis token embedding"
-    );
-    let signs_bytes = signs.read_bytes()?;
-    let sign_values: Vec<half::f16> = signs_bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|b| half::f16::from_le_bytes(*b))
-        .collect();
-    let table = crate::convert_qwen_flash::TrellisEmbedding::new(
-        trellis.shape[1],
-        &sign_values,
-        signs.shape[0],
-        hidden,
-    )?;
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let values = table.decode_table(&trellis.read_bytes()?, vocab, threads)?;
-    Array::from_f16_bits(&values, &[dims.vocab, dims.hidden])
+/// Threads a prompt chunk reads its embedding rows on.
+const EMBEDDING_READ_THREADS: usize = 8;
+
+/// Strict `MLXL3_QWEN4_EMBED_LAZY` parser: unset or `1` reads embedding rows when a token needs
+/// them, `0` keeps the whole table resident.
+fn embed_lazy_setting(value: Option<&str>) -> Option<bool> {
+    match value {
+        None | Some("1") => Some(true),
+        Some("0") => Some(false),
+        Some(_) => None,
+    }
+}
+
+/// The token embeddings, F16 or BF16: BF16/F16 `.weight`, or
+/// (ENGINE-2026-12-04-QWEN4-EMBED-TRELLIS, turboderp's EXL3 builds) `.trellis` rows with their
+/// `.signs`, decoded to F16 like ExLlamaV3's `TableEmbedding`.
+enum Embeddings {
+    /// The whole `[vocab, hidden]` table, a trellis one decoded once at load.
+    Resident(Array),
+    /// SPEED-2026-12-04-QWEN4-EMBED-LAZY: rows read from the checkpoint when a token needs them,
+    /// with the values the resident table holds for them.
+    Lazy { rows: EmbeddingRows, dtype: Dtype },
+}
+
+impl Embeddings {
+    fn load(c: &Checkpoint, dims: &Dims, lazy: bool) -> Result<Self> {
+        let vocab = usize::try_from(dims.vocab)?;
+        let hidden = usize::try_from(dims.hidden)?;
+        let tensor = |suffix: &str| {
+            let name = format!("{EMBEDDINGS}.{suffix}");
+            c.tensors
+                .get(&name)
+                .with_context(|| format!("missing tensor {name}"))
+        };
+        let Some(trellis) = c.tensors.get(&format!("{EMBEDDINGS}.trellis")) else {
+            if lazy {
+                let weight = tensor("weight")?;
+                let dtype = crate::linear::checkpoint_dtype(&weight.dtype, EMBEDDINGS)?;
+                return Ok(Self::Lazy {
+                    rows: EmbeddingRows::stored(weight, vocab, hidden)
+                        .context("unsupported Qwen4-MoE token embedding")?,
+                    dtype,
+                });
+            }
+            let table = checkpoint_array(c, &format!("{EMBEDDINGS}.weight"))?;
+            return Self::resident(table, dims);
+        };
+        let signs = tensor("signs")?;
+        if lazy {
+            return Ok(Self::Lazy {
+                rows: EmbeddingRows::trellis(trellis, signs, vocab, hidden)
+                    .context("unsupported Qwen4-MoE trellis token embedding")?,
+                dtype: Dtype::Float16,
+            });
+        }
+        let table = TrellisEmbedding::from_tensors(trellis, signs, vocab, hidden)
+            .context("unsupported Qwen4-MoE trellis token embedding")?;
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let values = table.decode_table(&trellis.read_bytes()?, vocab, threads)?;
+        Self::resident(
+            Array::from_f16_bits(&values, &[dims.vocab, dims.hidden])?,
+            dims,
+        )
+    }
+
+    fn resident(table: Array, dims: &Dims) -> Result<Self> {
+        ensure!(
+            table.shape() == [dims.vocab, dims.hidden]
+                && matches!(table.dtype(), Dtype::BFloat16 | Dtype::Float16),
+            "unsupported Qwen4-MoE token embedding"
+        );
+        table.eval()?;
+        Ok(Self::Resident(table))
+    }
+
+    /// The rows `[T, hidden]` of `tokens`, in the table's F16 or BF16.
+    fn rows(&self, tokens: &[u32]) -> Result<Array> {
+        let count = i32::try_from(tokens.len())?;
+        match self {
+            Self::Resident(table) => {
+                let ids = tokens.iter().map(|&t| t as i32).collect::<Vec<_>>();
+                table.take(&Array::from_i32(&ids, &[count])?, 0)
+            }
+            Self::Lazy { rows, dtype } => {
+                let bits = rows.read(tokens, EMBEDDING_READ_THREADS)?;
+                let hidden = i32::try_from(rows.hidden())?;
+                if *dtype == Dtype::Float16 {
+                    return Array::from_f16_bits(&bits, &[count, hidden]);
+                }
+                let bytes: Vec<u8> = bits.iter().flat_map(|bits| bits.to_le_bytes()).collect();
+                Array::from_bytes(&bytes, &[count, hidden], *dtype)
+            }
+        }
+    }
 }
 
 impl Qwen4Moe {
@@ -1717,13 +1932,19 @@ impl Qwen4Moe {
         );
         let config = root.text_config;
         let dims = config.dims()?;
-        let embeddings = token_embeddings(c, &dims)?;
-        ensure!(
-            embeddings.shape() == [dims.vocab, dims.hidden]
-                && matches!(embeddings.dtype(), Dtype::BFloat16 | Dtype::Float16),
-            "unsupported Qwen4-MoE token embedding"
-        );
-        embeddings.eval()?;
+        let lazy = match std::env::var("MLXL3_QWEN4_EMBED_LAZY") {
+            Ok(value) => embed_lazy_setting(Some(&value)),
+            Err(std::env::VarError::NotPresent) => embed_lazy_setting(None),
+            Err(error) => return Err(error.into()),
+        }
+        .context("MLXL3_QWEN4_EMBED_LAZY must be 0 or 1")?;
+        let embeddings = Embeddings::load(c, &dims, lazy)?;
+        let trim_cache = match std::env::var("MLXL3_QWEN4_CACHE_TRIM") {
+            Ok(value) => cache_trim_setting(Some(&value)),
+            Err(std::env::VarError::NotPresent) => cache_trim_setting(None),
+            Err(error) => return Err(error.into()),
+        }
+        .context("MLXL3_QWEN4_CACHE_TRIM must be 0 or 1")?;
         let mut layers = Vec::with_capacity(config.num_hidden_layers);
         for index in 0..config.num_hidden_layers {
             layers.push(
@@ -1755,6 +1976,7 @@ impl Qwen4Moe {
             early_pipeline,
             last_hidden: None,
             pending: None,
+            trim_cache,
             path: c.path.clone(),
             mtp_head: c.tensors.contains_key(mtp::HEAD_MARKER),
         })
@@ -1817,6 +2039,8 @@ impl Qwen4Moe {
             let streams = streams.context("empty Qwen4-MoE token batch")?;
             let last = streams.shape()[0];
             let logits = self.logits(&streams.slice(0, last - 1, last)?)?;
+            // the pass is evaluated: what it freed is free for good
+            self.trim_allocator(tokens.len())?;
             Ok((logits, streams))
         });
         if result.is_err() {
@@ -1896,9 +2120,29 @@ impl Qwen4Moe {
             !tokens.is_empty() && tokens.iter().all(|&t| t < self.dims.vocab as u32),
             "Qwen4-MoE token batch is empty or outside vocabulary"
         );
-        let ids = tokens.iter().map(|&t| t as i32).collect::<Vec<_>>();
-        self.embeddings
-            .take(&Array::from_i32(&ids, &[i32::try_from(ids.len())?])?, 0)
+        self.embeddings.rows(tokens)
+    }
+
+    /// ENGINE-2026-12-04-QWEN4-MTP-BOOSTS (Q4M-CHAIN): [`Self::embedding_rows`] of token IDs
+    /// that stay on the device (`[T]` UInt32), the same rows `embedding_rows` reads. The IDs
+    /// are an argmax over the vocabulary or entries of a vocabulary subset, so the range check
+    /// of `embedding_rows` holds by construction and is not repeated (it would synchronize).
+    /// Whether the token embedding table is resident (not read on demand).
+    fn embeddings_resident(&self) -> bool {
+        matches!(self.embeddings, Embeddings::Resident(_))
+    }
+
+    fn embedding_ids(&self, ids: &Array) -> Result<Array> {
+        ensure!(
+            ids.dtype() == Dtype::UInt32 && ids.shape().len() == 1 && ids.shape()[0] > 0,
+            "Qwen4-MoE device token IDs must be a non-empty UInt32 vector"
+        );
+        match &self.embeddings {
+            Embeddings::Resident(table) => table.take(&ids.astype(Dtype::Int32)?, 0),
+            // SPEED-2026-12-04-QWEN4-EMBED-LAZY: rows are read on the host, so the IDs come
+            // back first (one synchronization per draft level in this mode)
+            Embeddings::Lazy { .. } => self.embeddings.rows(&ids.to_u32()?),
+        }
     }
 
     /// ENGINE-2026-12-04-QWEN4-MTP: logits `[1, R, vocab]` of `tokens` (2 to
@@ -2008,16 +2252,29 @@ impl Qwen4Moe {
                 .context("empty Qwen4-MoE verification")?
                 .try_clone()?,
         );
+        // the marks held the buffers a cache grew out of during the verification
+        drop(layers);
+        self.trim_allocator(1)?;
         Ok(hidden)
+    }
+
+    /// SPEED-2026-12-05-QWEN4-CACHE-TRIM: after an evaluated pass of `rows` rows, returns the
+    /// allocator's free buffers when [`trim_after`] says so. Values are untouched: only buffers
+    /// no array holds are released.
+    fn trim_allocator(&self, rows: usize) -> Result<()> {
+        let grew = CACHE_GREW.with(|grew| grew.replace(false));
+        if trim_after(self.trim_cache, rows, grew) {
+            array::clear_cache()?;
+        }
+        Ok(())
     }
 
     /// The four streams `[T, 4H]` (F32) of `tokens`, each a copy of the token embedding.
     fn embed(&self, tokens: &[u32]) -> Result<Array> {
         let rows = i32::try_from(tokens.len())?;
-        let ids = tokens.iter().map(|&t| t as i32).collect::<Vec<_>>();
         let hidden = self.dims.hidden;
         self.embeddings
-            .take(&Array::from_i32(&ids, &[rows])?, 0)?
+            .rows(tokens)?
             .astype(Dtype::Float32)?
             .reshape(&[rows, 1, hidden])?
             .broadcast_to(&[rows, STREAMS, hidden])?
@@ -2087,6 +2344,15 @@ impl Qwen4Moe {
         // rows past the prefix are about to be overwritten: later positions are gone
         self.epoch = self.epoch.wrapping_add(1);
         Ok(true)
+    }
+
+    /// SPEED-2026-12-04-QWEN4-EMBED-LAZY: reloads the token embeddings of this checkpoint in the
+    /// given mode, for the checks that compare both modes on one loaded model.
+    #[cfg(test)]
+    fn set_lazy_embeddings(&mut self, lazy: bool) -> Result<()> {
+        let checkpoint = crate::checkpoint::inspect(&self.path)?;
+        self.embeddings = Embeddings::load(&checkpoint, &self.dims, lazy)?;
+        Ok(())
     }
 
     pub fn reset(&mut self) {

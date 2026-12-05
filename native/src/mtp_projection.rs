@@ -1,4 +1,8 @@
 //! Native, draft-only Q4 projection. Target logits always use the original head.
+//!
+//! ENGINE-2026-12-04-QWEN4-MTP-BOOSTS (Q4M-HEAD): the same compact projection is built for the
+//! Qwen4-MoE MTP head from its trunk's EXL3 `lm_head` (any K from 1 to 8, MCG or mul1 codebook).
+//! The Qwen3.6 family keeps its exact source shape, cache key and cache directory.
 use crate::checkpoint::{Checkpoint, read_header};
 #[cfg(feature = "mlx")]
 use anyhow::Context;
@@ -18,6 +22,52 @@ const HIDDEN: usize = 2048;
 const VOCAB: usize = 248_320;
 const CHUNK: usize = 4096;
 const VOCABULARY: &str = include_str!("../data/qwen36_mtp_vocab.txt");
+
+/// The model family a compact projection is built for: its accepted `lm_head` trellis, its
+/// cache key and its cache directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Family {
+    Qwen36,
+    Qwen4,
+}
+
+impl Family {
+    fn key_tag(self) -> &'static [u8] {
+        match self {
+            Self::Qwen36 => b"mlxl3-qwen36-mtp-q4-f16-v1",
+            Self::Qwen4 => b"mlxl3-qwen4-mtp-q4-f16-v1",
+        }
+    }
+
+    fn directory(self) -> &'static str {
+        match self {
+            Self::Qwen36 => "qwen36-mtp-q4-v1",
+            Self::Qwen4 => "qwen4-mtp-q4-v1",
+        }
+    }
+
+    /// Whether this family's projection is built from a trellis of `k` bits per weight with
+    /// the MCG (`true`) or mul1 (`false`) codebook. Qwen3.6 keeps its only measured head.
+    fn accepts(self, k: usize, mcg: bool) -> bool {
+        match self {
+            Self::Qwen36 => k == 6 && mcg,
+            Self::Qwen4 => (1..=8).contains(&k),
+        }
+    }
+}
+
+/// `(K, MCG)` of an EXL3 `lm_head` whose trellis is `[HIDDEN / 16, VOCAB / 16, 16 K]` (I16)
+/// and which carries exactly one codebook marker, or `None`.
+fn trellis_layout(mcg: bool, mul1: bool, shape: &[usize]) -> Option<(usize, bool)> {
+    let &[rows, cols, words] = shape else {
+        return None;
+    };
+    if mcg == mul1 || rows != HIDDEN / 16 || cols != VOCAB / 16 || !words.is_multiple_of(16) {
+        return None;
+    }
+    let k = words / 16;
+    (1..=8).contains(&k).then_some((k, mcg))
+}
 
 fn check_cancelled(cancelled: &AtomicBool) -> Result<()> {
     ensure!(!cancelled.load(Ordering::Relaxed), "generation cancelled");
@@ -101,9 +151,9 @@ fn digest_reader(mut reader: impl Read, cancelled: &AtomicBool) -> Result<String
     Ok(format!("{:x}", hash.finalize()))
 }
 
-fn source_key(source: &Checkpoint, cancelled: &AtomicBool) -> Result<String> {
+fn source_key(source: &Checkpoint, family: Family, cancelled: &AtomicBool) -> Result<String> {
     let mut hash = Sha256::new();
-    hash.update(b"mlxl3-qwen36-mtp-q4-f16-v1");
+    hash.update(family.key_tag());
     hash.update(VOCABULARY.as_bytes());
     let mut bytes = [0; 64 * 1024];
     for (name, tensor) in &source.tensors {
@@ -195,33 +245,52 @@ fn cached_projection(
     Ok(destination)
 }
 
+/// The `lm_head` trellis layout `(K, MCG)` of `checkpoint` when `family` builds its compact
+/// projection from it.
+fn source_layout(checkpoint: &Checkpoint, family: Family) -> Option<(usize, bool)> {
+    head_layout(checkpoint).filter(|&(k, mcg)| family.accepts(k, mcg))
+}
+
+/// `(K, MCG)` of a complete bias-free EXL3 `lm_head` (trellis, `suh`, `svh`, one marker).
+fn head_layout(checkpoint: &Checkpoint) -> Option<(usize, bool)> {
+    let tensors = &checkpoint.tensors;
+    let trellis = tensors.get("lm_head.trellis")?;
+    let (k, mcg) = trellis_layout(
+        tensors.contains_key("lm_head.mcg"),
+        tensors.contains_key("lm_head.mul1"),
+        &trellis.shape,
+    )?;
+    let complete = trellis.dtype == "I16"
+        && !tensors.contains_key("lm_head.bias")
+        && [("suh", vec![HIDDEN]), ("svh", vec![VOCAB])]
+            .iter()
+            .all(|(part, shape)| {
+                tensors
+                    .get(&format!("lm_head.{part}"))
+                    .is_some_and(|t| t.dtype == "F16" && t.shape == *shape)
+            });
+    complete.then_some((k, mcg))
+}
+
+/// The Qwen3.6 source: an MCG K6 `lm_head`, as before Q4M-HEAD.
 #[cfg(feature = "mlx")]
 pub(crate) fn source(checkpoint: &Checkpoint) -> Option<Checkpoint> {
-    let tensors = &checkpoint.tensors;
-    if !tensors.contains_key("lm_head.mcg")
-        || tensors.contains_key("lm_head.mul1")
-        || tensors.contains_key("lm_head.bias")
-        || ![
-            ("trellis", "I16", vec![HIDDEN / 16, VOCAB / 16, 96]),
-            ("suh", "F16", vec![HIDDEN]),
-            ("svh", "F16", vec![VOCAB]),
-        ]
-        .iter()
-        .all(|(part, dtype, shape)| {
-            tensors
-                .get(&format!("lm_head.{part}"))
-                .is_some_and(|t| t.dtype == *dtype && t.shape == *shape)
-        })
-    {
-        return None;
-    }
+    source_for(checkpoint, Family::Qwen36)
+}
+
+/// The `lm_head.*` tensors of `checkpoint` when `family` builds its compact projection from
+/// them.
+#[cfg(feature = "mlx")]
+pub(crate) fn source_for(checkpoint: &Checkpoint, family: Family) -> Option<Checkpoint> {
+    source_layout(checkpoint, family)?;
     Some(Checkpoint {
         path: checkpoint.path.clone(),
         model_type: checkpoint.model_type.clone(),
         bits: checkpoint.bits,
         size_bytes: 0,
         modules: Vec::new(),
-        tensors: tensors
+        tensors: checkpoint
+            .tensors
             .iter()
             .filter(|(name, _)| name.starts_with("lm_head."))
             .map(|(name, tensor)| (name.clone(), tensor.clone()))
@@ -242,6 +311,8 @@ fn write_projection(
     };
     use half::f16;
     let offsets = projection_offsets(ids.len(), HIDDEN).context("invalid projection size")?;
+    let (k, mcg) = head_layout(source).context("unsupported EXL3 head")?;
+    let (words, codebook) = (16 * k, if mcg { Codebook::Mcg } else { Codebook::Mul1 });
     let mut header = serde_json::Map::new();
     for (i, (part, dtype, width)) in [
         ("weight", "U32", HIDDEN / 8),
@@ -290,10 +361,10 @@ fn write_projection(
             continue;
         }
         let cols = end - start;
-        let tile_bytes = cols / 16 * 96 * 2;
+        let tile_bytes = cols / 16 * words * 2;
         let mut bytes = vec![0; HIDDEN / 16 * tile_bytes];
         for (row, target) in bytes.chunks_exact_mut(tile_bytes).enumerate() {
-            let offset = (row * (VOCAB / 16) * 96 + start / 16 * 96) * 2;
+            let offset = (row * (VOCAB / 16) * words + start / 16 * words) * 2;
             trellis.read_exact_at(target, base + offset as u64)?;
         }
         let packed = bytes
@@ -302,7 +373,7 @@ fn write_projection(
             .iter()
             .map(|b| u16::from_le_bytes(*b))
             .collect::<Vec<_>>();
-        let mut inner = codec::reconstruct_inner(&packed, 6, Codebook::Mcg, HIDDEN, cols)?
+        let mut inner = codec::reconstruct_inner(&packed, k, codebook, HIDDEN, cols)?
             .into_iter()
             .map(f16::to_f32)
             .collect::<Vec<_>>();
@@ -342,12 +413,27 @@ fn write_projection(
 
 #[cfg(feature = "mlx")]
 pub(crate) fn prepare(source: &Checkpoint, cancelled: &AtomicBool) -> Result<PathBuf> {
+    prepare_for(source, Family::Qwen36, cancelled)
+}
+
+/// The cached compact projection of `source` (from [`source_for`] with the same `family`),
+/// built on first use.
+#[cfg(feature = "mlx")]
+pub(crate) fn prepare_for(
+    source: &Checkpoint,
+    family: Family,
+    cancelled: &AtomicBool,
+) -> Result<PathBuf> {
+    ensure!(
+        source_layout(source, family).is_some(),
+        "the EXL3 head is not a compact projection source of this family"
+    );
     let ids = vocabulary()?;
     let metadata = serde_json::to_vec(&serde_json::json!({"input":HIDDEN,"output":ids.len(),
         "bits":4,"group_size":64,"mode":"affine","token_ids":ids}))?;
-    let key = source_key(source, cancelled)?;
+    let key = source_key(source, family, cancelled)?;
     cached_projection(
-        &crate::hub::managed_drafts_path()?.join("qwen36-mtp-q4-v1"),
+        &crate::hub::managed_drafts_path()?.join(family.directory()),
         &key,
         &metadata,
         cancelled,
@@ -356,6 +442,93 @@ pub(crate) fn prepare(source: &Checkpoint, cancelled: &AtomicBool) -> Result<Pat
             write_projection(source, &ids, file, cancelled)
         },
     )
+}
+
+/// Whether prepared projection metadata describes the compact Q4 rows of a `hidden ->
+/// vocab` head: affine 4-bit groups of 64 over `hidden`, one row per listed token ID, IDs
+/// strictly increasing inside the vocabulary and fewer than it.
+fn valid_compact_metadata(metadata: &CompactMetadata, hidden: usize, vocab: usize) -> bool {
+    metadata.input == hidden
+        && hidden.is_multiple_of(64)
+        && metadata.bits == 4
+        && metadata.group_size == 64
+        && metadata.mode == "affine"
+        && metadata.output > 0
+        && metadata.output < vocab
+        && metadata.token_ids.len() == metadata.output
+        && metadata
+            .token_ids
+            .iter()
+            .all(|&id| usize::try_from(id).is_ok_and(|id| id < vocab))
+        && metadata.token_ids.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompactMetadata {
+    input: usize,
+    output: usize,
+    bits: u32,
+    group_size: u32,
+    mode: String,
+    token_ids: Vec<u32>,
+}
+
+/// A prepared compact projection ([`prepare_for`]): its Q4 rows and, for row `r`, the
+/// vocabulary ID `ids[r]` (`[rows]` UInt32 on the device).
+#[cfg(feature = "mlx")]
+pub(crate) struct Compact {
+    pub head: crate::affine::AffineLinear,
+    pub ids: crate::array::Array,
+}
+
+/// Loads a prepared compact projection of a `hidden -> vocab` head, checking its metadata
+/// and the shapes and dtypes of its three tensors.
+#[cfg(feature = "mlx")]
+pub(crate) fn load(path: &Path, hidden: usize, vocab: usize) -> Result<Compact> {
+    let metadata: CompactMetadata =
+        serde_json::from_reader(File::open(path.join("draft_head_q4.json"))?)?;
+    ensure!(
+        valid_compact_metadata(&metadata, hidden, vocab),
+        "compact MTP projection does not match the target head"
+    );
+    let file = path.join("draft_head_q4.safetensors");
+    let tensors = read_header(&file)?;
+    let rows = metadata.output;
+    ensure!(
+        tensors.len() == 3
+            && [
+                ("lm_head.weight", "U32", vec![rows, hidden / 8]),
+                ("lm_head.scales", "F16", vec![rows, hidden / 64]),
+                ("lm_head.biases", "F16", vec![rows, hidden / 64]),
+            ]
+            .iter()
+            .all(|(name, dtype, shape)| {
+                tensors
+                    .get(*name)
+                    .is_some_and(|tensor| tensor.dtype == *dtype && tensor.shape == *shape)
+            }),
+        "invalid compact MTP projection tensors"
+    );
+    let checkpoint = Checkpoint {
+        path: path.to_owned(),
+        model_type: "draft_head_q4".into(),
+        bits: Some(4.),
+        size_bytes: file.metadata()?.len(),
+        modules: Vec::new(),
+        tensors,
+    };
+    let output = i32::try_from(rows)?;
+    Ok(Compact {
+        head: crate::affine::AffineLinear::load(
+            &checkpoint,
+            "lm_head",
+            i32::try_from(hidden)?,
+            output,
+            None,
+        )?,
+        ids: crate::array::Array::from_u32(&metadata.token_ids, &[output])?,
+    })
 }
 
 #[cfg(kani)]
@@ -406,6 +579,169 @@ mod tests {
         }
         assert!(projection_offsets(usize::MAX, HIDDEN).is_none());
         Ok(())
+    }
+
+    #[test]
+    fn trellis_layout_accepts_one_marker_and_whole_k() {
+        let shape = |words| [HIDDEN / 16, VOCAB / 16, words];
+        // the measured 3.6 head (K6 MCG) and the 2.65 bpw Qwen4 head (K4 mul1)
+        assert_eq!(trellis_layout(true, false, &shape(96)), Some((6, true)));
+        assert_eq!(trellis_layout(false, true, &shape(64)), Some((4, false)));
+        for k in 1..=8 {
+            assert_eq!(
+                trellis_layout(false, true, &shape(16 * k)),
+                Some((k, false))
+            );
+            assert_eq!(trellis_layout(true, false, &shape(16 * k)), Some((k, true)));
+        }
+        for words in [0, 8, 72, 144, 160] {
+            assert_eq!(trellis_layout(true, false, &shape(words)), None, "{words}");
+        }
+        // no marker, both markers, another geometry
+        assert_eq!(trellis_layout(false, false, &shape(64)), None);
+        assert_eq!(trellis_layout(true, true, &shape(64)), None);
+        assert_eq!(
+            trellis_layout(false, true, &[HIDDEN / 16, VOCAB / 16 - 1, 64]),
+            None
+        );
+        assert_eq!(
+            trellis_layout(false, true, &[HIDDEN / 8, VOCAB / 16, 64]),
+            None
+        );
+        assert_eq!(
+            trellis_layout(false, true, &[HIDDEN / 16, VOCAB / 16]),
+            None
+        );
+    }
+
+    #[test]
+    fn families_keep_their_sources_keys_and_directories() {
+        for k in 1..=8 {
+            for mcg in [false, true] {
+                assert_eq!(Family::Qwen36.accepts(k, mcg), k == 6 && mcg, "{k} {mcg}");
+                assert!(Family::Qwen4.accepts(k, mcg));
+            }
+        }
+        assert!(!Family::Qwen4.accepts(0, false) && !Family::Qwen4.accepts(9, true));
+        // the Qwen3.6 cache entries written before Q4M-HEAD stay valid
+        assert_eq!(Family::Qwen36.key_tag(), b"mlxl3-qwen36-mtp-q4-f16-v1");
+        assert_eq!(Family::Qwen36.directory(), "qwen36-mtp-q4-v1");
+        assert_ne!(Family::Qwen4.key_tag(), Family::Qwen36.key_tag());
+        assert_ne!(Family::Qwen4.directory(), Family::Qwen36.directory());
+    }
+
+    fn head(tensors: &[(&str, &str, Vec<usize>)]) -> Checkpoint {
+        Checkpoint {
+            path: PathBuf::new(),
+            model_type: "test".into(),
+            bits: None,
+            size_bytes: 0,
+            modules: Vec::new(),
+            tensors: tensors
+                .iter()
+                .map(|(name, dtype, shape)| {
+                    (
+                        (*name).to_owned(),
+                        serde_json::from_value(serde_json::json!({
+                            "dtype": dtype, "shape": shape, "data_offsets": [0, 0]
+                        }))
+                        .unwrap(),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn source_layout_needs_a_complete_head_of_the_family() {
+        let qwen4 = vec![
+            ("lm_head.trellis", "I16", vec![HIDDEN / 16, VOCAB / 16, 64]),
+            ("lm_head.suh", "F16", vec![HIDDEN]),
+            ("lm_head.svh", "F16", vec![VOCAB]),
+            ("lm_head.mul1", "I32", vec![]),
+        ];
+        assert_eq!(
+            source_layout(&head(&qwen4), Family::Qwen4),
+            Some((4, false))
+        );
+        assert_eq!(source_layout(&head(&qwen4), Family::Qwen36), None);
+        let mut qwen36 = qwen4.clone();
+        qwen36[0].2[2] = 96;
+        qwen36[3] = ("lm_head.mcg", "I32", vec![]);
+        assert_eq!(
+            source_layout(&head(&qwen36), Family::Qwen36),
+            Some((6, true))
+        );
+        assert_eq!(
+            source_layout(&head(&qwen36), Family::Qwen4),
+            Some((6, true))
+        );
+        for index in 0..3 {
+            let mut missing = qwen4.clone();
+            missing.remove(index);
+            assert_eq!(
+                source_layout(&head(&missing), Family::Qwen4),
+                None,
+                "{index}"
+            );
+        }
+        let mut biased = qwen4.clone();
+        biased.push(("lm_head.bias", "F16", vec![VOCAB]));
+        assert_eq!(source_layout(&head(&biased), Family::Qwen4), None);
+        let mut wide = qwen4.clone();
+        wide[0].1 = "I32";
+        assert_eq!(source_layout(&head(&wide), Family::Qwen4), None);
+        let mut scaled = qwen4;
+        scaled[2].1 = "BF16";
+        assert_eq!(source_layout(&head(&scaled), Family::Qwen4), None);
+    }
+
+    #[test]
+    fn compact_metadata_matches_only_its_head() {
+        let ids = vocabulary().unwrap();
+        let good = || CompactMetadata {
+            input: HIDDEN,
+            output: ids.len(),
+            bits: 4,
+            group_size: 64,
+            mode: "affine".into(),
+            token_ids: ids.clone(),
+        };
+        assert!(valid_compact_metadata(&good(), HIDDEN, VOCAB));
+        type Change = fn(&mut CompactMetadata);
+        let cases: [(&str, Change); 9] = [
+            ("input", |m| m.input = 4096),
+            ("bits", |m| m.bits = 8),
+            ("group", |m| m.group_size = 32),
+            ("mode", |m| m.mode = "mxfp4".into()),
+            ("output", |m| m.output -= 1),
+            ("empty", |m| {
+                m.output = 0;
+                m.token_ids.clear();
+            }),
+            ("order", |m| m.token_ids.swap(0, 1)),
+            ("duplicate", |m| m.token_ids[1] = m.token_ids[0]),
+            ("range", |m| *m.token_ids.last_mut().unwrap() = VOCAB as u32),
+        ];
+        for (name, change) in cases {
+            let mut metadata = good();
+            change(&mut metadata);
+            assert!(!valid_compact_metadata(&metadata, HIDDEN, VOCAB), "{name}");
+        }
+        // a full-vocabulary table is not compact, and another hidden size is refused
+        let full = CompactMetadata {
+            output: VOCAB,
+            token_ids: (0..VOCAB as u32).collect(),
+            ..good()
+        };
+        assert!(!valid_compact_metadata(&full, HIDDEN, VOCAB));
+        assert!(!valid_compact_metadata(&good(), 2112, VOCAB));
+        assert!(
+            serde_json::from_str::<CompactMetadata>(
+                r#"{"input":2048,"output":1,"bits":4,"group_size":64,"mode":"affine","token_ids":[1],"extra":0}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -506,12 +842,14 @@ mod tests {
             tensors: read_header(&file)?,
         };
         let cancelled = AtomicBool::new(false);
-        let old = source_key(&source, &cancelled)?;
+        let old = source_key(&source, Family::Qwen36, &cancelled)?;
+        // the family is part of the key: a Qwen4 entry never answers for a Qwen3.6 head
+        assert_ne!(source_key(&source, Family::Qwen4, &cancelled)?, old);
         let f = OpenOptions::new().write(true).open(&file)?;
         f.write_all_at(&[8], f.metadata()?.len() - 1)?;
-        assert_ne!(source_key(&source, &cancelled)?, old);
+        assert_ne!(source_key(&source, Family::Qwen36, &cancelled)?, old);
         cancelled.store(true, Ordering::Relaxed);
-        assert!(source_key(&source, &cancelled).is_err());
+        assert!(source_key(&source, Family::Qwen36, &cancelled).is_err());
         assert!(
             cached_projection(
                 root.path(),
