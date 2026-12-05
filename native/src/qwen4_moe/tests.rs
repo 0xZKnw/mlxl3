@@ -63,6 +63,7 @@ fn bare_qsa(d: Dims, blocks: &Array, offset: i32) -> Qsa {
         index_tail: None,
         blocks: Some(blocks.try_clone().unwrap()),
         offset,
+        slice_budget: 0,
         d,
     }
 }
@@ -853,6 +854,424 @@ fn qwen4_pipeline_setting_is_strict() {
     assert!((1..=64).contains(&EARLY_PIPELINE_DEFAULT));
 }
 
+/// SPEED-2026-12-04-QWEN4-EMBED-LAZY: rows on demand unless `MLXL3_QWEN4_EMBED_LAZY=0`; anything
+/// else than `0` and `1` is refused.
+#[test]
+fn qwen4_embed_lazy_setting_is_strict() {
+    assert_eq!(embed_lazy_setting(None), Some(true));
+    assert_eq!(embed_lazy_setting(Some("1")), Some(true));
+    assert_eq!(embed_lazy_setting(Some("0")), Some(false));
+    for invalid in [
+        "", " 0", "0 ", "00", "2", "-1", "true", "false", "on", "off",
+    ] {
+        assert_eq!(embed_lazy_setting(Some(invalid)), None, "{invalid:?}");
+    }
+}
+
+/// SPEED-2026-12-04-QWEN4-EMBED-LAZY, the exactness contract: with rows read on demand, the
+/// embedding rows (boundary, repeated, random and spaced ids, alone and in threaded batches),
+/// the logits of a two-chunk prompt and of the decode steps after it, the live state, and a
+/// verification with its commit all have the bytes the resident table gives. Ids past the
+/// vocabulary are refused in both modes.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn lazy_embeddings_match_resident() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let vocab = model.dims.vocab as u32;
+    let hidden = model.dims.hidden as usize;
+    let mut ids = vec![0, 1, vocab - 1, vocab - 1, 0];
+    let mut seed = 0x2026_1204_e3be_d000_u64;
+    ids.extend((0..256).map(|_| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % u64::from(vocab)) as u32
+    }));
+    ids.extend((0..64).map(|i| i * (vocab / 64)));
+    let prompt = prompt_tokens(PREFILL_CHUNK + 188);
+    let decode = [
+        279u32, 3974, 13, 576, 916, 11, 330, 8829, 1052, 785, 13876, 38835, 34208, 15678, 5562,
+        1549,
+    ];
+    let drafts = [323u32, 1549, 13];
+
+    type Run = (
+        Vec<u8>,
+        Vec<Vec<u8>>,
+        Vec<Vec<u8>>,
+        Vec<Vec<u8>>,
+        Vec<Vec<u8>>,
+    );
+    let run = |model: &mut Qwen4Moe, lazy: bool| -> Result<Run> {
+        model.set_lazy_embeddings(lazy)?;
+        ensure!(matches!(model.embeddings, Embeddings::Lazy { .. }) == lazy);
+        model.reset();
+        let rows = model.embedding_rows(&ids)?;
+        ensure!(rows.shape() == [ids.len() as i32, hidden as i32]);
+        let rows = rows.to_bytes()?;
+        ensure!(rows.len() == ids.len() * hidden * 2);
+        let single = ids
+            .iter()
+            .take(8)
+            .map(|&id| model.embedding_rows(&[id])?.to_bytes())
+            .collect::<Result<Vec<_>>>()?;
+        for (i, row) in single.iter().enumerate() {
+            ensure!(
+                row[..] == rows[i * hidden * 2..(i + 1) * hidden * 2],
+                "row {i}"
+            );
+        }
+        ensure!(model.embedding_rows(&[vocab]).is_err());
+        let logits = continue_bytes(model, &prompt, &decode)?;
+        ensure!(logits.len() == 1 + decode.len());
+        let state = state_bytes(model)?;
+        let verified = model.verify_rows(&drafts)?.to_bytes()?;
+        model.commit_verified(2)?;
+        let mut after = state_bytes(model)?;
+        after.push(verified);
+        after.push(model.forward(785)?.to_bytes()?);
+        Ok((rows, single, logits, state, after))
+    };
+    let resident = run(&mut model, false)?;
+    let lazy = run(&mut model, true)?;
+    let back = run(&mut model, false)?;
+    ensure!(resident.0 == lazy.0, "embedding rows differ");
+    ensure!(
+        first_difference(&resident.1, &lazy.1).is_none(),
+        "single rows differ"
+    );
+    ensure!(
+        first_difference(&resident.2, &lazy.2).is_none(),
+        "logits differ at step {:?}",
+        first_difference(&resident.2, &lazy.2)
+    );
+    ensure!(
+        first_difference(&resident.3, &lazy.3).is_none(),
+        "state differs at array {:?}",
+        first_difference(&resident.3, &lazy.3)
+    );
+    ensure!(
+        first_difference(&resident.4, &lazy.4).is_none(),
+        "verification differs at array {:?}",
+        first_difference(&resident.4, &lazy.4)
+    );
+    // the comparison is not vacuous: rows hold distinct finite values and the runs repeat
+    ensure!(resident.0[..hidden * 2] != resident.0[hidden * 2..hidden * 4]);
+    ensure!(resident.0 == back.0 && first_difference(&resident.2, &back.2).is_none());
+    // a row shifted by one id is seen
+    let shifted = ids.iter().map(|&id| (id + 1) % vocab).collect::<Vec<_>>();
+    ensure!(model.embedding_rows(&shifted)?.to_bytes()? != resident.0);
+    println!(
+        "EMBED_LAZY ids={} values={} logits={} states={} verified={}",
+        ids.len(),
+        resident.0.len() / 2,
+        resident.2.len(),
+        resident.3.len(),
+        resident.4.len()
+    );
+    Ok(())
+}
+
+/// SPEED-2026-12-05-QWEN4-QSA-SLICES: the slices cover the rows in order; a pass that fits the
+/// budget (or a zero budget) is not cut; a cut pass uses the largest slice width that fits (64
+/// when none does), every slice but the last has that width, and the last one holds between
+/// half a slice and a slice and a half, so no slice is short enough for MLX's few-row kernel.
+#[test]
+fn qsa_row_slices_cover_the_rows_within_the_budget() {
+    let fits = |heads: i32, keys: i32, rows: i32, budget: u64| {
+        2 * heads as u128 * keys as u128 * rows as u128 <= u128::from(budget)
+    };
+    let mut cut = 0usize;
+    for heads in [4, 16] {
+        for keys in [
+            1, 2048, 4096, 16_383, 16_384, 16_385, 32_768, 32_769, 69_632, 262_144,
+        ] {
+            for budget in [0u64, 1, 1 << 20, 64 << 20, 256 << 20, 4096 << 20] {
+                for rows in 0..=1100 {
+                    let slices = qsa_row_slices(rows, keys, heads, budget);
+                    let label = format!("heads {heads} keys {keys} budget {budget} rows {rows}");
+                    assert_eq!(slices.first().map(|s| s.0), Some(0), "{label}");
+                    assert_eq!(slices.last().map(|s| s.1), Some(rows), "{label}");
+                    assert!(slices.windows(2).all(|w| w[0].1 == w[1].0), "{label}");
+                    if budget == 0 || rows == 0 || fits(heads, keys, rows, budget) {
+                        assert_eq!(slices.len(), 1, "{label}");
+                        continue;
+                    }
+                    let width = [256, 128, 64]
+                        .into_iter()
+                        .find(|&w| fits(heads, keys, w, budget))
+                        .unwrap_or(64);
+                    if slices.len() == 1 {
+                        assert!(rows < width + width / 2, "{label}");
+                        continue;
+                    }
+                    cut += 1;
+                    let (last, full) = slices.split_last().unwrap();
+                    assert!(full.iter().all(|s| s.1 - s.0 == width), "{label}");
+                    let tail = last.1 - last.0;
+                    assert!(tail >= width / 2 && tail < width + width / 2, "{label}");
+                    assert!(slices.iter().all(|s| s.1 - s.0 > 8), "{label}");
+                }
+            }
+        }
+    }
+    assert!(cut > 10_000, "only {cut} cut passes");
+    // a 512-row chunk with 16 heads: one pass up to 16 384 keys, then 256, 128 and 64 rows
+    let chunk = |keys| qsa_row_slices(512, keys, 16, QSA_SLICE_BUDGET_DEFAULT);
+    assert_eq!(chunk(16_384), [(0, 512)]);
+    assert_eq!(chunk(16_385), [(0, 256), (256, 512)]);
+    assert_eq!(chunk(32_768).len(), 2);
+    assert_eq!(chunk(32_769).len(), 4);
+    assert_eq!(chunk(65_536).len(), 4);
+    assert_eq!(chunk(69_632).len(), 8);
+    assert_eq!(chunk(262_144).len(), 8);
+    assert_eq!(
+        qsa_row_slices(188, 69_632, 16, QSA_SLICE_BUDGET_DEFAULT),
+        [(0, 64), (64, 128), (128, 188)]
+    );
+    assert_eq!(
+        qsa_row_slices(121, 69_632, 16, QSA_SLICE_BUDGET_DEFAULT),
+        [(0, 64), (64, 121)]
+    );
+    assert_eq!(
+        qsa_row_slices(120, 69_632, 16, QSA_SLICE_BUDGET_DEFAULT),
+        [(0, 120)]
+    );
+    // degenerate shapes do not panic
+    assert_eq!(qsa_row_slices(-3, 10, 16, 1), [(0, 0)]);
+    assert_eq!(qsa_row_slices(512, i32::MAX, i32::MAX, 1).len(), 8);
+}
+
+/// SPEED-2026-12-05-QWEN4-QSA-SLICES / CACHE-TRIM: strict settings.
+#[test]
+fn qwen4_memory_settings_are_strict() {
+    assert_eq!(qsa_slice_setting("0"), Some(0));
+    assert_eq!(qsa_slice_setting("1"), Some(1 << 20));
+    assert_eq!(qsa_slice_setting("256"), Some(QSA_SLICE_BUDGET_DEFAULT));
+    assert_eq!(qsa_slice_setting("4096"), Some(4096 << 20));
+    for invalid in [
+        "",
+        "-1",
+        "+1",
+        "1.0",
+        " 2",
+        "2 ",
+        "x",
+        "0x2",
+        "4097",
+        "18446744073709551616",
+    ] {
+        assert_eq!(qsa_slice_setting(invalid), None, "{invalid:?}");
+    }
+    assert_eq!(cache_trim_setting(None), Some(true));
+    assert_eq!(cache_trim_setting(Some("1")), Some(true));
+    assert_eq!(cache_trim_setting(Some("0")), Some(false));
+    for invalid in ["", " 0", "0 ", "00", "2", "-1", "true", "off"] {
+        assert_eq!(cache_trim_setting(Some(invalid)), None, "{invalid:?}");
+    }
+    // a trim follows a prompt or a grown cache, and nothing when it is off
+    for rows in [0usize, 1, 2, 512] {
+        for grew in [false, true] {
+            assert_eq!(
+                trim_after(true, rows, grew),
+                rows > 1 || grew,
+                "{rows} {grew}"
+            );
+            assert!(!trim_after(false, rows, grew));
+        }
+    }
+}
+
+/// SPEED-2026-12-05-QWEN4-QSA-SLICES, component oracle at the real attention shape (16 heads
+/// over 2 key heads of 256, no model): the masked attention of prompt rows cut in slices of
+/// 256, 128 and 64 rows has the bytes of the one-pass attention, for whole chunks and for
+/// chunks with a remainder.
+#[test]
+#[ignore = "physical Apple GPU"]
+fn qsa_sliced_attention_matches_one_pass() -> Result<()> {
+    let d = Dims {
+        heads: 16,
+        kv_heads: 2,
+        head_dim: 256,
+        index_blocks: 512,
+        ..test_dims(512)
+    };
+    let end = 12_000;
+    let blocks = end / d.ratio;
+    let mut qsa = bare_qsa(
+        d,
+        &Array::zeros_dtype(&[blocks, d.index_dim], Dtype::Float16)?,
+        end,
+    );
+    let cache_values = |seed| -> Result<Array> {
+        Array::from_f32(
+            &noise(seed, (d.kv_heads * end * d.head_dim) as usize),
+            &[1, d.kv_heads, end, d.head_dim],
+        )?
+        .astype(Dtype::Float16)
+    };
+    qsa.keys.append(&cache_values(131)?)?;
+    qsa.values.append(&cache_values(137)?)?;
+    let scale = 1. / (d.head_dim as f32).sqrt();
+    let per_row = 2 * d.heads as u64 * end as u64;
+    for (case, rows) in [512, 300, 188].into_iter().enumerate() {
+        let start = end - rows;
+        let query = Array::from_f32(
+            &noise(141 + case as u64, (d.heads * rows * d.head_dim) as usize),
+            &[1, d.heads, rows, d.head_dim],
+        )?
+        .astype(Dtype::Float16)?;
+        let reduced = Array::from_f32(
+            &noise(151 + case as u64, (rows * blocks) as usize),
+            &[rows, blocks],
+        )?;
+        let mask = qsa.sparse_mask(&reduced, rows, start, end)?;
+        qsa.slice_budget = 0;
+        let whole = qsa
+            .masked_attention(&query, qsa.keys.view()?, qsa.values.view()?, scale, &mask)?
+            .to_bytes()?;
+        ensure!(whole.len() == (d.heads * rows * d.head_dim) as usize * 2);
+        let values = Array::from_bytes(&whole, &[d.heads * rows * d.head_dim], Dtype::Float16)?
+            .astype(Dtype::Float32)?
+            .to_f32()?;
+        ensure!(values.iter().all(|v| v.is_finite()), "non-finite attention");
+        // the selection matters: the causal attention without it gives other bytes
+        let causal =
+            Array::sdpa(&query, qsa.keys.view()?, qsa.values.view()?, scale, true)?.to_bytes()?;
+        ensure!(causal != whole, "rows {rows}: the mask selects nothing");
+        let mut cut = 0;
+        for width in QSA_SLICE_ROWS {
+            qsa.slice_budget = per_row * width as u64;
+            let slices = qsa_row_slices(rows, end, d.heads, qsa.slice_budget);
+            if slices.len() == 1 {
+                continue;
+            }
+            ensure!(slices[0] == (0, width), "rows {rows}: slices of {width}");
+            cut += 1;
+            let sliced = qsa
+                .masked_attention(&query, qsa.keys.view()?, qsa.values.view()?, scale, &mask)?
+                .to_bytes()?;
+            let differing = whole
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(sliced.as_chunks::<2>().0)
+                .filter(|(a, b)| a != b)
+                .count();
+            ensure!(
+                sliced.len() == whole.len() && differing == 0,
+                "rows {rows}, slices of {width}: {differing} of {} values differ",
+                whole.len() / 2
+            );
+        }
+        ensure!(cut >= 2, "rows {rows}: only {cut} slice widths were cut");
+        println!(
+            "QSA_SLICES rows={rows} keys={end} widths_cut={cut} values={}",
+            whole.len() / 2
+        );
+    }
+    Ok(())
+}
+
+/// Sets the score budget of every QSA layer of the trunk.
+fn set_slice_budget(model: &mut Qwen4Moe, budget: u64) {
+    for layer in &mut model.layers {
+        if let Mixer::Qsa(qsa) = &mut layer.mixer {
+            qsa.slice_budget = budget;
+        }
+    }
+}
+
+/// SPEED-2026-12-05-QWEN4-QSA-SLICES on the real model: a prompt past the sparse-attention
+/// threshold read with sliced prompt attention (64-row slices) has the logits and the live
+/// state of the one-pass attention, as have the decode steps after it.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn sliced_prompt_attention_is_bit_identical() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let prompt = prompt_tokens(4096 + PREFILL_CHUNK + 188);
+    let decode = [279u32, 3974, 13, 576, 916, 11, 330, 8829];
+    let budget = 1u64 << 20;
+    ensure!(
+        qsa_row_slices(PREFILL_CHUNK as i32, 4096, model.dims.heads, budget).len() == 8,
+        "the budget does not cut a chunk in 64-row slices"
+    );
+    type Run = (Vec<Vec<u8>>, Vec<Vec<u8>>);
+    let run = |model: &mut Qwen4Moe, budget: u64| -> Result<Run> {
+        set_slice_budget(model, budget);
+        model.reset();
+        let logits = continue_bytes(model, &prompt, &decode)?;
+        Ok((logits, state_bytes(model)?))
+    };
+    let whole = run(&mut model, 0)?;
+    let sliced = run(&mut model, budget)?;
+    ensure!(whole.0.len() == 1 + decode.len());
+    ensure!(
+        first_difference(&whole.0, &sliced.0).is_none(),
+        "logits differ at step {:?}",
+        first_difference(&whole.0, &sliced.0)
+    );
+    ensure!(
+        first_difference(&whole.1, &sliced.1).is_none(),
+        "state differs at array {:?}",
+        first_difference(&whole.1, &sliced.1)
+    );
+    println!(
+        "QSA_SLICES model logits={} states={}",
+        whole.0.len(),
+        whole.1.len()
+    );
+    Ok(())
+}
+
+/// SPEED-2026-12-05-QWEN4-CACHE-TRIM on the real model: with the trim, logits and state keep
+/// their bytes, and the allocator holds fewer free bytes after a prompt and after the decode
+/// step that grows the QSA caches past 1 024 rows.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn cache_trim_keeps_values_and_returns_free_buffers() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let prompt = prompt_tokens(1020);
+    let decode = [279u32, 3974, 13, 576, 916, 11, 330, 8829];
+    type Run = (Vec<Vec<u8>>, Vec<Vec<u8>>, u64, u64);
+    let run = |model: &mut Qwen4Moe, trim: bool| -> Result<Run> {
+        model.trim_cache = trim;
+        model.reset();
+        crate::array::clear_cache()?;
+        let mut logits = vec![model.forward_tokens(&prompt)?.to_bytes()?];
+        let after_prompt = crate::array::memory_stats(false)?.mlx_cache_bytes;
+        for &token in &decode {
+            logits.push(model.forward(token)?.to_bytes()?);
+        }
+        ensure!(model.position() > 1024, "the caches did not grow");
+        let after_growth = crate::array::memory_stats(false)?.mlx_cache_bytes;
+        Ok((logits, state_bytes(model)?, after_prompt, after_growth))
+    };
+    let kept = run(&mut model, false)?;
+    let trimmed = run(&mut model, true)?;
+    ensure!(
+        first_difference(&kept.0, &trimmed.0).is_none(),
+        "logits differ"
+    );
+    ensure!(
+        first_difference(&kept.1, &trimmed.1).is_none(),
+        "state differs"
+    );
+    println!(
+        "CACHE_TRIM free bytes after prompt {} -> {}, after growth {} -> {}",
+        kept.2, trimmed.2, kept.3, trimmed.3
+    );
+    ensure!(trimmed.2 < kept.2, "the prompt trim returned nothing");
+    ensure!(trimmed.3 <= kept.3, "the growth trim kept more");
+    Ok(())
+}
+
 /// SPEED-2026-12-04-QWEN4-PCACHE: a rewound cache is the cache that never went further.
 #[test]
 fn cache_rewind_matches_a_cache_that_stopped_there() -> Result<()> {
@@ -1444,9 +1863,54 @@ fn greedy(logits: &Array) -> Result<u32> {
         .context("no greedy token")
 }
 
+/// A greedy MTP decode of `steps` tokens after `tokens` from reset caches, with the prompt
+/// logits' bytes and the session's counters.
+fn mtp_greedy_tokens(
+    model: &mut Qwen4Moe,
+    head: &mut Qwen4MtpHead,
+    tokens: &[u32],
+    depth: usize,
+    steps: usize,
+    lookup: bool,
+) -> Result<(Vec<u8>, Vec<u32>, Qwen4MtpSession)> {
+    model.reset();
+    head.reset();
+    let logits = mtp_prefill(model, head, tokens)?;
+    assert_eq!(head.position(), model.position() - 1);
+    let mut session = Qwen4MtpSession::new(depth)?;
+    if lookup {
+        session.enable_prompt_lookup(tokens);
+    }
+    let limit = model.context_limit() as usize;
+    let mut emitted = vec![greedy(&logits)?];
+    while emitted.len() <= steps {
+        let anchor = *emitted.last().context("anchor")?;
+        let next = session.advance_sampled(
+            model,
+            head,
+            anchor,
+            limit,
+            steps + 1 - emitted.len(),
+            |_| true,
+            None,
+        )?;
+        emitted.push(next);
+    }
+    assert_eq!(
+        head.position(),
+        model.position() - 1,
+        "head follows the trunk"
+    );
+    Ok((logits.to_bytes()?, emitted, session))
+}
+
 /// ENGINE-2026-12-04-QWEN4-MTP end to end: at depths 1, 2 and 3 the greedy MTP session emits
 /// the tokens of the plain greedy decode, the head's prefill leaves the trunk logits
 /// untouched, and the head does draft (accepted and rejected cycles both counted).
+///
+/// ENGINE-2026-12-04-QWEN4-MTP-BOOSTS: the same holds for every draft variant: device chain
+/// with the compact projection (default), with EVICT, with prompt lookup (on a prompt that
+/// repeats itself, where lookup must draft), and with the full head.
 #[test]
 #[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
 fn mtp_greedy_session_matches_greedy_decode() -> Result<()> {
@@ -1456,53 +1920,55 @@ fn mtp_greedy_session_matches_greedy_decode() -> Result<()> {
     assert!(model.has_mtp_head(), "the test checkpoint must carry mtp.*");
     let path = model.checkpoint_path().to_path_buf();
     let mut head = Qwen4MtpHead::load(&path, &model)?;
+    assert!(
+        head.compact(),
+        "the compact projection must be prepared for this checkpoint"
+    );
+    assert!(!head.evict(), "EVICT is opt-in");
     const STEPS: usize = 96;
-    for prompt in [600usize, 2600] {
-        let tokens = prompt_tokens(prompt);
+    let repeated = {
+        let mut tokens = prompt_tokens(700);
+        tokens.extend_from_within(..300);
+        tokens
+    };
+    let prompts = [prompt_tokens(600), prompt_tokens(2600), repeated];
+    let mut references = Vec::new();
+    for tokens in &prompts {
         model.reset();
-        let plain = model.forward_tokens(&tokens)?;
+        let plain = model.forward_tokens(tokens)?;
         let mut reference = vec![greedy(&plain)?];
         while reference.len() <= STEPS {
             let logits = model.forward(*reference.last().context("anchor")?)?;
             reference.push(greedy(&logits)?);
         }
-        for depth in 1..=3 {
-            model.reset();
-            head.reset();
-            let logits = mtp_prefill(&mut model, &mut head, &tokens)?;
-            assert_eq!(
-                logits.to_bytes()?,
-                plain.to_bytes()?,
-                "prefill logits with the head"
-            );
-            assert_eq!(head.position(), model.position() - 1);
-            let mut session = Qwen4MtpSession::new(depth)?;
-            let limit = model.context_limit() as usize;
-            let mut emitted = vec![greedy(&logits)?];
-            while emitted.len() <= STEPS {
-                let anchor = *emitted.last().context("anchor")?;
-                let next = session.advance_sampled(
-                    &mut model,
-                    &mut head,
-                    anchor,
-                    limit,
-                    STEPS + 1 - emitted.len(),
-                    None,
-                )?;
-                emitted.push(next);
+        references.push((plain.to_bytes()?, reference));
+    }
+    for variant in ["compact", "compact+evict", "compact+lookup", "full"] {
+        head.set_evict(variant.contains("evict"));
+        if variant == "full" {
+            head.use_full_head();
+        }
+        let lookup = variant.contains("lookup");
+        for (tokens, (plain, reference)) in prompts.iter().zip(&references) {
+            for depth in 1..=3 {
+                let (logits, emitted, session) =
+                    mtp_greedy_tokens(&mut model, &mut head, tokens, depth, STEPS, lookup)?;
+                let label = format!("{variant} prompt {} depth {depth}", tokens.len());
+                assert_eq!(&logits, plain, "{label}: prefill logits with the head");
+                assert_eq!(&emitted, reference, "{label}");
+                assert!(session.blocks > 0 && session.proposed >= session.blocks);
+                assert!(session.accepted <= session.proposed);
+                if lookup && tokens.len() == 1000 {
+                    assert!(session.lookup_blocks > 0, "{label}: lookup never drafted");
+                }
+                if !lookup {
+                    assert_eq!(session.lookup_blocks, 0, "{label}");
+                }
+                eprintln!(
+                    "qwen4 mtp {label}: {} cycles ({} lookup), {}/{} drafts accepted",
+                    session.blocks, session.lookup_blocks, session.accepted, session.proposed
+                );
             }
-            assert_eq!(emitted, reference, "prompt {prompt} depth {depth}");
-            assert!(session.blocks > 0 && session.proposed >= session.blocks);
-            assert!(session.accepted <= session.proposed);
-            assert_eq!(
-                head.position(),
-                model.position() - 1,
-                "head follows the trunk"
-            );
-            eprintln!(
-                "qwen4 mtp prompt {prompt} depth {depth}: {} cycles, {}/{} drafts accepted",
-                session.blocks, session.accepted, session.proposed
-            );
         }
     }
     Ok(())
@@ -1534,6 +2000,7 @@ fn mtp_prefix_resume_matches_cold_prefill() -> Result<()> {
                 anchor,
                 limit,
                 41 - emitted.len(),
+                |_| true,
                 None,
             )?);
         }
@@ -1577,6 +2044,275 @@ fn mtp_prefix_resume_matches_cold_prefill() -> Result<()> {
     let fresh = head.prefix()?;
     head.reset();
     assert!(!head.can_resume(&fresh, model.position()));
+    Ok(())
+}
+
+/// ENGINE-2026-12-04-QWEN4-MTP-BOOSTS (Q4M-CHAIN): the head's cache after one grouped
+/// extension of 2 to 4 rows holds the bytes of one extension per row, from the same prefix.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn mtp_batched_extend_matches_row_extend() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let path = model.checkpoint_path().to_path_buf();
+    let mut head = Qwen4MtpHead::load(&path, &model)?;
+    let mut checked = 0;
+    // prompts whose head cache ends inside an indexer block and right before its end
+    for prompt in [600usize, 2600, 1023] {
+        let tokens = prompt_tokens(prompt + 4);
+        model.reset();
+        head.reset();
+        mtp_prefill(&mut model, &mut head, &tokens[..prompt])?;
+        // the trunk rows of the next tokens, as a commit would return them
+        let mut rows = Vec::new();
+        let mut hidden = model.mtp_hidden()?.try_clone()?;
+        for &token in &tokens[prompt..] {
+            rows.push(hidden.try_clone()?);
+            model.forward(token)?;
+            hidden = model.mtp_hidden()?.try_clone()?;
+        }
+        let pairs = &tokens[prompt..];
+        // a resumed prefix renews the head's epoch: take the base again after each resume
+        let offset = head.position() + 1;
+        for count in 2..=4 {
+            let base = head.prefix()?;
+            for (row, &token) in rows.iter().zip(pairs).take(count) {
+                head.extend_cache(&model, row, &[token])?;
+            }
+            head.eval_cache()?;
+            let serial = head.cache_bytes()?;
+            assert!(head.resume(&base, offset)?, "back to the prefix");
+            let base = head.prefix()?;
+            head.extend_cache_rows(&model, &rows[..count], &pairs[..count])?;
+            head.eval_cache()?;
+            assert_eq!(
+                head.cache_bytes()?,
+                serial,
+                "prompt {prompt}: {count} grouped rows"
+            );
+            assert!(head.resume(&base, offset)?, "back to the prefix");
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 9);
+    // mismatched rows and tokens are refused
+    assert!(head.extend_cache_rows(&model, &[], &[]).is_err());
+    let row = model.mtp_hidden()?.try_clone()?;
+    assert!(
+        head.extend_cache_rows(&model, &[row.try_clone()?, row], &[13])
+            .is_err()
+    );
+    Ok(())
+}
+
+/// ENGINE-2026-12-04-QWEN4-MTP-BOOSTS (Q4M-CHAIN, diagnostic): the device chain proposes the
+/// host chain's tokens. Its argmax reads the scores rather than their log-probabilities, so a
+/// tie broken differently is reported, not failed; anything else fails.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn mtp_device_chain_matches_host_chain() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let path = model.checkpoint_path().to_path_buf();
+    let mut head = Qwen4MtpHead::load(&path, &model)?;
+    let mut compared = 0;
+    let mut different = 0;
+    for full in [false, true] {
+        if full {
+            head.use_full_head();
+        }
+        for evict in [false, true] {
+            head.set_evict(evict);
+            let tokens = prompt_tokens(640);
+            model.reset();
+            head.reset();
+            mtp_prefill(&mut model, &mut head, &tokens[..600])?;
+            for &anchor in &tokens[600..] {
+                let hidden = model.mtp_hidden()?.try_clone()?;
+                let (device, host) = head.both_chains(&model, &hidden, anchor, 3)?;
+                assert_eq!(device.len(), 3);
+                compared += 1;
+                if device != host {
+                    different += 1;
+                    eprintln!(
+                        "chain difference (full {full}, evict {evict}): {device:?} vs {host:?}"
+                    );
+                }
+                // the chain left the anchor's pair in the head: the trunk reads the anchor
+                model.forward(anchor)?;
+                assert_eq!(head.position(), model.position() - 1);
+            }
+        }
+    }
+    eprintln!("qwen4 mtp device chain: {different} of {compared} chains differ");
+    assert!(
+        different * 20 <= compared,
+        "{different} of {compared} chains differ: more than argmax ties"
+    );
+    Ok(())
+}
+
+/// ENGINE-2026-12-04-QWEN4-MTP-BOOSTS (Q4M-HEAD): the compact projection's scores follow the
+/// full EXL3 head on its rows (relative error of the score vector below 0.2, the Q4 bound of
+/// the 3.6 head) and its argmax agreement is reported.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn mtp_compact_scores_follow_the_full_head() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let path = model.checkpoint_path().to_path_buf();
+    let mut head = Qwen4MtpHead::load(&path, &model)?;
+    assert!(head.compact(), "no compact projection for this checkpoint");
+    let tokens = prompt_tokens(632);
+    model.reset();
+    head.reset();
+    mtp_prefill(&mut model, &mut head, &tokens[..600])?;
+    let (mut agreed, mut worst) = (0usize, 0f64);
+    for &anchor in &tokens[600..] {
+        let hidden = model.mtp_hidden()?.try_clone()?;
+        let (compact, full, ids) = head.compact_and_full_scores(&model, &hidden, anchor)?;
+        assert_eq!(compact.len(), 79_616);
+        assert_eq!((full.len(), ids.len()), (compact.len(), compact.len()));
+        assert!(compact.iter().chain(&full).all(|v| v.is_finite()));
+        let error = compact
+            .iter()
+            .zip(&full)
+            .map(|(a, b)| f64::from(a - b).powi(2))
+            .sum::<f64>()
+            .sqrt()
+            / full
+                .iter()
+                .map(|b| f64::from(*b).powi(2))
+                .sum::<f64>()
+                .sqrt();
+        worst = worst.max(error);
+        let top = |values: &[f32]| {
+            values
+                .iter()
+                .enumerate()
+                .fold((0, f32::NEG_INFINITY), |best, (i, &v)| {
+                    if v > best.1 { (i, v) } else { best }
+                })
+                .0
+        };
+        agreed += usize::from(top(&compact) == top(&full));
+        // the scores left the head unchanged: both read the anchor
+        model.forward(anchor)?;
+        head.extend_cache(&model, &hidden, &[anchor])?;
+        assert_eq!(head.position(), model.position() - 1);
+    }
+    eprintln!("qwen4 compact head: worst relative error {worst:.4}, argmax agreement {agreed}/32");
+    assert!(worst < 0.2, "compact scores drift: {worst}");
+    Ok(())
+}
+
+/// ENGINE-2026-12-04-QWEN4-MTP-BOOSTS (Q4M-DIAG): median wall time of a target-only step
+/// and of the MTP cycle phases (draft, verification + acceptance, commit + extension) per
+/// depth and variant, from the test-only cycle markers. Warmup first, then alternating
+/// order. A measurement, not a check: it prints `qwen4 mtp profile` lines.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU; run alone"]
+fn mtp_cycle_profile() -> Result<()> {
+    use super::mtp::cycle_trace;
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let path = model.checkpoint_path().to_path_buf();
+    let mut head = Qwen4MtpHead::load(&path, &model)?;
+    const STEPS: usize = 64;
+    let tokens = prompt_tokens(600);
+    let median = |mut values: Vec<f64>| -> f64 {
+        if values.is_empty() {
+            return f64::NAN;
+        }
+        values.sort_by(f64::total_cmp);
+        values[values.len() / 2]
+    };
+    let millis = |a: std::time::Instant, b: std::time::Instant| (b - a).as_secs_f64() * 1e3;
+    // target-only steps
+    let mut ar = Vec::new();
+    for _ in 0..2 {
+        model.reset();
+        let mut token = greedy(&model.forward_tokens(&tokens)?)?;
+        for _ in 0..STEPS {
+            let started = std::time::Instant::now();
+            let logits = model.forward(token)?;
+            token = greedy(&logits)?;
+            ar.push(started.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+    eprintln!(
+        "qwen4 mtp profile ar step: median {:.2} ms over {}",
+        median(ar),
+        STEPS * 2
+    );
+    let variants = ["compact", "full"];
+    let mut order = Vec::new();
+    for repeat in 0..3 {
+        for depth in 1..=3 {
+            for index in 0..variants.len() {
+                order.push((repeat, depth, variants[(index + repeat) % variants.len()]));
+            }
+        }
+    }
+    let compact = head.compact();
+    let mut full_head = Qwen4MtpHead::load(&path, &model)?;
+    full_head.use_full_head();
+    // warmup of both heads
+    mtp_greedy_tokens(&mut model, &mut head, &tokens, 3, 8, false)?;
+    mtp_greedy_tokens(&mut model, &mut full_head, &tokens, 3, 8, false)?;
+    let mut phases: std::collections::BTreeMap<(usize, &str), [Vec<f64>; 4]> = Default::default();
+    for (_, depth, variant) in order {
+        let head = if variant == "compact" {
+            &mut head
+        } else {
+            &mut full_head
+        };
+        if variant == "compact" && !compact {
+            continue;
+        }
+        cycle_trace::start();
+        mtp_greedy_tokens(&mut model, head, &tokens, depth, STEPS, false)?;
+        let trace = cycle_trace::take();
+        let entry = phases.entry((depth, variant)).or_default();
+        let mut start = None;
+        let mut marks = std::collections::HashMap::new();
+        for &(label, at) in &trace.marks {
+            match label {
+                "cycle_start" => {
+                    start = Some(at);
+                    marks.clear();
+                }
+                "cycle_end" => {
+                    if let (Some(s), Some(&d), Some(&a)) =
+                        (start, marks.get("draft_ready"), marks.get("accept_ready"))
+                    {
+                        entry[0].push(millis(s, d));
+                        entry[1].push(millis(d, a));
+                        entry[2].push(millis(a, at));
+                        entry[3].push(millis(s, at));
+                    }
+                    start = None;
+                }
+                other => {
+                    marks.insert(other, at);
+                }
+            }
+        }
+    }
+    for ((depth, variant), [draft, verify, commit, cycle]) in phases {
+        eprintln!(
+            "qwen4 mtp profile depth {depth} {variant}: cycles {} draft {:.2} verify+accept {:.2} commit+extend-graph {:.2} cycle {:.2} ms (medians)",
+            cycle.len(),
+            median(draft),
+            median(verify),
+            median(commit),
+            median(cycle)
+        );
+    }
     Ok(())
 }
 
