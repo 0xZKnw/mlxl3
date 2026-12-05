@@ -128,6 +128,44 @@ enum AppUpdateState: Equatable {
     }
 }
 
+/// What the detached installer left when it could not replace the app: the release it was
+/// installing and its exit code. The previous app reads it at launch.
+struct UpdateInstallFailure: Equatable, Sendable {
+    let version: String
+    let build: Int
+    let code: Int
+
+    /// `<version> <build> <exit code>`, exactly as the installer script writes it.
+    init?(record: String) {
+        let fields = record.split(separator: " ", omittingEmptySubsequences: false)
+        guard record.utf8.count <= 64, fields.count == 3, SemanticVersion(String(fields[0])) != nil,
+              fields[0].utf8.allSatisfy({ (48...57).contains($0) || $0 == 46 }),
+              fields[1...].allSatisfy({ !$0.isEmpty && $0.count <= 9 && $0.utf8.allSatisfy { (48...57).contains($0) } }),
+              let build = Int(fields[1]), let code = Int(fields[2]), (1...255).contains(code) else { return nil }
+        version = String(fields[0]); self.build = build; self.code = code
+    }
+
+    var reason: String {
+        switch code {
+        case 20: L("l’app installée n’a pas pu être déplacée (droits sur son dossier, ou macOS a bloqué la modification de l’app)",
+                   "the installed app could not be moved (permissions on its folder, or macOS blocked changing the app)")
+        case 21: L("la nouvelle app n’a pas pu être copiée (espace disque ou droits sur le dossier)",
+                   "the new app could not be copied (disk space or permissions on the folder)")
+        case 22: L("MLXL3 ne s’est pas fermé à temps", "MLXL3 did not quit in time")
+        case 23: L("l’installation a été interrompue", "the installation was interrupted")
+        case 24: L("la nouvelle app n’a pas passé les vérifications (signature, version ou moteur)",
+                   "the new app did not pass verification (signature, version or engine)")
+        case 25: L("la nouvelle app n’a pas pu être lancée", "the new app could not be opened")
+        default: L("erreur inattendue", "unexpected error")
+        }
+    }
+
+    var message: String {
+        L("La version \(version) n’a pas pu être installée : \(reason) (code \(code)). L’app précédente a été conservée. Tu peux réessayer, ou installer le DMG à la main depuis la page de la release.",
+          "Version \(version) could not be installed: \(reason) (code \(code)). The previous app was kept. You can retry, or install the DMG by hand from the release page.")
+    }
+}
+
 struct SemanticVersion: Comparable, Sendable {
     let components: [Int]
 
@@ -208,7 +246,10 @@ final class UpdateManager: ObservableObject {
     @Published private(set) var engineDownloadProgress: UpdateDownloadProgress?
     @Published private(set) var currentEngineVersion: String
     @Published private(set) var updateChannel: UpdateChannel
+    /// The last installation that failed after the app had quit, until dismissed or retried.
+    @Published private(set) var installFailure: UpdateInstallFailure?
 
+    private let installFailureRecord: URL?
     private var runtimeObservation: AnyCancellable?
     private var identityRefreshID = UUID()
     private let preferences: UserDefaults
@@ -232,7 +273,8 @@ final class UpdateManager: ObservableObject {
         )!,
         preferences: UserDefaults = .standard,
         session: URLSession = .shared,
-        cacheDirectory: URL? = nil
+        cacheDirectory: URL? = nil,
+        installFailureRecord: URL? = nil
     ) {
         self.currentVersion = currentVersion
         self.currentBuild = currentBuild ?? Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0
@@ -241,6 +283,7 @@ final class UpdateManager: ObservableObject {
         self.preferences = preferences
         self.session = session
         self.cacheDirectory = cacheDirectory
+        self.installFailureRecord = installFailureRecord
         self.updateChannel = UpdateChannel(rawValue: preferences.string(forKey: "updates.channel") ?? "") ?? .stable
         runtimeObservation = NotificationCenter.default.publisher(for: EngineRuntimeStore.identityChanged)
             .receive(on: DispatchQueue.main)
@@ -295,6 +338,50 @@ final class UpdateManager: ObservableObject {
         if case .installing = state { return true }
         if case .installing = engineState { return true }
         return false
+    }
+
+    nonisolated static var logDirectory: URL {
+        FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+            .appending(path: "Logs/MLXL3", directoryHint: .isDirectory)
+    }
+    nonisolated static var installerLog: URL { logDirectory.appending(path: "updater.log") }
+    /// Where the installer of the installed app records a failed installation.
+    nonisolated static var defaultInstallFailureRecord: URL { logDirectory.appending(path: "update-failure") }
+
+    /// Reads and removes the installer's failure record. A record for a release this app
+    /// already is (or is newer than) is stale and ignored. True when a failure is shown.
+    @discardableResult
+    func loadInstallFailure() -> Bool {
+        guard let installFailureRecord else { return false }
+        installFailure = Self.takeInstallFailure(
+            at: installFailureRecord, currentVersion: currentVersion, currentBuild: currentBuild)
+        return installFailure != nil
+    }
+
+    nonisolated static func takeInstallFailure(
+        at url: URL, currentVersion: String, currentBuild: Int
+    ) -> UpdateInstallFailure? {
+        // Never through a symbolic link, and a regular file only (the descriptor is checked,
+        // not a cached attribute of the path). Removed whatever it holds: it is shown once.
+        let descriptor = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { Darwin.close(descriptor) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0, status.st_mode & S_IFMT == S_IFREG else { return nil }
+        _ = Darwin.unlink(url.path)
+        var bytes = [UInt8](repeating: 0, count: 65)
+        let count = Darwin.read(descriptor, &bytes, bytes.count)
+        guard (0...64).contains(count), let text = String(bytes: bytes.prefix(count), encoding: .utf8),
+              let failure = UpdateInstallFailure(record: text.hasSuffix("\n") ? String(text.dropLast()) : text),
+              let failed = SemanticVersion(failure.version), let current = SemanticVersion(currentVersion),
+              failed > current || (failed == current && failure.build > currentBuild) else { return nil }
+        return failure
+    }
+
+    func dismissInstallFailure() { installFailure = nil }
+
+    func openInstallerLog() {
+        NSWorkspace.shared.activateFileViewerSelecting([Self.installerLog])
     }
 
     func startAutomaticCheck() {
@@ -398,6 +485,7 @@ final class UpdateManager: ObservableObject {
 
     func beginInstallation() async -> Installation? {
         guard !isBusy, hasReadyUpdate else { return nil }
+        installFailure = nil
         var engineInstalled = false
         if case let .ready(release, archive) = engineState {
             engineState = .installing(release)
@@ -671,10 +759,8 @@ final class UpdateManager: ObservableObject {
         let helperRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appending(path: "io.mlxl3.desktop/Installers", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: helperRoot, withIntermediateDirectories: true)
-        let logRoot = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-            .appending(path: "Logs/MLXL3", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: logRoot, withIntermediateDirectories: true)
-        let logURL = logRoot.appending(path: "updater.log")
+        try FileManager.default.createDirectory(at: logDirectory, withIntermediateDirectories: true)
+        let logURL = installerLog
         let helper = helperRoot.appending(path: "install-\(UUID().uuidString).zsh")
         try installerScript.write(to: helper, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes(
@@ -695,6 +781,7 @@ final class UpdateManager: ObservableObject {
             logURL.path,
             release.version,
             String(release.build),
+            defaultInstallFailureRecord.path,
             ]
         )
         shouldDetach = false
@@ -845,6 +932,7 @@ backup_app="${destination_app}.mlxl3-backup"
 staged_app="${destination_app}.mlxl3-stage-${$}"
 expected_version="$6"
 expected_build="$7"
+failure_path="${8:-}"
 replacing=0
 cleanup() {
     # `status` is read-only in zsh: assigning it aborted cleanup and leaked mounts.
@@ -855,6 +943,18 @@ cleanup() {
     fi
     /bin/rm -rf "$staged_app"
     /usr/bin/hdiutil detach "$mount_path" -quiet >/dev/null 2>&1 || true
+    if (( exit_code != 0 )); then
+        # The app has quit by now. A failure used to leave nothing running and no
+        # message: the previous app is reopened and told why (it reads this record).
+        echo "update failed with exit code $exit_code; previous application kept"
+        if [[ -n "$failure_path" ]]; then
+            print -r -- "$expected_version $expected_build $exit_code" > "${failure_path}.$$" \
+                && /bin/mv -f "${failure_path}.$$" "$failure_path"
+        fi
+        # Without -n: a previous app that is still running is only brought forward.
+        [[ ! -d "$destination_app" ]] || /usr/bin/open "$destination_app" \
+            || echo "previous application could not be reopened"
+    fi
     return "$exit_code"
 }
 trap cleanup EXIT
@@ -880,7 +980,6 @@ done
 
 if parent_is_alive; then
     echo "parent process did not terminate"
-    /usr/bin/hdiutil detach "$mount_path" -quiet >/dev/null 2>&1 || true
     exit 22
 fi
 
@@ -903,6 +1002,7 @@ fi
 /bin/mv "$staged_app" "$destination_app" || exit 21
 /usr/bin/open -n "$destination_app" || exit 25
 replacing=0
+[[ -z "$failure_path" ]] || /bin/rm -f "$failure_path"
 echo "new application installed; previous application retained"
 # Keep a single backup: older ones, including any left by an interrupted
 # update, are no longer needed (each one is a full copy of the app).

@@ -378,7 +378,8 @@ final class StudioModel: ObservableObject {
 
     init(
         conversationFileURL: URL = ConversationStore.defaultFileURL(),
-        updateManager: UpdateManager = UpdateManager(),
+        updateManager: UpdateManager = UpdateManager(
+            installFailureRecord: UpdateManager.defaultInstallFailureRecord),
         isPreview: Bool = false,
         preferences: UserDefaults = .standard,
         idleUnloadNow: @escaping () -> ContinuousClock.Instant = { .now },
@@ -1362,6 +1363,8 @@ final class StudioModel: ObservableObject {
         guard !isPreview else { return }
         guard !didStart else { return }
         didStart = true
+        // An update that failed after the app had quit is explained once, where it can be retried.
+        if updateManager.loadInstallFailure() { openUpdateSettings() }
         updateManager.startAutomaticCheck()
         refreshModels(autoLoad: loadModelOnStartup, isStartup: true)
     }

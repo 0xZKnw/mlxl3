@@ -41,7 +41,15 @@ extension UpdateManager {
                 ? #"{"bridge_protocol":1,"version":"1.4.5","backend":"mlx","mlx_enabled":true}"# : "[]")
             return
         }
-        if executable.lastPathComponent == "MLXL3Studio" { return }
+        if executable.lastPathComponent == "MLXL3Studio" {
+            // A fixture app asked to prove that it was launched.
+            let request = executable.deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Resources/launch-marker")
+            if let marker = try? String(contentsOf: request, encoding: .utf8) {
+                try Data("launched".utf8).write(to: URL(fileURLWithPath: marker))
+            }
+            return
+        }
         precondition(CommandLine.arguments.count == 2 || CommandLine.arguments.count == 4)
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("mlxl3-app-preflight-" + UUID().uuidString)
@@ -194,9 +202,13 @@ extension UpdateManager {
         }
         let script = root.appendingPathComponent("install-fixture.zsh")
         try UpdateManager.installerScript.write(to: script, atomically: true, encoding: .utf8)
+        // A record left by an earlier failed attempt: a successful installation removes it.
+        let failureRecord = root.appendingPathComponent("update-failure")
+        try Data("1.4.5 27 21\n".utf8).write(to: failureRecord)
         do {
             _ = try UpdateManager.runProcess("/bin/zsh", arguments: [script.path, "99999999", source.path,
-                destination.path, root.path, root.appendingPathComponent("installer.log").path, "1.4.5", "27"])
+                destination.path, root.path, root.appendingPathComponent("installer.log").path, "1.4.5", "27",
+                failureRecord.path])
         } catch {
             print(try String(contentsOf: root.appendingPathComponent("installer.log"), encoding: .utf8))
             throw error
@@ -212,6 +224,47 @@ extension UpdateManager {
         precondition(remaining.allSatisfy { !$0.contains(".mlxl3-stage-") })
         precondition(remaining.allSatisfy { !$0.contains(".mlxl3-backup.previous-") }, "stale app backups remain")
         precondition(files.fileExists(atPath: unrelated.path))
+        precondition(!files.fileExists(atPath: failureRecord.path), "stale failure record kept after success")
+        try checkInstallerFailure(root: root, source: source, script: script, failureRecord: failureRecord)
         print("Installer boundaries passed: signed Mach-O engine activation and disposable app replacement/backup")
+    }
+
+    /// The installer runs after the app has quit. When it fails, the previous app must be left
+    /// intact, reopened, and told which release failed and how.
+    static func checkInstallerFailure(root: URL, source: URL, script: URL, failureRecord: URL) throws {
+        let files = FileManager.default
+        let previous = root.appendingPathComponent("PreviousFixture.app")
+        let marker = root.appendingPathComponent("previous-launched")
+        try files.copyItem(at: source, to: previous)
+        try Data(marker.path.utf8).write(to: previous.appendingPathComponent("Contents/Resources/launch-marker"))
+        _ = try UpdateManager.runProcess("/usr/bin/codesign", arguments: ["--force", "--sign", "-", previous.path])
+        let before = try UpdateManager.sha256(at: previous.appendingPathComponent("Contents/MacOS/MLXL3Studio"))
+        let log = root.appendingPathComponent("installer-failure.log")
+        // The source is 1.4.5: announcing 9.9.9 fails the staged copy's version check (exit 24).
+        try UpdateManager.installerScript.write(to: script, atomically: true, encoding: .utf8)
+        do {
+            _ = try UpdateManager.runProcess("/bin/zsh", arguments: [script.path, "99999999", source.path,
+                previous.path, root.path, log.path, "9.9.9", "27", failureRecord.path])
+            preconditionFailure("Installer accepted a release whose version differs")
+        } catch UpdateError.commandFailed {}
+        let record = try String(contentsOf: failureRecord, encoding: .utf8)
+        precondition(record == "9.9.9 27 24\n", "unexpected failure record: " + record)
+        let text = try String(contentsOf: log, encoding: .utf8)
+        precondition(text.contains("update failed with exit code 24; previous application kept"))
+        precondition(!text.contains("previous application could not be reopened"), text)
+        let after = try UpdateManager.sha256(at: previous.appendingPathComponent("Contents/MacOS/MLXL3Studio"))
+        precondition(after == before, "previous app changed by a failed installation")
+        precondition(files.fileExists(atPath: previous.appendingPathComponent("Contents/Resources/launch-marker").path))
+        let leftovers = try files.contentsOfDirectory(atPath: root.path).filter {
+            $0.contains(".mlxl3-stage-") || $0.hasPrefix("PreviousFixture.app.") || $0.hasPrefix("update-failure.")
+        }
+        precondition(leftovers.isEmpty, "failed installation left a staged copy, a backup or a partial record")
+        let deadline = Date().addingTimeInterval(30)
+        while !files.fileExists(atPath: marker.path), Date() < deadline { Thread.sleep(forTimeInterval: 0.1) }
+        precondition(files.fileExists(atPath: marker.path), "previous app was not reopened after the failure")
+        let failure = UpdateManager.takeInstallFailure(at: failureRecord, currentVersion: "1.4.5", currentBuild: 27)
+        precondition(failure?.version == "9.9.9" && failure?.build == 27 && failure?.code == 24)
+        precondition(!files.fileExists(atPath: failureRecord.path))
+        print("Installer failure passed: previous app intact and reopened, failure recorded and read once")
     }
 }

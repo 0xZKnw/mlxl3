@@ -39,7 +39,11 @@ private final class ReleaseNotesProtocol: URLProtocol, @unchecked Sendable {
     let updater = UpdateManager(
       currentVersion: "1.0.0", currentBuild: 1,
       releasesURL: URL(string: "https://example.invalid/releases")!, preferences: preferences,
-      session: session, cacheDirectory: root)
+      session: session, cacheDirectory: root,
+      installFailureRecord: root.appendingPathComponent("update-failure"))
+    // The installer failed after the app had quit: the Updates page must say so.
+    try Data("9.0.0 5 21\n".utf8).write(to: root.appendingPathComponent("update-failure"))
+    precondition(updater.loadInstallFailure(), "Failure record was not read")
     let studio = StudioModel(
       conversationFileURL: root.appendingPathComponent("history.json"),
       updateManager: updater, isPreview: true, preferences: preferences)
@@ -51,7 +55,11 @@ private final class ReleaseNotesProtocol: URLProtocol, @unchecked Sendable {
     precondition(
       updater.hasAppUpdate && updater.latestRelease?.notes.contains("## Improvements") == true,
       "Update fixture was not loaded")
-    for (width, theme) in [(CGFloat(1000), AppTheme.dark), (CGFloat(700), AppTheme.light)] {
+    defer { AppLocalization.set(.fr) }
+    // The app's own text is checked in both languages: French, then English.
+    for (width, theme, language) in [(CGFloat(1000), AppTheme.dark, AppLanguage.fr),
+                                     (CGFloat(700), AppTheme.light, AppLanguage.en)] {
+      AppLocalization.set(language)
       let host = NSHostingView(
         rootView: AppSettingsView().environmentObject(studio).studioAppearance(theme))
       let window = NSWindow(
@@ -106,6 +114,13 @@ private final class ReleaseNotesProtocol: URLProtocol, @unchecked Sendable {
           && recognized.localizedCaseInsensitiveContains("Fixes")
           && recognized.localizedCaseInsensitiveContains("render correctly"),
         "Release note content is missing from the settings view")
+      let failureText = recognized.replacingOccurrences(of: "\n", with: " ")
+      precondition(
+        failureText.localizedCaseInsensitiveContains(language == .fr ? "pas pu" : "could not be installed")
+          && failureText.localizedCaseInsensitiveContains(language == .fr ? "Voir le journal" : "Show log")
+          && !failureText.localizedCaseInsensitiveContains(language == .fr ? "could not" : "pas pu")
+          && failureText.localizedCaseInsensitiveContains("code 21"),
+        "The failed installation is missing from the settings view, or in the wrong language")
       precondition(
         !recognized.contains("##") && !recognized.contains("**"),
         "Raw Markdown appeared in update notes")

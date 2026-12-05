@@ -426,6 +426,18 @@ private struct UpdateSettingsCard: View {
                 if case .downloading = updater.state, let progress = updater.downloadProgress {
                     UpdateTransferView(progress: progress)
                 }
+                if let failure = updater.installFailure {
+                    StudioNotice(kind: .warning, text: failure.message)
+                    HStack(spacing: 8) {
+                        Button(L("Voir le journal", "Show log"), action: updater.openInstallerLog)
+                            .accessibilityIdentifier("settings.update.failure.log")
+                        if updater.latestRelease != nil {
+                            Button(L("Page de la release", "Release page"), action: updater.openReleasePage)
+                        }
+                        Button(L("Masquer", "Dismiss"), action: updater.dismissInstallFailure)
+                    }
+                    .buttonStyle(.studio(.quiet, height: 24))
+                }
                 if updater.hasReadyUpdate && !canInstall {
                     StudioNotice(kind: .warning, text: L(
                         "Termine ou arrête la génération avant de redémarrer pour installer.",

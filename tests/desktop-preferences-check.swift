@@ -415,6 +415,30 @@ extension StudioModel {
         check(preview.models.isEmpty && !preview.fixtureRunning, "Preview launched engine")
         setenv("MLXL3_FIXTURE_MODELS", "[]", 1)
         let empty = make(); empty.start()
+        check(!empty.showAppSettings && empty.updateManager.installFailure == nil, "Launch without a failed update opened settings")
+        // An update that failed after the app had quit: the next launch says so on the Updates page.
+        let failureRecord = root.appendingPathComponent("update-failure")
+        try Data("99.0.0 1 21\n".utf8).write(to: failureRecord)
+        let afterFailure = StudioModel(conversationFileURL: file,
+            updateManager: UpdateManager(releasesURL: root.appendingPathComponent("no-network.json"),
+                                         installFailureRecord: failureRecord),
+            preferences: preferences)
+        instances.append(afterFailure)
+        check(!afterFailure.showAppSettings, "Failure shown before launch")
+        afterFailure.start()
+        check(afterFailure.showAppSettings && afterFailure.appSettingsPage == .updates
+              && afterFailure.updateManager.installFailure?.version == "99.0.0"
+              && afterFailure.updateManager.installFailure?.code == 21, "Failed update not shown at launch")
+        check(!FileManager.default.fileExists(atPath: failureRecord.path), "Failed update would be shown again")
+        try Data("99.0.0 1 21\n".utf8).write(to: failureRecord)
+        let previewAfterFailure = StudioModel(conversationFileURL: file,
+            updateManager: UpdateManager(releasesURL: root.appendingPathComponent("no-network.json"),
+                                         installFailureRecord: failureRecord),
+            isPreview: true, preferences: preferences)
+        previewAfterFailure.start()
+        check(!previewAfterFailure.showAppSettings && FileManager.default.fileExists(atPath: failureRecord.path),
+              "Preview consumed the failure record")
+        try FileManager.default.removeItem(at: failureRecord)
         try await Task.sleep(for: .milliseconds(350))
         check(empty.models.isEmpty && empty.engineState == .idle && !empty.fixtureRunning, "Empty library started engine")
         setenv("MLXL3_FIXTURE_MODELS", "invalid-json", 1)

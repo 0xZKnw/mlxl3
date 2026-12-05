@@ -399,6 +399,81 @@ final class ChannelProtocol: URLProtocol, @unchecked Sendable {
     check(try Data(contentsOf: backup.appendingPathComponent("keep")) == Data("backup".utf8))
     let installLog = try String(contentsOf: root.appendingPathComponent("install.log"), encoding: .utf8)
     check(!installLog.contains("cleanup:"), "Installer cleanup must run to the end and detach the DMG")
+    check(installLog.contains("update failed with exit code 21; previous application kept"))
+
+    // A failure after the app has quit is recorded for the previous app, which shows it once.
+    let failureRecord = root.appendingPathComponent("update-failure")
+    fails("failed app copy with a failure record") {
+      _ = try UpdateManager.runProcess(
+        "/bin/zsh",
+        arguments: [
+          script.path, "99999999", root.appendingPathComponent("missing.app").path,
+          installed.path, root.path, root.appendingPathComponent("install.log").path, "1.2.0", "19",
+          failureRecord.path,
+        ])
+    }
+    check(try String(contentsOf: failureRecord, encoding: .utf8) == "1.2.0 19 21\n", "Installer failure record")
+    check(try FileManager.default.contentsOfDirectory(atPath: root.path).allSatisfy { !$0.hasPrefix("update-failure.") },
+          "The failure record is moved into place, leaving no partial file")
+    check(try Data(contentsOf: installed.appendingPathComponent("keep")) == Data("working".utf8))
+    let failedInstall = UpdateManager(currentVersion: "1.1.0", currentBuild: 18, preferences: preferences,
+                                      installFailureRecord: failureRecord)
+    check(failedInstall.installFailure == nil, "The record is read at launch, not at construction")
+    check(failedInstall.loadInstallFailure())
+    check(failedInstall.installFailure == UpdateInstallFailure(record: "1.2.0 19 21"))
+    check(failedInstall.installFailure?.message.contains("1.2.0") == true
+          && failedInstall.installFailure?.message.contains("21") == true)
+    check(!FileManager.default.fileExists(atPath: failureRecord.path), "A failure is shown once")
+    failedInstall.dismissInstallFailure()
+    check(failedInstall.installFailure == nil && !failedInstall.loadInstallFailure())
+    check(!UpdateManager(preferences: preferences).loadInstallFailure(), "No record location, no read")
+    func taken(_ record: String, _ version: String, _ build: Int) throws -> UpdateInstallFailure? {
+      try Data(record.utf8).write(to: failureRecord)
+      let failure = UpdateManager.takeInstallFailure(at: failureRecord, currentVersion: version, currentBuild: build)
+      check(!FileManager.default.fileExists(atPath: failureRecord.path), "Record removed: " + record)
+      return failure
+    }
+    check(try taken("1.2.0 19 21\n", "1.2.0", 18)?.code == 21, "A newer build of the same version failed")
+    check(try taken("1.2.0 19 24", "1.1.9", 99)?.version == "1.2.0")
+    check(try taken("1.2.0 19 21\n", "1.2.0", 19) == nil, "The recorded release is the running one: stale")
+    check(try taken("1.2.0 19 21\n", "1.3.0", 1) == nil, "The running app is newer: stale")
+    check(try taken("1.2.0 19 21\n", "not a version", 1) == nil)
+    for malformed in ["", "\n", "1.2.0 19", "1.2.0 19 0", "1.2.0 19 256", "1.2.0 19 21 22", "v1.2.0 19 21",
+                      "1.2.0  19 21", " 1.2.0 19 21", "1.2.0 -1 21", "1.2.0 19 -21", "1.2.0 19 21\n\n",
+                      "1.2.0 19 21 ", "1.2.0 19 ٢١", "1.2.0 １９ 21", "../x 19 21", "1..0 19 21", "1.2.0.4 19 21",
+                      "1.2.0 1234567890 21", "1.2.0\t19\t21", "1.2.0 19 21" + String(repeating: " ", count: 60)] {
+      check(try taken(malformed, "1.0.0", 1) == nil, "Malformed failure record accepted: " + malformed)
+      check(UpdateInstallFailure(record: malformed) == nil)
+    }
+    for code in 1...255 {
+      let failure = UpdateInstallFailure(record: "10.20.30 999999999 \(code)")
+      check(failure?.code == code && failure?.build == 999_999_999 && failure?.reason.isEmpty == false)
+    }
+    // The text follows the app language at display time: the record keeps no sentence.
+    let shown = UpdateInstallFailure(record: "1.2.0 19 21")!
+    AppLocalization.set(.en)
+    let english = (1...255).map { UpdateInstallFailure(record: "1.2.0 19 \($0)")!.reason }
+    check(shown.message == "Version 1.2.0 could not be installed: the new app could not be copied (disk space or "
+          + "permissions on the folder) (code 21). The previous app was kept. You can retry, or install the DMG by "
+          + "hand from the release page.", "English failure message")
+    AppLocalization.set(.fr)
+    let french = (1...255).map { UpdateInstallFailure(record: "1.2.0 19 \($0)")!.reason }
+    check(shown.message.hasPrefix("La version 1.2.0 n’a pas pu être installée : la nouvelle app n’a pas pu être copiée")
+          && shown.message.contains("(code 21)") && !shown.message.contains("could not"), "French failure message")
+    check(zip(english, french).allSatisfy { $0 != $1 && !$0.contains("’a pas") && !$1.contains("could not") },
+          "A failure reason is the same in both languages")
+    check(Set(english[19...24]).count == 6 && Set(english).count == 7, "Installer exit codes 20 to 25 each have a reason")
+    check(UpdateManager.takeInstallFailure(at: failureRecord, currentVersion: "1.0.0", currentBuild: 1) == nil,
+          "No record")
+    let recordTarget = root.appendingPathComponent("record-target")
+    try Data("1.2.0 19 21\n".utf8).write(to: recordTarget)
+    try FileManager.default.createSymbolicLink(at: failureRecord, withDestinationURL: recordTarget)
+    check(UpdateManager.takeInstallFailure(at: failureRecord, currentVersion: "1.0.0", currentBuild: 1) == nil
+          && FileManager.default.fileExists(atPath: recordTarget.path), "A symbolic link is never followed")
+    try FileManager.default.removeItem(at: failureRecord)
+    try FileManager.default.createDirectory(at: failureRecord, withIntermediateDirectories: true)
+    check(UpdateManager.takeInstallFailure(at: failureRecord, currentVersion: "1.0.0", currentBuild: 1) == nil
+          && FileManager.default.fileExists(atPath: failureRecord.path), "A directory is neither read nor removed")
     let updates = root.appendingPathComponent("Updates")
     try FileManager.default.createDirectory(at: updates, withIntermediateDirectories: true)
     for name in ["MLXL3-Desktop-v2.0.1-b1-Apple-Silicon.dmg", "MLXL3-Desktop-v2.0.2-b2-Apple-Silicon.dmg",
