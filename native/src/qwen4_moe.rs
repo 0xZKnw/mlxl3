@@ -131,7 +131,9 @@ impl TextConfig {
             "invalid Qwen4 partial rotary factor"
         );
         let rope_dims = (self.head_dim as f32 * rotary) as i32;
-        let index_rope_dims = (self.indexer_head_dim as f32 * rotary) as i32;
+        // ENGINE-2026-12-05-QWEN4-INDEX-ROPE: the indexer rotates with the attention's rope (its
+        // partial width and frequencies), as transformers `qwen4_exp` and ExLlamaV3 do
+        let index_rope_dims = rope_dims;
         ensure!(
             self.hidden_size > 0
                 && self.hc_count == STREAMS
@@ -161,6 +163,7 @@ impl TextConfig {
                 && self.indexer_head_dim > 0
                 && index_rope_dims > 0
                 && index_rope_dims % 2 == 0
+                && index_rope_dims <= self.indexer_head_dim
                 && self.indexer_compress_ratio > 0
                 && self.indexer_budget > 0
                 && self.indexer_budget % self.indexer_compress_ratio == 0,

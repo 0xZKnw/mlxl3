@@ -4,7 +4,10 @@
 prompt without an image must keep the exact output of the engine before vision.
 `vision`: the `ready` image flag, then synthetic pictures the model must read (dominant colour,
 the number 42, a square on the left or the right of a wide picture, AR and MTP1), and a text
-prompt after them that must keep its hash. One bridge process, one model. Every request has a
+prompt after them that must keep its hash.
+`recall` (ENGINE-2026-12-05-QWEN4-INDEX-ROPE): a synthetic document of about 12k tokens with 16
+facts spread through it, 8 greedy questions; the report counts the exact answers, to compare two
+binaries past the indexer's 2,048-token budget. One bridge process, one model. Every request has a
 deadline; an error, a silent or exited bridge, or a wrong answer writes `status: failed`.
 """
 
@@ -106,9 +109,57 @@ def vision(bridge: Bridge, ready: dict, report: dict, timeout: float, save) -> N
         raise BridgeError("wrong answers: " + "; ".join(failures))
 
 
+VAULTS = ["Amber", "Basalt", "Cobalt", "Dune", "Ember", "Fjord", "Garnet", "Heron", "Indigo",
+          "Juniper", "Krypton", "Lichen", "Marrow", "Nimbus", "Onyx", "Pewter"]
+WORDS = ("river lantern copper meadow signal harbor quiet orbit timber falcon granite velvet "
+         "compass ladder thunder pocket mirror canyon saddle beacon window marble hollow "
+         "ribbon cellar frost willow anchor ember shadow").split()
+
+
+def recall_document(seed: int = 7) -> tuple[str, dict[str, int]]:
+    state = seed
+
+    def draw(n: int) -> int:
+        nonlocal state
+        state = (state * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+        return (state >> 33) % n
+
+    codes = {name: 1000 + draw(9000) for name in VAULTS}
+    lines = []
+    for index in range(720):
+        words = [WORDS[draw(len(WORDS))] for _ in range(9)]
+        lines.append(f"Entry {index}: the {words[0]} near the {words[1]} kept its {words[2]}, "
+                     f"while a {words[3]} {words[4]} crossed the {words[5]} {words[6]} "
+                     f"by the {words[7]} {words[8]}.")
+        if index % 45 == 20:
+            name = VAULTS[index // 45]
+            lines.append(f"Note: the access code of the {name} vault is {codes[name]}.")
+    return "\n".join(lines), codes
+
+
+def recall(bridge: Bridge, report: dict, timeout: float, save) -> None:
+    document, codes = recall_document()
+    rows = report.setdefault("recall", [])
+    for name in VAULTS[::2]:
+        question = (f"{document}\n\nAccording to the notes above, what is the access code of the "
+                    f"{name} vault? Answer with the number only.")
+        result = bridge.generate(timeout, 0, 256, GREEDY, conversation=f"recall-{name}",
+                                 messages=[{"role": "user", "content": question}],
+                                 reasoning_effort="low")
+        reply = answer(result["text"])
+        rows.append({"vault": name, "expected": codes[name], "reply": reply[-120:],
+                     "passed": str(codes[name]) in reply,
+                     "prompt_tokens": result["stats"].get("prompt_tokens"),
+                     "token_hash": result["token_hash"]})
+        save()
+    report["recall_passed"] = sum(row["passed"] for row in rows)
+    if any((row["prompt_tokens"] or 0) <= 2048 for row in rows):
+        raise BridgeError("the recall prompt does not exceed the indexer budget")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("text", "vision"))
+    parser.add_argument("phase", choices=("text", "vision", "recall"))
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -128,6 +179,8 @@ def main() -> int:
         ready = bridge.ready(args.timeout)
         if args.phase == "text":
             text_hashes(bridge, args.timeout, report.setdefault("text", []))
+        elif args.phase == "recall":
+            recall(bridge, report, args.timeout, save)
         else:
             vision(bridge, ready, report, args.timeout, save)
         report["status"] = "passed"

@@ -2373,3 +2373,43 @@ fn ar_digest_for_cross_build_comparison() -> Result<()> {
     }
     Ok(())
 }
+
+/// ENGINE-2026-12-05-QWEN4-INDEX-ROPE: with the checkpoint's own text config, the indexer rotates
+/// as the attention does (transformers `qwen4_exp`, ExLlamaV3): 256 * 0.25 = 64 dims, not
+/// 128 * 0.25 = 32; an indexer narrower than the attention's rope is refused.
+#[test]
+fn the_indexer_takes_the_attention_rope_width() {
+    let layer_types: Vec<&str> = (0..40)
+        .map(|i| {
+            if i % 4 == 3 {
+                "full_attention"
+            } else {
+                "linear_attention"
+            }
+        })
+        .collect();
+    let mut config = serde_json::json!({
+        "hidden_size": 2048, "hc_count": 4, "hc_lowrank": 256, "num_hidden_layers": 40,
+        "num_attention_heads": 16, "num_key_value_heads": 2, "head_dim": 256,
+        "linear_num_key_heads": 16, "linear_num_value_heads": 32, "linear_key_head_dim": 128,
+        "linear_value_head_dim": 128, "linear_conv_kernel_dim": 4, "num_experts": 256,
+        "num_experts_per_tok": 8, "moe_intermediate_size": 512,
+        "shared_expert_intermediate_size": 512, "indexer_n_heads": 4, "indexer_kv_heads": 1,
+        "indexer_head_dim": 128, "indexer_budget": 2048, "indexer_compress_ratio": 4,
+        "output_gate_type": "sigmoid", "ple_layer_ids": [2], "ple_embed_dim": 2048,
+        "ple_conv_kernel_size": 4, "ngram_size": 3, "heads_per_ngram": 8,
+        "eos_token_id": 248044, "vocab_size": 248320, "max_position_embeddings": 1048576,
+        "rms_norm_eps": 1e-6, "tie_word_embeddings": false, "layer_types": layer_types,
+        "rope_parameters": {"mrope_interleaved": true, "mrope_section": [11, 11, 10],
+            "partial_rotary_factor": 0.25, "rope_theta": 10000000, "rope_type": "default"}
+    });
+    let parse = |config: &serde_json::Value| -> Result<Dims> {
+        serde_json::from_value::<TextConfig>(config.clone())?.dims()
+    };
+    let d = parse(&config).unwrap();
+    assert_eq!((d.rope_dims, d.index_rope_dims, d.index_dim), (64, 64, 128));
+    // the M-RoPE sections cover exactly the indexer's frequencies too
+    assert_eq!(11 + 11 + 10, d.index_rope_dims / 2);
+    config["indexer_head_dim"] = 32.into();
+    assert!(parse(&config).is_err());
+}
