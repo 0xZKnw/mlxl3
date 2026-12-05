@@ -69,7 +69,10 @@ struct PiModelConfiguration: Equatable {
     "none": "off", "minimal": "minimal", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max",
   ]
 
-  var maxTokens: Int { max(1024, min(32_768, contextWindow / 2)) }
+  /// A reply may use half the window: reasoning plus a whole file in one `write` call went past
+  /// the former 32k cap, and pi refuses a call cut by the limit. The engine stops anyway when
+  /// the context is full.
+  var maxTokens: Int { max(1024, contextWindow / 2) }
 
   func modelsJSON() -> [String: Any] {
     var levelMap: [String: Any] = [:]

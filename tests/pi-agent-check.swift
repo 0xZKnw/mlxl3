@@ -34,7 +34,7 @@ import Foundation
     check(provider?["api"] as? String == "openai-completions", "OpenAI chat completions")
     let model = (provider?["models"] as? [[String: Any]])?.first
     check(model?["id"] as? String == "local" && model?["contextWindow"] as? Int == 65_536, "model id and window")
-    check(model?["maxTokens"] as? Int == 32_768, "answer budget is half the window, at most 32k")
+    check(model?["maxTokens"] as? Int == 32_768, "answer budget is half the window")
     check(model?["input"] as? [String] == ["text", "image"], "images when the model takes them")
     check(model?["reasoning"] as? Bool == true, "reasoning model")
     let map = model?["thinkingLevelMap"] as? [String: Any]
