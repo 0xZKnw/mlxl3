@@ -4300,6 +4300,18 @@ pub fn mtp_evict_setting(value: Option<&str>) -> Option<bool> {
     }
 }
 
+/// ENGINE-2026-12-04-QWEN4-MTP-BOOSTS: a strict `0`/`1` switch (`MLXL3_QWEN4_MTP_COMPACT`,
+/// on by default, and `MLXL3_QWEN4_MTP_EVICT`, off by default). Unset gives `default`; any
+/// other text is refused.
+pub fn binary_setting(value: Option<&str>, default: bool) -> Option<bool> {
+    match value {
+        None => Some(default),
+        Some("0") => Some(false),
+        Some("1") => Some(true),
+        Some(_) => None,
+    }
+}
+
 /// `ln` of the T3a calibration band edges 0.5, 0.8, 0.95 and 0.99, as f32.
 pub const EVICT_LOG_EDGES: [f32; 4] = [
     -std::f32::consts::LN_2,
@@ -4335,25 +4347,67 @@ pub fn evict_band(log_prob: f32) -> Option<usize> {
     )
 }
 
-/// Verified prefix length maximizing (1 + E[accepted]) / cost for one drafted cycle.
-/// Exact integer arithmetic; ties keep the shorter prefix. `None` for invalid input.
+/// ENGINE-2026-12-04-QWEN4-MTP-BOOSTS (Q4M-EVICT): the survival and cost tables of one
+/// EVICT rule. Survival is per mille (at most 1 000); costs are microseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EvictTables {
+    pub survival: [[u64; 5]; 3],
+    pub draft_us: [u64; 4],
+    pub verify_us: [u64; 4],
+    pub tail_us: u64,
+}
+
+/// The Qwen3.6 35B rule (Q36-MTP-EVICT-T3B), unchanged.
+pub const QWEN36_EVICT: EvictTables = EvictTables {
+    survival: EVICT_SURVIVAL,
+    draft_us: EVICT_DRAFT_US,
+    verify_us: EVICT_VERIFY_US,
+    tail_us: EVICT_TAIL_US,
+};
+
+/// PROVISIONAL Qwen4-35B-A3B rule (2.65 bpw, M5): survival borrowed from Qwen3.6 until the
+/// Qwen4 head is calibrated; costs estimated from the ENGINE-2026-12-04-QWEN4-MTP bench (AR
+/// step 29.4 ms, cycles of about 43, 64 and 75 ms for depths 1 to 3, a draft level about four
+/// times the 3.6 one). To be replaced by `mtp_cycle_profile` (Q4M-DIAG) measurements.
+pub const QWEN4_EVICT: EvictTables = EvictTables {
+    survival: EVICT_SURVIVAL,
+    draft_us: [0, 5_200, 10_400, 15_600],
+    verify_us: [28_650, 37_050, 52_850, 58_650],
+    tail_us: 750,
+};
+
+/// Verified prefix length maximizing (1 + E[accepted]) / cost for one drafted cycle, with the
+/// Qwen3.6 tables. Exact integer arithmetic; ties keep the shorter prefix. `None` for invalid
+/// input.
 pub fn evict_width(bands: &[usize], width: usize) -> Option<usize> {
-    if width > 3 || bands.len() != width || bands.iter().any(|&band| band > 4) {
+    evict_width_for(&QWEN36_EVICT, bands, width)
+}
+
+/// [`evict_width`] with the tables of another rule. `None` for invalid input, survival above
+/// 1 000 per mille or a zero cost.
+pub fn evict_width_for(tables: &EvictTables, bands: &[usize], width: usize) -> Option<usize> {
+    if width > 3
+        || bands.len() != width
+        || bands.iter().any(|&band| band > 4)
+        || tables.survival.iter().flatten().any(|&value| value > 1_000)
+    {
         return None;
     }
     const SCALE: u64 = 1_000_000_000;
+    let total = |k: usize| {
+        tables.draft_us[width]
+            .checked_add(tables.verify_us[k])?
+            .checked_add(tables.tail_us)
+            .filter(|&cost| cost > 0)
+    };
     let mut survive = SCALE;
     let mut expected = 0u64;
-    let mut best = (
-        0usize,
-        SCALE,
-        EVICT_DRAFT_US[width] + EVICT_VERIFY_US[0] + EVICT_TAIL_US,
-    );
+    let mut best = (0usize, SCALE, total(0)?);
     for k in 1..=width {
-        survive = survive / 1_000 * EVICT_SURVIVAL[k - 1][bands[k - 1]];
+        survive = survive / 1_000 * tables.survival[k - 1][bands[k - 1]];
         expected += survive;
         let numerator = SCALE + expected;
-        let cost = EVICT_DRAFT_US[width] + EVICT_VERIFY_US[k] + EVICT_TAIL_US;
+        let cost = total(k)?;
         if u128::from(numerator) * u128::from(best.2) > u128::from(best.1) * u128::from(cost) {
             best = (k, numerator, cost);
         }
@@ -4494,6 +4548,18 @@ fn mtp_evict_setting_is_exact() {
 }
 
 #[test]
+fn binary_setting_is_exact() {
+    for default in [false, true] {
+        assert_eq!(binary_setting(None, default), Some(default));
+        assert_eq!(binary_setting(Some("0"), default), Some(false));
+        assert_eq!(binary_setting(Some("1"), default), Some(true));
+        for invalid in ["", "2", "01", " 1", "1 ", "true", "on", "１"] {
+            assert_eq!(binary_setting(Some(invalid), default), None, "{invalid:?}");
+        }
+    }
+}
+
+#[test]
 fn evict_band_matches_calibration_edges() {
     assert_eq!(evict_band(0.0), Some(4));
     assert_eq!(evict_band(f32::NEG_INFINITY), None);
@@ -4516,9 +4582,77 @@ fn evict_band_matches_calibration_edges() {
     }
 }
 
+/// Independent oracle of [`evict_width_for`]: floating-point expected tokens per microsecond
+/// over every prefix, which must have a unique maximum.
+#[cfg(test)]
+fn evict_float_oracle(tables: &EvictTables, bands: &[usize]) -> usize {
+    let width = bands.len();
+    let cost = |k: usize| (tables.draft_us[width] + tables.verify_us[k] + tables.tail_us) as f64;
+    let mut values = vec![1.0 / cost(0)];
+    let (mut survive, mut expected) = (1.0f64, 0.0f64);
+    for (k, &band) in bands.iter().enumerate() {
+        survive *= tables.survival[k][band] as f64 / 1000.0;
+        expected += survive;
+        values.push((1.0 + expected) / cost(k + 1));
+    }
+    let best = values.iter().cloned().fold(f64::MIN, f64::max);
+    assert!(
+        values
+            .iter()
+            .filter(|&&v| (v - best).abs() < best * 1e-12)
+            .count()
+            == 1,
+        "near tie for {bands:?}"
+    );
+    values.iter().position(|&v| v == best).unwrap()
+}
+
+/// How often each kept width wins over every band triple of a width-3 draft, each band
+/// combination of widths 0 to 3 checked against [`evict_float_oracle`].
+#[cfg(test)]
+fn evict_choices(tables: &EvictTables) -> [usize; 4] {
+    let mut chosen = [0usize; 4];
+    for width in 0..=3usize {
+        for code in 0..5usize.pow(width as u32) {
+            let bands: Vec<usize> = (0..width)
+                .map(|i| code / 5usize.pow(i as u32) % 5)
+                .collect();
+            let k = evict_width_for(tables, &bands, width).unwrap();
+            assert_eq!(k, evict_float_oracle(tables, &bands), "{bands:?}");
+            if width == 3 {
+                chosen[k] += 1;
+            }
+        }
+    }
+    chosen
+}
+
+#[test]
+fn qwen4_evict_tables_are_valid_and_provisional() {
+    // every band combination agrees with the float oracle; with these costs the fourth
+    // verification row is cheap next to a cycle, so full width is kept more often than with
+    // the 3.6 tables ([0, 41, 14, 70])
+    assert_eq!(evict_choices(&QWEN4_EVICT), [0, 34, 15, 76]);
+    assert_eq!(evict_width_for(&QWEN4_EVICT, &[], 0), Some(0));
+    assert_eq!(evict_width_for(&QWEN4_EVICT, &[0, 0, 0], 3), Some(1));
+    // the borrowed survival keeps the 3.6 calibration until Q4M-DIAG replaces it
+    assert_eq!(QWEN4_EVICT.survival, QWEN36_EVICT.survival);
+    // invalid tables fail closed
+    let mut zero = QWEN4_EVICT;
+    zero.draft_us = [0; 4];
+    zero.verify_us = [0; 4];
+    zero.tail_us = 0;
+    assert_eq!(evict_width_for(&zero, &[4], 1), None);
+    let mut above = QWEN4_EVICT;
+    above.survival[2][4] = 1_001;
+    assert_eq!(evict_width_for(&above, &[4], 1), None);
+    let mut overflow = QWEN4_EVICT;
+    overflow.tail_us = u64::MAX;
+    assert_eq!(evict_width_for(&overflow, &[4], 1), None);
+}
+
 #[test]
 fn evict_width_matches_a_float_enumeration() {
-    // Independent oracle: floating-point expected tokens per microsecond over every prefix.
     let oracle = |bands: &[usize]| {
         let width = bands.len();
         let cost = |k: usize| (EVICT_DRAFT_US[width] + EVICT_VERIFY_US[k] + EVICT_TAIL_US) as f64;
@@ -4556,6 +4690,8 @@ fn evict_width_matches_a_float_enumeration() {
     // With this calibration the first level always pays for itself (level-1 survival is at
     // least 36.8 %), so k = 0 only occurs for an empty draft; k = 1, 2 and 3 are all reachable.
     assert_eq!(chosen, [0, 41, 14, 70]);
+    // Q4M-EVICT: the factored rule with the 3.6 tables is the 3.6 rule
+    assert_eq!(evict_choices(&QWEN36_EVICT), chosen);
     assert_eq!(evict_width(&[4, 4, 4], 3), Some(3));
     assert_eq!(evict_width(&[0, 0, 0], 3), Some(1));
     assert_eq!(evict_width(&[], 0), Some(0));

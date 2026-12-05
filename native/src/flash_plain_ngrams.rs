@@ -221,6 +221,160 @@ impl TrellisEmbedding {
         })?;
         Ok(output)
     }
+
+    /// The codec of a `[vocab, words]` trellis table and its `[groups, 256]` f16 `signs`, as
+    /// stored for the token embeddings of an EXL3 checkpoint.
+    pub(crate) fn from_tensors(
+        trellis: &TensorInfo,
+        signs: &TensorInfo,
+        vocab: usize,
+        hidden: usize,
+    ) -> Result<Self> {
+        ensure!(
+            matches!(trellis.dtype.as_str(), "I16" | "U16")
+                && trellis.shape.len() == 2
+                && trellis.shape[0] == vocab
+                && signs.dtype == "F16"
+                && signs.shape.len() == 2
+                && signs.shape[1] == EMBEDDING_GROUP,
+            "unsupported trellis token embedding"
+        );
+        let sign_values: Vec<half::f16> = signs
+            .read_bytes()?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| half::f16::from_le_bytes(*b))
+            .collect();
+        Self::new(trellis.shape[1], &sign_values, signs.shape[0], hidden)
+    }
+}
+
+/// Rows read on one thread below this count (a decode step reads one, a verification four).
+#[cfg_attr(not(feature = "mlx"), allow(dead_code))]
+const EMBEDDING_PARALLEL_ROWS: usize = 64;
+
+/// SPEED-2026-12-04-QWEN4-EMBED-LAZY: token embedding rows read from the checkpoint when a token
+/// needs them, in place of a resident `[vocab, hidden]` table. A row is `hidden` stored 16-bit
+/// floats, returned as stored, or a trellis row decoded to f16 by [`TrellisEmbedding`]: the
+/// values a whole-table load gives for that row.
+#[cfg_attr(not(feature = "mlx"), allow(dead_code))]
+pub(crate) struct EmbeddingRows {
+    table: TensorInfo,
+    vocab: usize,
+    hidden: usize,
+    row_bytes: usize,
+    codec: Option<TrellisEmbedding>,
+}
+
+#[cfg_attr(not(feature = "mlx"), allow(dead_code))]
+impl EmbeddingRows {
+    /// Rows of an F16 or BF16 `[vocab, hidden]` table.
+    pub(crate) fn stored(table: &TensorInfo, vocab: usize, hidden: usize) -> Result<Self> {
+        ensure!(
+            matches!(table.dtype.as_str(), "F16" | "BF16") && table.shape == [vocab, hidden],
+            "unsupported stored token embedding"
+        );
+        let row_bytes = hidden.checked_mul(2).context("embedding row size")?;
+        Self::new(table, vocab, hidden, row_bytes, None)
+    }
+
+    /// Rows of a trellis table with its `signs`.
+    pub(crate) fn trellis(
+        table: &TensorInfo,
+        signs: &TensorInfo,
+        vocab: usize,
+        hidden: usize,
+    ) -> Result<Self> {
+        let codec = TrellisEmbedding::from_tensors(table, signs, vocab, hidden)?;
+        let row_bytes = 2 * codec.row_words();
+        Self::new(table, vocab, hidden, row_bytes, Some(codec))
+    }
+
+    fn new(
+        table: &TensorInfo,
+        vocab: usize,
+        hidden: usize,
+        row_bytes: usize,
+        codec: Option<TrellisEmbedding>,
+    ) -> Result<Self> {
+        let [start, end] = table.data_offsets;
+        ensure!(
+            vocab > 0
+                && hidden > 0
+                && vocab
+                    .checked_mul(row_bytes)
+                    .and_then(|bytes| u64::try_from(bytes).ok())
+                    == end.checked_sub(start),
+            "token embedding table size"
+        );
+        // the shard is open and still holds the whole table
+        table.source()?;
+        Ok(Self {
+            table: table.clone(),
+            vocab,
+            hidden,
+            row_bytes,
+            codec,
+        })
+    }
+
+    pub(crate) fn hidden(&self) -> usize {
+        self.hidden
+    }
+
+    /// The rows of `tokens`, in order: `tokens.len() * hidden` 16-bit patterns (f16 for a
+    /// trellis table, the stored type otherwise). [`EMBEDDING_PARALLEL_ROWS`] rows or more are
+    /// read on up to `threads` threads.
+    pub(crate) fn read(&self, tokens: &[u32], threads: usize) -> Result<Vec<u16>> {
+        ensure!(
+            tokens.iter().all(|&token| (token as usize) < self.vocab),
+            "embedding token outside the vocabulary"
+        );
+        let size = tokens
+            .len()
+            .checked_mul(self.hidden)
+            .context("embedding rows size")?;
+        let mut output = vec![0u16; size];
+        if tokens.is_empty() {
+            return Ok(output);
+        }
+        let (file, base) = self.table.source()?;
+        let fill = |tokens: &[u32], output: &mut [u16]| -> Result<()> {
+            let mut bytes = vec![0u8; self.row_bytes];
+            for (&token, row) in tokens.iter().zip(output.chunks_exact_mut(self.hidden)) {
+                // token < vocab and vocab * row_bytes is the table's size: within the tensor
+                file.read_exact_at(&mut bytes, base + u64::from(token) * self.row_bytes as u64)?;
+                match &self.codec {
+                    Some(codec) => codec.decode_row(&bytes, row)?,
+                    None => {
+                        for (value, pair) in row.iter_mut().zip(bytes.as_chunks::<2>().0) {
+                            *value = u16::from_le_bytes(*pair);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        };
+        if tokens.len() < EMBEDDING_PARALLEL_ROWS || threads < 2 {
+            fill(tokens, &mut output)?;
+            return Ok(output);
+        }
+        let per_thread = tokens.len().div_ceil(threads);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = tokens
+                .chunks(per_thread)
+                .zip(output.chunks_mut(per_thread * self.hidden))
+                .map(|(tokens, output)| scope.spawn(|| fill(tokens, output)))
+                .collect();
+            workers.into_iter().try_for_each(|worker| {
+                worker
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("embedding row worker panicked"))?
+            })
+        })?;
+        Ok(output)
+    }
 }
 
 pub struct PlainNgrams {
@@ -797,6 +951,211 @@ mod tests {
         }
         ensure!(many == serial && many[..2048] == one[..]);
         ensure!(bank.read_bf16(5).is_err());
+        Ok(())
+    }
+
+    /// A one-shard safetensors file holding `tensors` (name, dtype, shape, bytes), inspected.
+    fn tensor_file(
+        path: &std::path::Path,
+        tensors: Vec<(&str, &str, Vec<usize>, Vec<u8>)>,
+    ) -> Result<std::collections::BTreeMap<String, TensorInfo>> {
+        let mut header = serde_json::Map::new();
+        let mut data = Vec::new();
+        for (name, dtype, shape, bytes) in tensors {
+            let from = data.len();
+            data.extend(bytes);
+            header.insert(
+                name.to_owned(),
+                serde_json::json!({"dtype":dtype,"shape":shape,"data_offsets":[from,data.len()]}),
+            );
+        }
+        let text = serde_json::to_vec(&header)?;
+        let mut file = std::fs::File::create(path)?;
+        file.write_all(&(text.len() as u64).to_le_bytes())?;
+        file.write_all(&text)?;
+        file.write_all(&data)?;
+        drop(file);
+        Ok(crate::checkpoint::read_header(path)?.into_iter().collect())
+    }
+
+    /// Boundary ids (first, second, last, repeats), then enough pseudo-random ones to take the
+    /// threaded path.
+    fn embedding_ids(seed: &mut u64, vocab: usize) -> Vec<u32> {
+        let last = vocab as u32 - 1;
+        let mut ids = vec![0, 1, last, last, 0];
+        ids.extend(
+            words(seed, 3 * EMBEDDING_PARALLEL_ROWS)
+                .into_iter()
+                .map(|w| u32::from(w) % vocab as u32),
+        );
+        ids
+    }
+
+    /// SPEED-2026-12-04-QWEN4-EMBED-LAZY: the rows read on demand from a trellis table are the
+    /// rows of the table decoded whole, for boundary, repeated and random ids, on any thread
+    /// count; ids past the vocabulary, tables that do not match their shape and a file cut after
+    /// inspection are refused.
+    #[test]
+    fn lazy_trellis_embedding_rows_are_the_decoded_table_rows() -> Result<()> {
+        let mut seed = 0x1a2b_2026_1204_u64;
+        let (k, groups, hidden, vocab) = (6usize, 2usize, 300usize, 131usize);
+        let ring = 1 + 16 * k;
+        let row_words = groups * ring;
+        let mut raw = words(&mut seed, vocab * row_words);
+        for row in 0..vocab {
+            for g in 0..groups {
+                raw[row * row_words + g * ring] =
+                    half::f16::from_f32((1 + (row + 3 * g) % 13) as f32 / 512.0).to_bits();
+            }
+        }
+        let table: Vec<u8> = raw.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let signs: Vec<u8> = words(&mut seed, groups * EMBEDDING_GROUP)
+            .into_iter()
+            .flat_map(|w| half::f16::from_f32(if w & 1 == 0 { 1.0 } else { -1.0 }).to_le_bytes())
+            .collect();
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("model.safetensors");
+        let tensors = tensor_file(
+            &path,
+            vec![
+                ("e.trellis", "I16", vec![vocab, row_words], table.clone()),
+                (
+                    "e.signs",
+                    "F16",
+                    vec![groups, EMBEDDING_GROUP],
+                    signs.clone(),
+                ),
+                (
+                    "e.short",
+                    "I16",
+                    vec![vocab - 1, row_words],
+                    table[..(vocab - 1) * 2 * row_words].to_vec(),
+                ),
+                (
+                    "e.float",
+                    "F32",
+                    vec![groups, EMBEDDING_GROUP / 2],
+                    signs.clone(),
+                ),
+            ],
+        )?;
+        let (trellis, sign_info) = (&tensors["e.trellis"], &tensors["e.signs"]);
+        let whole = TrellisEmbedding::from_tensors(trellis, sign_info, vocab, hidden)?
+            .decode_table(&table, vocab, 3)?;
+        ensure!(whole.len() == vocab * hidden);
+        let rows = EmbeddingRows::trellis(trellis, sign_info, vocab, hidden)?;
+        ensure!(rows.hidden() == hidden);
+        let ids = embedding_ids(&mut seed, vocab);
+        let expected: Vec<u16> = ids
+            .iter()
+            .flat_map(|&id| whole[id as usize * hidden..(id as usize + 1) * hidden].to_vec())
+            .collect();
+        ensure!(ids.len() >= EMBEDDING_PARALLEL_ROWS && expected.len() == ids.len() * hidden);
+        // rows differ from one another, so a shifted or swapped row cannot pass
+        ensure!(whole[..hidden] != whole[hidden..2 * hidden]);
+        for threads in [0, 1, 2, 3, 8, 1000] {
+            ensure!(rows.read(&ids, threads)? == expected, "{threads} threads");
+        }
+        for (i, &id) in ids.iter().enumerate().take(8) {
+            ensure!(rows.read(&[id], 8)? == expected[i * hidden..(i + 1) * hidden]);
+        }
+        ensure!(rows.read(&[], 8)?.is_empty());
+        // one id past the table, alone and at the end of a threaded batch
+        ensure!(rows.read(&[vocab as u32], 1).is_err());
+        let mut past = ids.clone();
+        past.push(vocab as u32);
+        ensure!(rows.read(&past, 8).is_err() && rows.read(&[u32::MAX], 1).is_err());
+        // shapes and types the table does not have
+        ensure!(EmbeddingRows::trellis(trellis, sign_info, vocab + 1, hidden).is_err());
+        ensure!(
+            EmbeddingRows::trellis(trellis, sign_info, vocab, 2 * EMBEDDING_GROUP + 1).is_err()
+        );
+        ensure!(EmbeddingRows::trellis(&tensors["e.short"], sign_info, vocab, hidden).is_err());
+        ensure!(EmbeddingRows::trellis(trellis, &tensors["e.float"], vocab, hidden).is_err());
+        ensure!(EmbeddingRows::trellis(sign_info, sign_info, groups, hidden).is_err());
+        ensure!(EmbeddingRows::stored(trellis, vocab, row_words).is_err());
+        // a nonfinite scale is refused when its row is read, not before
+        let mut bad = raw.clone();
+        bad[5 * row_words] = half::f16::INFINITY.to_bits();
+        let bad_path = dir.path().join("bad.safetensors");
+        let bad_bytes: Vec<u8> = bad.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let bad_tensors = tensor_file(
+            &bad_path,
+            vec![
+                ("e.trellis", "I16", vec![vocab, row_words], bad_bytes),
+                ("e.signs", "F16", vec![groups, EMBEDDING_GROUP], signs),
+            ],
+        )?;
+        let bad_rows = EmbeddingRows::trellis(
+            &bad_tensors["e.trellis"],
+            &bad_tensors["e.signs"],
+            vocab,
+            hidden,
+        )?;
+        ensure!(
+            bad_rows.read(&[4, 6], 1)?
+                == [
+                    &whole[4 * hidden..5 * hidden],
+                    &whole[6 * hidden..7 * hidden]
+                ]
+                .concat()
+        );
+        ensure!(bad_rows.read(&[5], 1).is_err());
+        // the file shrinks after inspection: reads fail instead of returning other bytes
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)?
+            .set_len(trellis.payload_offset + trellis.data_offsets[1] - 2)?;
+        ensure!(rows.read(&[0], 1).is_err());
+        Ok(())
+    }
+
+    /// SPEED-2026-12-04-QWEN4-EMBED-LAZY: rows of a stored BF16 or F16 table come back with the
+    /// stored bits, values outside the f16 range and NaN payloads included.
+    #[test]
+    fn lazy_stored_embedding_rows_are_the_stored_bits() -> Result<()> {
+        let mut seed = 0x0bf1_6000_2026_u64;
+        let (vocab, hidden) = (97usize, 37usize);
+        let mut raw = words(&mut seed, vocab * hidden);
+        raw[0] = half::bf16::from_f32(1.0e30).to_bits();
+        raw[1] = 0x7fc1;
+        raw[vocab * hidden - 1] = half::bf16::from_f32(-3.5).to_bits();
+        let bytes: Vec<u8> = raw.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let dir = tempfile::tempdir()?;
+        let tensors = tensor_file(
+            &dir.path().join("model.safetensors"),
+            vec![
+                ("e.weight", "BF16", vec![vocab, hidden], bytes.clone()),
+                ("e.half", "F16", vec![vocab, hidden], bytes.clone()),
+                (
+                    "e.wide",
+                    "F32",
+                    vec![vocab, hidden / 2],
+                    bytes[..vocab * (hidden / 2) * 4].to_vec(),
+                ),
+                ("e.flat", "BF16", vec![vocab * hidden], bytes),
+            ],
+        )?;
+        let ids = embedding_ids(&mut seed, vocab);
+        let expected: Vec<u16> = ids
+            .iter()
+            .flat_map(|&id| raw[id as usize * hidden..(id as usize + 1) * hidden].to_vec())
+            .collect();
+        for name in ["e.weight", "e.half"] {
+            let rows = EmbeddingRows::stored(&tensors[name], vocab, hidden)?;
+            for threads in [1, 4, 8] {
+                ensure!(
+                    rows.read(&ids, threads)? == expected,
+                    "{name}, {threads} threads"
+                );
+            }
+            ensure!(rows.read(&[vocab as u32 - 1], 1)? == raw[(vocab - 1) * hidden..]);
+            ensure!(rows.read(&[vocab as u32], 1).is_err());
+        }
+        ensure!(EmbeddingRows::stored(&tensors["e.wide"], vocab, hidden / 2).is_err());
+        ensure!(EmbeddingRows::stored(&tensors["e.flat"], vocab, hidden).is_err());
+        ensure!(EmbeddingRows::stored(&tensors["e.weight"], hidden, vocab).is_err());
+        ensure!(EmbeddingRows::stored(&tensors["e.weight"], vocab - 1, hidden).is_err());
         Ok(())
     }
 

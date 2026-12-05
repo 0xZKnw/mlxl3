@@ -40,8 +40,9 @@ pub mod transaction;
 #[cfg(target_os = "macos")]
 mod ziggurat_f32;
 pub use contracts::{
-    GenerationStopReason, INKLING_MOE_GROUP_MAX, INKLING_PREFILL_SLICE, Q36_MOE_GROUP_MAX,
-    Q36_MOE_TAIL_MIN, QWEN_PREFILL_SLICE, QwenPipeline, evict_band, evict_width,
+    EvictTables, GenerationStopReason, INKLING_MOE_GROUP_MAX, INKLING_PREFILL_SLICE,
+    Q36_MOE_GROUP_MAX, Q36_MOE_TAIL_MIN, QWEN_PREFILL_SLICE, QWEN4_EVICT, QWEN36_EVICT,
+    QwenPipeline, binary_setting, evict_band, evict_width, evict_width_for,
     exl3_lane_order_enabled, exl3_lane_order_key, inkling_moe_group_setting, mtp_evict_setting,
     mtp_post_norm_setting, native_prompt_reuse, prefill_span_end, prefill_span_end_merged,
     q36_head_lane_setting, q36_moe_group_setting, qwen_pipeline, qwen_pipeline_key,

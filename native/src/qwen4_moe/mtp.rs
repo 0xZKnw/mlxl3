@@ -8,12 +8,20 @@
 //!
 //! The head only proposes tokens. What is emitted comes from the trunk's own logits
 //! ([`Qwen4Moe::verify_rows`]): a wrong head costs speed, never a token.
+//!
+//! ENGINE-2026-12-04-QWEN4-MTP-BOOSTS: the draft chain stays on the device and is read back
+//! once (Q4M-CHAIN), its scores come from a compact Q4 projection of the trunk's `lm_head`
+//! when one can be prepared (Q4M-HEAD, `MLXL3_QWEN4_MTP_COMPACT=0` keeps the full head), the
+//! verified width can follow the draft's confidence (Q4M-EVICT, opt-in
+//! `MLXL3_QWEN4_MTP_EVICT=1`) and a cycle can take its drafts from the prompt instead
+//! (Q4M-LOOKUP, opt-in by the caller). None of them changes what verification emits.
 use super::{
     Hc, Layer, MAX_VERIFY_ROWS, Mixer, Norm, Qsa, QsaMark, Qwen4Moe, Root, STREAMS, qsa_mark_valid,
 };
 use crate::{
     array::{Array, Dtype},
     lfm2::Projection,
+    mtp_projection::{self, Compact, Family},
     speculative::AcceptHistogram,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -97,6 +105,38 @@ fn prefill_pairs(start: usize, rows: usize) -> Option<(bool, usize)> {
     Some((start > 0, rows.checked_sub(1)?))
 }
 
+/// Q4M-CHAIN: the chain's single transfer, `width` proposals then (with `tops`) as many f32
+/// bit patterns, split into the proposals and the top-1 log-probabilities.
+fn split_draft_transfer(
+    mut ids: Vec<u32>,
+    width: usize,
+    tops: bool,
+) -> Result<(Vec<u32>, Option<Vec<f32>>)> {
+    let expected = if tops { 2 * width } else { width };
+    ensure!(
+        width > 0 && ids.len() == expected,
+        "invalid Qwen4-MoE MTP draft transfer"
+    );
+    let tops = tops.then(|| {
+        ids.split_off(width)
+            .into_iter()
+            .map(f32::from_bits)
+            .collect()
+    });
+    Ok((ids, tops))
+}
+
+/// Q4M-EVICT: how many of the drafted `tops.len()` proposals to verify under `tables`.
+fn evict_kept(tables: &crate::contracts::EvictTables, tops: &[f32]) -> Result<usize> {
+    let bands = tops
+        .iter()
+        .map(|&top| crate::contracts::evict_band(top))
+        .collect::<Option<Vec<_>>>()
+        .context("non-finite Qwen4-MoE MTP draft confidence")?;
+    crate::contracts::evict_width_for(tables, &bands, tops.len())
+        .context("invalid Qwen4-MoE MTP EVICT width")
+}
+
 /// Where the head's cache was at a trunk prefix, kept with it
 /// ([`super::Qwen4Prefix::set_head`]). The rows themselves stay in the head.
 pub struct Qwen4MtpPrefix {
@@ -108,6 +148,43 @@ impl Qwen4MtpPrefix {
     /// The array this prefix retains (indexer keys of an incomplete block).
     pub(super) fn tail(&self) -> Option<&Array> {
         self.mark.tail.as_ref()
+    }
+}
+
+/// A strict `0`/`1` environment switch read once with the head.
+fn switch(name: &str, default: bool) -> Result<bool> {
+    let value = match std::env::var(name) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error).with_context(|| format!("{name} must be 0 or 1")),
+    };
+    crate::contracts::binary_setting(value.as_deref(), default)
+        .with_context(|| format!("{name} must be 0 or 1"))
+}
+
+/// Q4M-HEAD: the compact draft projection of the trunk's EXL3 `lm_head`, prepared on first use
+/// in the managed drafts folder. `None` (drafts then use the full head) when the head is not
+/// a supported EXL3 head or when preparing or loading it fails; failures are reported.
+fn compact_projection(
+    checkpoint: &crate::checkpoint::Checkpoint,
+    hidden: i32,
+    vocab: i32,
+) -> Option<Compact> {
+    let source = mtp_projection::source_for(checkpoint, Family::Qwen4)?;
+    let prepared = mtp_projection::prepare_for(
+        &source,
+        Family::Qwen4,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .and_then(|path| {
+        mtp_projection::load(&path, usize::try_from(hidden)?, usize::try_from(vocab)?)
+    });
+    match prepared {
+        Ok(compact) => Some(compact),
+        Err(error) => {
+            eprintln!("Compact Qwen4 MTP projection unavailable; using the full head: {error:#}");
+            None
+        }
     }
 }
 
@@ -129,6 +206,14 @@ pub struct Qwen4MtpHead {
     /// Renewed by every reset and every resumed prefix: a [`Qwen4MtpPrefix`] of another epoch
     /// does not match the live cache.
     epoch: u64,
+    /// Q4M-HEAD: draft scores over a vocabulary subset; `None` uses the trunk's `lm_head`.
+    draft: Option<Compact>,
+    /// ENGINE-2026-12-05-QWEN4-MTP-DRAFT-EMBED: the embedding rows `[R, H]` of the compact
+    /// vocabulary, kept when the trunk reads its embeddings on demand, so that the draft chain
+    /// reads its next rows on the device (the bytes the on-demand reader gives).
+    draft_rows: Option<Array>,
+    /// Q4M-EVICT: return each level's top-1 log-probability with the proposals.
+    evict: bool,
 }
 
 impl Qwen4MtpHead {
@@ -157,6 +242,20 @@ impl Qwen4MtpHead {
             "Qwen4-MoE MTP head does not match the target"
         );
         let width = d.hidden * STREAMS;
+        let evict = switch("MLXL3_QWEN4_MTP_EVICT", false)?;
+        let draft = if switch("MLXL3_QWEN4_MTP_COMPACT", true)? {
+            compact_projection(&c, d.hidden, d.vocab)
+        } else {
+            None
+        };
+        let draft_rows = match &draft {
+            Some(draft) if !target.embeddings_resident() => {
+                let rows = target.embedding_rows(&draft.ids.to_u32()?)?;
+                rows.eval()?;
+                Some(rows)
+            }
+            _ => None,
+        };
         Ok(Self {
             embedding_norm: Norm::load(
                 &c,
@@ -174,7 +273,31 @@ impl Qwen4MtpHead {
             mixer: Hc::load(&c, "mtp.hyper_connection_mixer", &d, false)?,
             hidden: d.hidden,
             epoch: next_epoch(),
+            draft,
+            draft_rows,
+            evict,
         })
+    }
+
+    /// Whether drafts are scored by the compact projection (Q4M-HEAD).
+    pub fn compact(&self) -> bool {
+        self.draft.is_some()
+    }
+
+    /// Whether cycles truncate their verified width by draft confidence (Q4M-EVICT).
+    pub fn evict(&self) -> bool {
+        self.evict
+    }
+
+    /// Drafts with the trunk's full `lm_head` from now on (A/B and tests).
+    pub fn use_full_head(&mut self) {
+        self.draft = None;
+        self.draft_rows = None;
+    }
+
+    /// Q4M-EVICT on or off from now on (A/B and tests).
+    pub fn set_evict(&mut self, evict: bool) {
+        self.evict = evict;
     }
 
     fn qsa(&self) -> Result<&Qsa> {
@@ -199,10 +322,15 @@ impl Qwen4MtpHead {
     /// The layer's input streams `[T, 4H]` (F32) for the pairs (`hidden[i]`, `tokens[i]`):
     /// the projected token embedding added to every projected stream of `hidden [T, 4H]`.
     fn mixed(&self, target: &Qwen4Moe, hidden: &Array, tokens: &[u32]) -> Result<Array> {
-        let rows = i32::try_from(tokens.len())?;
+        self.mixed_embedding(hidden, &target.embedding_rows(tokens)?)
+    }
+
+    /// [`Self::mixed`] of the embedding rows `[T, H]` of the tokens, wherever they were read.
+    fn mixed_embedding(&self, hidden: &Array, embedding: &Array) -> Result<Array> {
+        let rows = embedding.shape()[0];
         let h = self.hidden;
         ensure!(
-            hidden.shape() == [rows, STREAMS * h],
+            embedding.shape() == [rows, h] && hidden.shape() == [rows, STREAMS * h],
             "invalid Qwen4-MoE MTP hidden shape"
         );
         let embedding = self
@@ -210,7 +338,7 @@ impl Qwen4MtpHead {
             .forward(
                 &self
                     .embedding_norm
-                    .forward(&target.embedding_rows(tokens)?.astype(Dtype::Float32)?)?,
+                    .forward(&embedding.astype(Dtype::Float32)?)?,
             )?
             .astype(Dtype::Float32)?
             .reshape(&[rows, 1, h])?;
@@ -227,49 +355,127 @@ impl Qwen4MtpHead {
         embedding.add(&streams)?.reshape(&[rows, STREAMS * h])
     }
 
-    /// One draft step: appends the pair (`hidden`, `token`) to the cache and returns the
-    /// logits `[1, vocab]` of the token after `token` with the layer's output streams
-    /// `[1, 4H]`.
-    fn step(&mut self, target: &Qwen4Moe, hidden: &Array, token: u32) -> Result<(Array, Array)> {
-        crate::lfm2::with_mixed_gemv(|| {
-            let streams = self.mixed(target, hidden, &[token])?;
-            let output = self.layer.forward(&streams, &[token])?;
-            let (mixed, _) = self.mixer.read(&output)?;
-            let logits = target.head.forward(&mixed.astype(Dtype::Float16)?)?;
-            logits.eval()?;
-            Ok((logits, output))
-        })
+    /// Draft scores `[1, V]` of the mixed row `[1, H]`: the compact projection's rows
+    /// (`V` = its vocabulary subset) or the trunk's whole `lm_head`.
+    fn draft_logits(&self, target: &Qwen4Moe, mixed: &Array) -> Result<Array> {
+        let mixed = mixed.astype(Dtype::Float16)?;
+        match &self.draft {
+            Some(draft) => draft.head.forward(&mixed),
+            None => target.head.forward(&mixed),
+        }
     }
 
     /// The head's greedy continuation of `anchor`: `width` tokens (1 to 3). The first comes
     /// from the pair (`hidden`, `anchor`), which stays in the cache; each next one feeds the
     /// layer's own output streams back with the token just proposed, and those speculative
     /// rows are taken out again.
+    ///
+    /// Q4M-CHAIN: the proposals stay device arrays from level to level (embedding by `take`,
+    /// argmax of the scores) and are read back once with, under Q4M-EVICT, each level's
+    /// top-1 log-probability (its f32 bits riding the same transfer).
     pub fn draft_chain(
         &mut self,
         target: &Qwen4Moe,
         hidden: &Array,
         anchor: u32,
         width: usize,
-    ) -> Result<Vec<u32>> {
+    ) -> Result<(Vec<u32>, Option<Vec<f32>>)> {
         ensure!(
             (1..=MAX_DEPTH).contains(&width),
             "invalid Qwen4-MoE MTP draft width"
         );
+        let (proposals, first) = crate::lfm2::with_mixed_gemv(|| -> Result<_> {
+            let mut token = Array::from_u32(&[anchor], &[1])?;
+            let mut hidden = hidden.try_clone()?;
+            let mut proposed = Vec::with_capacity(width);
+            let mut tops = Vec::new();
+            let mut first = None;
+            // compact row of the last proposal, when its embedding row is kept on the device
+            let mut row: Option<Array> = None;
+            for index in 0..width {
+                let embedding = match (index, &self.draft_rows, &row) {
+                    // the anchor is known on the host
+                    (0, _, _) => target.embedding_rows(&[anchor])?,
+                    (_, Some(rows), Some(row)) => rows.take(row, 0)?,
+                    _ => target.embedding_ids(&token)?,
+                };
+                let streams = self.mixed_embedding(&hidden, &embedding)?;
+                let output = self.layer.forward_without_ple(&streams)?;
+                if index == 0 && width > 1 {
+                    first = Some(self.qsa()?.mark()?);
+                }
+                let (mixed, _) = self.mixer.read(&output)?;
+                let logits = self.draft_logits(target, &mixed)?;
+                let top = logits.argmax()?.reshape(&[1])?;
+                if self.evict {
+                    let scores = *logits.shape().last().context("empty MTP draft scores")?;
+                    tops.push(
+                        logits
+                            .log_probs()?
+                            .reshape(&[scores])?
+                            .take(&top, 0)?
+                            .astype(Dtype::Float32)?
+                            .view(Dtype::UInt32)?
+                            .reshape(&[1])?,
+                    );
+                }
+                token = match &self.draft {
+                    Some(draft) => draft.ids.take(&top, 0)?,
+                    None => top.astype(Dtype::UInt32)?,
+                };
+                row = Some(top);
+                proposed.push(token.try_clone()?);
+                hidden = output;
+            }
+            #[cfg(test)]
+            cycle_trace::mark("draft_graph");
+            // one transfer for the whole chain instead of one synchronization per level
+            let ids = Array::concatenate(&proposed.iter().chain(&tops).collect::<Vec<_>>(), 0)?
+                .to_u32()?;
+            Ok((ids, first))
+        })?;
+        let (proposals, tops) = split_draft_transfer(proposals, width, self.evict)?;
+        if let Some(first) = &first {
+            self.qsa_mut()?.restore(first)?;
+        }
+        self.eval_cache()?;
+        Ok((proposals, tops))
+    }
+
+    /// Q4M-CHAIN reference (tests only): the chain as it was before Q4M-CHAIN, one host
+    /// argmax of the log-probabilities per level, scored by the same projection as
+    /// [`Self::draft_chain`]. Leaves the cache as `draft_chain` does.
+    #[cfg(test)]
+    pub(super) fn host_draft_chain(
+        &mut self,
+        target: &Qwen4Moe,
+        hidden: &Array,
+        anchor: u32,
+        width: usize,
+    ) -> Result<Vec<u32>> {
+        ensure!((1..=MAX_DEPTH).contains(&width), "invalid width");
+        let ids = self.draft.as_ref().map(|d| d.ids.to_u32()).transpose()?;
         let mut proposals = Vec::with_capacity(width);
         let mut hidden = hidden.try_clone()?;
         let mut token = anchor;
         let mut first = None;
         for index in 0..width {
-            let (logits, output) = self.step(target, &hidden, token)?;
+            let (logits, output) = crate::lfm2::with_mixed_gemv(|| -> Result<_> {
+                let streams = self.mixed(target, &hidden, &[token])?;
+                let output = self.layer.forward(&streams, &[token])?;
+                let (mixed, _) = self.mixer.read(&output)?;
+                let logits = self.draft_logits(target, &mixed)?;
+                logits.eval()?;
+                Ok((logits, output))
+            })?;
             if index == 0 && width > 1 {
                 first = Some(self.qsa()?.mark()?);
             }
-            token = logits
-                .chat_greedy_ids()?
-                .first()
-                .copied()
-                .context("missing Qwen4-MoE MTP proposal")?;
+            let top = *logits.chat_greedy_ids()?.first().context("no proposal")? as usize;
+            token = match &ids {
+                Some(ids) => *ids.get(top).context("compact row outside its IDs")?,
+                None => u32::try_from(top)?,
+            };
             proposals.push(token);
             hidden = output;
         }
@@ -278,6 +484,72 @@ impl Qwen4MtpHead {
         }
         self.eval_cache()?;
         Ok(proposals)
+    }
+
+    /// Tests only: the device chain and the host chain from the same cache state, the cache
+    /// left as after the device chain.
+    #[cfg(test)]
+    pub(super) fn both_chains(
+        &mut self,
+        target: &Qwen4Moe,
+        hidden: &Array,
+        anchor: u32,
+        width: usize,
+    ) -> Result<(Vec<u32>, Vec<u32>)> {
+        let mark = self.qsa()?.mark()?;
+        let host = self.host_draft_chain(target, hidden, anchor, width)?;
+        self.qsa_mut()?.restore(&mark)?;
+        let (device, _) = self.draft_chain(target, hidden, anchor, width)?;
+        Ok((device, host))
+    }
+
+    /// Q4M-HEAD oracle (tests only): the first level's compact scores `[1, R]` (F32), the full
+    /// head's scores of the same rows `[1, R]` (F32), and the rows' token IDs. The cache is
+    /// left unchanged.
+    #[cfg(test)]
+    pub(super) fn compact_and_full_scores(
+        &mut self,
+        target: &Qwen4Moe,
+        hidden: &Array,
+        anchor: u32,
+    ) -> Result<(Vec<f32>, Vec<f32>, Vec<u32>)> {
+        let draft = self.draft.as_ref().context("no compact projection")?;
+        let ids = draft.ids.try_clone()?;
+        let mark = self.qsa()?.mark()?;
+        let mixed = crate::lfm2::with_mixed_gemv(|| -> Result<_> {
+            let streams = self.mixed(target, hidden, &[anchor])?;
+            let output = self.layer.forward(&streams, &[anchor])?;
+            self.mixer.read(&output)?.0.astype(Dtype::Float16)
+        })?;
+        let compact = self.draft_logits(target, &mixed)?.astype(Dtype::Float32)?;
+        let full = target
+            .head
+            .forward(&mixed)?
+            .astype(Dtype::Float32)?
+            .take(&ids, 1)?;
+        let result = (compact.to_f32()?, full.to_f32()?, ids.to_u32()?);
+        self.qsa_mut()?.restore(&mark)?;
+        self.eval_cache()?;
+        Ok(result)
+    }
+
+    /// Tests only: the bytes of every cache array and the position, to compare two caches.
+    #[cfg(test)]
+    pub(super) fn cache_bytes(&self) -> Result<Vec<Vec<u8>>> {
+        let qsa = self.qsa()?;
+        let mut bytes = vec![qsa.offset.to_le_bytes().to_vec()];
+        for array in [
+            qsa.keys.view.as_ref(),
+            qsa.values.view.as_ref(),
+            qsa.blocks.as_ref(),
+            qsa.index_tail.as_ref(),
+        ] {
+            bytes.push(match array {
+                Some(array) => array.to_bytes()?,
+                None => Vec::new(),
+            });
+        }
+        Ok(bytes)
     }
 
     /// Appends the pairs (`hidden[i]`, `tokens[i]`) without computing their outputs: known
@@ -292,6 +564,40 @@ impl Qwen4MtpHead {
             let streams = self.mixed(target, hidden, tokens)?;
             let (input, _) = self.layer.attn_hc.read(&streams)?;
             self.qsa_mut()?.append_cache(&input)
+        })
+    }
+
+    /// Q4M-CHAIN: [`Self::extend_cache`] of one pair per row (`rows[i]` `[1, 4H]` with
+    /// `tokens[i]`) in one call: each row keeps the arithmetic of a lone row (mix, HC read and
+    /// cache projections per row, as in verification) and the weights are read once. Not
+    /// evaluated here: the next draft or target step evaluates it.
+    pub fn extend_cache_rows(
+        &mut self,
+        target: &Qwen4Moe,
+        rows: &[Array],
+        tokens: &[u32],
+    ) -> Result<()> {
+        ensure!(
+            !rows.is_empty() && rows.len() == tokens.len(),
+            "Qwen4-MoE MTP cache rows and tokens differ"
+        );
+        if let ([row], [token]) = (rows, tokens) {
+            return self.extend_cache(target, row, &[*token]);
+        }
+        crate::lfm2::with_mixed_gemv(|| {
+            let streams = rows
+                .iter()
+                .zip(tokens)
+                .map(|(row, &token)| self.mixed(target, row, &[token]))
+                .collect::<Result<Vec<_>>>()?;
+            let inputs = self
+                .layer
+                .attn_hc
+                .read_rows(&streams)?
+                .into_iter()
+                .map(|(input, _)| input)
+                .collect::<Vec<_>>();
+            self.qsa_mut()?.append_cache_rows(&inputs)
         })
     }
 
@@ -396,14 +702,21 @@ pub struct Qwen4MtpSession {
     depth: usize,
     /// Verified tokens not handed out yet.
     pending: VecDeque<u32>,
+    /// Q4M-LOOKUP: the last committed tokens (at most [`crate::speculative::LOOKUP_WINDOW`]);
+    /// empty when prompt lookup is off or was turned off by a cycle it drafted in vain.
+    history: Vec<u32>,
     pub proposed: usize,
     pub accepted: usize,
-    /// Speculative cycles.
+    /// Speculative cycles, prompt-lookup cycles included.
     pub blocks: usize,
+    /// Q4M-LOOKUP cycles.
+    pub lookup_blocks: usize,
     /// Cycles by configured depth, target-only steps included.
     pub depth_blocks: [usize; 4],
-    /// Cycles by draft width and accepted prefix.
+    /// Head-drafted cycles and target-only steps by draft width and accepted prefix.
     pub accept_histogram: AcceptHistogram,
+    /// Prompt-lookup cycles by width and accepted prefix.
+    pub lookup_accept_histogram: AcceptHistogram,
 }
 
 impl Qwen4MtpSession {
@@ -415,18 +728,44 @@ impl Qwen4MtpSession {
         Ok(Self {
             depth,
             pending: VecDeque::new(),
+            history: Vec::new(),
             proposed: 0,
             accepted: 0,
             blocks: 0,
+            lookup_blocks: 0,
             depth_blocks: [0; 4],
             accept_histogram: AcceptHistogram::default(),
+            lookup_accept_histogram: AcceptHistogram::default(),
         })
+    }
+
+    /// Q4M-LOOKUP: drafts may come from the last [`crate::speculative::LOOKUP_WINDOW`] tokens
+    /// of `prompt` and of the committed output. Seed once, after the prefill.
+    pub fn enable_prompt_lookup(&mut self, prompt: &[u32]) {
+        self.history = prompt[prompt
+            .len()
+            .saturating_sub(crate::speculative::LOOKUP_WINDOW)..]
+            .to_vec();
+    }
+
+    /// Appends committed target inputs to the lookup history while it is on.
+    fn remember(&mut self, tokens: &[u32]) {
+        if !self.history.is_empty() {
+            self.history.extend_from_slice(tokens);
+            let excess = self
+                .history
+                .len()
+                .saturating_sub(crate::speculative::LOOKUP_WINDOW);
+            self.history.drain(..excess);
+        }
     }
 
     /// The token after `anchor`, which is the last token handed out (or the token sampled from
     /// the prompt's logits) and is not in the trunk yet. A greedy policy, or none, keeps the
     /// trunk's argmax; any other verifies the drafts by exact speculative rejection sampling.
+    /// `allow_lookup` vets a prompt-lookup draft (Q4M-LOOKUP; only asked when lookup is on).
     /// On error the trunk and the head are reset.
+    #[allow(clippy::too_many_arguments)]
     pub fn advance_sampled(
         &mut self,
         target: &mut Qwen4Moe,
@@ -434,6 +773,7 @@ impl Qwen4MtpSession {
         anchor: u32,
         context_limit: usize,
         output_remaining: usize,
+        allow_lookup: impl Fn(&[u32]) -> bool,
         draw: Option<crate::sampling::Draw<'_>>,
     ) -> Result<u32> {
         let draw = draw.filter(|draw| !draw.sampler.is_greedy());
@@ -444,7 +784,15 @@ impl Qwen4MtpSession {
         if let Some(token) = self.pending.pop_front() {
             return Ok(token);
         }
-        let result = self.cycle(target, head, anchor, context_limit, output_remaining, draw);
+        let result = self.cycle(
+            target,
+            head,
+            anchor,
+            context_limit,
+            output_remaining,
+            allow_lookup,
+            draw,
+        );
         if result.is_err() {
             self.pending.clear();
             target.reset();
@@ -453,6 +801,7 @@ impl Qwen4MtpSession {
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn cycle(
         &mut self,
         target: &mut Qwen4Moe,
@@ -460,8 +809,11 @@ impl Qwen4MtpSession {
         anchor: u32,
         context_limit: usize,
         output_remaining: usize,
+        allow_lookup: impl Fn(&[u32]) -> bool,
         mut draw: Option<crate::sampling::Draw<'_>>,
     ) -> Result<u32> {
+        #[cfg(test)]
+        cycle_trace::mark("cycle_start");
         let remaining = context_limit
             .checked_sub(usize::try_from(target.position())?)
             .context("Qwen4-MoE MTP context exhausted")?;
@@ -477,6 +829,7 @@ impl Qwen4MtpSession {
             head.extend_cache(target, &hidden, &[anchor])?;
             head.eval_cache()?;
             let logits = target.forward(anchor)?;
+            self.remember(&[anchor]);
             let next = match draw.as_mut() {
                 Some(draw) => draw.sample_last_row(&logits)?,
                 None => logits
@@ -490,9 +843,32 @@ impl Qwen4MtpSession {
                 "invalid Qwen4-MoE MTP target step"
             );
             self.depth_blocks[self.depth] = self.depth_blocks[self.depth].saturating_add(1);
+            #[cfg(test)]
+            cycle_trace::mark("target_step_end");
             return Ok(next);
         }
-        let proposals = head.draft_chain(target, &hidden, anchor, width)?;
+        let lookup = crate::speculative::prompt_lookup(&self.history, anchor, width, allow_lookup)
+            .map(<[u32]>::to_vec);
+        let is_lookup = lookup.is_some();
+        let mut proposals = match lookup {
+            // the head drafts nothing; its row for the anchor joins the commit's extension
+            Some(proposals) => proposals,
+            None => {
+                let (mut proposals, tops) = head.draft_chain(target, &hidden, anchor, width)?;
+                if let Some(tops) = tops {
+                    // any verified prefix is exact; EVICT only chooses its length
+                    let kept = evict_kept(&crate::contracts::QWEN4_EVICT, &tops)?;
+                    #[cfg(test)]
+                    cycle_trace::evict(tops.len(), kept);
+                    proposals.truncate(kept);
+                }
+                proposals
+            }
+        };
+        #[cfg(test)]
+        cycle_trace::mark("draft_ready");
+        let width = proposals.len();
+        ensure!(width > 0, "empty Qwen4-MoE MTP draft");
         let verification = std::iter::once(anchor)
             .chain(proposals.iter().copied())
             .collect::<Vec<_>>();
@@ -502,31 +878,114 @@ impl Qwen4MtpSession {
             None => crate::speculative::greedy_accept(&proposals, &logits.chat_greedy_ids()?)
                 .context("invalid Qwen4-MoE MTP verification output")?,
         };
+        #[cfg(test)]
+        cycle_trace::mark("accept_ready");
         let accepted = acceptance.accepted_draft_tokens;
         // validated before any commit: an impossible cycle fails closed
-        let mut histogram = self.accept_histogram;
+        let mut histogram = if is_lookup {
+            self.lookup_accept_histogram
+        } else {
+            self.accept_histogram
+        };
         ensure!(
             histogram.record(width, accepted),
             "invalid Qwen4-MoE MTP cycle"
         );
         let rows = target.commit_verified(1 + accepted)?;
-        // trunk row `i` of this cycle goes with the draft it accepted next
-        for (row, &token) in rows.iter().zip(&proposals[..accepted]) {
-            head.extend_cache(target, row, &[token])?;
+        // trunk row `i` of this cycle goes with the draft it accepted next; a lookup cycle
+        // also owes the head the pair of the anchor, which no draft step appended
+        let (rows, tokens) = extension(is_lookup, hidden, anchor, rows, &proposals[..accepted]);
+        if !tokens.is_empty() {
+            head.extend_cache_rows(target, &rows[..tokens.len()], &tokens)?;
         }
-        if accepted > 0 {
+        if is_lookup {
+            // no draft evaluates the head between lookup cycles: keep its graph bounded
             head.eval_cache()?;
         }
-        self.pending.extend(proposals[..accepted].iter().copied());
+        proposals.truncate(accepted);
+        if is_lookup && accepted == 0 {
+            self.history.clear();
+        } else {
+            self.remember(&verification[..=accepted]);
+        }
+        self.pending.extend(proposals.iter().copied());
         self.pending.push_back(acceptance.target_token);
-        self.accept_histogram = histogram;
+        if is_lookup {
+            self.lookup_accept_histogram = histogram;
+        } else {
+            self.accept_histogram = histogram;
+        }
         self.proposed += width;
         self.accepted += accepted;
         self.blocks += 1;
+        self.lookup_blocks += usize::from(is_lookup);
         self.depth_blocks[self.depth] = self.depth_blocks[self.depth].saturating_add(1);
+        #[cfg(test)]
+        cycle_trace::mark("cycle_end");
         self.pending
             .pop_front()
             .context("missing Qwen4-MoE MTP target token")
+    }
+}
+
+/// The pairs a committed cycle appends to the head cache: trunk row `i` with accepted draft
+/// `i`, preceded by (`hidden`, `anchor`) when the drafts came from the prompt (a head draft
+/// appended that pair itself). The rows past the returned tokens are not used.
+fn extension<R>(
+    lookup: bool,
+    hidden: R,
+    anchor: u32,
+    rows: Vec<R>,
+    accepted: &[u32],
+) -> (Vec<R>, Vec<u32>) {
+    if lookup {
+        let tokens = std::iter::once(anchor)
+            .chain(accepted.iter().copied())
+            .collect();
+        (std::iter::once(hidden).chain(rows).collect(), tokens)
+    } else {
+        (rows, accepted.to_vec())
+    }
+}
+
+/// Q4M-DIAG: test-only cycle markers (no production cost). Off until [`cycle_trace::start`].
+#[cfg(test)]
+pub(super) mod cycle_trace {
+    use std::{cell::RefCell, time::Instant};
+
+    #[derive(Default)]
+    pub(crate) struct Trace {
+        pub marks: Vec<(&'static str, Instant)>,
+        /// (drafted width, kept width) of each EVICT decision.
+        pub evictions: Vec<(usize, usize)>,
+    }
+
+    thread_local! {
+        static TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn start() {
+        TRACE.with(|trace| *trace.borrow_mut() = Some(Trace::default()));
+    }
+
+    pub(crate) fn take() -> Trace {
+        TRACE.with(|trace| trace.borrow_mut().take().unwrap_or_default())
+    }
+
+    pub(crate) fn mark(label: &'static str) {
+        TRACE.with(|trace| {
+            if let Some(trace) = trace.borrow_mut().as_mut() {
+                trace.marks.push((label, Instant::now()));
+            }
+        });
+    }
+
+    pub(crate) fn evict(drafted: usize, kept: usize) {
+        TRACE.with(|trace| {
+            if let Some(trace) = trace.borrow_mut().as_mut() {
+                trace.evictions.push((drafted, kept));
+            }
+        });
     }
 }
 
@@ -617,6 +1076,83 @@ mod tests {
             }
             assert_eq!(paired, total - 1, "{total} tokens in chunks of {chunk}");
         }
+    }
+
+    #[test]
+    fn draft_transfer_splits_proposals_and_confidences() {
+        let tops = [-0.25f32, -1.5, 0.0];
+        let mut ids = vec![7, 8, 9];
+        ids.extend(tops.iter().map(|top| top.to_bits()));
+        assert_eq!(
+            split_draft_transfer(ids.clone(), 3, true).unwrap(),
+            (vec![7, 8, 9], Some(tops.to_vec()))
+        );
+        assert_eq!(
+            split_draft_transfer(vec![7, 8], 2, false).unwrap(),
+            (vec![7, 8], None)
+        );
+        // a transfer of another length fails closed
+        assert!(split_draft_transfer(ids.clone(), 3, false).is_err());
+        assert!(split_draft_transfer(ids[..5].to_vec(), 3, true).is_err());
+        assert!(split_draft_transfer(Vec::new(), 0, false).is_err());
+    }
+
+    #[test]
+    fn evict_keeps_a_prefix_and_refuses_non_finite_confidence() {
+        let tables = crate::contracts::QWEN4_EVICT;
+        assert_eq!(evict_kept(&tables, &[0.0, 0.0, 0.0]).unwrap(), 3);
+        assert_eq!(evict_kept(&tables, &[-3.0, -3.0, -3.0]).unwrap(), 1);
+        for top in [f32::NAN, f32::NEG_INFINITY, f32::INFINITY] {
+            assert!(evict_kept(&tables, &[0.0, top]).is_err());
+        }
+        assert!(evict_kept(&tables, &[0.0; 4]).is_err());
+    }
+
+    #[test]
+    fn commit_extension_pairs_rows_with_their_next_token() {
+        // head draft: the anchor's pair is already cached
+        assert_eq!(
+            extension(false, "h", 5, vec!["r0", "r1", "r2"], &[11, 12]),
+            (vec!["r0", "r1", "r2"], vec![11, 12])
+        );
+        assert_eq!(
+            extension(false, "h", 5, vec!["r0"], &[]),
+            (vec!["r0"], vec![])
+        );
+        // prompt lookup: the anchor's pair first, then the accepted drafts
+        assert_eq!(
+            extension(true, "h", 5, vec!["r0", "r1"], &[11]),
+            (vec!["h", "r0", "r1"], vec![5, 11])
+        );
+        assert_eq!(
+            extension(true, "h", 5, vec!["r0"], &[]),
+            (vec!["h", "r0"], vec![5])
+        );
+        // every token has its row
+        for lookup in [false, true] {
+            for accepted in 0..=3usize {
+                let drafts = [21, 22, 23];
+                let rows = (0..=accepted).collect::<Vec<_>>();
+                let (rows, tokens) = extension(lookup, 99, 5, rows, &drafts[..accepted]);
+                assert!(rows.len() >= tokens.len());
+                assert_eq!(tokens.len(), accepted + usize::from(lookup));
+            }
+        }
+    }
+
+    #[test]
+    fn lookup_history_keeps_the_window_and_stays_off_until_seeded() {
+        let mut session = Qwen4MtpSession::new(2).unwrap();
+        session.remember(&[1, 2, 3]);
+        assert!(session.history.is_empty(), "lookup is opt-in");
+        let window = crate::speculative::LOOKUP_WINDOW;
+        let prompt = (0..window as u32 + 10).collect::<Vec<_>>();
+        session.enable_prompt_lookup(&prompt);
+        assert_eq!(session.history, prompt[10..]);
+        session.remember(&[7, 8]);
+        assert_eq!(session.history.len(), window);
+        assert_eq!(&session.history[window - 2..], &[7, 8]);
+        assert_eq!(session.history[0], 12);
     }
 
     #[test]
