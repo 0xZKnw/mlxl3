@@ -1489,7 +1489,32 @@ fn run_svg(
     result
 }
 
+/// Opens `--lora` and installs it for the model `run` and `bridge` load; `serve` hands the
+/// flags to its bridge. Other commands refuse it rather than ignore it.
+fn install_lora(cli: &Cli) -> Result<()> {
+    let Some(directory) = cli.lora.as_deref() else {
+        return Ok(());
+    };
+    let model = match &cli.command {
+        Command::Run { model, .. } | Command::Bridge { model, .. } => model,
+        Command::Serve { .. } => return Ok(()),
+        _ => bail!("--lora applies to run, bridge and serve only"),
+    };
+    #[cfg(not(feature = "mlx"))]
+    {
+        let _ = (directory, model);
+        bail!("--lora requires a build with --features mlx,chat");
+    }
+    #[cfg(feature = "mlx")]
+    {
+        let path = resolve_model_path(cli.registry.as_deref(), model)?;
+        let adapter = mlxl3_native::lora::Adapter::open(directory, cli.lora_scale)?;
+        mlxl3_native::lora::install(adapter, &path)
+    }
+}
+
 fn run(cli: Cli) -> Result<()> {
+    install_lora(&cli)?;
     match cli.command {
         #[cfg(all(
             feature = "hybrid-dispatch",
@@ -2177,7 +2202,10 @@ fn run(cli: Cli) -> Result<()> {
                     .enable_all()
                     .build()?;
                 runtime.block_on(openai::serve(
-                    cli.registry.as_deref(),
+                    openai::BridgeLaunch {
+                        registry: cli.registry.as_deref(),
+                        lora: cli.lora.as_deref().map(|path| (path, cli.lora_scale)),
+                    },
                     &model,
                     &host,
                     port,
@@ -2612,7 +2640,15 @@ impl NativeChatModel {
         Self::from_checkpoint(checkpoint)
     }
 
+    /// Builds the model, then checks that an installed LoRA adapter reached every target.
     fn from_checkpoint(checkpoint: checkpoint::Checkpoint) -> Result<Self> {
+        let (path, model_type) = (checkpoint.path.clone(), checkpoint.model_type.clone());
+        let model = Self::build(checkpoint)?;
+        mlxl3_native::lora::verify_attached(&path, &model_type)?;
+        Ok(model)
+    }
+
+    fn build(checkpoint: checkpoint::Checkpoint) -> Result<Self> {
         if checkpoint.model_type == "qwen4_exp"
             && mlxl3_native::qwen4::StreamingFlash::is_native_export(&checkpoint)?
         {
@@ -7888,9 +7924,14 @@ fn native_bridge(
         .unwrap_or_else(registry::default_path)?;
     let path = resolve_model_path(Some(&registry_path), name)?;
     if mlxl3_native::lfm2::Lfm2::is_encoder(&path)? {
+        anyhow::ensure!(
+            !mlxl3_native::lora::installed()?,
+            "LoRA adapters are not supported on embedding models"
+        );
         return embedding_bridge(&path, name, requested);
     }
     let checkpoint = checkpoint::inspect(&path)?;
+    let checkpoint_model_type = checkpoint.model_type.clone();
     emit_event(json!({"type":"loading", "model":name}))?;
     let started = Instant::now();
     let tokenizer = ChatTokenizer::load(&path)?;
@@ -7932,7 +7973,15 @@ fn native_bridge(
         && mlxl3_native::mtp::target_layout(&path)
             .is_ok_and(|(layout, layers)| layout.managed_head(layers).is_some());
     let executable = std::env::current_exe()?.display().to_string();
-    let tuning_key = mtp_tune::runtime_key(&path, context_limit)?;
+    let lora = mlxl3_native::lora::verify_attached(&path, &checkpoint_model_type)?;
+    let tuning_key = match &lora {
+        Some(summary) => format!(
+            "{}|{}",
+            mtp_tune::runtime_key(&path, context_limit)?,
+            summary.key()
+        ),
+        None => mtp_tune::runtime_key(&path, context_limit)?,
+    };
     let dflash_tuning_key = dflash_runtime_key(
         &tuning_key,
         dflash_context_copy_enabled(dflash_family),
@@ -7981,6 +8030,8 @@ fn native_bridge(
         "mcp_servers":0, "mcp_tools":0, "mcp_errors":{}, "workspace_features":true,
         "context_limit":context_limit, "model_context_limit":model_limit
     });
+    // LORA-2026-12-03: the runtime adapter on top of the EXL3 weights, `null` without `--lora`.
+    ready["lora"] = json!(lora);
     // Studio requests live cache in Agent mode. The engine checks eligibility again for each turn.
     ready["live_prompt_cache_supported"] = json!(match &model {
         NativeChatModel::Inkling(..) => true,

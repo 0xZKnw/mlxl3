@@ -157,6 +157,7 @@ pub mod linear;
 #[cfg(feature = "mlx")]
 pub mod ling;
 pub mod live_cache;
+pub mod lora;
 pub mod mcp;
 pub mod memory_policy;
 #[cfg(any(feature = "mlx", test, kani))]

@@ -10,6 +10,13 @@ use std::path::PathBuf;
 pub(crate) struct Cli {
     #[arg(long, global = true)]
     pub(crate) registry: Option<PathBuf>,
+    /// LoRA adapter folder (PEFT `adapter_model.safetensors` or mlx-lm `adapters.safetensors`)
+    /// applied at run time on top of the EXL3 weights; `run`, `bridge` and `serve` only.
+    #[arg(long, global = true)]
+    pub(crate) lora: Option<PathBuf>,
+    /// Multiplier on the adapter's own scale (`lora_alpha / r` or mlx-lm `scale`).
+    #[arg(long, global = true, default_value_t = 1.0, requires = "lora")]
+    pub(crate) lora_scale: f32,
     #[command(subcommand)]
     pub(crate) command: Command,
 }
