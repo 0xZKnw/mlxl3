@@ -489,8 +489,8 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_SHARED_MICRO_OUTPUT` | `native/src/ssd_moe/shared_tests.rs:227` |
 | `MLXL3_SMALLM_REPORT` | `native/src/qwen35.rs:5192` |
 | `MLXL3_TEMPLATE_DIRS` | `native/src/tokenizer.rs:1207`, `native/src/tokenizer.rs:1207` |
-| `MLXL3_TEST_PYTHON` | `native/src/openai.rs:3644`, `native/src/openai.rs:3729`, `native/src/openai.rs:3815`, `native/src/tokenizer.rs:1006` (+1) |
-| `MLXL3_TOKENIZER_MODEL` | `native/src/openai.rs:3628`, `native/src/openai.rs:3707`, `native/src/openai.rs:3783`, `native/src/tokenizer.rs:993` (+1) |
+| `MLXL3_TEST_PYTHON` | `native/src/openai.rs:3652`, `native/src/openai.rs:3737`, `native/src/openai.rs:3823`, `native/src/tokenizer.rs:1006` (+1) |
+| `MLXL3_TOKENIZER_MODEL` | `native/src/openai.rs:3636`, `native/src/openai.rs:3715`, `native/src/openai.rs:3791`, `native/src/tokenizer.rs:993` (+1) |
 | `MLXL3_TRANSACTION_TEST_BOUNDARY` | `native/src/hub/install_transaction_tests.rs:78`, `native/src/hub/install_transaction_tests.rs:120`, `native/src/hub/install_transaction_tests.rs:275` |
 | `MLXL3_TRANSACTION_TEST_ROOT` | `native/src/hub/install_transaction_tests.rs:75`, `native/src/hub/install_transaction_tests.rs:119`, `native/src/hub/install_transaction_tests.rs:273` |
 | `MLXL3_USVG_INTERP` | `native/tests/runtime_gpu.rs:633` |
