@@ -34,6 +34,14 @@ final class StudioModel: ObservableObject {
         }
     }
     let localServer = LocalServer()
+    /// Agent mode (AGENT-2026-12-05-PI-HARNESS): the model served over HTTP for the pi agent.
+    let piServer = LocalServer()
+    private var piProcess: PiProcess?
+    private var piProcessSignature: String?
+    private var piTranslator: PiEventTranslator?
+    /// The loaded model runs behind `piServer` for pi rather than in the bridge.
+    @Published private(set) var piAgentActive = false
+    private var piObservations: [AnyCancellable] = []
     let decision = DecisionStudio()
     let quantizer = QuantizationModel()
     private var quantizationObservation: AnyCancellable?
@@ -445,6 +453,10 @@ final class StudioModel: ObservableObject {
         bridge.onEvent = { [weak self] event in self?.handle(event) }
         comparisonObservation = labComparison.$isRunning.dropFirst().sink { [weak self] _ in self?.objectWillChange.send() }
         serverObservation = localServer.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+        piObservations = [
+            piServer.objectWillChange.sink { [weak self] in self?.objectWillChange.send() },
+            piServer.$error.compactMap { $0 }.sink { [weak self] error in self?.piServerFailed(error) },
+        ]
         decisionObservation = decision.server.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         decision.prepareForLoad = { [weak self] in await self?.releaseChatModelForDecision() }
         bridge.onRuntimeFallback = { [weak self] in
@@ -996,7 +1008,7 @@ final class StudioModel: ObservableObject {
     }
 
     private var canAutomaticallyUnloadModel: Bool {
-        !isPreview && engineState.isReady && readyInfo != nil && bridge.isRunning
+        !isPreview && engineState.isReady && readyInfo != nil && (bridge.isRunning || piModelRunning)
             && !isGenerating && !mcpUpdating && !mtpDownloading
             && !dflashDownloading && !dflashConfigurationPending && !mtpConfigurationPending
             && !dsparkDrafterDownloading
@@ -1090,7 +1102,7 @@ final class StudioModel: ObservableObject {
 
     var canSend: Bool {
         !preparingDocuments && !quantizer.converting && !agentStudioBusy && !localServer.active && modeTransition == nil && (selectedMode == .chat || selectedMode == .agent)
-            && (selectedMode != .agent || agentToolsReady)
+            && (selectedMode != .agent || (piAgentActive ? piServer.running : agentToolsReady))
             && engineState.isReady && (!isTuningMTP || mtpAutoTuneActive) && !mcpUpdating && !dflashDownloading && !dflashConfigurationPending && !mtpDownloading && !mtpConfigurationPending && !modelInstallState.isWorking && !updateManager.isInstalling
             && !isImportingFiles && (conversationImages.isEmpty || canImportImages) && imageInputWithinLimits
             && hasDraftContent
@@ -1133,7 +1145,8 @@ final class StudioModel: ObservableObject {
             return L("Limite de 8 images et 8 Mio par conversation. Retirez des images ou ouvrez une nouvelle conversation.", "Limit of 8 images and 8 MiB per conversation. Remove images or start a new conversation.")
         }
         if localServer.active || (selectedMode != .chat && selectedMode != .agent) { return L("Choisissez Chat ou Agent pour envoyer", "Choose Chat or Agent to send") }
-        if selectedMode == .agent && !agentToolsReady { return L("Les outils Agent ne sont pas prêts", "Agent tools are not ready") }
+        if selectedMode == .agent && piAgentActive && !piServer.running { return L("Le modèle de l’Agent n’est pas prêt", "The Agent model is not ready") }
+        if selectedMode == .agent && !piAgentActive && !agentToolsReady { return L("Les outils Agent ne sont pas prêts", "Agent tools are not ready") }
         return nil
     }
 
@@ -1528,7 +1541,7 @@ final class StudioModel: ObservableObject {
             openInDecision(model)
             return
         }
-        if name == selectedModelName, bridge.isRunning {
+        if name == selectedModelName, bridge.isRunning || piModelRunning {
             switch engineState {
             case .loading, .ready, .generating: return
             case .idle, .failed: break
@@ -1545,7 +1558,7 @@ final class StudioModel: ObservableObject {
     }
 
     func ejectModel() {
-        guard canEject || bridge.isRunning || modelLoadTask != nil else { return }
+        guard canEject || bridge.isRunning || piServer.active || modelLoadTask != nil else { return }
         modelLoadID = UUID()
         modelLoadTask?.cancel(); modelLoadTask = nil
         modelIdleUnloader.cancel()
@@ -1570,6 +1583,7 @@ final class StudioModel: ObservableObject {
         contextMemory = nil
         modelResidentBytes = nil
         bridge.stop()
+        stopPiAgent()
         bridgeUsesAgentRegistry = false
         engineState = .idle
         mcpUpdating = false
@@ -1763,6 +1777,14 @@ final class StudioModel: ObservableObject {
                                  turnContext: message.turnContext, images: images.isEmpty ? nil : images)
         }
 
+        if selectedMode == .agent && piAgentActive {
+            let images = user.attachments.compactMap(\.image)
+            let extra = [systemPrompt, memoryBlock, currentProject?.instructions ?? ""]
+                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
+            sendToPi(requestID: requestID, conversationID: conversations[conversationIndex].id,
+                     prompt: user.promptContent, images: images, instructions: extra)
+            return
+        }
         do {
             let flashLiveCache = engineFlashDFlashLivePromptCache
                 && selectedModel?.modelType == "qwen4_exp" && useDFlash
@@ -1857,6 +1879,10 @@ final class StudioModel: ObservableObject {
         guard let request = activeRequestID else { return }
         cancelledGenerationID = request
         cancellationReason = reason
+        if piAgentActive, let process = piProcess, piTranslator != nil {
+            stopPiTurn(process, request: request)
+            return
+        }
         guard cancellationFallback == nil, bridge.cancelGeneration() else {
             forceStopGeneration(reason); return
         }
@@ -2460,7 +2486,7 @@ final class StudioModel: ObservableObject {
         if isGenerating && (currentConversation?.agent == true || conversation.agent) && selectedConversationID != id { return }
         let previousID = selectedConversationID
         cancelPendingRegeneration()
-        let previousAgent = bridgeUsesAgentRegistry
+        let previousAgent = bridgeUsesAgentRegistry || piAgentActive
         if let previous = selectedConversationID { drafts[previous] = draft }
         voice.stop()
         selectedConversationID = id
@@ -2653,10 +2679,19 @@ final class StudioModel: ObservableObject {
         activeResponseID = nil
         let agentMode = selectedMode == .agent || (selectedMode == .lab && modeBeforeLab == .agent)
         let contextLength = savedContextLength
+        // Agent tasks run in pi; its model is served over HTTP instead of the bridge.
+        let usePi = agentMode && PiRuntime.executable() != nil
         modelLoadTask = Task { [weak self] in
             guard let self, modelLoadID == operation, !Task.isCancelled else { return }
             defer { if modelLoadID == operation { modelLoadTask = nil } }
             do {
+                if usePi {
+                    try await startPiModel(selectedModelName, contextLength: contextLength, operation: operation)
+                    return
+                }
+                // One model at a time: the Agent server leaves memory before the bridge loads.
+                await stopPiAgentAndWait()
+                try Task.checkCancellation()
                 let registry = try agentMode ? prepareAgentRegistry() : nil
                 bridgeUsesAgentRegistry = agentMode
                 try await bridge.start(model: selectedModelName, contextLength: contextLength, registry: registry)
@@ -2970,7 +3005,7 @@ final class StudioModel: ObservableObject {
     }
 
     private func restoreReadyState() {
-        if let readyInfo, bridge.isRunning {
+        if let readyInfo, bridge.isRunning || piModelRunning {
             engineState = .ready(
                 model: readyInfo.model,
                 modules: readyInfo.modules,
@@ -2995,7 +3030,7 @@ final class StudioModel: ObservableObject {
         finishAgentTurn()
         activeRequestID = nil
         activeResponseID = nil
-        if readyInfo == nil || !bridge.isRunning {
+        if readyInfo == nil || !(bridge.isRunning || piModelRunning) {
             engineState = .failed(message)
         } else {
             restoreReadyState()
@@ -3514,6 +3549,8 @@ extension StudioModel {
 
     private func refreshAgentWorkspace() {
         guard canEject else { return }
+        // pi follows the selected task at its next turn: the model stays where it is.
+        if piAgentActive && piServer.active { return }
         if engineState.isReady && bridge.isRunning && bridgeUsesAgentRegistry {
             do { _ = try prepareAgentRegistry(); updateMCPConnection() }
             catch { mcpToolCount = 0; mcpErrors = ["sandbox": error.localizedDescription] }
@@ -3604,6 +3641,7 @@ extension StudioModel {
         cancellationFallback?.cancel(); cancellationFallback = nil
         modeTransition?.cancel(); modeTransition = nil
         localServer.stop()
+        stopPiAgent()
         bridge.stop()
     }
 
@@ -3892,3 +3930,242 @@ enum PersistenceDelay {
     }
 }
 
+
+// MARK: - Agent mode through pi (AGENT-2026-12-05-PI-HARNESS)
+
+struct PiAgentError: LocalizedError {
+    let errorDescription: String?
+    init(_ text: String) { errorDescription = text }
+}
+
+extension StudioModel {
+    /// The Agent model server is up for pi.
+    var piModelRunning: Bool { piAgentActive && piServer.running }
+
+    /// Loads the selected model in `mlxl3 serve` for pi once the bridge has left memory, then
+    /// takes the model's limits from the server's capabilities.
+    fileprivate func startPiModel(_ name: String, contextLength: Int, operation: UUID) async throws {
+        bridgeUsesAgentRegistry = false
+        await bridge.stopAndWait()
+        await stopPiAgentAndWait()
+        try Task.checkCancellation()
+        guard modelLoadID == operation else { throw CancellationError() }
+        piAgentActive = true
+        let environment = QwenRuntimeProfile.environment(ProcessInfo.processInfo.environment,
+            requested: UserDefaults.standard.string(forKey: QwenRuntimeProfile.preferenceKey))
+        var speculation: [String] = []
+        if mtpRememberedEnabled, let model = selectedModel {
+            // The chosen head, else the head inside a Qwen4 checkpoint (without one the server
+            // fails to start and starts again without MTP below).
+            let head = !mtpHeadPath.isEmpty ? mtpHeadPath : ["qwen4_exp", "qwen4_moe"].contains(model.modelType) ? model.path : ""
+            if !head.isEmpty { speculation = ["--mtp-head", head] }
+        }
+        // Without its MTP head when the server cannot start with it.
+        for arguments in speculation.isEmpty ? [speculation] : [speculation, []] {
+            guard let port = PiRuntime.freeLoopbackPort() else {
+                throw PiAgentError(L("Aucun port local libre pour le modèle.", "No free local port for the model."))
+            }
+            piServer.start(model: name, port: port, context: contextLength, arguments: arguments,
+                           environment: environment, readiness: .seconds(900))
+            while !piServer.running && piServer.active {
+                try await Task.sleep(for: .milliseconds(100))
+                guard modelLoadID == operation else { throw CancellationError() }
+            }
+            if piServer.running { break }
+        }
+        guard piServer.running, let port = piServer.port, let key = piServer.apiKey else {
+            throw PiAgentError(piServer.error ?? L("Le modèle n’a pas démarré.", "The model did not start."))
+        }
+        let capabilities: [String: Any]
+        do { capabilities = try await Self.piCapabilities(port: port, key: key) }
+        catch {
+            if modelLoadID == operation { piServer.stop() }
+            throw error
+        }
+        guard modelLoadID == operation else { throw CancellationError() }
+        let bridgeInfo = capabilities["bridge"] as? [String: Any] ?? [:]
+        let api = capabilities["api"] as? [String: Any] ?? [:]
+        let levels = (bridgeInfo["reasoning_effort_template_levels"] as? [String] ?? []).compactMap(ReasoningEffort.init(rawValue:))
+        engineReasoningSupported = api["reasoning_effort"] as? Bool == true && !levels.isEmpty
+        engineReasoningLevels = levels.isEmpty ? ReasoningEffort.legacyLevels : Set(levels)
+        imagesSupported = api["images"] as? Bool == true
+        activeContextLimit = bridgeInfo["context_limit"] as? Int
+        modelContextLimit = bridgeInfo["model_context_limit"] as? Int
+        engineAgentLoop = false
+        engineLivePromptCache = false
+        engineAgentStatus = false
+        engineCanYieldAgentTurn = false
+        workspaceFeaturesAvailable = true
+        mcpServerCount = 0
+        mcpToolCount = 0
+        mcpErrors = [:]
+        let pi = PiRuntime.executable()?.version
+        runtimeIdentity = [bridgeInfo["backend"] as? String, bridgeInfo["runtime_version"] as? String,
+            (bridgeInfo["mlx_version"] as? String).map { "MLX \($0)" }, api["mtp"] as? Bool == true ? "MTP" : nil,
+            pi.map { "pi \($0)" }].compactMap { $0 }.joined(separator: " · ")
+        readyInfo = (model: name, modules: 0, residentGB: 0)
+        engineState = .ready(model: name, modules: 0, residentGB: 0)
+    }
+
+    nonisolated static func piCapabilities(port: Int, key: String) async throws -> [String: Any] {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/v1/capabilities") else { throw PiAgentError("capabilities") }
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw PiAgentError(L("Le serveur du modèle ne décrit pas ses capacités.", "The model server did not describe its capabilities."))
+        }
+        return value
+    }
+
+    /// Stops pi and the Agent model server without waiting for them.
+    func stopPiAgent() {
+        piProcess?.stop()
+        piProcess = nil
+        piProcessSignature = nil
+        piTranslator = nil
+        piServer.stop()
+        piAgentActive = false
+    }
+
+    fileprivate func stopPiAgentAndWait() async {
+        stopPiAgent()
+        while piServer.active { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    /// The server stopped on its own after it was ready.
+    fileprivate func piServerFailed(_ error: String) {
+        guard piAgentActive, modelLoadTask == nil else { return }
+        piProcess?.stop()
+        piProcess = nil
+        piProcessSignature = nil
+        if piTranslator != nil {
+            piTranslator = nil
+            failActiveTurn(error)
+        }
+        readyInfo = nil
+        engineState = .failed(error)
+    }
+
+    /// One Agent turn: the task's pi session (started or reused) receives the prompt.
+    fileprivate func sendToPi(requestID: String, conversationID: UUID, prompt: String, images: [ChatImage], instructions: String) {
+        do {
+            guard piServer.running, let port = piServer.port, let key = piServer.apiKey,
+                  let runtime = PiRuntime.executable(), let workspace = agentWorkspaceURL, let model = selectedModelName else {
+                throw PiAgentError(L("pi ou le modèle n’est pas prêt.", "pi or the model is not ready."))
+            }
+            let sessions = agentTaskDirectory(conversationID).appending(path: "pi-sessions", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+            let configuration = PiModelConfiguration(
+                port: port, modelName: model, contextWindow: activeContextLimit ?? modelContextLimit ?? 32_768,
+                images: imagesSupported,
+                reasoningLevels: engineReasoningSupported ? engineReasoningLevels.map(\.rawValue).sorted() : [],
+                temperature: samplingTemperature, topK: samplingTopK, topP: samplingTopP,
+                presencePenalty: samplingPresencePenalty, repetitionPenalty: samplingRepetitionPenalty)
+            let thinking = engineReasoningSupported ? requestReasoningEffort.flatMap { PiModelConfiguration.piLevels[$0] } : nil
+            let signature = [runtime.url.path, workspace.path, conversationID.uuidString, String(port), key, instructions,
+                             String(describing: configuration)].joined(separator: "\u{1}")
+            if piProcess?.isRunning != true || piProcessSignature != signature {
+                piProcess?.stop()
+                piProcess = nil
+                try configuration.write(to: PiRuntime.agentDirectory)
+                let instructionsFile = sessions.appending(path: "instructions.md")
+                if instructions.isEmpty { try? FileManager.default.removeItem(at: instructionsFile) }
+                else { try Data(instructions.utf8).write(to: instructionsFile, options: .atomic) }
+                let process = PiProcess(
+                    executable: runtime.url, workingDirectory: workspace, sessionID: conversationID.uuidString.lowercased(),
+                    key: key, agentDirectory: PiRuntime.agentDirectory, sessionDirectory: sessions, thinking: thinking,
+                    appendSystemPrompt: instructions.isEmpty ? nil : instructionsFile.path)
+                process.onRecord = { [weak self, weak process] record in
+                    guard let self, let process else { return }
+                    self.handlePiRecord(record, from: process)
+                }
+                process.onExit = { [weak self, weak process] status, stderr in
+                    guard let self, let process else { return }
+                    self.piExited(process, status: status, stderr: stderr)
+                }
+                try process.start()
+                piProcess = process
+                piProcessSignature = signature
+            }
+            guard let process = piProcess else { throw PiAgentError(L("pi n’a pas démarré.", "pi did not start.")) }
+            piTranslator = PiEventTranslator(requestID: requestID, startedAt: .now, contextLimit: activeContextLimit)
+            if let thinking { _ = process.send(["type": "set_thinking_level", "level": thinking]) }
+            var command: [String: Any] = ["id": requestID, "type": "prompt", "message": prompt]
+            if !images.isEmpty {
+                command["images"] = images.map { ["type": "image", "data": $0.data.base64EncodedString(), "mimeType": $0.mimeType] }
+            }
+            guard process.send(command) else { throw PiAgentError(L("pi ne répond pas.", "pi is not responding.")) }
+        } catch {
+            piTranslator = nil
+            failActiveTurn(error.localizedDescription)
+        }
+    }
+
+    fileprivate func handlePiRecord(_ record: [String: Any], from process: PiProcess) {
+        guard process === piProcess else { return }
+        let type = record["type"] as? String
+        // No dialog can be answered here: pi gets a cancellation rather than waiting forever.
+        if type == "extension_ui_request", let id = record["id"] as? String,
+           ["select", "confirm", "input", "editor"].contains(record["method"] as? String ?? "") {
+            _ = process.send(["type": "extension_ui_response", "id": id, "cancelled": true])
+            return
+        }
+        if type == "response", record["command"] as? String == "prompt", record["success"] as? Bool == false,
+           let translator = piTranslator {
+            piTranslator = nil
+            dispatchPiEvent(["type": "error", "request_id": translator.requestID,
+                             "message": record["error"] as? String ?? L("pi a refusé la demande.", "pi rejected the request.")])
+            return
+        }
+        guard var translator = piTranslator else { return }
+        let events = translator.translate(record, now: .now)
+        piTranslator = translator.finished ? nil : translator
+        for event in events { dispatchPiEvent(event) }
+    }
+
+    fileprivate func piExited(_ process: PiProcess, status: Int32, stderr: String) {
+        guard process === piProcess else { return }
+        piProcess = nil
+        piProcessSignature = nil
+        guard let translator = piTranslator else { return }
+        piTranslator = nil
+        let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        dispatchPiEvent(["type": "error", "request_id": translator.requestID,
+                         "message": L("pi s’est arrêté (\(status))", "pi exited (\(status))")
+                            + (detail.isEmpty ? "" : ": " + String(detail.suffix(1500)))])
+    }
+
+    /// Stop asks pi to abort; a second Stop, or no answer within 5 s, ends pi itself.
+    fileprivate func stopPiTurn(_ process: PiProcess, request: String) {
+        guard cancellationFallback == nil, process.send(["type": "abort"]) else {
+            forcePiCancel(process, request: request)
+            return
+        }
+        activeMessage()?.processing(L("Arrêt de la génération…", "Stopping generation…"), phase: "stopping", interrupting: true)
+        cancellationFallback = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, let self, self.activeRequestID == request else { return }
+            self.forcePiCancel(process, request: request)
+        }
+    }
+
+    fileprivate func forcePiCancel(_ process: PiProcess, request: String) {
+        cancellationFallback = nil
+        piTranslator = nil
+        if process === piProcess {
+            piProcess = nil
+            piProcessSignature = nil
+        }
+        process.stop()
+        dispatchPiEvent(["type": "cancelled", "request_id": request])
+    }
+
+    fileprivate func dispatchPiEvent(_ value: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: value),
+              let event = try? JSONDecoder().decode(BridgeEvent.self, from: data) else { return }
+        handle(event)
+    }
+}

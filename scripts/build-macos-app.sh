@@ -44,6 +44,9 @@ install -m 644 "${repo_dir}/LICENSE" "${repo_dir}/THIRD_PARTY_NOTICES.md" "${app
 ditto "${repo_dir}/LICENSES" "${app_dir}/Contents/Resources/LICENSES"
 sh "${repo_dir}/scripts/copy-image21-resources.sh" "${app_dir}/Contents/Resources/Image21"
 ditto "${runtime_dist_dir}" "${app_dir}/Contents/Resources/runtime"
+# Agent mode drives the pi coding agent (pinned release, see fetch-pi.sh).
+"${script_dir}/fetch-pi.sh"
+ditto "${repo_dir}/build/pi/pi" "${app_dir}/Contents/Resources/pi"
 ditto "${repo_dir}/build/quantizer/mlxl3-quantize" "${app_dir}/Contents/Resources/quantizer"
 # The converter loads libmlx.dylib and mlx.metallib from this runtime (see build-quantizer.sh).
 [[ -f "${app_dir}/Contents/Resources/quantizer/mlx.metallib" ]]
@@ -64,5 +67,7 @@ codesign --force --deep --sign - --no-strict "${app_dir}"
 codesign --verify --deep --strict "${app_dir}"
 
 "${app_dir}/Contents/Resources/runtime/mlxl3" list --json >/dev/null
+# Signing the app re-signs pi: it must still start.
+"${app_dir}/Contents/Resources/pi/pi" --version >/dev/null
 
 print "Application créée : ${app_dir}"
