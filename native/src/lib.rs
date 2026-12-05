@@ -188,6 +188,7 @@ mod qwen35_config;
 pub mod qwen4;
 #[cfg(feature = "mlx")]
 pub mod qwen4_moe;
+pub mod qwen4_vision;
 pub mod qwen_profile;
 pub mod raw_history;
 pub mod registry;

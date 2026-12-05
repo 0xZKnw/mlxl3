@@ -241,7 +241,15 @@ pub enum ImageFormat {
     /// Inkling 2 Mini: native resolution in 40-pixel tokens, one placeholder per image part written by
     /// the chat template and expanded afterwards (`expand_image_placeholders`).
     Inkling2,
+    /// ENGINE-2026-12-05-QWEN4-VISION: Qwen4 (Qwen2-VL processor layout, the patches of `Lfm3`),
+    /// bounded at `QWEN4_MAX_PIXELS`; the chat template writes one `<|image_pad|>` per image part,
+    /// expanded afterwards.
+    Qwen4,
 }
+
+/// Largest picture Qwen4 reads before the processor's resize (1920 x 1080 is about 2,000 image
+/// tokens; a 960 x 640 screenshot, 600).
+pub const QWEN4_MAX_PIXELS: u64 = 1920 * 1080;
 
 /// Largest picture Inkling 2 reads at full size (`MLXL3_INKLING_IMAGE_MAX_PIXELS` overrides it): a larger
 /// one is scaled down, aspect kept (1920 x 1080 is 1,296 image tokens).
@@ -387,25 +395,30 @@ fn decode_inkling_image(
 /// Pixels an admitted image takes from the aggregate budget.
 fn budget_pixels(format: ImageFormat, image: &PreparedImage) -> u64 {
     let patch = match format {
-        ImageFormat::Lfm3 => 16u64,
+        ImageFormat::Lfm3 | ImageFormat::Qwen4 => 16u64,
         ImageFormat::Inkling2 => u64::from(crate::inkling2_vision::PATCH),
     };
     u64::from(image.height) * u64::from(image.width) * patch * patch
 }
 
-/// Inkling 2: the chat template writes one `<|unused_200054|>` per image part; the reference processor
-/// then repeats it once per image token. Every placeholder of `rendered` must belong to an image, in
-/// order. Other formats (and text-only prompts) are returned unchanged.
+/// Inkling 2 (`<|unused_200054|>`) and Qwen4 (`<|image_pad|>`): the chat template writes one
+/// placeholder per image part; the reference processor then repeats it once per image token. Every
+/// placeholder of `rendered` must belong to an image, in order. Other formats (and text-only
+/// prompts) are returned unchanged.
 pub fn expand_image_placeholders(
     format: Option<ImageFormat>,
     rendered: String,
     images: &[PreparedImage],
 ) -> Result<String> {
-    use crate::inkling2_vision::IMAGE_PLACEHOLDER;
-    if format != Some(ImageFormat::Inkling2) || images.is_empty() {
+    let placeholder = match format {
+        Some(ImageFormat::Inkling2) => crate::inkling2_vision::IMAGE_PLACEHOLDER,
+        Some(ImageFormat::Qwen4) => crate::qwen4_vision::IMAGE_PLACEHOLDER,
+        _ => return Ok(rendered),
+    };
+    if images.is_empty() {
         return Ok(rendered);
     }
-    let pieces: Vec<&str> = rendered.split(IMAGE_PLACEHOLDER).collect();
+    let pieces: Vec<&str> = rendered.split(placeholder).collect();
     ensure!(
         pieces.len() == images.len() + 1,
         "the chat template wrote {} image placeholders for {} images",
@@ -413,11 +426,11 @@ pub fn expand_image_placeholders(
         images.len()
     );
     let extra: usize = images.iter().map(PreparedImage::token_count).sum();
-    let mut out = String::with_capacity(rendered.len() + extra * IMAGE_PLACEHOLDER.len());
+    let mut out = String::with_capacity(rendered.len() + extra * placeholder.len());
     for (index, piece) in pieces.iter().enumerate() {
         out.push_str(piece);
         if let Some(image) = images.get(index) {
-            out.push_str(&IMAGE_PLACEHOLDER.repeat(image.token_count()));
+            out.push_str(&placeholder.repeat(image.token_count()));
         }
     }
     Ok(out)
@@ -477,7 +490,7 @@ pub fn prepare_messages_as(
                     } else {
                         let kind = format.context(
                             "this model does not support images; select a vision model \
-                             (LFM3-VL, or Inkling 2 Mini with its vision encoder)",
+                             (LFM3-VL, Qwen4, or Inkling 2 Mini with its vision encoder)",
                         )?;
                         ensure!(
                             images.len() < MAX_IMAGES,
@@ -493,6 +506,12 @@ pub fn prepare_messages_as(
                                 decode_image_with_budget(url, pixels, tokens, None)?
                             }
                             ImageFormat::Inkling2 => decode_inkling_image(url, pixels, tokens)?,
+                            ImageFormat::Qwen4 => decode_image_with_budget(
+                                url,
+                                pixels,
+                                tokens,
+                                Some(QWEN4_MAX_PIXELS),
+                            )?,
                         };
                         total_pixels += budget_pixels(kind, &image);
                         total_tokens += image.token_count() as u64;
@@ -506,7 +525,7 @@ pub fn prepare_messages_as(
                         images.push(image);
                     }
                 }
-                if pictures && format == Some(ImageFormat::Inkling2) {
+                if pictures && matches!(format, Some(ImageFormat::Inkling2 | ImageFormat::Qwen4)) {
                     json!(kept)
                 } else {
                     json!(text)
@@ -889,6 +908,44 @@ mod tests {
                 rendered
             );
         }
+    }
+
+    /// ENGINE-2026-12-05-QWEN4-VISION: Qwen4 keeps the image parts for its template, sizes the
+    /// picture as the Qwen2-VL processor (`smart_resize`, factor 32, at least 65 536 pixels, at
+    /// most `QWEN4_MAX_PIXELS`) and expands each `<|image_pad|>` to `h * w / 4` pads.
+    #[test]
+    fn qwen4_pictures_follow_the_qwen2_vl_processor() {
+        use super::ImageFormat::Qwen4;
+        // smart_resize(40, 80): too small, beta = sqrt(40 * 80 / 65536), ceil to 32 -> 192 x 384
+        let url = png_url(DynamicImage::ImageRgb8(RgbImage::new(80, 40)));
+        let input = json!({"role":"user","content":[{"type":"text","text":"before"},{"type":"image_url","image_url":{"url":url}},{"type":"text","text":"after"}]});
+        let (messages, images) =
+            prepare_messages_as(std::slice::from_ref(&input), Some(Qwen4)).unwrap();
+        assert_eq!(
+            messages[0]["content"],
+            json!([{"type":"text","text":"before"},{"type":"image"},{"type":"text","text":"after"}])
+        );
+        assert_eq!((images[0].height, images[0].width), (192 / 16, 384 / 16));
+        assert_eq!(images[0].token_count(), 72);
+        assert_eq!(images[0].patches.len(), 12 * 24 * 1536);
+        // a large picture is first bounded at the cap (3000 x 2000 -> 1763 x 1175), then
+        // smart_resize rounds each side to 32: 1760 x 1184 (slightly above the cap, as the
+        // processor does)
+        let large = png_url(DynamicImage::ImageRgb8(RgbImage::new(3000, 2000)));
+        let input =
+            json!({"role":"user","content":[{"type":"image_url","image_url":{"url":large}}]});
+        let (_, images) = prepare_messages_as(&[input], Some(Qwen4)).unwrap();
+        assert_eq!((images[0].height, images[0].width), (1184 / 16, 1760 / 16));
+        let p = crate::qwen4_vision::IMAGE_PLACEHOLDER;
+        let rendered = format!("<|vision_start|>{p}<|vision_end|>x");
+        assert_eq!(
+            expand_image_placeholders(Some(Qwen4), rendered.clone(), &images).unwrap(),
+            format!(
+                "<|vision_start|>{}<|vision_end|>x",
+                p.repeat(images[0].token_count())
+            )
+        );
+        assert!(expand_image_placeholders(Some(Qwen4), format!("{rendered}{p}"), &images).is_err());
     }
 
     #[test]

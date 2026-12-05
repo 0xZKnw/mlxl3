@@ -1167,7 +1167,7 @@ final class StudioModel: ObservableObject {
 
     /// Model types whose engine path reads images (the engine still confirms it per checkpoint with
     /// `images_supported`: an Inkling 2 revision without its vision encoder stays text only).
-    static let visionModelTypes: Set<String> = ["lfm3_vl", "inkling2_loop"]
+    static let visionModelTypes: Set<String> = ["lfm3_vl", "inkling2_loop", "qwen4_moe"]
 
     var canImportImages: Bool {
         readyInfo != nil && Self.visionModelTypes.contains(selectedModel?.modelType ?? "") && imagesSupported

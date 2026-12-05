@@ -2945,6 +2945,7 @@ impl NativeChatModel {
         match self {
             Self::Lfm3(model) if model.supports_images() => Some(ImageFormat::Lfm3),
             Self::Inkling(model, ..) if model.supports_images() => Some(ImageFormat::Inkling2),
+            Self::Qwen4(model) if model.supports_images() => Some(ImageFormat::Qwen4),
             _ => None,
         }
     }
@@ -2956,6 +2957,10 @@ impl NativeChatModel {
     ) -> Result<()> {
         // Inkling also clears the features of a previous prompt when this one has no image
         if let Self::Inkling(model, ..) = self {
+            return model.prepare_images(tokens, images);
+        }
+        // ENGINE-2026-12-05-QWEN4-VISION: and Qwen4 its image rows and positions
+        if let Self::Qwen4(model) = self {
             return model.prepare_images(tokens, images);
         }
         if images.is_empty() {
@@ -3272,16 +3277,20 @@ fn prefill_flash_mtp(
 /// first decode cycle's. The prompt cache keeps working: the trunk prefix carries the head's
 /// position, and both go back to it when their live caches still hold its rows.
 #[cfg(all(feature = "mlx", feature = "chat"))]
+#[allow(clippy::too_many_arguments)]
 fn prefill_qwen4_mtp(
     model: &mut NativeChatModel,
     head: &mut mlxl3_native::qwen4_moe::Qwen4MtpHead,
     tokens: &[u32],
+    images: &[mlxl3_native::lfm3::PreparedImage],
     cache: &mut Option<PromptCache>,
     conversation: &str,
     reuse: bool,
     cancelled: &AtomicBool,
 ) -> Result<(mlxl3_native::array::Array, Option<DFlashChat>, usize)> {
     use mlxl3_native::qwen4_moe::PREFILL_CHUNK as CHUNK;
+    // ENGINE-2026-12-05-QWEN4-VISION: a state computed from image rows is neither resumed nor saved
+    let reuse = reuse && images.is_empty();
     let result = (|| {
         let checkpoint = tokens.len() / CHUNK * CHUNK;
         let previous = cache.take().filter(|saved| {
@@ -3316,6 +3325,7 @@ fn prefill_qwen4_mtp(
                 target.reset();
                 head.reset();
             }
+            target.prepare_images(tokens, images)?;
         }
         // a resumed prefix is a new epoch of both caches: save it again where it still is
         // this prompt's boundary
@@ -6341,6 +6351,7 @@ fn bridge_generate_round(
                         model,
                         head,
                         &tokens,
+                        &images,
                         cache,
                         conversation,
                         reuse,

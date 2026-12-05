@@ -725,6 +725,49 @@ fn qsa_row_slices(rows: i32, keys: i32, heads: i32, budget: u64) -> Vec<(i32, i3
 
 /// QSA full attention: gated GQA whose keys are restricted, once the context holds more than
 /// `index_blocks` compressed blocks, to the top-scoring blocks plus the uncompressed tail.
+/// ENGINE-2026-12-05-QWEN4-VISION: half-split RoPE of the first `dims` values of the last axis
+/// of `x [..., rows, width]` at explicit `(t, h, w)` row positions, in F32, frequency `i`
+/// (`theta^(-2i / dims)`) reading axis `qwen4_vision::mrope_axis(i)`.
+fn mrope(x: &Array, dims: i32, theta: f32, positions: &[[i64; 3]]) -> Result<Array> {
+    let shape = x.shape();
+    let rank = shape.len();
+    let rows = i32::try_from(positions.len())?;
+    ensure!(
+        rank >= 2
+            && shape[rank - 2] == rows
+            && dims > 0
+            && dims % 2 == 0
+            && dims <= shape[rank - 1],
+        "invalid M-RoPE input"
+    );
+    let width = shape[rank - 1];
+    let half = dims / 2;
+    let mut cos = Vec::with_capacity(positions.len() * half as usize);
+    let mut sin = Vec::with_capacity(positions.len() * half as usize);
+    for position in positions {
+        for i in 0..half {
+            let inverse = 1. / f64::from(theta).powf(f64::from(2 * i) / f64::from(dims));
+            let angle = position[crate::qwen4_vision::mrope_axis(i as usize)] as f64 * inverse;
+            cos.push(angle.cos() as f32);
+            sin.push(angle.sin() as f32);
+        }
+    }
+    let cos = Array::from_f32(&cos, &[rows, half])?;
+    let sin = Array::from_f32(&sin, &[rows, half])?;
+    let axis = i32::try_from(rank - 1)?;
+    let f = x.astype(Dtype::Float32)?;
+    let x1 = f.slice(axis, 0, half)?;
+    let x2 = f.slice(axis, half, dims)?;
+    let mut parts = vec![
+        x1.mul(&cos)?.sub(&x2.mul(&sin)?)?,
+        x2.mul(&cos)?.add(&x1.mul(&sin)?)?,
+    ];
+    if dims < width {
+        parts.push(f.slice(axis, dims, width)?);
+    }
+    Array::concatenate(&parts.iter().collect::<Vec<_>>(), axis)?.astype(x.dtype())
+}
+
 struct Qsa {
     q: Projection,
     k: Projection,
@@ -746,6 +789,8 @@ struct Qsa {
     offset: i32,
     /// SPEED-2026-12-05-QWEN4-QSA-SLICES: score bytes of one masked prompt pass (0: no slices).
     slice_budget: u64,
+    /// ENGINE-2026-12-05-QWEN4-VISION: rotary positions of the rows (empty: row index).
+    positions: crate::qwen4_vision::Positions,
     d: Dims,
 }
 
@@ -801,12 +846,30 @@ impl Qsa {
             blocks: None,
             offset: 0,
             slice_budget,
+            positions: Default::default(),
             d: *d,
         })
     }
 
-    /// Half-split RoPE of `x [n, dim]` (F16) at explicit positions, computed in F32.
-    fn rope_rows(&self, x: &Array, positions: &[i64]) -> Result<Array> {
+    /// ENGINE-2026-12-05-QWEN4-VISION: half-split RoPE of the last axis's first `dims` values of
+    /// `x [..., rows, width]`, rows `start..start + rows`. Text rows go through the fast RoPE at
+    /// their shifted position (a prompt without images: shift 0, the former call); a run with
+    /// image rows gets each row's `(t, h, w)` under the interleaved M-RoPE.
+    fn rotate(&self, x: &Array, dims: i32, start: i32, rows: i32) -> Result<Array> {
+        use crate::qwen4_vision::RowPositions;
+        match self.positions.rows(start, rows) {
+            RowPositions::Shifted(shift) => x.rope(
+                dims,
+                self.d.theta,
+                start.checked_add(shift).context("QSA position overflow")?,
+            ),
+            RowPositions::Grid(positions) => mrope(x, dims, self.d.theta, &positions),
+        }
+    }
+
+    /// Half-split RoPE of `x [n, dim]` (F16) at explicit `(t, h, w)` positions, computed in F32
+    /// (frequency `i` reads axis `qwen4_vision::mrope_axis(i)`; a text row has one position).
+    fn rope_rows(&self, x: &Array, positions: &[[i64; 3]]) -> Result<Array> {
         let n = i32::try_from(positions.len())?;
         let dim = self.d.index_dim;
         let rot = self.d.index_rope_dims;
@@ -814,9 +877,10 @@ impl Qsa {
         ensure!(x.shape() == [n, dim], "invalid QSA block rotation input");
         let mut cos = Vec::with_capacity(positions.len() * half as usize);
         let mut sin = Vec::with_capacity(positions.len() * half as usize);
-        for &position in positions {
-            for &inv in &self.index_inv_freq {
-                let angle = position as f64 * f64::from(inv);
+        for position in positions {
+            for (i, &inv) in self.index_inv_freq.iter().enumerate() {
+                let axis = crate::qwen4_vision::mrope_axis(i);
+                let angle = position[axis] as f64 * f64::from(inv);
                 cos.push(angle.cos() as f32);
                 sin.push(angle.sin() as f32);
             }
@@ -855,9 +919,9 @@ impl Qsa {
                 .scalar_mul(1. / ratio as f32)?
                 .astype(Dtype::Float16)?;
             let normed = self.ik_norm.forward(&pooled)?;
-            let first = i64::from(self.offset - pending);
-            let positions = (0..i64::from(full))
-                .map(|block| first + block * i64::from(ratio))
+            let first = self.offset - pending;
+            let positions = (0..full)
+                .map(|block| self.positions.position(first + block * ratio))
                 .collect::<Vec<_>>();
             let rotated = self.rope_rows(&normed, &positions)?;
             self.blocks = Some(match &self.blocks {
@@ -961,14 +1025,15 @@ out[i] = value * SCALE;",
     /// Normalized, rotated cache keys `[1, kv_heads, rows, head_dim]` of rows from `start`.
     fn key_rows(&self, key: &Array, rows: i32, start: i32) -> Result<Array> {
         let d = self.d;
-        self.k_norm
+        let keys = self
+            .k_norm
             .forward(
                 &key.astype(Dtype::Float16)?
                     .reshape(&[rows, d.kv_heads, d.head_dim])?,
             )?
             .transpose(&[1, 0, 2])?
-            .reshape(&[1, d.kv_heads, rows, d.head_dim])?
-            .rope(d.rope_dims, d.theta, start)
+            .reshape(&[1, d.kv_heads, rows, d.head_dim])?;
+        self.rotate(&keys, d.rope_dims, start, rows)
     }
 
     /// Cache values `[1, kv_heads, rows, head_dim]`.
@@ -1010,8 +1075,8 @@ out[i] = value * SCALE;",
             .q_norm
             .forward(&qg.slice(2, 0, d.head_dim)?)?
             .transpose(&[1, 0, 2])?
-            .reshape(&[1, d.heads, rows, d.head_dim])?
-            .rope(d.rope_dims, d.theta, start)?;
+            .reshape(&[1, d.heads, rows, d.head_dim])?;
+        let query = self.rotate(&query, d.rope_dims, start, rows)?;
         let scale = 1. / (d.head_dim as f32).sqrt();
         let visible_last = end / d.ratio;
         let attention = if visible_last <= d.index_blocks {
@@ -1021,8 +1086,8 @@ out[i] = value * SCALE;",
                 .iq_norm
                 .forward(&qk.slice(1, 0, d.index_heads)?)?
                 .transpose(&[1, 0, 2])?
-                .reshape(&[d.index_heads, rows, d.index_dim])?
-                .rope(d.index_rope_dims, d.theta, start)?;
+                .reshape(&[d.index_heads, rows, d.index_dim])?;
+            let iq = self.rotate(&iq, d.index_rope_dims, start, rows)?;
             let query = profile::stage("qsa.qkv", query)?;
             let reduced = profile::stage("qsa.scores", self.block_scores(&iq, rows, start)?)?;
             if rows == 1 {
@@ -1817,6 +1882,13 @@ pub struct Qwen4Moe {
     path: PathBuf,
     /// Whether that checkpoint carries the `mtp.*` head.
     mtp_head: bool,
+    /// ENGINE-2026-12-05-QWEN4-VISION: whether the checkpoint carries the vision tower, the
+    /// encoder once an image needed it, and the current prompt's image rows `(first row, rows
+    /// [n, hidden] F32)` with their rotary positions.
+    vision_present: bool,
+    vision: Option<Box<crate::qwen4_vision::Vision>>,
+    images: Vec<(i32, Array)>,
+    positions: crate::qwen4_vision::Positions,
 }
 
 const EMBEDDINGS: &str = "model.language_model.embed_tokens";
@@ -1979,7 +2051,109 @@ impl Qwen4Moe {
             trim_cache,
             path: c.path.clone(),
             mtp_head: c.tensors.contains_key(mtp::HEAD_MARKER),
+            vision_present: crate::qwen4_vision::Vision::present(c),
+            vision: None,
+            images: Vec::new(),
+            positions: Default::default(),
         })
+    }
+
+    /// ENGINE-2026-12-05-QWEN4-VISION: whether this checkpoint reads images.
+    pub fn supports_images(&self) -> bool {
+        self.vision_present
+    }
+
+    /// ENGINE-2026-12-05-QWEN4-VISION: the rotary positions of the current prompt's rows.
+    pub(crate) fn positions(&self) -> &crate::qwen4_vision::Positions {
+        &self.positions
+    }
+
+    fn set_positions(&mut self, positions: crate::qwen4_vision::Positions) {
+        for layer in &mut self.layers {
+            if let Mixer::Qsa(qsa) = &mut layer.mixer {
+                qsa.positions = positions.clone();
+            }
+        }
+        self.positions = positions;
+    }
+
+    /// ENGINE-2026-12-05-QWEN4-VISION: encodes `images` and places their rows at the
+    /// `<|image_pad|>` runs of `tokens`, the whole prompt from position 0: the `i`-th run must
+    /// hold exactly the `i`-th image's tokens. The next passes read those rows instead of the
+    /// placeholder embeddings, and every row after an image takes its shifted position. An empty
+    /// list only clears the previous prompt's images.
+    pub fn prepare_images(
+        &mut self,
+        tokens: &[u32],
+        images: &[crate::lfm3::PreparedImage],
+    ) -> Result<()> {
+        self.images.clear();
+        self.set_positions(Default::default());
+        if images.is_empty() {
+            return Ok(());
+        }
+        ensure!(
+            self.vision_present,
+            "this Qwen4 checkpoint has no vision encoder"
+        );
+        ensure!(
+            self.offset == 0,
+            "Qwen4 images need a prompt prefilled from its start"
+        );
+        let mut runs = Vec::new();
+        let mut index = 0;
+        while index < tokens.len() {
+            if tokens[index] == crate::qwen4_vision::IMAGE_TOKEN_ID {
+                let first = index;
+                while index < tokens.len() && tokens[index] == crate::qwen4_vision::IMAGE_TOKEN_ID {
+                    index += 1;
+                }
+                runs.push((first, index - first));
+            } else {
+                index += 1;
+            }
+        }
+        ensure!(
+            runs.len() == images.len()
+                && runs
+                    .iter()
+                    .zip(images)
+                    .all(|(&(_, length), image)| length == image.token_count()),
+            "image placeholders of the prompt do not match its {} images",
+            images.len()
+        );
+        if self.vision.is_none() {
+            let checkpoint = crate::checkpoint::inspect(&self.path)?;
+            self.vision = Some(Box::new(crate::qwen4_vision::Vision::load(&checkpoint)?));
+        }
+        let vision = self
+            .vision
+            .as_ref()
+            .context("missing Qwen4 vision encoder")?;
+        ensure!(
+            vision.output_size() == self.dims.hidden,
+            "Qwen4 vision rows do not match the language model"
+        );
+        let mut placed = Vec::with_capacity(images.len());
+        let mut spans = Vec::with_capacity(images.len());
+        for (&(first, _), image) in runs.iter().zip(images) {
+            // the language model reads them as it reads its embedding rows (F16)
+            let rows = vision
+                .forward(image)?
+                .astype(Dtype::Float16)?
+                .astype(Dtype::Float32)?;
+            rows.eval()?;
+            let first = i32::try_from(first)?;
+            spans.push(crate::qwen4_vision::ImageSpan {
+                first,
+                rows: i32::try_from(image.height / crate::qwen4_vision::MERGE)?,
+                columns: i32::try_from(image.width / crate::qwen4_vision::MERGE)?,
+            });
+            placed.push((first, rows));
+        }
+        self.set_positions(crate::qwen4_vision::Positions::new(spans)?);
+        self.images = placed;
+        Ok(())
     }
 
     /// ENGINE-2026-12-04-QWEN4-MTP: the checkpoint directory this model was loaded from.
@@ -2273,9 +2447,19 @@ impl Qwen4Moe {
     fn embed(&self, tokens: &[u32]) -> Result<Array> {
         let rows = i32::try_from(tokens.len())?;
         let hidden = self.dims.hidden;
-        self.embeddings
-            .rows(tokens)?
-            .astype(Dtype::Float32)?
+        let mut embedded = self.embeddings.rows(tokens)?.astype(Dtype::Float32)?;
+        // ENGINE-2026-12-05-QWEN4-VISION: image rows in place of their placeholders
+        let (start, end) = (self.offset, self.offset + rows);
+        for (first, image) in &self.images {
+            let (from, to) = ((*first).max(start), (first + image.shape()[0]).min(end));
+            if from < to {
+                embedded = embedded.slice_update(
+                    &image.slice(0, from - first, to - first)?,
+                    &[from - start, 0],
+                )?;
+            }
+        }
+        embedded
             .reshape(&[rows, 1, hidden])?
             .broadcast_to(&[rows, STREAMS, hidden])?
             .reshape(&[rows, STREAMS * hidden])
@@ -2362,6 +2546,10 @@ impl Qwen4Moe {
         self.pending = None;
         for layer in &mut self.layers {
             layer.reset();
+        }
+        self.images.clear();
+        if !self.positions.is_empty() {
+            self.set_positions(Default::default());
         }
     }
 }

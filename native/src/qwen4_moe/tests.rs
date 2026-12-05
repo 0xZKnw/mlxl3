@@ -58,6 +58,7 @@ fn bare_qsa(d: Dims, blocks: &Array, offset: i32) -> Qsa {
         iq_norm: norm(d.index_dim),
         ik_norm: norm(d.index_dim),
         index_inv_freq: vec![1.; (d.index_rope_dims / 2) as usize],
+        positions: Default::default(),
         keys: Cache::default(),
         values: Cache::default(),
         index_tail: None,

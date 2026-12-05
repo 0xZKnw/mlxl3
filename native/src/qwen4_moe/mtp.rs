@@ -314,6 +314,16 @@ impl Qwen4MtpHead {
         }
     }
 
+    /// ENGINE-2026-12-05-QWEN4-VISION: the head's rows take the trunk's rotary positions (its
+    /// row `i` pairs the trunk row `i` with the next token).
+    fn follow_positions(&mut self, target: &Qwen4Moe) -> Result<()> {
+        let qsa = self.qsa_mut()?;
+        if qsa.positions != *target.positions() {
+            qsa.positions = target.positions().clone();
+        }
+        Ok(())
+    }
+
     /// Rows of the head cache: one less than the trunk position between two cycles.
     pub fn position(&self) -> i32 {
         self.qsa().map_or(0, |qsa| qsa.offset)
@@ -560,6 +570,7 @@ impl Qwen4MtpHead {
         hidden: &Array,
         tokens: &[u32],
     ) -> Result<()> {
+        self.follow_positions(target)?;
         crate::lfm2::with_mixed_gemv(|| {
             let streams = self.mixed(target, hidden, tokens)?;
             let (input, _) = self.layer.attn_hc.read(&streams)?;
@@ -584,6 +595,7 @@ impl Qwen4MtpHead {
         if let ([row], [token]) = (rows, tokens) {
             return self.extend_cache(target, row, &[*token]);
         }
+        self.follow_positions(target)?;
         crate::lfm2::with_mixed_gemv(|| {
             let streams = rows
                 .iter()
