@@ -1925,7 +1925,7 @@ fn mtp_greedy_session_matches_greedy_decode() -> Result<()> {
         head.compact(),
         "the compact projection must be prepared for this checkpoint"
     );
-    assert!(!head.evict(), "EVICT is opt-in");
+    assert!(head.evict(), "EVICT is on by default");
     const STEPS: usize = 96;
     let repeated = {
         let mut tokens = prompt_tokens(700);
@@ -3207,6 +3207,459 @@ fn mtp_depth_throughput() -> Result<()> {
                 );
             }
         }
+    }
+    Ok(())
+}
+
+/// SPEED-2026-12-06-QWEN4-MIA-HC-NT: the 80 real hyper-connection reads of one decode row with NT of the single-row
+/// tile kernel forced; every NT must give the production bytes. A measurement: prints `HCNT` lines.
+#[test]
+#[ignore = "profiling; needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU; run alone"]
+fn profile_hc_nt() -> Result<()> {
+    let Some(model) = test_model() else {
+        return Ok(());
+    };
+    let width = model.dims.hidden * STREAMS;
+    let x = Array::from_f32(&noise(77, width as usize), &[1, width])?;
+    x.eval()?;
+    let hcs = model
+        .layers
+        .iter()
+        .flat_map(|layer| [&layer.attn_hc, &layer.mlp_hc])
+        .collect::<Vec<_>>();
+    crate::lfm2::with_mixed_gemv(|| -> Result<()> {
+        let mids = hcs
+            .iter()
+            .map(|hc| hc.down.forward(&x)?.qwen4_hc_activate())
+            .collect::<Result<Vec<_>>>()?;
+        Array::eval_many(&mids.iter().collect::<Vec<_>>())?;
+        let build = |part: &str, nt: Option<i32>| -> Result<Vec<Array>> {
+            crate::linear::with_qmv_nt(nt, || {
+                hcs.iter()
+                    .zip(&mids)
+                    .map(|(hc, mid)| match part {
+                        "down" => hc.down.forward(&x),
+                        "up" => hc.up.forward(mid),
+                        _ => hc.read(&x).map(|(mixed, _)| mixed),
+                    })
+                    .collect()
+            })
+        };
+        let bytes = |outs: &[Array]| -> Result<Vec<Vec<u8>>> {
+            Array::eval_many(&outs.iter().collect::<Vec<_>>())?;
+            outs.iter().map(Array::to_bytes).collect()
+        };
+        let variants = [None, Some(1), Some(2), Some(4), Some(8), Some(16)];
+        for part in ["down", "up", "read"] {
+            let reference = bytes(&build(part, None)?)?;
+            assert!(reference.len() == 80 && reference.iter().all(|b| !b.is_empty()));
+            let mut kept = Vec::new();
+            for nt in variants {
+                let same = bytes(&build(part, nt)?)? == reference;
+                eprintln!("HCNT {part} nt {nt:?}: bit-identical {same}");
+                if same {
+                    kept.push(nt);
+                }
+            }
+            let run = |nt: Option<i32>| -> Result<f64> {
+                let t0 = std::time::Instant::now();
+                let outs = build(part, nt)?;
+                Array::eval_many(&outs.iter().collect::<Vec<_>>())?;
+                Ok(t0.elapsed().as_secs_f64() * 1e3)
+            };
+            let mut times = vec![Vec::new(); kept.len()];
+            for &nt in &kept {
+                for _ in 0..3 {
+                    run(nt)?;
+                }
+            }
+            for round in 0..3 {
+                for offset in 0..kept.len() {
+                    let index = (offset + round * 2) % kept.len();
+                    for _ in 0..12 {
+                        times[index].push(run(kept[index])?);
+                    }
+                }
+            }
+            for (nt, mut values) in kept.iter().zip(times) {
+                values.sort_by(f64::total_cmp);
+                eprintln!(
+                    "HCNT {part} nt {nt:?}: 80 HC median {:.3} ms, best {:.3} ms ({} runs)",
+                    values[values.len() / 2],
+                    values[0],
+                    values.len()
+                );
+            }
+        }
+        Ok(())
+    })
+}
+
+/// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP (step 1): the 40 real MoE over 2048 prompt rows, four 512-row calls against
+/// one grouped call (router and shared gate per slice); the grouped output must be the calls' bytes. A measurement:
+/// prints `MOEGROUP` lines.
+#[test]
+#[ignore = "profiling; needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU; run alone"]
+fn profile_moe_group_prefill() -> Result<()> {
+    let Some(model) = test_model() else {
+        return Ok(());
+    };
+    let hidden = model.dims.hidden;
+    let (rows, width) = (2048, 512);
+    let x = Array::from_f32(&noise(91, (rows * hidden) as usize), &[rows, hidden])?;
+    x.eval()?;
+    let chunked = |moe: &crate::qwen35::Moe| -> Result<Array> {
+        let parts = (0..rows)
+            .step_by(width as usize)
+            .map(|start| moe.forward(&x.slice(0, start, start + width)?))
+            .collect::<Result<Vec<_>>>()?;
+        Array::concatenate(&parts.iter().collect::<Vec<_>>(), 0)
+    };
+    for (index, layer) in model.layers.iter().enumerate() {
+        let a = chunked(&layer.moe)?;
+        let b = layer.moe.forward_slices(&x, width)?;
+        Array::eval_many(&[&a, &b])?;
+        assert_eq!(b.shape(), [rows, hidden]);
+        let values = b.to_f32()?;
+        assert!(values.len() == (rows * hidden) as usize && values.iter().all(|v| v.is_finite()));
+        assert_eq!(
+            a.to_bytes()?,
+            b.to_bytes()?,
+            "layer {index}: grouped != chunks"
+        );
+    }
+    eprintln!("MOEGROUP 40 layers bit-identical");
+    let run = |grouped: bool| -> Result<f64> {
+        let t0 = std::time::Instant::now();
+        let outs = model
+            .layers
+            .iter()
+            .map(|layer| {
+                if grouped {
+                    layer.moe.forward_slices(&x, width)
+                } else {
+                    chunked(&layer.moe)
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Array::eval_many(&outs.iter().collect::<Vec<_>>())?;
+        Ok(t0.elapsed().as_secs_f64() * 1e3)
+    };
+    run(false)?;
+    run(true)?;
+    let mut times = [Vec::new(), Vec::new()];
+    for _ in 0..3 {
+        for grouped in [false, true, true, false] {
+            times[usize::from(grouped)].push(run(grouped)?);
+        }
+    }
+    for (name, mut values) in ["chunks", "grouped"].into_iter().zip(times) {
+        values.sort_by(f64::total_cmp);
+        eprintln!(
+            "MOEGROUP {name}: 40 layers x 2048 rows median {:.1} ms, best {:.1} ms ({:?})",
+            values[values.len() / 2],
+            values[0],
+            values
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn qwen4_moe_group_setting_is_strict() {
+    assert_eq!(moe_group_setting(None), Some(MOE_GROUP_DEFAULT));
+    for group in 1..=MOE_GROUP_MAX {
+        assert_eq!(moe_group_setting(Some(&group.to_string())), Some(group));
+    }
+    for text in [
+        "",
+        "0",
+        "9",
+        "-1",
+        "+4",
+        "04",
+        " 4",
+        "4 ",
+        "4.0",
+        "four",
+        "18446744073709551616",
+    ] {
+        assert_eq!(moe_group_setting(Some(text)), None, "{text:?}");
+    }
+}
+
+/// Prompt tokens for the grouped-prefill checks: the real text of `MLXL3_KL_TEXT` repeated to
+/// `count` tokens when set, the synthetic prompt otherwise.
+fn group_tokens(model: &Qwen4Moe, count: usize) -> Result<Vec<u32>> {
+    let Ok(path) = std::env::var("MLXL3_KL_TEXT") else {
+        return Ok(prompt_tokens(count));
+    };
+    let text = std::fs::read_to_string(path)?;
+    let all = crate::tokenizer::ChatTokenizer::load(model.checkpoint_path())?.encode(&text)?;
+    assert!(all.len() >= 1000, "text has only {} tokens", all.len());
+    Ok(all.iter().copied().cycle().take(count).collect())
+}
+
+/// Prompt logits, state arrays, decode logits and seconds of one prefill.
+type GroupedRun = (Vec<u8>, Vec<Vec<u8>>, Vec<Vec<u8>>, f64);
+
+/// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP (step 2): a prefill whose MoE runs once per group of
+/// whole chunks gives the bits of the per-chunk prefill: every state array, the logits of the
+/// prompt and of four decode steps, with a tail and across the sparse-attention threshold.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn grouped_prefill_matches_chunks() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let decode = [279u32, 3974, 13, 576];
+    for len in [
+        8 * PREFILL_CHUNK + 45,
+        3 * PREFILL_CHUNK,
+        2 * PREFILL_CHUNK + 511,
+    ] {
+        let tokens = group_tokens(&model, len)?;
+        let mut run = |group: usize| -> Result<GroupedRun> {
+            model.reset();
+            with_moe_group(group, || {
+                let t0 = std::time::Instant::now();
+                let logits = model.forward_tokens(&tokens)?;
+                let values = last_row(&logits)?;
+                let seconds = t0.elapsed().as_secs_f64();
+                assert!(values.iter().all(|v| v.is_finite()));
+                assert_eq!(model.position() as usize, tokens.len());
+                let state = state_bytes(&model)?;
+                let next = continue_bytes(&mut model, &[], &decode)?;
+                assert_eq!(next.len(), decode.len());
+                Ok((logits.to_bytes()?, state, next, seconds))
+            })
+        };
+        let (logits, state, next, seconds) = run(1)?;
+        eprintln!(
+            "GROUPED len {len} group 1: {:.0} tok/s",
+            len as f64 / seconds
+        );
+        for group in [2usize, 3, 4, 8] {
+            let (grouped_logits, grouped_state, grouped_next, seconds) = run(group)?;
+            eprintln!(
+                "GROUPED len {len} group {group}: {:.0} tok/s",
+                len as f64 / seconds
+            );
+            assert_eq!(
+                first_difference(&state, &grouped_state),
+                None,
+                "len {len} group {group}: state"
+            );
+            assert!(
+                logits == grouped_logits,
+                "len {len} group {group}: prompt logits"
+            );
+            assert_eq!(
+                first_difference(&next, &grouped_next),
+                None,
+                "len {len} group {group}: decode logits"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP (step 2): prefill time of `MLXL3_QWEN4_PROFILE_CONTEXT`
+/// tokens (default 4096) by group, per-chunk and grouped runs alternated. A measurement: prints
+/// `GROUPTP` lines.
+#[test]
+#[ignore = "profiling; needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU; run alone"]
+fn profile_grouped_prefill() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let len: usize = std::env::var("MLXL3_QWEN4_PROFILE_CONTEXT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(4096);
+    let tokens = group_tokens(&model, len)?;
+    let mut run = |group: usize| -> Result<f64> {
+        model.reset();
+        with_moe_group(group, || {
+            let t0 = std::time::Instant::now();
+            last_row(&model.forward_tokens(&tokens)?)?;
+            Ok(len as f64 / t0.elapsed().as_secs_f64())
+        })
+    };
+    run(1)?;
+    run(4)?;
+    let mut rates = std::collections::BTreeMap::<usize, Vec<f64>>::new();
+    for _ in 0..2 {
+        for group in [1usize, 4, 4, 1, 2, 8, 8, 2] {
+            rates.entry(group).or_default().push(run(group)?);
+        }
+    }
+    for (group, values) in rates {
+        let mut sorted = values.clone();
+        sorted.sort_by(f64::total_cmp);
+        eprintln!(
+            "GROUPTP len {len} group {group}: median {:.0} tok/s, runs {:?}",
+            (sorted[1] + sorted[2]) / 2.0,
+            values.iter().map(|v| v.round()).collect::<Vec<_>>()
+        );
+    }
+    Ok(())
+}
+
+/// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP (step 2): the MTP prefill by spans of grouped chunks
+/// leaves the trunk state, the head cache and the logits of the per-chunk MTP prefill, and the
+/// same logits of three decode steps afterwards.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn mtp_grouped_prefill_matches_chunks() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let path = model.checkpoint_path().to_path_buf();
+    let mut head = Qwen4MtpHead::load(&path, &model)?;
+    for len in [
+        5 * PREFILL_CHUNK + 45,
+        2 * PREFILL_CHUNK,
+        3 * PREFILL_CHUNK + 1,
+    ] {
+        let tokens = group_tokens(&model, len)?;
+        let mut run = |group: usize| -> Result<GroupedRun> {
+            model.reset();
+            head.reset();
+            let t0 = std::time::Instant::now();
+            let mut logits = None;
+            let mut start = 0;
+            while let Some(end) =
+                crate::contracts::prefill_span_end(start, tokens.len(), PREFILL_CHUNK, group)
+            {
+                logits = Some(head.prefill_span(&mut model, &tokens, start, end)?);
+                start = end;
+            }
+            let logits = logits.context("empty prompt")?;
+            last_row(&logits)?;
+            let seconds = t0.elapsed().as_secs_f64();
+            assert_eq!(model.position() as usize, tokens.len());
+            let mut state = state_bytes(&model)?;
+            state.extend(head.cache_bytes()?);
+            assert_eq!(head.position(), model.position() - 1);
+            let next = continue_bytes(&mut model, &[], &[279, 3974, 13])?;
+            Ok((logits.to_bytes()?, state, next, seconds))
+        };
+        let (logits, state, next, seconds) = run(1)?;
+        eprintln!(
+            "MTPGROUPED len {len} group 1: {:.0} tok/s",
+            len as f64 / seconds
+        );
+        for group in [2usize, 4] {
+            let (grouped_logits, grouped_state, grouped_next, seconds) = run(group)?;
+            eprintln!(
+                "MTPGROUPED len {len} group {group}: {:.0} tok/s",
+                len as f64 / seconds
+            );
+            assert_eq!(
+                first_difference(&state, &grouped_state),
+                None,
+                "len {len} group {group}: state"
+            );
+            assert!(
+                logits == grouped_logits,
+                "len {len} group {group}: prompt logits"
+            );
+            assert_eq!(
+                first_difference(&next, &grouped_next),
+                None,
+                "len {len} group {group}: decode"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// SPEED-2026-12-06-QWEN4-MIA-EVICT: greedy tokens per second on real text (`MLXL3_KL_TEXT`) of
+/// MTP depth 1 against depths 2 and 3 with and without the EVICT truncation, modes rotated per
+/// round; every mode must emit the AR tokens. A measurement: prints `EVICTTP` lines.
+#[test]
+#[ignore = "profiling; needs MLXL3_QWEN4_TEST_MODEL, MLXL3_KL_TEXT and a physical Apple GPU"]
+fn mtp_evict_throughput() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let path = model.checkpoint_path().to_path_buf();
+    let mut head = Qwen4MtpHead::load(&path, &model)?;
+    let text = std::fs::read_to_string(std::env::var("MLXL3_KL_TEXT")?)?;
+    let all = crate::tokenizer::ChatTokenizer::load(&path)?.encode(&text)?;
+    assert!(all.len() >= 2000, "text has only {} tokens", all.len());
+    let steps = 128usize;
+    let limit = model.context_limit() as usize;
+    let modes = [
+        (1usize, false),
+        (2, false),
+        (2, true),
+        (3, true),
+        (3, false),
+    ];
+    let starts = [0usize, 350, 700, 1050, 1400];
+    let mut rates = vec![Vec::new(); modes.len()];
+    let mut references = vec![None::<Vec<u32>>; starts.len()];
+    for round in 0..3 {
+        for (index, start) in starts.into_iter().enumerate() {
+            let prompt = &all[start..start + 400];
+            if references[index].is_none() {
+                model.reset();
+                let mut emitted = vec![greedy(&model.forward_tokens(prompt)?)?];
+                while emitted.len() <= steps {
+                    let next = greedy(&model.forward(*emitted.last().context("anchor")?)?)?;
+                    emitted.push(next);
+                }
+                references[index] = Some(emitted);
+            }
+            for offset in 0..modes.len() {
+                let mode = (offset + round + index) % modes.len();
+                let (depth, evict) = modes[mode];
+                model.reset();
+                head.reset();
+                head.set_evict(evict);
+                let logits = mtp_prefill(&mut model, &mut head, prompt)?;
+                let mut session = Qwen4MtpSession::new(depth)?;
+                let mut emitted = vec![greedy(&logits)?];
+                let t0 = std::time::Instant::now();
+                while emitted.len() <= steps {
+                    let anchor = *emitted.last().context("anchor")?;
+                    let next = session.advance_sampled(
+                        &mut model,
+                        &mut head,
+                        anchor,
+                        limit,
+                        steps + 1 - emitted.len(),
+                        |_| true,
+                        None,
+                    )?;
+                    emitted.push(next);
+                }
+                let rate = steps as f64 / t0.elapsed().as_secs_f64();
+                assert_eq!(
+                    Some(&emitted),
+                    references[index].as_ref(),
+                    "depth {depth} evict {evict} left the AR tokens"
+                );
+                if round > 0 {
+                    rates[mode].push(rate);
+                }
+                eprintln!(
+                    "EVICTTP round {round} prompt {index} depth {depth} evict {evict}: {rate:.2} tok/s"
+                );
+            }
+        }
+    }
+    head.set_evict(false);
+    for ((depth, evict), mut values) in modes.into_iter().zip(rates) {
+        values.sort_by(f64::total_cmp);
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        eprintln!(
+            "EVICTTP depth {depth} evict {evict}: mean {mean:.2} median {:.2} tok/s over {} runs (rounds 1-2)",
+            values[values.len() / 2],
+            values.len()
+        );
     }
     Ok(())
 }

@@ -112,6 +112,8 @@ struct MTPTuningControls: View {
                  ? L("Les modes Auto, 2 et 7 restent sélectionnables. Tune n’est pas disponible pour Flash Next.", "Auto, 2 and 7 remain selectable. Tune is not available for Flash Next.")
                  : !dflash && studio.selectedModel?.modelType == "qwen4_exp"
                  ? L("Flash Next utilise MTP1. Chaque proposition est vérifiée par le modèle cible.", "Flash Next uses MTP1. The target verifies every proposal.")
+                 : !dflash && studio.mtpBuiltIn && supported
+                 ? L("La tête MTP fait partie du modèle. « Comparer les vitesses » mesure Baseline et MTP1 à 3 sur deux prompts locaux et enregistre le plus rapide pour ce modèle et ce Mac.", "The MTP head is part of the model. “Compare speeds” measures Baseline and MTP1 to 3 on two local prompts and saves the fastest for this model and Mac.")
                  : !dflash && studio.mtpBuiltIn
                  ? L("La tête MTP fait partie du modèle. Chaque proposition est vérifiée par le modèle cible.", "The MTP head is part of the model. The target verifies every proposal.")
                  : supported

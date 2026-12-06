@@ -12,8 +12,8 @@
 //! ENGINE-2026-12-04-QWEN4-MTP-BOOSTS: the draft chain stays on the device and is read back
 //! once (Q4M-CHAIN), its scores come from a compact Q4 projection of the trunk's `lm_head`
 //! when one can be prepared (Q4M-HEAD, `MLXL3_QWEN4_MTP_COMPACT=0` keeps the full head), the
-//! verified width can follow the draft's confidence (Q4M-EVICT, opt-in
-//! `MLXL3_QWEN4_MTP_EVICT=1`) and a cycle can take its drafts from the prompt instead
+//! verified width follows the draft's confidence (Q4M-EVICT, on by default since
+//! DECISION-2026-12-06-QWEN4-MTP-EVICT-ON, `MLXL3_QWEN4_MTP_EVICT=0` turns it off) and a cycle can take its drafts from the prompt instead
 //! (Q4M-LOOKUP, opt-in by the caller). None of them changes what verification emits.
 use super::{
     Hc, Layer, MAX_VERIFY_ROWS, Mixer, Norm, Qsa, QsaMark, Qwen4Moe, Root, STREAMS, qsa_mark_valid,
@@ -242,7 +242,7 @@ impl Qwen4MtpHead {
             "Qwen4-MoE MTP head does not match the target"
         );
         let width = d.hidden * STREAMS;
-        let evict = switch("MLXL3_QWEN4_MTP_EVICT", false)?;
+        let evict = switch("MLXL3_QWEN4_MTP_EVICT", true)?;
         let draft = if switch("MLXL3_QWEN4_MTP_COMPACT", true)? {
             compact_projection(&c, d.hidden, d.vocab)
         } else {
@@ -611,6 +611,54 @@ impl Qwen4MtpHead {
                 .collect::<Vec<_>>();
             self.qsa_mut()?.append_cache_rows(&inputs)
         })
+    }
+
+    /// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP: [`Self::prefill_chunk`] of a span `tokens[start..end]`
+    /// of two or more whole chunks whose trunk MoE rows run together; the head caches each chunk's
+    /// pairs with the same calls and widths as the per-chunk path. A span of one chunk or a tail
+    /// is a plain [`Self::prefill_chunk`].
+    pub fn prefill_span(
+        &mut self,
+        target: &mut Qwen4Moe,
+        tokens: &[u32],
+        start: usize,
+        end: usize,
+    ) -> Result<Array> {
+        let chunk = super::PREFILL_CHUNK;
+        if end.saturating_sub(start) <= chunk || !(end - start).is_multiple_of(chunk) {
+            return self.prefill_chunk(target, tokens, start, end);
+        }
+        ensure!(
+            end <= tokens.len()
+                && usize::try_from(target.position()).ok() == Some(start)
+                && usize::try_from(self.position()).ok() == Some(start.saturating_sub(1)),
+            "Qwen4-MoE MTP prefill span is not at the cache position"
+        );
+        // what the previous chunk left unpaired, before the trunk moves on
+        let mut carried = if start > 0 {
+            Some(target.mtp_hidden()?.try_clone()?)
+        } else {
+            None
+        };
+        let (logits, hidden) = target.forward_group_hidden(&tokens[start..end])?;
+        let width = i32::try_from(chunk)?;
+        for (index, rows) in hidden.iter().enumerate() {
+            let first = start + index * chunk;
+            let (_, inside) = prefill_pairs(first, chunk).context("empty prefill chunk")?;
+            if let Some(last) = carried.take() {
+                self.extend_cache(target, &last, &tokens[first..=first])?;
+            }
+            if inside > 0 {
+                self.extend_cache(
+                    target,
+                    &rows.slice(0, 0, i32::try_from(inside)?)?,
+                    &tokens[first + 1..first + chunk],
+                )?;
+            }
+            self.eval_cache()?;
+            carried = Some(rows.slice(0, width - 1, width)?);
+        }
+        Ok(logits)
     }
 
     /// One prompt chunk `tokens[start..end]` (at most [`super::PREFILL_CHUNK`] tokens, `start`

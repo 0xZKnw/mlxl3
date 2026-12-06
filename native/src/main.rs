@@ -2749,6 +2749,8 @@ impl NativeChatModel {
         match self {
             Self::Qwen(model) if model.supports_moe_grouping() => q36_moe_group(),
             Self::Inkling(..) => mlxl3_native::inkling2::moe_group(),
+            // SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP: the model groups the chunks of a span itself
+            Self::Qwen4(model) => Ok(model.moe_group()),
             _ => Ok(1),
         }
     }
@@ -2764,7 +2766,7 @@ impl NativeChatModel {
         group: usize,
     ) -> Option<usize> {
         let min_tail = match self {
-            Self::Inkling(..) => 0,
+            Self::Inkling(..) | Self::Qwen4(_) => 0,
             _ => mlxl3_native::Q36_MOE_TAIL_MIN,
         };
         mlxl3_native::prefill_span_end_merged(start, len, chunk, group, min_tail)
@@ -3359,12 +3361,16 @@ fn prefill_qwen4_mtp(
             if cancelled.load(Ordering::Relaxed) {
                 bail!("generation cancelled");
             }
-            let end = start.saturating_add(CHUNK).min(tokens.len());
             report_prefill_progress(start, tokens.len())?;
             let NativeChatModel::Qwen4(target) = &mut *model else {
                 bail!("Qwen4 MTP requires a Qwen4-MoE target");
             };
-            let output = head.prefill_chunk(target, tokens, start, end)?;
+            // SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP: whole chunks by group, the tail alone, so
+            // the prompt-cache boundary still ends a span
+            let end =
+                mlxl3_native::prefill_span_end(start, tokens.len(), CHUNK, target.moe_group())
+                    .context("invalid Qwen4 MTP prefill span")?;
+            let output = head.prefill_span(target, tokens, start, end)?;
             start = end;
             if reuse && end == checkpoint {
                 capture(model, head, end, &output)?;
@@ -7964,7 +7970,17 @@ fn native_bridge(
         && mlxl3_native::mtp::target_layout(&path)
             .is_ok_and(|(layout, layers)| layout.managed_head(layers).is_some());
     let executable = std::env::current_exe()?.display().to_string();
-    let tuning_key = mtp_tune::runtime_key(&path, context_limit)?;
+    let mut tuning_key = mtp_tune::runtime_key(&path, context_limit)?;
+    if qwen4_mtp {
+        // DECISION-2026-12-06-QWEN4-MTP-EVICT-ON: EVICT changes every verify width of Qwen4.
+        let evict = mlxl3_native::binary_setting(
+            std::env::var("MLXL3_QWEN4_MTP_EVICT").ok().as_deref(),
+            true,
+        )
+        .context("MLXL3_QWEN4_MTP_EVICT must be 0 or 1")?;
+        tuning_key.push_str(&format!(":q4mtpevict-v1={}", u8::from(evict)));
+    }
+    let tuning_key = tuning_key;
     let dflash_tuning_key = dflash_runtime_key(
         &tuning_key,
         dflash_context_copy_enabled(dflash_family),
@@ -8001,7 +8017,7 @@ fn native_bridge(
         "mtp_sampling_supported":true,
         "mtp_auto_download_supported":mtp_auto_download_supported,
         "mtp_configure_supported":true,
-        "mtp_max_depth":if matches!(&model, NativeChatModel::Flash(_)) { 1 } else { 3 }, "mtp_tune_supported":matches!(&model, NativeChatModel::Qwen(_)),
+        "mtp_max_depth":if matches!(&model, NativeChatModel::Flash(_)) { 1 } else { 3 }, "mtp_tune_supported":matches!(&model, NativeChatModel::Qwen(_)) || qwen4_mtp,
         "memory_saver_supported":true,
         "context_memory":match &model {
             NativeChatModel::Qwen(target) => Some(target.context_memory_profile()?),
@@ -8222,9 +8238,11 @@ fn native_bridge(
                 prompt_cache = None;
                 dflash_weights = None;
                 let result = (|| -> Result<()> {
-                    let NativeChatModel::Qwen(_) = &model else {
-                        bail!("Tune MTP supports Qwen3.5/3.6/3.8 targets");
-                    };
+                    anyhow::ensure!(
+                        matches!(&model, NativeChatModel::Qwen(_))
+                            || matches!(&model, NativeChatModel::Qwen4(target) if target.has_mtp_head()),
+                        "Tune MTP supports Qwen3.5/3.6/3.8 targets and Qwen4 checkpoints with an MTP head"
+                    );
                     emit_event(
                         json!({"type":"mtp_tune_progress","request_id":request.request_id,
                         "phase":"loading_head","completed":0,"total":12}),
@@ -8238,21 +8256,30 @@ fn native_bridge(
                         &mut dflash_weights,
                         &cancelled,
                     )?;
-                    let ChatMtpHead::Qwen(head) =
-                        &mut mtp_head.as_mut().context("missing MTP head")?.1
-                    else {
-                        bail!("Tune MTP requires a Qwen target");
-                    };
-                    mtp_tune::run(
-                        &mut model,
-                        head,
-                        &tokenizer,
-                        &request.request_id,
-                        &tuning_key,
-                        context_limit,
-                        &cancelled,
-                        request.sampler()?,
-                    )
+                    match &mut mtp_head.as_mut().context("missing MTP head")?.1 {
+                        ChatMtpHead::Qwen(head) => mtp_tune::run(
+                            &mut model,
+                            head,
+                            &tokenizer,
+                            &request.request_id,
+                            &tuning_key,
+                            context_limit,
+                            &cancelled,
+                            request.sampler()?,
+                        ),
+                        // PRODUCT-2026-12-06-QWEN4-MTP-TUNE
+                        ChatMtpHead::Qwen4(head) => mtp_tune::run_qwen4(
+                            &mut model,
+                            head,
+                            &tokenizer,
+                            &request.request_id,
+                            &tuning_key,
+                            context_limit,
+                            &cancelled,
+                            request.sampler()?,
+                        ),
+                        ChatMtpHead::Flash(_) => bail!("Tune MTP requires a Qwen target"),
+                    }
                 })();
                 if let Err(error) = release_bridge_idle_state(
                     &mut model,

@@ -1515,6 +1515,45 @@ impl Layer {
         Hc::write(&part.streams, &output, &part.gate, self.hidden)
     }
 
+    /// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP: [`Self::forward`] of consecutive whole prompt chunks
+    /// (`streams[i]` holds the rows of chunk `i` of `tokens`). PLE, both hyper-connection reads,
+    /// GDN or attention and the writes keep each chunk's own call, in order; only the MoE sees
+    /// the rows of every chunk at once, with its router and shared gate per chunk
+    /// ([`crate::qwen35::Moe::forward_slices`]): the bits of the per-chunk calls.
+    fn forward_group(&mut self, streams: &[Array], tokens: &[u32]) -> Result<Vec<Array>> {
+        ensure!(
+            streams.len() >= 2 && tokens.len() == streams.len() * PREFILL_CHUNK,
+            "a Qwen4-MoE group is at least two whole prompt chunks"
+        );
+        let parts = streams
+            .iter()
+            .zip(tokens.chunks(PREFILL_CHUNK))
+            .map(|(rows, chunk)| {
+                let part = self.mix(rows, chunk)?;
+                // one chunk's attention is done before the next one is built: the peak of a
+                // per-chunk prefill instead of the whole group's intermediates at once
+                Array::eval_many(&[&part.input, &part.streams, &part.gate])?;
+                Ok(part)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let input =
+            Array::concatenate(&parts.iter().map(|part| &part.input).collect::<Vec<_>>(), 0)?;
+        let width = i32::try_from(PREFILL_CHUNK)?;
+        let output = profile::stage("moe", self.moe.forward_slices(&input, width)?)?;
+        parts
+            .iter()
+            .zip(0..)
+            .map(|(part, index): (&Mixed, i32)| {
+                Hc::write(
+                    &part.streams,
+                    &output.slice(0, index * width, (index + 1) * width)?,
+                    &part.gate,
+                    self.hidden,
+                )
+            })
+            .collect()
+    }
+
     /// ENGINE-2026-12-04-QWEN4-MTP-BOOSTS (Q4M-CHAIN): [`Self::forward`] of a layer without
     /// PLE, where tokens only count rows: the MTP head's draft rows, whose token stays on the
     /// device. The placeholder IDs are never read.
@@ -1849,6 +1888,41 @@ fn pipeline_stride_setting(value: &str) -> Option<Option<usize>> {
     }
 }
 
+/// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP: whole prompt chunks whose MoE rows are computed together
+/// when nothing is set (1: one MoE call per chunk). Four measured best on the Mia 2.0 bpw build
+/// (+9 to +13 % prefill, bit-identical).
+const MOE_GROUP_DEFAULT: usize = 4;
+const MOE_GROUP_MAX: usize = 8;
+
+/// Strict `MLXL3_QWEN4_MOE_GROUP` parser: whole prompt chunks per MoE call, 1 to 8.
+fn moe_group_setting(value: Option<&str>) -> Option<usize> {
+    match value {
+        None => Some(MOE_GROUP_DEFAULT),
+        Some(text) => text
+            .parse::<usize>()
+            .ok()
+            .filter(|group| (1..=MOE_GROUP_MAX).contains(group) && text == group.to_string()),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static MOE_GROUP_TEST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `run` with prompt chunks grouped by `group` on this thread.
+#[cfg(test)]
+fn with_moe_group<T>(group: usize, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<usize>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MOE_GROUP_TEST.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(MOE_GROUP_TEST.with(|cell| cell.replace(Some(group))));
+    run()
+}
+
 /// Whether a decode row starts on the GPU after layer `index` of `layers`: every `stride` layers
 /// (D3), or with `early` after the first layer and then every `early` layers (the Qwen3.6
 /// schedule). Never after the last layer, which the head evaluates.
@@ -1910,6 +1984,8 @@ pub struct Qwen4Moe {
     epoch: u64,
     /// SPEED-2026-12-04-QWEN4-PIPE: the Qwen3.6 start schedule (`MLXL3_QWEN4_PIPELINE_STRIDE`).
     early_pipeline: Option<usize>,
+    /// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP: whole prompt chunks per MoE call.
+    moe_group: usize,
     /// ENGINE-2026-12-04-QWEN4-MTP: output streams `[1, 4H]` (F32) of the last committed row,
     /// which the MTP head pairs with the next token.
     last_hidden: Option<Array>,
@@ -2071,6 +2147,14 @@ impl Qwen4Moe {
             false,
         )?;
         let head = Projection::load(c, "lm_head", dims.hidden, dims.vocab, false)?;
+        let moe_group = match std::env::var("MLXL3_QWEN4_MOE_GROUP") {
+            Ok(value) => moe_group_setting(Some(&value)),
+            Err(std::env::VarError::NotPresent) => moe_group_setting(None),
+            Err(std::env::VarError::NotUnicode(_)) => None,
+        }
+        .with_context(|| {
+            format!("MLXL3_QWEN4_MOE_GROUP must be an integer from 1 to {MOE_GROUP_MAX}")
+        })?;
         let early_pipeline = match std::env::var("MLXL3_QWEN4_PIPELINE_STRIDE") {
             Ok(value) => pipeline_stride_setting(&value)
                 .context("MLXL3_QWEN4_PIPELINE_STRIDE must be an integer in 0..=64")?,
@@ -2086,6 +2170,7 @@ impl Qwen4Moe {
             offset: 0,
             epoch: 0,
             early_pipeline,
+            moe_group,
             last_hidden: None,
             pending: None,
             trim_cache,
@@ -2241,19 +2326,53 @@ impl Qwen4Moe {
         let result = crate::lfm2::with_mixed_gemv(|| {
             ensure!(!tokens.is_empty(), "empty Qwen4-MoE token batch");
             let mut streams = None;
-            let chunks = tokens.len().div_ceil(PREFILL_CHUNK);
-            for (index, chunk) in tokens.chunks(PREFILL_CHUNK).enumerate() {
-                let rows = self.run_rows(chunk)?;
+            let group = self.moe_group();
+            let mut start = 0;
+            // spans of up to `group` whole chunks, then the partial tail alone
+            while let Some(end) =
+                crate::contracts::prefill_span_end(start, tokens.len(), PREFILL_CHUNK, group)
+            {
+                let span = &tokens[start..end];
+                let rows = if span.len() > PREFILL_CHUNK {
+                    self.run_group(span)?
+                        .pop()
+                        .context("empty Qwen4-MoE group")?
+                } else {
+                    self.run_rows(span)?
+                };
                 // SPEED-2026-12-04-QWEN4-D3: the last chunk is evaluated with the head, in one go.
-                if index + 1 < chunks || !decode_pipeline() {
+                if end < tokens.len() || !decode_pipeline() {
                     rows.eval()?;
                 }
                 streams = Some(rows);
+                start = end;
             }
             let streams = streams.context("empty Qwen4-MoE token batch")?;
             let last = streams.shape()[0];
             let logits = self.logits(&streams.slice(0, last - 1, last)?)?;
             // the pass is evaluated: what it freed is free for good
+            self.trim_allocator(tokens.len())?;
+            Ok((logits, streams))
+        });
+        if result.is_err() {
+            self.reset();
+        }
+        result
+    }
+
+    /// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP: [`Self::forward_chunk_hidden`] of two or more whole
+    /// prompt chunks whose MoE rows run together, with the output streams of each chunk. Same
+    /// logits and streams as the per-chunk calls. On error the cache is reset.
+    pub fn forward_group_hidden(&mut self, tokens: &[u32]) -> Result<(Array, Vec<Array>)> {
+        let result = crate::lfm2::with_mixed_gemv(|| {
+            ensure!(
+                tokens.len() <= MOE_GROUP_MAX * PREFILL_CHUNK,
+                "Qwen4-MoE prompt group is longer than {MOE_GROUP_MAX} chunks"
+            );
+            let streams = self.run_group(tokens)?;
+            let last = streams.last().context("empty Qwen4-MoE group")?;
+            let rows = last.shape()[0];
+            let logits = self.logits(&last.slice(0, rows - 1, rows)?)?;
             self.trim_allocator(tokens.len())?;
             Ok((logits, streams))
         });
@@ -2314,6 +2433,50 @@ impl Qwen4Moe {
         self.offset = end;
         // ENGINE-2026-12-04-QWEN4-MTP: a view of the pass, evaluated with it
         self.last_hidden = Some(streams.slice(0, rows - 1, rows)?);
+        Ok(streams)
+    }
+
+    /// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP: whole prompt chunks per MoE call of a prefill.
+    pub fn moe_group(&self) -> usize {
+        #[cfg(test)]
+        if let Some(group) = MOE_GROUP_TEST.with(std::cell::Cell::get) {
+            return group;
+        }
+        self.moe_group
+    }
+
+    /// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP: [`Self::run_rows`] of two or more whole prompt
+    /// chunks, layer by layer, each layer's MoE once for all of them. Returns the streams of each
+    /// chunk; those of the last one depend on every row of the group.
+    fn run_group(&mut self, tokens: &[u32]) -> Result<Vec<Array>> {
+        ensure!(
+            tokens.len() >= 2 * PREFILL_CHUNK
+                && tokens.len().is_multiple_of(PREFILL_CHUNK)
+                && tokens.iter().all(|&t| t < self.dims.vocab as u32),
+            "a Qwen4-MoE group is whole prompt chunks inside the vocabulary"
+        );
+        ensure!(
+            self.pending.is_none(),
+            "Qwen4-MoE has an uncommitted verification"
+        );
+        let rows = i32::try_from(tokens.len())?;
+        let end = self
+            .offset
+            .checked_add(rows)
+            .context("Qwen4-MoE position overflow")?;
+        ensure!(end <= self.dims.context, "Qwen4-MoE context is full");
+        let width = i32::try_from(PREFILL_CHUNK)?;
+        let mut streams = tokens
+            .chunks(PREFILL_CHUNK)
+            .zip(0..)
+            .map(|(chunk, index): (&[u32], i32)| self.embed_at(chunk, self.offset + index * width))
+            .collect::<Result<Vec<_>>>()?;
+        for layer in &mut self.layers {
+            streams = layer.forward_group(&streams, tokens)?;
+        }
+        self.offset = end;
+        let last = streams.last().context("empty Qwen4-MoE group")?;
+        self.last_hidden = Some(last.slice(0, width - 1, width)?);
         Ok(streams)
     }
 
@@ -2489,11 +2652,16 @@ impl Qwen4Moe {
 
     /// The four streams `[T, 4H]` (F32) of `tokens`, each a copy of the token embedding.
     fn embed(&self, tokens: &[u32]) -> Result<Array> {
+        self.embed_at(tokens, self.offset)
+    }
+
+    /// [`Self::embed`] of rows that start at position `start`.
+    fn embed_at(&self, tokens: &[u32], start: i32) -> Result<Array> {
         let rows = i32::try_from(tokens.len())?;
         let hidden = self.dims.hidden;
         let mut embedded = self.embeddings.rows(tokens)?.astype(Dtype::Float32)?;
         // ENGINE-2026-12-05-QWEN4-VISION: image rows in place of their placeholders
-        let (start, end) = (self.offset, self.offset + rows);
+        let end = start + rows;
         for (first, image) in &self.images {
             let (from, to) = ((*first).max(start), (first + image.shape()[0]).min(end));
             if from < to {

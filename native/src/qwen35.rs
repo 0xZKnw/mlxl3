@@ -213,7 +213,7 @@ impl Moe {
     /// The router projection runs per slice: its matmul rounds differently
     /// from 1024 rows on (measured on layer 0 of the 35B), while softmax,
     /// top-k, the segmented experts and the shared expert are row-invariant.
-    fn forward_slices(&self, x: &Array, width: i32) -> Result<Array> {
+    pub(crate) fn forward_slices(&self, x: &Array, width: i32) -> Result<Array> {
         let rows = *x.shape().first().unwrap_or(&0);
         ensure!(
             x.shape() == [rows, self.hidden] && width > 0 && rows > 0,

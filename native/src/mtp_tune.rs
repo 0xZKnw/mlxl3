@@ -117,12 +117,14 @@ fn runtime_key_with_options(
 
 enum Draft<'a> {
     Mtp(&'a mut Head),
+    /// PRODUCT-2026-12-06-QWEN4-MTP-TUNE: the head stored in a Qwen4-MoE checkpoint.
+    Qwen4(&'a mut mlxl3_native::qwen4_moe::Qwen4MtpHead),
     DFlash(&'a mlxl3_native::dflash::DFlashWeights),
 }
 impl Draft<'_> {
     fn event_prefix(&self) -> &'static str {
         match self {
-            Self::Mtp(_) => "mtp",
+            Self::Mtp(_) | Self::Qwen4(_) => "mtp",
             Self::DFlash(_) => "dflash",
         }
     }
@@ -344,6 +346,16 @@ fn sample(
         Draft::Mtp(head) if depth > 0 => prefill_mtp(
             model, head, &input, &mut cache, "mtp-tune", false, cancelled,
         )?,
+        Draft::Qwen4(head) if depth > 0 => prefill_qwen4_mtp(
+            model,
+            head,
+            &input,
+            &[],
+            &mut cache,
+            "mtp-tune",
+            false,
+            cancelled,
+        )?,
         Draft::DFlash(weights) if depth > 0 => prefill_round(
             model,
             &input,
@@ -386,6 +398,15 @@ fn sample(
     {
         session.enable_prompt_lookup(&input);
     }
+    let mut qwen4 = (depth > 0 && matches!(draft, Draft::Qwen4(_)))
+        .then(|| mlxl3_native::qwen4_moe::Qwen4MtpSession::new(depth))
+        .transpose()?;
+    // Same switch as chat (Q4M-LOOKUP).
+    if std::env::var("MLXL3_MTP_LOOKUP").as_deref() == Ok("1")
+        && let Some(session) = &mut qwen4
+    {
+        session.enable_prompt_lookup(&input);
+    }
     let mut tokens = Vec::with_capacity(budget);
     // Same denominator as chat: the first token was computed by prefill.
     let started = Instant::now();
@@ -425,6 +446,32 @@ fn sample(
                 },
                 draw,
             )?
+        } else if let Some(session) = &mut qwen4 {
+            let NativeChatModel::Qwen4(target) = model else {
+                bail!("Qwen4 MTP requires a Qwen4-MoE target");
+            };
+            let Draft::Qwen4(head) = draft else {
+                unreachable!()
+            };
+            let draw = sampler.map(|sampler| mlxl3_native::sampling::Draw {
+                sampler,
+                history: &history,
+                random: &mut random,
+            });
+            session.advance_sampled(
+                target,
+                head,
+                next,
+                context,
+                budget - tokens.len(),
+                |ids| {
+                    tokenizer
+                        .tokenizer()
+                        .decode(ids, false)
+                        .is_ok_and(|s| s.contains('\n'))
+                },
+                draw,
+            )?
         } else if let (Some(session), Draft::DFlash(weights)) = (&mut dflash, &mut *draft) {
             let NativeChatModel::Qwen(target) = model else {
                 bail!("DFlash requires Qwen");
@@ -443,19 +490,22 @@ fn sample(
             }
         };
     }
+    let seconds = started.elapsed().as_secs_f64();
+    let (accepted, proposed, lookup_blocks) = if let Some(s) = &session {
+        (s.accepted, s.proposed, s.lookup_blocks)
+    } else if let Some(s) = &qwen4 {
+        (s.accepted, s.proposed, s.lookup_blocks)
+    } else {
+        dflash
+            .as_ref()
+            .map_or((0, 0, 0), |s| (s.accepted, s.proposed, s.lookup_blocks))
+    };
     Ok(Sample {
         tokens,
-        seconds: started.elapsed().as_secs_f64(),
-        accepted: session
-            .as_ref()
-            .map_or_else(|| dflash.as_ref().map_or(0, |s| s.accepted), |s| s.accepted),
-        proposed: session
-            .as_ref()
-            .map_or_else(|| dflash.as_ref().map_or(0, |s| s.proposed), |s| s.proposed),
-        lookup_blocks: session.as_ref().map_or_else(
-            || dflash.as_ref().map_or(0, |s| s.lookup_blocks),
-            |s| s.lookup_blocks,
-        ),
+        seconds,
+        accepted,
+        proposed,
+        lookup_blocks,
     })
 }
 
@@ -473,6 +523,31 @@ pub(super) fn run(
     run_modes(
         model,
         &mut Draft::Mtp(head),
+        tokenizer,
+        request,
+        key,
+        context,
+        cancelled,
+        sampler,
+    )
+}
+
+/// PRODUCT-2026-12-06-QWEN4-MTP-TUNE: the same comparison for a Qwen4-MoE target and the head
+/// of its own checkpoint.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_qwen4(
+    model: &mut NativeChatModel,
+    head: &mut mlxl3_native::qwen4_moe::Qwen4MtpHead,
+    tokenizer: &ChatTokenizer,
+    request: &str,
+    key: &str,
+    context: usize,
+    cancelled: &AtomicBool,
+    sampler: mlxl3_native::sampling::Sampler,
+) -> Result<()> {
+    run_modes(
+        model,
+        &mut Draft::Qwen4(head),
         tokenizer,
         request,
         key,

@@ -962,6 +962,12 @@ impl Exl3Linear {
             } else {
                 1
             };
+            // SPEED-2026-12-06-QWEN4-MIA-HC-NT bench: NT forced by a test (same accumulation per tile)
+            #[cfg(test)]
+            let nt = QMV_NT_TEST
+                .with(std::cell::Cell::get)
+                .filter(|value| !self.reference_accumulation && output_tiles % value == 0)
+                .unwrap_or(nt);
             header += &format!(
                 "\n#define MLXL3_QMV_NT {nt}u\n#define MLXL3_QMV_MB 1u\n#define MLXL3_MATRIX_ROWS 1u\n#define MLXL3_QMV_SG {}u\n#define MLXL3_K_BITS {}u\n#define MLXL3_FUSE_OUTPUT 0\n#define K {}\n#define CB {}\n#define PACKED_U32 {}\n#define INPUT_DIMS {}\n#define TILES_K {input_tiles}\n#define TILES_N {output_tiles}\n#define N_SPLITS {splits}\n#define OUTPUT_DIMS {}\n",
                 self.simdgroups,
@@ -3365,6 +3371,26 @@ pub(crate) fn expert_tensor_raw(
 struct GroupedRoutes {
     origins: Vec<(i32, Array)>,
     restore: Vec<u32>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// SPEED-2026-12-06-QWEN4-MIA-HC-NT bench: forces NT of the single-row tile kernel.
+    static QMV_NT_TEST: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+/// HC-NT bench: runs `run` with NT of the single-row tile kernel forced to `nt` where it divides
+/// the output tiles (`None`: the production rule).
+#[cfg(test)]
+pub(crate) fn with_qmv_nt<T>(nt: Option<i32>, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<i32>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            QMV_NT_TEST.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(QMV_NT_TEST.with(|cell| cell.replace(nt)));
+    run()
 }
 
 #[cfg(test)]

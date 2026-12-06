@@ -4301,7 +4301,7 @@ pub fn mtp_evict_setting(value: Option<&str>) -> Option<bool> {
 }
 
 /// ENGINE-2026-12-04-QWEN4-MTP-BOOSTS: a strict `0`/`1` switch (`MLXL3_QWEN4_MTP_COMPACT`,
-/// on by default, and `MLXL3_QWEN4_MTP_EVICT`, off by default). Unset gives `default`; any
+/// and `MLXL3_QWEN4_MTP_EVICT`, both on by default). Unset gives `default`; any
 /// other text is refused.
 pub fn binary_setting(value: Option<&str>, default: bool) -> Option<bool> {
     match value {
@@ -4365,14 +4365,13 @@ pub const QWEN36_EVICT: EvictTables = EvictTables {
     tail_us: EVICT_TAIL_US,
 };
 
-/// PROVISIONAL Qwen4-35B-A3B rule (2.65 bpw, M5): survival borrowed from Qwen3.6 until the
-/// Qwen4 head is calibrated; costs estimated from the ENGINE-2026-12-04-QWEN4-MTP bench (AR
-/// step 29.4 ms, cycles of about 43, 64 and 75 ms for depths 1 to 3, a draft level about four
-/// times the 3.6 one). To be replaced by `mtp_cycle_profile` (Q4M-DIAG) measurements.
+/// Qwen4-35B-A3B rule (Mia 2.0 bpw `mcg`, M5): survival still borrowed from Qwen3.6; costs are
+/// the `mtp_cycle_profile` medians of MEASURE-2026-12-06-QWEN4-MIA-DIAG (compact draft per
+/// depth; AR step and verification of 2, 3 and 4 rows with their commit).
 pub const QWEN4_EVICT: EvictTables = EvictTables {
     survival: EVICT_SURVIVAL,
-    draft_us: [0, 5_200, 10_400, 15_600],
-    verify_us: [28_650, 37_050, 52_850, 58_650],
+    draft_us: [0, 3_020, 5_320, 7_990],
+    verify_us: [30_050, 32_780, 40_670, 52_160],
     tail_us: 750,
 };
 
@@ -4632,7 +4631,7 @@ fn qwen4_evict_tables_are_valid_and_provisional() {
     // every band combination agrees with the float oracle; with these costs the fourth
     // verification row is cheap next to a cycle, so full width is kept more often than with
     // the 3.6 tables ([0, 41, 14, 70])
-    assert_eq!(evict_choices(&QWEN4_EVICT), [0, 34, 15, 76]);
+    assert_eq!(evict_choices(&QWEN4_EVICT), [0, 30, 58, 37]);
     assert_eq!(evict_width_for(&QWEN4_EVICT, &[], 0), Some(0));
     assert_eq!(evict_width_for(&QWEN4_EVICT, &[0, 0, 0], 3), Some(1));
     // the borrowed survival keeps the 3.6 calibration until Q4M-DIAG replaces it

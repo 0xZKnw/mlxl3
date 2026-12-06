@@ -13,7 +13,7 @@ import threading
 from pathlib import Path
 
 
-def run(engine, model, head, tune=False):
+def run(engine, model, head, tune=False, rows=18, cached=256):
     with tempfile.TemporaryDirectory(prefix="mtp-depth-check-") as directory:
         process = subprocess.Popen([engine, "--registry", str(Path(directory)/"models.json"),
                                     "bridge", model, "--context-length", "4096"],
@@ -78,13 +78,13 @@ def run(engine, model, head, tune=False):
                     request(depth=depth, budget=256, cancel_at=phase)
                     equal(golden, request(depth=depth))
             # Same exact prefill cache can safely be reused across draft depths.
-            long_prompt = "Explain this table in detail.\n" + "1 2 3 4 5 6 7 8 9 10\n"*18
+            long_prompt = "Explain this table in detail.\n" + "1 2 3 4 5 6 7 8 9 10\n"*rows
             messages = [dict(role="user", content=long_prompt)]
             cold = request(depth=2, messages=messages)
             request(depth=2, messages=messages, reuse_prompt_cache=True)
             warm = request(depth=3, messages=messages, reuse_prompt_cache=True)
             equal(cold, warm)
-            assert warm["stats"]["cached_prompt_tokens"] >= 256
+            assert warm["stats"]["cached_prompt_tokens"] >= cached
             miss = request(depth=3, messages=messages, reuse_prompt_cache=True, conversation_id="other")
             equal(cold, miss)
             assert miss["stats"]["cached_prompt_tokens"] == 0
@@ -123,5 +123,8 @@ if __name__ == "__main__":
     parser.add_argument("model")
     parser.add_argument("head")
     parser.add_argument("--tune", action="store_true")
+    # Qwen4 saves its prefix at multiples of 512 tokens: --prompt-rows 40 --min-cached 512.
+    parser.add_argument("--prompt-rows", type=int, default=18)
+    parser.add_argument("--min-cached", type=int, default=256)
     args = parser.parse_args()
-    run(args.engine, args.model, args.head, args.tune)
+    run(args.engine, args.model, args.head, args.tune, args.prompt_rows, args.min_cached)
