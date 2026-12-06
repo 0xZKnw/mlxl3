@@ -763,6 +763,14 @@ extension UpdateManager {
         message.fail("interrupted")
         precondition(ChatMessage(snapshot: message.snapshot)!.toolActivities[0].state == .failed)
         precondition(SemanticVersion("1.0") == SemanticVersion("1.0.0"))
+        // Before any engine report, every MTP-capable model type keeps its MTP control usable
+        // (the Agent model server never sends the bridge's ready event).
+        for type in ["qwen3_5", "qwen3_5_moe", "qwen4_exp", "qwen4_moe"] {
+            precondition(StudioModel.mtpExpected(modelType: type), "MTP control must be offered for \(type)")
+        }
+        for type in ["", "lfm2", "qwen3", "inkling"] {
+            precondition(!StudioModel.mtpExpected(modelType: type), "MTP control offered for \(type)")
+        }
         let renamed = try await make("renamed")
         precondition(renamed.mtpAvailable, "MTP capability must come from the engine")
         renamed.setMTPEnabled(true)

@@ -542,7 +542,7 @@ import Foundation
     let suite = "mlxl3.pi-app.\(UUID())"
     let preferences = UserDefaults(suiteName: suite)!
     defer { preferences.removePersistentDomain(forName: suite) }
-    ModelMTPPreference.save(true, modelPath: path, preferences: preferences)
+    // No saved MTP choice: the check turns MTP on from the app, as a user does after an install.
     let studio = StudioModel(conversationFileURL: root.appendingPathComponent("history.json"),
                              updateManager: UpdateManager(releasesURL: root.appendingPathComponent("no-network.json")),
                              preferences: preferences, applicationIsActive: { true })
@@ -568,11 +568,24 @@ import Foundation
     check(ready, "Agent model ready through the server: \(studio.engineState) \(studio.piServer.error ?? "")")
     guard ready else { return }
     check(studio.piAgentActive && studio.piServer.running, "Agent mode runs the model server")
-    let port = studio.piServer.port
+    var port = studio.piServer.port
     print("App identity: \(studio.runtimeIdentity ?? "")")
     let engineBytes = studio.engineMemoryFootprintBytes ?? 0
     print("Engine memory: \(engineBytes) bytes")
     check(engineBytes > 1 << 30, "the model server's memory is shown: \(engineBytes) bytes")
+    if modelType == "qwen4_moe" {
+      check(studio.runtimeIdentity?.contains("MTP") == false && !studio.mtpEnabled, "no saved choice: the server starts without MTP")
+      check(studio.mtpAvailable && studio.mtpBuiltIn, "the MTP control is usable in Agent mode")
+      studio.setMTPEnabled(true)
+      check(studio.mtpRememberedEnabled, "the MTP choice is remembered")
+      let reloaded = try await wait(900) { studio.engineState.isReady && studio.piModelRunning }
+      check(reloaded, "turning MTP on restarts the model server: \(studio.engineState) \(studio.piServer.error ?? "")")
+      guard reloaded else { return }
+      check(studio.piServer.port != nil, "the restarted server has a port")
+      port = studio.piServer.port
+      print("App identity with MTP: \(studio.runtimeIdentity ?? "")")
+      check(studio.mtpEnabled && studio.mtpActive == true && studio.mtpError == nil, "MTP is on after the restart: \(studio.mtpError ?? "")")
+    }
     check(studio.runtimeIdentity?.contains("MTP") == true, "the server runs with the model's MTP head")
 
     func send(_ text: String, stopAfterFirstText: Bool = false) async throws -> ChatMessage? {

@@ -559,8 +559,12 @@ final class StudioModel: ObservableObject {
         return (model.name + model.path).lowercased().contains("qwen3.6-35b-a3b")
     }
 
+    /// Model types that take an MTP head, used until the engine reports the capability itself.
+    nonisolated static func mtpExpected(modelType: String) -> Bool {
+        ["qwen3_5", "qwen3_5_moe", "qwen4_exp", "qwen4_moe"].contains(modelType)
+    }
     var mtpAvailable: Bool {
-        mtpSupported ?? ["qwen3_5", "qwen3_5_moe", "qwen4_exp"].contains(selectedModel?.modelType ?? "")
+        mtpSupported ?? Self.mtpExpected(modelType: selectedModel?.modelType ?? "")
     }
     /// A model with a DSpark drafter (Inkling 2) shows a DSpark toolbar control; when it has no MTP head either,
     /// the DSpark control replaces the disabled MTP one.
@@ -572,7 +576,12 @@ final class StudioModel: ObservableObject {
             .last { $0.role == .assistant && $0.stats?.dsparkAcceptance != nil }?
             .stats?.dsparkAcceptance
     }
-    var mtpBuiltIn: Bool { selectedModel?.modelType == "qwen4_exp" || mtpBuiltInReported }
+    /// The head lives in the checkpoint. The Agent model server reports no such flag, so a Qwen4
+    /// 35B checkpoint counts as built in there and until the bridge has reported.
+    var mtpBuiltIn: Bool {
+        let type = selectedModel?.modelType
+        return type == "qwen4_exp" || mtpBuiltInReported || (type == "qwen4_moe" && (piAgentActive || mtpSupported == nil))
+    }
     var mtpEffectiveHeadPath: String { mtpBuiltIn ? selectedModel?.path ?? "" : mtpHeadPath }
     // Saved intent can survive an incompatible model; applicability is not engine activity.
     var mtpApplicable: Bool { mtpEnabled && mtpAvailable }
@@ -2109,6 +2118,8 @@ final class StudioModel: ObservableObject {
         mtpEnabled = false
         rememberMTP(false)
         saveMTPSelection()
+        // The Agent model server takes its MTP head at start only.
+        if piAgentActive { loadSelectedModel(); return }
         if mtpConfigureSupported && bridge.isRunning {
             do { try configureMTP(requestID: mtpOperationID.uuidString, enabled: false, headPath: "") }
             catch { mtpError = error.localizedDescription }
@@ -2162,6 +2173,7 @@ final class StudioModel: ObservableObject {
             preferences.set(model.path, forKey: "studio.mtpHeadPath")
             preferences.set(model.path, forKey: "studio.mtpHead.\(model.path)")
             activateMTP()
+            if piAgentActive { loadSelectedModel(); return }
             if !mtpConfigureSupported { return }
         }
         mtpError = nil; mtpDownloadCompleted = 0; mtpDownloadTotal = 0
@@ -2222,6 +2234,7 @@ final class StudioModel: ObservableObject {
             guard operation == mtpOperationID else { return }
             mtpDownloading = false
             mtpDownloadTask = nil
+            if piAgentActive { loadSelectedModel(); return }
             scheduleMTPAutoTune()
         }
     }
@@ -3999,6 +4012,16 @@ extension StudioModel {
         engineReasoningSupported = api["reasoning_effort"] as? Bool == true && !levels.isEmpty
         engineReasoningLevels = levels.isEmpty ? ReasoningEffort.legacyLevels : Set(levels)
         imagesSupported = api["images"] as? Bool == true
+        // The server takes its head at start: what it reports is what runs until the next load.
+        let mtpServed = api["mtp"] as? Bool == true
+        mtpSupported = bridgeInfo["mtp_supported"] as? Bool
+        mtpActive = mtpServed
+        mtpEnabled = mtpServed
+        // The server drafts at its default depth and has no Tune.
+        mtpMaxDepth = 1; mtpDepth = 1; mtpTuneSupported = false; mtpTuningKey = nil
+        if !speculation.isEmpty && !mtpServed {
+            mtpError = L("Le modèle a démarré sans MTP : sa tête n’a pas pu être chargée.", "The model started without MTP: its head could not be loaded.")
+        }
         activeContextLimit = bridgeInfo["context_limit"] as? Int
         modelContextLimit = bridgeInfo["model_context_limit"] as? Int
         engineAgentLoop = false
