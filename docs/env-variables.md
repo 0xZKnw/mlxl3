@@ -54,8 +54,8 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_EXL3_LANE_ORDER` | `native/src/linear.rs:91`, `native/src/mtp_tune.rs:18` |
 | `MLXL3_EXPERIMENTAL_DENSE_MLP_BATCH` | `native/src/mtp_tune.rs:14`, `native/src/qwen35.rs:23` |
 | `MLXL3_EXPERIMENTAL_GROUPED_MB3` | `native/src/linear.rs:35`, `native/src/mtp_tune.rs:15` |
-| `MLXL3_EXPERT_DIRECT_GLUE` | `native/src/moe.rs:1010` |
-| `MLXL3_EXPERT_FUSED_REDUCE` | `native/src/moe.rs:1046` |
+| `MLXL3_EXPERT_DIRECT_GLUE` | `native/src/moe.rs:1012` |
+| `MLXL3_EXPERT_FUSED_REDUCE` | `native/src/moe.rs:1048` |
 | `MLXL3_EXPERT_QMM_SHARED` | `native/src/moe.rs:634` |
 | `MLXL3_FLASH_COLD_PREFILL` | `native/src/main.rs:9157` |
 | `MLXL3_FLASH_DEC_ONE` | `native/src/linear.rs:529` |
@@ -456,7 +456,7 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_MINICPM5_ROWS_OUT` | `native/src/minicpm5.rs:1164`, `native/src/minicpm5.rs:1164` |
 | `MLXL3_MINICPM5_ROW_COUNT` | `native/src/minicpm5.rs:1165` |
 | `MLXL3_MODEL_OPS_FIXTURE` | `native/src/gpu/model_ops.rs:537` |
-| `MLXL3_MOE_PATTERN` | `native/src/moe.rs:4395` |
+| `MLXL3_MOE_PATTERN` | `native/src/moe.rs:4455` |
 | `MLXL3_MTP_DIAG_COMPACT` | `native/src/mtp.rs:1733` |
 | `MLXL3_MTP_DIAG_CONFIDENCE` | `native/src/mtp.rs:1709` |
 | `MLXL3_MTP_DIAG_DEPTHS` | `native/src/mtp.rs:1738` |
@@ -480,7 +480,7 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_QSA_TEST_CLASSIC` | `native/src/gpu/qsa.rs:1546` |
 | `MLXL3_QWEN4_EMBED_MODEL` | `native/src/flash_plain_ngrams.rs:862`, `native/src/flash_plain_ngrams.rs:862` |
 | `MLXL3_QWEN4_EMBED_ORACLE` | `native/src/flash_plain_ngrams.rs:864`, `native/src/flash_plain_ngrams.rs:864` |
-| `MLXL3_QWEN4_FRAC_MODEL` | `native/src/moe.rs:5239`, `native/src/moe.rs:5239` |
+| `MLXL3_QWEN4_FRAC_MODEL` | `native/src/moe.rs:5299`, `native/src/moe.rs:5299` |
 | `MLXL3_QWEN4_NGRAM_MODEL` | `native/src/flash_plain_ngrams.rs:910`, `native/src/flash_plain_ngrams.rs:910` |
 | `MLXL3_QWEN4_NGRAM_ORACLE` | `native/src/flash_plain_ngrams.rs:912`, `native/src/flash_plain_ngrams.rs:912` |
 | `MLXL3_QWEN_NATIVE_ORACLE` | `native/src/gpu/qwen.rs:1712`, `native/src/gpu/qwen.rs:1825`, `native/src/qwen35.rs:4019` |
