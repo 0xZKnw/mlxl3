@@ -272,12 +272,7 @@ fn safetensors_rejects_invalid_headers_and_ranges() {
 #[test]
 fn checkpoint_rejects_missing_or_inconsistent_files() {
     let root = tempfile::tempdir().unwrap();
-    for missing in [
-        "config.json",
-        "quantization_config.json",
-        "tokenizer.json",
-        "model.safetensors",
-    ] {
+    for missing in ["config.json", "tokenizer.json", "model.safetensors"] {
         let model = make_checkpoint(root.path(), missing);
         fs::remove_file(model.join(missing)).unwrap();
         assert!(
@@ -285,6 +280,18 @@ fn checkpoint_rejects_missing_or_inconsistent_files() {
             "accepted missing {missing}"
         );
     }
+    // ENGINE-2026-12-06-EXL3-NO-DESCRIPTOR: a release without `quantization_config.json` is
+    // described by its own tensors, so its absence alone is not an error; a descriptor that
+    // is present but names another method still is.
+    let model = make_checkpoint(root.path(), "no-descriptor");
+    fs::remove_file(model.join("quantization_config.json")).unwrap();
+    checkpoint::inspect(&model).expect("a release without a descriptor loads from its tensors");
+    let model = make_checkpoint(root.path(), "foreign-descriptor");
+    write_json(
+        &model.join("quantization_config.json"),
+        &json!({"quant_method": "gptq"}),
+    );
+    assert!(checkpoint::inspect(&model).is_err());
     let model = make_checkpoint(root.path(), "duplicate-shard");
     fs::copy(
         model.join("model.safetensors"),
