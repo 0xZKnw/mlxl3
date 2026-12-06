@@ -86,7 +86,11 @@ struct MTPSettingsContent: View {
             }
             .toggleStyle(.switch)
             .disabled(studio.isGenerating || !studio.engineState.isReady)
-            .help(L("Choix mémorisé par modèle. MTP utilise le décodage déterministe et vérifie les propositions avec le modèle cible.", "Remembered per model. MTP uses deterministic decoding and verifies proposals with the target model."))
+            .help(studio.mtpSamplingSupported == true
+                ? L("Choix mémorisé par modèle. MTP garde tes réglages d'échantillonnage (température, top-k, top-p) : le modèle cible vérifie les propositions par échantillonnage spéculatif exact, le texte suit la même loi que sans MTP.",
+                    "Remembered per model. MTP keeps your sampling settings (temperature, top-k, top-p): the target model verifies proposals by exact speculative sampling, so text follows the same distribution as without MTP.")
+                : L("Choix mémorisé par modèle. Avec ce moteur, MTP utilise le décodage déterministe et vérifie les propositions avec le modèle cible.",
+                    "Remembered per model. With this engine, MTP uses deterministic decoding and verifies proposals with the target model."))
             Text(status).font(StudioFonts.ui(11)).foregroundStyle(StudioTheme.secondary)
                 .accessibilityIdentifier("mtp-state")
             if studio.mtpDownloading {
