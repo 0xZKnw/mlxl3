@@ -699,7 +699,9 @@ fn glu_down_input_from(
             && rows == if split { slots } else { slots * 2 }
             && sources
                 .iter()
-                .all(|source| source.shape() == [rows, hidden] && source.dtype() == Dtype::Float16)
+                // decode and short-prompt paths pass F32; the kernel reads through `half(...)`
+                .all(|source| source.shape() == [rows, hidden]
+                    && source.dtype() == gate_up_raw.dtype())
             && hidden > 0
             && hidden % 128 == 0
             && pad >= 0
@@ -2559,6 +2561,64 @@ impl Exl3SwitchGlu {
 mod tests {
     use super::*;
     use half::f16;
+
+    /// RELEASE-2026-12-06-ENGINE-2.0.58: the decode and short-prompt paths hand `glu_down_input` an F32
+    /// gate/up output. It must be accepted again (2.0.57 behaviour) and give the bits of the same values in
+    /// F16, since the kernel reads through `half(...)`; mixed F16/F32 split sources stay refused.
+    #[test]
+    #[ignore = "requires an Apple GPU"]
+    fn glu_down_input_accepts_f32_gate_up() -> Result<()> {
+        let (experts, hidden, slots) = (4i32, 256i32, 3i32);
+        let values = |count: i32, seed: u32| {
+            (0..count as u32)
+                .map(|i| {
+                    let mixed = i.wrapping_mul(2_654_435_761).wrapping_add(seed) >> 9;
+                    f16::from_f32((mixed % 4001) as f32 / 1000.0 - 2.0)
+                })
+                .collect::<Vec<_>>()
+        };
+        let bits = |v: &[f16]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let gate_up16 =
+            Array::from_f16_bits(&bits(&values(slots * 2 * hidden, 7)), &[slots * 2, hidden])?;
+        let gate_up32 = gate_up16.astype(Dtype::Float32)?;
+        let gu_scales = Array::from_f16_bits(
+            &bits(&values(experts * 2 * hidden, 11)),
+            &[experts, 2, hidden],
+        )?;
+        let down_scales =
+            Array::from_f16_bits(&bits(&values(experts * hidden, 13)), &[experts, hidden])?;
+        let selected = Array::from_u32(&[3, 0, 2], &[slots])?;
+        let half_out = swiglu_down_input(&gate_up16, &gu_scales, &down_scales, &selected)?;
+        let float_out = swiglu_down_input(&gate_up32, &gu_scales, &down_scales, &selected)?;
+        let (a, b) = (half_out.to_f16_bits()?, float_out.to_f16_bits()?);
+        ensure!(a.len() == (slots * hidden) as usize, "incomplete output");
+        ensure!(
+            a.iter().all(|v| f16::from_bits(*v).is_finite()),
+            "non-finite output"
+        );
+        ensure!(
+            a.iter().any(|v| f16::from_bits(*v) != f16::ZERO),
+            "all-zero output"
+        );
+        ensure!(a == b, "F32 gate/up differs from the same values in F16");
+        let gate = gate_up16.slice(0, 0, slots)?;
+        let up = gate_up32.slice(0, slots, slots * 2)?;
+        ensure!(
+            glu_down_input_from(
+                &[&gate, &up],
+                &gu_scales,
+                &down_scales,
+                &selected,
+                GluActivation::Silu,
+                hidden,
+                false,
+                0,
+            )
+            .is_err(),
+            "mixed-dtype split sources must be refused"
+        );
+        Ok(())
+    }
 
     /// SPEED-2026-12-03-INK2M-R: the fused expert reduction is on unless turned off (`MLXL3_EXPERT_FUSED_REDUCE=0`).
     #[test]
