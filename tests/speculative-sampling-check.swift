@@ -7,6 +7,10 @@ extension StudioModel {
   fileprivate func samplingFixtureEvent(_ json: String) throws {
     handle(try JSONDecoder().decode(BridgeEvent.self, from: Data(json.utf8)))
   }
+  /// The Agent server's capabilities, applied as when its model is loaded.
+  fileprivate func samplingFixtureAgent(_ capabilities: [String: Any]) {
+    applyPiCapabilities(capabilities, model: "qwen4", requestedMTP: true)
+  }
   fileprivate func samplingFixtureIntent(mtp: Bool, dflash: Bool) {
     mtpEnabled = mtp
     dflash2Enabled = dflash
@@ -148,6 +152,35 @@ extension StudioModel {
     // The independent oracle keeps the documented legacy Qwen fallback explicit.
     let types = ["lfm2", "lfm2_moe", "unknown", "qwen3_5", "qwen3_5_moe", "qwen4_exp"]
     let capabilities: [Bool?] = [nil, false, true]
+    // APP-2026-12-06-AGENT-MTP-SAMPLING: in Agent mode the server's `/v1/capabilities` decide, as
+    // the bridge's ready event does in chat: only an announced exact speculative sampling keeps
+    // the user's sampling with MTP (pi sends what the inspector shows).
+    for samplingCapability in capabilities {
+      for served in [false, true] {
+        let model = StudioModel(conversationFileURL: file, isPreview: true, preferences: preferences)
+        model.models = [local("qwen4-agent", "qwen4_moe")]
+        model.selectedModelName = "qwen4-agent"
+        model.topP = 0.9
+        model.presencePenalty = 0.4
+        var bridgeInfo: [String: Any] = ["mtp_supported": true, "context_limit": 32_768]
+        if let samplingCapability { bridgeInfo["mtp_sampling_supported"] = samplingCapability }
+        model.samplingFixtureAgent(["api": ["mtp": served], "bridge": bridgeInfo])
+        let locked = served && samplingCapability != true
+        try check(
+          model.mtpActive == served && model.mtpEnabled == served && model.mtpApplicable == served
+            && model.mtpSamplingSupported == samplingCapability,
+          "Agent MTP state for \(String(describing: samplingCapability)), served \(served)")
+        try check(
+          model.samplingLocked == locked && model.samplingTemperature == (locked ? 0 : 0.73)
+            && model.samplingTopK == (locked ? 1 : 37) && model.samplingTopP == (locked ? 1 : 0.9)
+            && model.samplingRepetitionPenalty == (locked ? 1 : 1.12)
+            && model.samplingPresencePenalty == (locked ? 0 : 0.4),
+          "Agent sampling for \(String(describing: samplingCapability)), served \(served)")
+        try check(
+          model.temperature == 0.73 && model.topK == 37 && model.repetitionPenalty == 1.12,
+          "Agent capabilities changed saved sampling")
+      }
+    }
     for type in types {
       for mtp in [false, true] {
         for flash in [false, true] {

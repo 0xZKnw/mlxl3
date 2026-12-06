@@ -404,6 +404,9 @@ fn bridge_capabilities(ready: &Value) -> Value {
     let mut public = serde_json::Map::new();
     for key in [
         "mtp_supported",
+        // the bridge verifies MTP drafts by exact speculative sampling: Desktop's Agent mode
+        // keeps its sampling settings with MTP only when the server says so
+        "mtp_sampling_supported",
         "dflash_supported",
         "memory_saver_supported",
         "images_supported",
@@ -2492,6 +2495,28 @@ mod tests {
         process::Command,
         sync::{Mutex, Semaphore},
     };
+
+    /// APP-2026-12-06-AGENT-MTP-SAMPLING: `/v1/capabilities` forwards the bridge's sampled-MTP
+    /// announcement as a boolean, and only as a boolean.
+    #[test]
+    fn capabilities_forward_mtp_sampling() {
+        for value in [true, false] {
+            let info =
+                bridge_capabilities(&json!({"mtp_supported":true,"mtp_sampling_supported":value}));
+            assert_eq!(info["mtp_sampling_supported"], json!(value));
+            assert_eq!(info["mtp_supported"], json!(true));
+        }
+        assert!(
+            bridge_capabilities(&json!({"mtp_supported":true}))
+                .get("mtp_sampling_supported")
+                .is_none()
+        );
+        assert!(
+            bridge_capabilities(&json!({"mtp_sampling_supported":"yes"}))
+                .get("mtp_sampling_supported")
+                .is_none()
+        );
+    }
 
     #[test]
     fn image_request_preserves_parts_and_rejects_remote_urls() {

@@ -4006,6 +4006,11 @@ extension StudioModel {
             throw error
         }
         guard modelLoadID == operation else { throw CancellationError() }
+        applyPiCapabilities(capabilities, model: name, requestedMTP: !speculation.isEmpty)
+    }
+
+    /// The Agent model server's `/v1/capabilities` become the app's view of the loaded engine.
+    private func applyPiCapabilities(_ capabilities: [String: Any], model name: String, requestedMTP: Bool) {
         let bridgeInfo = capabilities["bridge"] as? [String: Any] ?? [:]
         let api = capabilities["api"] as? [String: Any] ?? [:]
         let levels = (bridgeInfo["reasoning_effort_template_levels"] as? [String] ?? []).compactMap(ReasoningEffort.init(rawValue:))
@@ -4017,9 +4022,12 @@ extension StudioModel {
         mtpSupported = bridgeInfo["mtp_supported"] as? Bool
         mtpActive = mtpServed
         mtpEnabled = mtpServed
+        // APP-2026-12-06-AGENT-MTP-SAMPLING: as in chat, sampling stays free with MTP only when
+        // the engine says it verifies drafts by exact speculative sampling.
+        mtpSamplingSupported = bridgeInfo["mtp_sampling_supported"] as? Bool
         // The server drafts at its default depth and has no Tune.
         mtpMaxDepth = 1; mtpDepth = 1; mtpTuneSupported = false; mtpTuningKey = nil
-        if !speculation.isEmpty && !mtpServed {
+        if requestedMTP && !mtpServed {
             mtpError = L("Le modèle a démarré sans MTP : sa tête n’a pas pu être chargée.", "The model started without MTP: its head could not be loaded.")
         }
         activeContextLimit = bridgeInfo["context_limit"] as? Int
