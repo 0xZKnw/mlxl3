@@ -61,7 +61,7 @@ Details: `opti.md`, entries `SPEED-2026-12-06-QWEN4-MIA-HC-GLUE`, `SPEED-2026-12
 - Extracted into a fresh folder:
   - `mlxl3` passes `codesign --verify --strict`; 16,806,768 bytes, SHA-256 `995a535665458307cbf2bace26fb91f3a0bed463ab50b0efbd134d6b75e1ed05`;
   - the binary is identical to the runtime bundled in Desktop 2.5.14; `runtime-info` reports 2.0.58, commit `70d31209a4c1`, bridge protocol 1, MLX and chat enabled.
-- CI of the pull request ([#268](https://github.com/0xZKnw/mlxl3/pull/268)) at publication: @@CI@@
+- CI of the pull request ([#268](https://github.com/0xZKnw/mlxl3/pull/268)) at publication: not awaited. On the notes commit `a255c9836` (same code as `70d31209a`), `agent-trailers`, `inkling-fixtures`, `packing-proof` and `qwen-flash-fixtures` passed and the other jobs (native builds and tests, Kani contracts, Desktop and protocol checks, conversion contracts) were still running. On `486fd29a7`, `desktop-sdk27`, `python-tools` and the conversion contracts had passed before that run was superseded. The `desktop-and-protocol` job has been failing on `main` since before this release, on a Desktop UI precondition unrelated to the engine.
 
 ## Acknowledgements
 
