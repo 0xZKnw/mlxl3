@@ -163,7 +163,7 @@ def check(bridge: Bridge, ready: dict, report: dict, timeout: float, save) -> No
                                         "mtp_tune_supported")}
     report["ready_fields"] = fields
     expected = {"mtp_supported": True, "mtp_builtin": True, "mtp_max_depth": 3,
-                "mtp_tune_supported": False}
+                "mtp_tune_supported": True}  # PRODUCT-2026-12-06-QWEN4-MTP-TUNE
     if fields != expected:
         raise BridgeError(f"ready fields {fields}, expected {expected}")
     rows = report.setdefault("greedy_budgets", [])
