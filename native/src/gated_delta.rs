@@ -2,6 +2,50 @@
 use crate::array::{self, Array, Dtype};
 use anyhow::{Context, Result, ensure};
 
+/// SPEED-2026-12-06-QWEN4-MIA-GDN-PREFILL-GLUE: most rows of one prompt chunk through the fused
+/// preparation.
+pub const PROMPT_GLUE_ROWS: i32 = 1024;
+
+/// Whether [`sigmoid_gate`] takes these arrays: F16, same shape, rank 4.
+pub fn sigmoid_gate_ready(z: &Array, normalized: &Array) -> bool {
+    z.dtype() == Dtype::Float16
+        && normalized.dtype() == Dtype::Float16
+        && z.shape().len() == 4
+        && z.shape() == normalized.shape()
+        && z.shape().iter().all(|&dimension| dimension > 0)
+}
+
+/// SPEED-2026-12-06-QWEN4-MIA-GDN-PREFILL-GLUE: `normalized * sigmoid(z)` in FP32, back in F16,
+/// in one dispatch: the bits of `normalized.astype(F32) * z.astype(F32).sigmoid()` cast to F16.
+pub fn sigmoid_gate(z: &Array, normalized: &Array) -> Result<Array> {
+    ensure!(
+        sigmoid_gate_ready(z, normalized),
+        "invalid fused Gated DeltaNet output gate"
+    );
+    let elements = z
+        .shape()
+        .iter()
+        .try_fold(1i32, |count, &dimension| count.checked_mul(dimension))
+        .context("Gated DeltaNet output gate size overflow")?;
+    let mut outputs = array::metal_kernel(
+        "mlxl3_rs_gdn_sigmoid_gate",
+        &["z", "normalized"],
+        &["out"],
+        "",
+        include_str!("../shaders/gated_delta_sigmoid_gate.metal"),
+        &[z, normalized],
+        &[z.shape().to_vec()],
+        &[Dtype::Float16],
+        [elements, 1, 1],
+        [256.min(elements), 1, 1],
+    )?;
+    ensure!(
+        outputs.len() == 1,
+        "Gated DeltaNet output gate returned wrong outputs"
+    );
+    Ok(outputs.remove(0))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_qkv(
     qkv: &Array,
@@ -28,7 +72,7 @@ pub fn prepare_qkv(
     // Q27D-44: batch > 1 = tree paths sharing `conv_state` (state_out is element 0's).
     ensure!(
         (1..=16).contains(&batch)
-            && (1..=8).contains(&time)
+            && ((1..=8).contains(&time) || (batch == 1 && time <= PROMPT_GLUE_ROWS))
             && key_heads > 0
             && value_heads > 0
             && key_dim == 128

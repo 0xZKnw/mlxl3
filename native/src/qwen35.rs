@@ -620,6 +620,10 @@ pub struct GatedDelta {
     /// Qwen4 (`output_gate_type: sigmoid`): the normalized output is gated by `sigmoid(z)`
     /// instead of `silu(z)`.
     sigmoid_output_gate: bool,
+    /// SPEED-2026-12-06-QWEN4-MIA-GDN-PREFILL-GLUE: rows of a whole prompt chunk whose
+    /// convolution, SiLU, Q/K norms and output gate run fused (Qwen4); `None` keeps the MLX
+    /// chains.
+    prompt_glue: Option<i32>,
 }
 
 pub struct LinearLayer {
@@ -3373,6 +3377,7 @@ impl GatedDelta {
             conv_length,
             eps,
             sigmoid_output_gate: false,
+            prompt_glue: None,
         })
     }
 
@@ -3382,8 +3387,27 @@ impl GatedDelta {
         self
     }
 
+    /// SPEED-2026-12-06-QWEN4-MIA-GDN-PREFILL-GLUE: fuses the prompt-chunk glue for inputs of
+    /// exactly `rows` rows (one compiled kernel variant; other lengths keep the MLX chains).
+    pub(crate) fn with_prompt_glue(mut self, rows: Option<i32>) -> Self {
+        self.prompt_glue = rows.filter(|&rows| rows > 8);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_prompt_glue(&mut self, rows: Option<i32>) {
+        self.prompt_glue = rows.filter(|&rows| rows > 8);
+    }
+
     /// `act(z) * normalized` in FP32, returned in `z`'s dtype.
     fn output_gate(&self, z: &Array, normalized: &Array) -> Result<Array> {
+        if self.sigmoid_output_gate
+            && self.prompt_glue.is_some()
+            && self.prompt_glue == z.shape().get(1).copied()
+            && gated_delta::sigmoid_gate_ready(z, normalized)
+        {
+            return gated_delta::sigmoid_gate(z, normalized);
+        }
         if self.sigmoid_output_gate {
             normalized
                 .astype(Dtype::Float32)?
@@ -3749,7 +3773,7 @@ impl GatedDelta {
         let z = inputs[1].reshape(&[1, time, self.value_heads, self.value_dim])?;
         let b = self.b.forward(x)?;
         let a = self.a.forward(x)?;
-        let use_fused = !trace && time <= 8;
+        let use_fused = !trace && (time <= 8 || self.prompt_glue == Some(time));
         let (q, k, v, conv) = self.prepare_recurrence_inputs(&qkv, time, false, use_fused)?;
         let state = match &self.recurrent_state {
             Some(state) => state.try_clone()?,
@@ -3804,6 +3828,130 @@ impl GatedDelta {
             Vec::new()
         };
         Ok((output, arrays))
+    }
+
+    /// MEASURE-2026-12-06-QWEN4-MIA-GDN-DECODE-PARTS: the evaluated intermediates of `time` rows
+    /// from an empty state, in the order `[x, qkv, z, a, b, q, k, v, state, out, normalized,
+    /// gated]`. The layer's state is left untouched.
+    #[cfg(test)]
+    pub(crate) fn decode_parts_inputs(&self, x: &Array) -> Result<Vec<Array>> {
+        let mut parts = vec![x.try_clone()?];
+        for index in 1..12 {
+            let mut part = self.decode_part(index, &parts)?;
+            Array::eval_many(&part.iter().collect::<Vec<_>>())?;
+            // parts 5 and 9 also return the state they write
+            if matches!(index, 5 | 9) {
+                part.pop();
+            }
+            parts.extend(part);
+        }
+        ensure!(parts.len() == 12, "unexpected Gated DeltaNet parts");
+        Ok(parts)
+    }
+
+    /// One part of [`Self::run`] built from the evaluated intermediates of
+    /// [`Self::decode_parts_inputs`]: 1 `inputs` (qkv and z), 3 `a`, 4 `b`, 5 `prepare` (q, k,
+    /// v and the convolution state), 8 the empty state, 9 `step` (output and new state), 10
+    /// `norm`, 11 `gate`, 12 `out`. Above 8 rows `prepare` and `step` are the MLX chains of the
+    /// prompt path, as in [`Self::run`].
+    #[cfg(test)]
+    pub(crate) fn decode_part(&self, index: usize, parts: &[Array]) -> Result<Vec<Array>> {
+        let time = parts[0].shape()[1];
+        let values = self.value_heads * self.value_dim;
+        let keys = self.key_heads * self.key_dim;
+        let conv_dims = 2 * keys + values;
+        Ok(match index {
+            1 => {
+                let inputs = self.inputs.forward(&parts[0])?;
+                vec![
+                    inputs[0].try_clone()?,
+                    inputs[1].reshape(&[1, time, self.value_heads, self.value_dim])?,
+                ]
+            }
+            2 | 6 | 7 => Vec::new(),
+            3 => vec![self.a.forward(&parts[0])?],
+            4 => vec![self.b.forward(&parts[0])?],
+            5 => {
+                let q_scale = Array::from_f16_bits(
+                    &[f16::from_f32(1.0 / self.key_dim as f32).to_bits()],
+                    &[],
+                )?;
+                let k_scale = Array::from_f16_bits(
+                    &[f16::from_f32(1.0 / (self.key_dim as f32).sqrt()).to_bits()],
+                    &[],
+                )?;
+                let conv_state =
+                    Array::zeros_dtype(&[1, self.conv_length - 1, conv_dims], Dtype::Float16)?;
+                if time <= 8 {
+                    let (q, k, v, state) = gated_delta::prepare_qkv(
+                        &parts[1],
+                        &conv_state,
+                        &self.conv_weight,
+                        &q_scale,
+                        &k_scale,
+                        self.key_heads,
+                        self.value_heads,
+                        self.key_dim,
+                        self.value_dim,
+                        self.conv_length,
+                    )?;
+                    vec![q, k, v, state]
+                } else {
+                    let conv_input = Array::concatenate(&[&conv_state, &parts[1]], 1)?;
+                    let state = conv_input.slice(1, time, time + self.conv_length - 1)?;
+                    let conv = conv_input.conv1d(&self.conv_weight, conv_dims)?.silu()?;
+                    let q = conv
+                        .slice(2, 0, keys)?
+                        .reshape(&[1, time, self.key_heads, self.key_dim])?
+                        .rms_norm_without_weight(1e-6)?
+                        .mul(&q_scale)?;
+                    let k = conv
+                        .slice(2, keys, 2 * keys)?
+                        .reshape(&[1, time, self.key_heads, self.key_dim])?
+                        .rms_norm_without_weight(1e-6)?
+                        .mul(&k_scale)?;
+                    let v = conv.slice(2, 2 * keys, conv_dims)?.reshape(&[
+                        1,
+                        time,
+                        self.value_heads,
+                        self.value_dim,
+                    ])?;
+                    vec![q, k, v, state]
+                }
+            }
+            8 => vec![Array::zeros_dtype(
+                &[1, self.value_heads, self.value_dim, self.key_dim],
+                Dtype::Float32,
+            )?],
+            9 => {
+                let (out, state) = if time == 1 {
+                    gated_delta::step_with_gates(
+                        &parts[5],
+                        &parts[6],
+                        &parts[7],
+                        &parts[3],
+                        &parts[4],
+                        &self.a_log,
+                        &self.dt_bias,
+                        &parts[8],
+                    )?
+                } else {
+                    let beta = parts[4].sigmoid()?;
+                    let zero = Array::from_f16_bits(&[0], &[])?;
+                    let softplus = parts[3].add(&self.dt_bias)?.logaddexp(&zero)?;
+                    let g = self.a_log.exp()?.mul(&softplus)?.negative()?.exp()?;
+                    gated_delta::step(&parts[5], &parts[6], &parts[7], &g, &beta, &parts[8])?
+                };
+                vec![out, state]
+            }
+            10 => vec![parts[9].rms_norm(&self.norm, self.eps)?],
+            11 => vec![self.output_gate(&parts[2], &parts[10])?],
+            12 => vec![
+                self.output
+                    .forward(&parts[11].reshape(&[1, time, values])?)?,
+            ],
+            _ => anyhow::bail!("unknown Gated DeltaNet decode part"),
+        })
     }
 
     pub fn states(&self) -> Result<(&Array, &Array)> {

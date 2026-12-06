@@ -3295,6 +3295,388 @@ fn profile_hc_nt() -> Result<()> {
     })
 }
 
+/// SPEED-2026-12-06-QWEN4-MIA-HC-GLUE (component): for the 80 real hyper-connections and 1 to 512
+/// rows, the fused norm, mix, write and whole read give the bytes of the MLX chains; a mix with
+/// another stream association must differ (the comparison is not vacuous).
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU; run alone"]
+fn hc_glue_matches_mlx() -> Result<()> {
+    let Some(model) = test_model() else {
+        return Ok(());
+    };
+    let hidden = model.dims.hidden;
+    let width = hidden * STREAMS;
+    let hcs = model
+        .layers
+        .iter()
+        .flat_map(|layer| [&layer.attn_hc, &layer.mlp_hc])
+        .collect::<Vec<_>>();
+    let bytes = |values: &[Array]| -> Result<Vec<Vec<u8>>> {
+        Array::eval_many(&values.iter().collect::<Vec<_>>())?;
+        values.iter().map(Array::to_bytes).collect()
+    };
+    let mut wrong_differs = 0usize;
+    for (case, rows) in [1i32, 2, 3, 45, 512].into_iter().enumerate() {
+        // signed values over several magnitudes, per stream
+        let raw = noise(300 + case as u64, (rows * width) as usize);
+        let scaled = raw
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v * [0.01f32, 1.0, 30.0, 400.0][(i / hidden as usize) % 4])
+            .collect::<Vec<_>>();
+        let x = Array::from_f32(&scaled, &[rows, width])?;
+        for dtype in [Dtype::Float16, Dtype::Float32] {
+            let branch = Array::from_f32(
+                &noise(400 + case as u64, (rows * hidden) as usize),
+                &[rows, hidden],
+            )?
+            .astype(dtype)?;
+            Array::eval_many(&[&x, &branch])?;
+            let build = |part: &str| -> Result<Vec<Array>> {
+                hcs.iter()
+                    .map(|hc| -> Result<Array> {
+                        // inputs of every part come from the MLX chains, so parts are compared alone
+                        let (normalized, weights, gate) = hc_glue::with(false, || -> Result<_> {
+                            let normalized = hc.norm.forward(&x)?;
+                            let weights = hc
+                                .up
+                                .forward(&hc.down.forward(&normalized)?.qwen4_hc_activate()?)?;
+                            let gate = hc
+                                .inject
+                                .as_ref()
+                                .context("inject")?
+                                .forward(&normalized)?
+                                .qwen4_hc_gate()?
+                                .reshape(&[rows, STREAMS])?;
+                            Ok((normalized, weights, gate))
+                        })?;
+                        match part {
+                            "norm" => hc.norm.forward(&x),
+                            "mix" => Hc::mix(&weights, &normalized, rows, hidden),
+                            "write" => Hc::write(&x, &branch, &gate, hidden),
+                            _ => hc.read(&x).map(|(mixed, _)| mixed),
+                        }
+                    })
+                    .collect()
+            };
+            for part in ["norm", "mix", "write", "read"] {
+                if dtype == Dtype::Float32 && part != "write" {
+                    continue;
+                }
+                let reference = bytes(&hc_glue::with(false, || build(part))?)?;
+                let fused = bytes(&hc_glue::with(true, || build(part))?)?;
+                assert!(reference.len() == 80 && reference.iter().all(|b| !b.is_empty()));
+                let different = reference.iter().zip(&fused).filter(|(a, b)| a != b).count();
+                eprintln!("HCGLUE rows {rows} {dtype:?} {part}: {different} of 80 differ");
+                assert_eq!(different, 0, "rows {rows} {part}");
+                if part == "mix" {
+                    let wrong = bytes(&hc_glue::with(true, || {
+                        hc_glue::with_wrong_mix_order(|| build(part))
+                    })?)?;
+                    wrong_differs += reference.iter().zip(&wrong).filter(|(a, b)| a != b).count();
+                }
+            }
+        }
+    }
+    eprintln!("HCGLUE wrong association differs on {wrong_differs} arrays");
+    assert!(wrong_differs > 0, "the mix comparison is vacuous");
+    Ok(())
+}
+
+/// SPEED-2026-12-06-QWEN4-MIA-HC-GLUE (model): prefill, prompt logits, multi-row verification and
+/// decode steps with the fused glue give the bits of the MLX chains, trunk and MTP prefill.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU; run alone"]
+fn hc_glue_prefill_matches() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let decode = [279u32, 3974, 13, 576];
+    for len in [2 * PREFILL_CHUNK + 45, 8 * PREFILL_CHUNK + 45, 37] {
+        let tokens = group_tokens(&model, len)?;
+        let mut run = |glue: bool| -> Result<GroupedRun> {
+            model.reset();
+            hc_glue::with(glue, || {
+                let t0 = std::time::Instant::now();
+                let logits = model.forward_tokens(&tokens)?;
+                let values = last_row(&logits)?;
+                let seconds = t0.elapsed().as_secs_f64();
+                assert!(values.iter().all(|v| v.is_finite()));
+                let mut state = state_bytes(&model)?;
+                let verified = model.verify_rows(&[279, 3974, 13])?;
+                state.push(verified.to_bytes()?);
+                model.commit_verified(2)?;
+                state.extend(state_bytes(&model)?);
+                let next = continue_bytes(&mut model, &[], &decode)?;
+                assert_eq!(next.len(), decode.len());
+                Ok((logits.to_bytes()?, state, next, seconds))
+            })
+        };
+        let (logits, state, next, seconds) = run(false)?;
+        eprintln!(
+            "HCGLUEMODEL len {len} mlx: {:.0} tok/s",
+            len as f64 / seconds
+        );
+        for _ in 0..2 {
+            let (fused_logits, fused_state, fused_next, seconds) = run(true)?;
+            eprintln!(
+                "HCGLUEMODEL len {len} fused: {:.0} tok/s",
+                len as f64 / seconds
+            );
+            assert_eq!(
+                first_difference(&state, &fused_state),
+                None,
+                "len {len}: state"
+            );
+            assert!(logits == fused_logits, "len {len}: prompt logits");
+            assert_eq!(
+                first_difference(&next, &fused_next),
+                None,
+                "len {len}: decode"
+            );
+        }
+    }
+    let path = model.checkpoint_path().to_path_buf();
+    let mut head = Qwen4MtpHead::load(&path, &model)?;
+    let len = 3 * PREFILL_CHUNK + 45;
+    let tokens = group_tokens(&model, len)?;
+    let mut run = |glue: bool| -> Result<(Vec<u8>, Vec<Vec<u8>>)> {
+        model.reset();
+        head.reset();
+        hc_glue::with(glue, || {
+            let group = model.moe_group();
+            let mut logits = None;
+            let mut start = 0;
+            while let Some(end) =
+                crate::contracts::prefill_span_end(start, tokens.len(), PREFILL_CHUNK, group)
+            {
+                logits = Some(head.prefill_span(&mut model, &tokens, start, end)?);
+                start = end;
+            }
+            let mut state = state_bytes(&model)?;
+            state.extend(head.cache_bytes()?);
+            Ok((logits.context("empty prompt")?.to_bytes()?, state))
+        })
+    };
+    let (logits, state) = run(false)?;
+    let (fused_logits, fused_state) = run(true)?;
+    assert!(logits == fused_logits, "MTP prefill logits");
+    assert_eq!(
+        first_difference(&state, &fused_state),
+        None,
+        "MTP prefill state"
+    );
+    Ok(())
+}
+
+/// SPEED-2026-12-06-QWEN4-MIA-HC-GLUE: prefill time of `MLXL3_QWEN4_PROFILE_CONTEXT` tokens (default
+/// 4096) with the MLX chains (A) and the fused glue (B), ordered A B B A. A measurement: prints
+/// `HCGLUETP` lines.
+#[test]
+#[ignore = "profiling; needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU; run alone"]
+fn profile_hc_glue_prefill() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let len: usize = std::env::var("MLXL3_QWEN4_PROFILE_CONTEXT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(4096);
+    let tokens = group_tokens(&model, len)?;
+    let mut run = |glue: bool| -> Result<f64> {
+        model.reset();
+        hc_glue::with(glue, || {
+            let t0 = std::time::Instant::now();
+            last_row(&model.forward_tokens(&tokens)?)?;
+            Ok(len as f64 / t0.elapsed().as_secs_f64())
+        })
+    };
+    run(false)?;
+    run(true)?;
+    let mut rates = [Vec::new(), Vec::new()];
+    for _ in 0..3 {
+        for glue in [false, true, true, false] {
+            let rate = run(glue)?;
+            eprintln!("HCGLUETP len {len} fused {glue}: {rate:.1} tok/s");
+            rates[usize::from(glue)].push(rate);
+        }
+    }
+    for (glue, mut values) in [false, true].into_iter().zip(rates) {
+        values.sort_by(f64::total_cmp);
+        eprintln!(
+            "HCGLUETP len {len} fused {glue}: median {:.1} tok/s, range {:.1}..{:.1} ({} runs)",
+            (values[values.len() / 2 - 1] + values[values.len() / 2]) / 2.0,
+            values[0],
+            values[values.len() - 1],
+            values.len()
+        );
+    }
+    Ok(())
+}
+
+/// SPEED-2026-12-06-QWEN4-MIA-HC-GLUE: `MLXL3_QWEN4_HC_GLUE` is `0` or `1`, on when unset.
+#[test]
+fn qwen4_hc_glue_setting_is_strict() {
+    assert_eq!(hc_glue::setting(None), Some(true));
+    assert_eq!(hc_glue::setting(Some("1")), Some(true));
+    assert_eq!(hc_glue::setting(Some("0")), Some(false));
+    for invalid in ["", "true", "2", " 1", "01"] {
+        assert_eq!(hc_glue::setting(Some(invalid)), None, "{invalid:?}");
+    }
+}
+
+/// SPEED-2026-12-06-QWEN4-MIA-HC-GLUE: the `1 / 2048` of `mean` as MLX prints it into a compiled kernel
+/// (seven significant digits) is not the exact power of two; `1 / 4` stays exact.
+#[test]
+fn qwen4_hc_glue_constants_follow_mlx_printing() -> Result<()> {
+    let printed = hc_glue::compiled_constant(1.0 / 2048.0)?;
+    assert_eq!(printed.to_bits(), 0.000_488_281_2f32.to_bits());
+    assert_ne!(printed.to_bits(), (1.0f32 / 2048.0).to_bits());
+    assert_eq!(
+        hc_glue::compiled_constant(0.25)?.to_bits(),
+        0.25f32.to_bits()
+    );
+    Ok(())
+}
+
+/// MEASURE-2026-12-06-QWEN4-MIA-HC-PREFILL-PARTS: the 80 real hyper-connection reads over one 512-row prompt
+/// chunk, part by part (each part's inputs evaluated ahead). A measurement: prints `HCPARTS` lines.
+#[test]
+#[ignore = "profiling; needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU; run alone"]
+fn profile_hc_prefill_parts() -> Result<()> {
+    let Some(model) = test_model() else {
+        return Ok(());
+    };
+    let hidden = model.dims.hidden;
+    let width = hidden * STREAMS;
+    let rows = 512;
+    let x = Array::from_f32(&noise(91, (rows * width) as usize), &[rows, width])?;
+    let branch = Array::from_f32(&noise(92, (rows * hidden) as usize), &[rows, hidden])?
+        .astype(Dtype::Float16)?;
+    Array::eval_many(&[&x, &branch])?;
+    let hcs = model
+        .layers
+        .iter()
+        .flat_map(|layer| [&layer.attn_hc, &layer.mlp_hc])
+        .collect::<Vec<_>>();
+    let eval = |values: Vec<Array>| -> Result<Vec<Array>> {
+        Array::eval_many(&values.iter().collect::<Vec<_>>())?;
+        Ok(values)
+    };
+    let normalized = eval(
+        hcs.iter()
+            .map(|hc| hc.norm.forward(&x))
+            .collect::<Result<_>>()?,
+    )?;
+    let lows = eval(
+        hcs.iter()
+            .zip(&normalized)
+            .map(|(hc, n)| hc.down.forward(n))
+            .collect::<Result<_>>()?,
+    )?;
+    let mids = eval(
+        lows.iter()
+            .map(Array::qwen4_hc_activate)
+            .collect::<Result<_>>()?,
+    )?;
+    let weights = eval(
+        hcs.iter()
+            .zip(&mids)
+            .map(|(hc, mid)| hc.up.forward(mid))
+            .collect::<Result<_>>()?,
+    )?;
+    let gates = eval(
+        hcs.iter()
+            .zip(&normalized)
+            .map(|(hc, n)| {
+                hc.inject
+                    .as_ref()
+                    .context("inject")?
+                    .forward(n)?
+                    .qwen4_hc_gate()?
+                    .reshape(&[rows, STREAMS])
+            })
+            .collect::<Result<_>>()?,
+    )?;
+    eprintln!(
+        "HCPARTS dtypes: x {:?} normalized {:?} low {:?} {:?} mid {:?} weights {:?} {:?} gate {:?} {:?}",
+        x.dtype(),
+        normalized[0].dtype(),
+        lows[0].dtype(),
+        lows[0].shape(),
+        mids[0].dtype(),
+        weights[0].dtype(),
+        weights[0].shape(),
+        gates[0].dtype(),
+        gates[0].shape()
+    );
+    let build = |part: &str| -> Result<Vec<Array>> {
+        hcs.iter()
+            .enumerate()
+            .map(|(i, hc)| match part {
+                "norm" => hc.norm.forward(&x),
+                "down" => hc.down.forward(&normalized[i]),
+                "activate" => lows[i].qwen4_hc_activate(),
+                "up" => hc.up.forward(&mids[i]),
+                "mix" => weights[i]
+                    .qwen4_hc_mix(&normalized[i])?
+                    .reshape(&[rows, hidden]),
+                "inject" => hc
+                    .inject
+                    .as_ref()
+                    .context("inject")?
+                    .forward(&normalized[i])?
+                    .qwen4_hc_gate()?
+                    .reshape(&[rows, STREAMS]),
+                "write" => Hc::write(&x, &branch, &gates[i], hidden),
+                _ => hc.read(&x).map(|(mixed, _)| mixed),
+            })
+            .collect()
+    };
+    let parts = [
+        "norm", "down", "activate", "up", "mix", "inject", "read", "write",
+    ];
+    let run = |part: &str| -> Result<f64> {
+        let t0 = std::time::Instant::now();
+        let outs = build(part)?;
+        Array::eval_many(&outs.iter().collect::<Vec<_>>())?;
+        Ok(t0.elapsed().as_secs_f64() * 1e3)
+    };
+    for part in parts {
+        let outs = eval(build(part)?)?;
+        assert_eq!(outs.len(), 80);
+        for out in &outs {
+            let values = out.astype(Dtype::Float32)?.to_f32()?;
+            assert!(!values.is_empty() && values.iter().all(|v| v.is_finite()));
+        }
+        eprintln!(
+            "HCPARTS {part}: shape {:?} {:?}",
+            outs[0].shape(),
+            outs[0].dtype()
+        );
+        run(part)?;
+    }
+    let mut times = vec![Vec::new(); parts.len()];
+    for round in 0..3 {
+        for offset in 0..parts.len() {
+            let index = (offset + round * 3) % parts.len();
+            for _ in 0..5 {
+                times[index].push(run(parts[index])?);
+            }
+        }
+    }
+    for (part, mut values) in parts.iter().zip(times) {
+        values.sort_by(f64::total_cmp);
+        eprintln!(
+            "HCPARTS {part}: 80 HC x 512 rows median {:.2} ms, best {:.2} ms ({} runs)",
+            values[values.len() / 2],
+            values[0],
+            values.len()
+        );
+    }
+    Ok(())
+}
+
 /// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP (step 1): the 40 real MoE over 2048 prompt rows, four 512-row calls against
 /// one grouped call (router and shared gate per slice); the grouped output must be the calls' bytes. A measurement:
 /// prints `MOEGROUP` lines.
@@ -3661,5 +4043,185 @@ fn mtp_evict_throughput() -> Result<()> {
             values.len()
         );
     }
+    Ok(())
+}
+
+/// MEASURE-2026-12-06-QWEN4-MIA-GDN-DECODE-PARTS and -GDN-PREFILL-PARTS: the parts of the 30
+/// real GDN mixers over `rows` rows from an empty state, each built for every layer in one graph
+/// from evaluated inputs. A measurement: prints `GDNPARTS` lines.
+fn gdn_parts(rows: i32, warmups: usize, runs: usize) -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let hidden = model.dims.hidden;
+    let x = Array::from_f32(&noise(93, (rows * hidden) as usize), &[1, rows, hidden])?
+        .astype(Dtype::Float16)?;
+    x.eval()?;
+    let inputs = model
+        .layers
+        .iter()
+        .filter_map(|layer| match &layer.mixer {
+            Mixer::Gdn(gdn) => Some(gdn.decode_parts_inputs(&x)),
+            Mixer::Qsa(_) => None,
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let count = inputs.len();
+    assert!(count > 0);
+    let names = [
+        "x",
+        "qkv",
+        "z",
+        "a",
+        "b",
+        "q",
+        "k",
+        "v",
+        "state",
+        "out",
+        "normalized",
+        "gated",
+    ];
+    for (name, value) in names.iter().zip(&inputs[0]) {
+        eprintln!("GDNPARTS {name}: {:?} {:?}", value.shape(), value.dtype());
+    }
+    let parts = [
+        ("inputs", 1),
+        ("a", 3),
+        ("b", 4),
+        ("prepare", 5),
+        ("step", 9),
+        ("norm", 10),
+        ("gate", 11),
+        ("out", 12),
+        ("full", 0),
+    ];
+    let mut run = |index: usize| -> Result<f64> {
+        let t0 = std::time::Instant::now();
+        let mut outs = Vec::new();
+        let mut at = 0;
+        for layer in &mut model.layers {
+            let Mixer::Gdn(gdn) = &mut layer.mixer else {
+                continue;
+            };
+            if index == 0 {
+                gdn.reset();
+                outs.push(gdn.forward(&x)?);
+            } else {
+                outs.extend(gdn.decode_part(index, &inputs[at])?);
+            }
+            at += 1;
+        }
+        Array::eval_many(&outs.iter().collect::<Vec<_>>())?;
+        let elapsed = t0.elapsed().as_secs_f64() * 1e3;
+        for out in outs.iter().take(2) {
+            let values = out.astype(Dtype::Float32)?.to_f32()?;
+            assert!(!values.is_empty() && values.iter().all(|v| v.is_finite()));
+        }
+        Ok(elapsed)
+    };
+    for (_, index) in parts {
+        for _ in 0..warmups {
+            run(index)?;
+        }
+    }
+    let mut times = vec![Vec::new(); parts.len()];
+    for round in 0..3 {
+        for offset in 0..parts.len() {
+            let at = (offset + round * 4) % parts.len();
+            for _ in 0..runs {
+                times[at].push(run(parts[at].1)?);
+            }
+        }
+    }
+    for ((part, _), mut values) in parts.iter().zip(times) {
+        values.sort_by(f64::total_cmp);
+        eprintln!(
+            "GDNPARTS {part}: {count} GDN x {rows} rows median {:.3} ms, best {:.3} ms ({} runs)",
+            values[values.len() / 2],
+            values[0],
+            values.len()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "profiling; needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU; run alone"]
+fn profile_gdn_decode_parts() -> Result<()> {
+    gdn_parts(1, 3, 12)
+}
+
+#[test]
+#[ignore = "profiling; needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU; run alone"]
+fn profile_gdn_prefill_parts() -> Result<()> {
+    gdn_parts(512, 2, 5)
+}
+
+/// SPEED-2026-12-06-QWEN4-MIA-GDN-PREFILL-GLUE: `MLXL3_QWEN4_GDN_GLUE` is `0` or `1`, on when
+/// unset.
+#[test]
+fn qwen4_gdn_glue_setting_is_strict() {
+    assert_eq!(gdn_glue_setting(None), Some(true));
+    assert_eq!(gdn_glue_setting(Some("1")), Some(true));
+    assert_eq!(gdn_glue_setting(Some("0")), Some(false));
+    for invalid in ["", "true", "2", " 1", "01"] {
+        assert_eq!(gdn_glue_setting(Some(invalid)), None, "{invalid:?}");
+    }
+}
+
+/// SPEED-2026-12-06-QWEN4-MIA-GDN-PREFILL-GLUE: over two consecutive whole prompt chunks (the
+/// second one from non-zero states) and a tail, every real GDN gives the bytes of the MLX
+/// chains with the fused preparation and output gate: output, convolution state and recurrent
+/// state. Prints `GDNGLUE` lines.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn gdn_glue_matches_mlx() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let hidden = model.dims.hidden;
+    let chunk = PREFILL_CHUNK as i32;
+    let inputs = [(94, chunk), (95, chunk), (96, 45)]
+        .into_iter()
+        .map(|(seed, rows)| {
+            let x = Array::from_f32(&noise(seed, (rows * hidden) as usize), &[1, rows, hidden])?
+                .astype(Dtype::Float16)?;
+            x.eval()?;
+            Ok(x)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut layers = 0;
+    let mut different = 0;
+    for layer in &mut model.layers {
+        let Mixer::Gdn(gdn) = &mut layer.mixer else {
+            continue;
+        };
+        layers += 1;
+        let mut run = |glue: Option<i32>| -> Result<Vec<Vec<u8>>> {
+            gdn.set_prompt_glue(glue);
+            gdn.reset();
+            let mut bytes = Vec::new();
+            for x in &inputs {
+                let out = gdn.forward(x)?;
+                let (conv, recurrent) = gdn.states()?;
+                Array::eval_many(&[&out, conv, recurrent])?;
+                assert_eq!(out.shape(), x.shape());
+                let values = out.astype(Dtype::Float32)?.to_f32()?;
+                assert!(!values.is_empty() && values.iter().all(|v| v.is_finite()));
+                bytes.extend([out.to_bytes()?, conv.to_bytes()?, recurrent.to_bytes()?]);
+            }
+            Ok(bytes)
+        };
+        let reference = run(None)?;
+        let fused = run(Some(chunk))?;
+        gdn.set_prompt_glue(None);
+        gdn.reset();
+        assert_eq!(reference.len(), 9);
+        assert_eq!(fused.len(), reference.len());
+        different += reference.iter().zip(&fused).filter(|(a, b)| a != b).count();
+    }
+    eprintln!("GDNGLUE {layers} GDN x 3 inputs x 3 arrays: {different} differ");
+    assert_eq!(layers, 30);
+    assert_eq!(different, 0, "the fused GDN prompt glue changes bytes");
     Ok(())
 }

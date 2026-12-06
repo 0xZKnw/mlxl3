@@ -245,6 +245,9 @@ jobs:
             qwen4_moe::mtp::tests::draft_transfer_splits_proposals_and_confidences
             qwen4_moe::mtp::tests::evict_keeps_a_prefix_and_refuses_non_finite_confidence
             qwen4_moe::tests::qwen4_moe_group_setting_is_strict
+            qwen4_moe::tests::qwen4_hc_glue_setting_is_strict
+            qwen4_moe::tests::qwen4_gdn_glue_setting_is_strict
+            qwen4_moe::tests::qwen4_hc_glue_constants_follow_mlx_printing
             qwen4_moe::mtp::tests::commit_extension_pairs_rows_with_their_next_token
             qwen4_moe::mtp::tests::lookup_history_keeps_the_window_and_stays_off_until_seeded
           )

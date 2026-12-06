@@ -264,6 +264,9 @@ impl Norm {
             x.shape().last() == Some(&(self.width * self.groups)),
             "invalid Qwen4 norm input shape"
         );
+        if self.zero_centered && hc_glue::norm_ready(x, &self.gain, self.width, self.groups) {
+            return hc_glue::norm(x, &self.gain, self.eps, self.width, self.groups);
+        }
         let mut shape = x.shape().to_vec();
         if self.groups > 1 {
             *shape.last_mut().context("empty Qwen4 norm input")? = self.groups;
@@ -342,9 +345,7 @@ impl Hc {
         let weights = self
             .up
             .forward(&self.down.forward(&normalized)?.qwen4_hc_activate()?)?;
-        let mixed = weights
-            .qwen4_hc_mix(&normalized)?
-            .reshape(&[rows, self.hidden])?;
+        let mixed = Self::mix(&weights, &normalized, rows, self.hidden)?;
         let injection = self
             .inject
             .as_ref()
@@ -385,9 +386,7 @@ impl Hc {
             .zip(&normalized)
             .enumerate()
             .map(|(index, (weights, normalized))| {
-                let mixed = weights
-                    .qwen4_hc_mix(normalized)?
-                    .reshape(&[1, self.hidden])?;
+                let mixed = Self::mix(weights, normalized, 1, self.hidden)?;
                 let injection = injections
                     .as_ref()
                     .map(|rows| rows[index].qwen4_hc_gate()?.reshape(&[1, STREAMS]))
@@ -397,8 +396,19 @@ impl Hc {
             .collect()
     }
 
+    /// Mean over the streams of `sigmoid(weights) * normalized`, `[rows, hidden]`.
+    fn mix(weights: &Array, normalized: &Array, rows: i32, hidden: i32) -> Result<Array> {
+        if hc_glue::mix_ready(weights, normalized, hidden) {
+            return hc_glue::mix(weights, normalized, hidden);
+        }
+        weights.qwen4_hc_mix(normalized)?.reshape(&[rows, hidden])
+    }
+
     /// `streams + gate (x) branch`, per stream.
     fn write(streams: &Array, branch: &Array, gate: &Array, hidden: i32) -> Result<Array> {
+        if hc_glue::write_ready(streams, branch, gate, hidden) {
+            return hc_glue::write(streams, branch, gate, hidden);
+        }
         let rows = streams.shape()[0];
         streams.add(
             &branch
@@ -407,6 +417,222 @@ impl Hc {
                 .mul(&gate.reshape(&[rows, STREAMS, 1])?)?
                 .reshape(&[rows, STREAMS * hidden])?,
         )
+    }
+}
+
+/// Strict `MLXL3_QWEN4_GDN_GLUE` parser (SPEED-2026-12-06-QWEN4-MIA-GDN-PREFILL-GLUE): `1` runs
+/// the GDN convolution, SiLU, Q/K norms and output gate of whole prompt chunks fused (the
+/// default: + 3 to + 6 % prefill, same bits); `0` keeps the MLX chains.
+fn gdn_glue_setting(value: Option<&str>) -> Option<bool> {
+    crate::contracts::binary_setting(value, true)
+}
+
+/// Rows of a prompt chunk whose GDN glue runs fused, read once.
+fn gdn_glue_rows() -> Option<i32> {
+    static VALUE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    VALUE
+        .get_or_init(|| {
+            gdn_glue_setting(std::env::var("MLXL3_QWEN4_GDN_GLUE").ok().as_deref()).unwrap_or(true)
+        })
+        .then_some(PREFILL_CHUNK as i32)
+}
+
+/// SPEED-2026-12-06-QWEN4-MIA-HC-GLUE: the hyper-connection norm, stream mix and write as one
+/// Metal dispatch each, with the floating-point operations of the MLX chains in their order.
+/// On by default; `MLXL3_QWEN4_HC_GLUE=0` keeps the MLX chains.
+mod hc_glue {
+    use super::STREAMS;
+    use crate::array::{self, Array, Dtype};
+    use anyhow::{Context, Result, ensure};
+
+    /// Strict `MLXL3_QWEN4_HC_GLUE` parser.
+    pub(super) fn setting(value: Option<&str>) -> Option<bool> {
+        crate::contracts::binary_setting(value, true)
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        static TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+        static MIX_ORDER_TEST: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Runs `run` with the fused glue on or off on this thread.
+    #[cfg(test)]
+    pub(super) fn with<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
+        struct Restore(Option<bool>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                TEST.with(|cell| cell.set(self.0));
+            }
+        }
+        let _restore = Restore(TEST.with(|cell| cell.replace(Some(enabled))));
+        run()
+    }
+
+    /// Runs `run` with a deliberately different stream association in the mix (non-vacuity).
+    #[cfg(test)]
+    pub(super) fn with_wrong_mix_order<T>(run: impl FnOnce() -> T) -> T {
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                MIX_ORDER_TEST.with(|cell| cell.set(0));
+            }
+        }
+        let _restore = Restore;
+        MIX_ORDER_TEST.with(|cell| cell.set(1));
+        run()
+    }
+
+    pub(super) fn enabled() -> bool {
+        #[cfg(test)]
+        if let Some(value) = TEST.with(std::cell::Cell::get) {
+            return value;
+        }
+        static VALUE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *VALUE.get_or_init(|| {
+            setting(std::env::var("MLXL3_QWEN4_HC_GLUE").ok().as_deref()).unwrap_or(true)
+        })
+    }
+
+    /// A float constant as MLX 0.32.2 writes it into a compiled kernel: seven significant
+    /// digits, then read back as F32 (`1 / 2048` becomes `0.0004882812`).
+    pub(super) fn compiled_constant(value: f64) -> Result<f32> {
+        format!("{value:.6e}")
+            .parse::<f32>()
+            .context("compiled constant")
+    }
+
+    /// Whether [`norm`] reproduces the MLX chain for this slice: the order of the MLX row
+    /// reduction (512 threads of four contiguous elements) and its printed `1 / width` constant
+    /// were checked against MLX 0.32.2 for 2048 columns only.
+    pub(super) fn norm_ready(x: &Array, gain: &Array, width: i32, groups: i32) -> bool {
+        enabled()
+            && groups == STREAMS
+            && width == 2048
+            && x.dtype() == Dtype::Float32
+            && gain.dtype() == Dtype::Float32
+            && x.shape().len() == 2
+            && x.shape()[1] == width * groups
+            && x.shape()[0] >= 1
+    }
+
+    /// `x [rows, groups * width]` (F32) normalized per `width` slice, with `(1 + gain)` gains.
+    pub(super) fn norm(
+        x: &Array,
+        gain: &Array,
+        eps: f32,
+        width: i32,
+        groups: i32,
+    ) -> Result<Array> {
+        ensure!(
+            norm_ready(x, gain, width, groups),
+            "invalid fused Qwen4 norm"
+        );
+        let rows = x.shape()[0];
+        let threads = width / 4;
+        let header = format!(
+            "#define WIDTH {width}u\n#define GROUPS {groups}u\n#define SIMDGROUPS {}u\n#define INVERSE_BITS {}u\n#define EPS_BITS {}u\n",
+            threads / 32,
+            compiled_constant(1.0 / f64::from(width))?.to_bits(),
+            eps.to_bits()
+        );
+        Ok(array::metal_kernel(
+            &format!("mlxl3_rs_qwen4_hc_norm_{width}_{groups}_{}", eps.to_bits()),
+            &["x", "gain"],
+            &["out"],
+            &header,
+            include_str!("../shaders/qwen4_hc_norm.metal"),
+            &[x, &gain.reshape(&[groups * width])?],
+            &[vec![rows, groups * width]],
+            &[Dtype::Float32],
+            [
+                threads,
+                rows.checked_mul(groups).context("norm grid overflow")?,
+                1,
+            ],
+            [threads, 1, 1],
+        )?
+        .remove(0))
+    }
+
+    pub(super) fn mix_ready(weights: &Array, normalized: &Array, hidden: i32) -> bool {
+        enabled()
+            && weights.dtype() == Dtype::Float32
+            && normalized.dtype() == Dtype::Float32
+            && weights.shape().len() == 2
+            && weights.shape() == normalized.shape()
+            && weights.shape()[1] == hidden * STREAMS
+            && weights.shape()[0] >= 1
+    }
+
+    /// Mean over the streams of `sigmoid(weights) * normalized`, `[rows, hidden]`.
+    pub(super) fn mix(weights: &Array, normalized: &Array, hidden: i32) -> Result<Array> {
+        ensure!(
+            mix_ready(weights, normalized, hidden),
+            "invalid fused Qwen4 mix"
+        );
+        let rows = weights.shape()[0];
+        #[cfg(test)]
+        let order = MIX_ORDER_TEST.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let order = 0;
+        let header = format!(
+            "#define HIDDEN {hidden}u\n#define STREAMS {STREAMS}u\n#define MIX_ORDER {order}\n#define INVERSE_BITS {}u\n",
+            compiled_constant(1.0 / f64::from(STREAMS))?.to_bits()
+        );
+        Ok(array::metal_kernel(
+            &format!("mlxl3_rs_qwen4_hc_mix_{hidden}_o{order}"),
+            &["weights", "normalized"],
+            &["out"],
+            &header,
+            include_str!("../shaders/qwen4_hc_mix.metal"),
+            &[weights, normalized],
+            &[vec![rows, hidden]],
+            &[Dtype::Float32],
+            [hidden, rows, 1],
+            [hidden.min(64), 1, 1],
+        )?
+        .remove(0))
+    }
+
+    pub(super) fn write_ready(streams: &Array, branch: &Array, gate: &Array, hidden: i32) -> bool {
+        enabled()
+            && streams.dtype() == Dtype::Float32
+            && gate.dtype() == Dtype::Float32
+            && matches!(branch.dtype(), Dtype::Float16 | Dtype::Float32)
+            && streams.shape().len() == 2
+            && streams.shape()[1] == hidden * STREAMS
+            && streams.shape()[0] >= 1
+            && branch.shape() == [streams.shape()[0], hidden]
+            && gate.shape() == [streams.shape()[0], STREAMS]
+    }
+
+    /// `streams + gate (x) branch`, per stream.
+    pub(super) fn write(
+        streams: &Array,
+        branch: &Array,
+        gate: &Array,
+        hidden: i32,
+    ) -> Result<Array> {
+        ensure!(
+            write_ready(streams, branch, gate, hidden),
+            "invalid fused Qwen4 write"
+        );
+        let rows = streams.shape()[0];
+        let header = format!("#define HIDDEN {hidden}u\n#define STREAMS {STREAMS}u\n");
+        Ok(array::metal_kernel(
+            &format!("mlxl3_rs_qwen4_hc_write_{hidden}_{:?}", branch.dtype()),
+            &["streams", "branch", "gate"],
+            &["out"],
+            &header,
+            include_str!("../shaders/qwen4_hc_write.metal"),
+            &[streams, branch, gate],
+            &[vec![rows, hidden * STREAMS]],
+            &[Dtype::Float32],
+            [hidden, rows, 1],
+            [hidden.min(64), 1, 1],
+        )?
+        .remove(0))
     }
 }
 
@@ -1485,7 +1711,8 @@ impl Layer {
                     config.linear_conv_kernel_dim,
                     d.eps,
                 )?
-                .with_sigmoid_output_gate(),
+                .with_sigmoid_output_gate()
+                .with_prompt_glue(gdn_glue_rows()),
             ))
         } else {
             Mixer::Qsa(Box::new(Qsa::load(c, &format!("{p}.self_attn"), d)?))
@@ -2155,6 +2382,18 @@ impl Qwen4Moe {
         .with_context(|| {
             format!("MLXL3_QWEN4_MOE_GROUP must be an integer from 1 to {MOE_GROUP_MAX}")
         })?;
+        match std::env::var("MLXL3_QWEN4_HC_GLUE") {
+            Ok(value) => hc_glue::setting(Some(&value)).map(|_| ()),
+            Err(std::env::VarError::NotPresent) => Some(()),
+            Err(std::env::VarError::NotUnicode(_)) => None,
+        }
+        .context("MLXL3_QWEN4_HC_GLUE must be 0 or 1")?;
+        match std::env::var("MLXL3_QWEN4_GDN_GLUE") {
+            Ok(value) => gdn_glue_setting(Some(&value)).map(|_| ()),
+            Err(std::env::VarError::NotPresent) => Some(()),
+            Err(std::env::VarError::NotUnicode(_)) => None,
+        }
+        .context("MLXL3_QWEN4_GDN_GLUE must be 0 or 1")?;
         let early_pipeline = match std::env::var("MLXL3_QWEN4_PIPELINE_STRIDE") {
             Ok(value) => pipeline_stride_setting(&value)
                 .context("MLXL3_QWEN4_PIPELINE_STRIDE must be an integer in 0..=64")?,
