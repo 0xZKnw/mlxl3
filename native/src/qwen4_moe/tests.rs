@@ -4225,3 +4225,832 @@ fn gdn_glue_matches_mlx() -> Result<()> {
     assert_eq!(different, 0, "the fused GDN prompt glue changes bytes");
     Ok(())
 }
+
+/// Writes `tensors` as an entry of a throwaway folder and reads it back.
+fn through_a_file(
+    tokens: &[u32],
+    head: bool,
+    tensors: &[crate::prefix_store::Tensor],
+) -> Result<crate::prefix_store::Entry> {
+    let dir = tempfile::tempdir()?;
+    let (path, written) = crate::prefix_store::write(dir.path(), "test", tokens, head, tensors)?;
+    assert!(written > 0);
+    let listed = crate::prefix_store::list(dir.path(), "test");
+    let chosen = crate::prefix_store::select(&listed, tokens, PREFILL_CHUNK, head)
+        .context("the entry is not selected for its own tokens")?;
+    assert_eq!(chosen.path, path);
+    println!(
+        "prefix entry: {} tokens, {:.1} MiB",
+        tokens.len(),
+        written as f64 / 1048576.
+    );
+    crate::prefix_store::read(&path, "test")
+}
+
+/// SPEED-2026-12-06-QWEN4-PREFIX-STORE: a prefix written to a file and read back into reset
+/// caches gives the bits of a cold prefill: state at the boundary, logits of the next turn,
+/// final state; below and above the sparse-attention threshold. A shifted cache row is seen;
+/// a malformed entry is refused and leaves reset caches.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn prefix_store_matches_cold_prefill() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let tokens = prompt_tokens(4096);
+    let decode = [279u32, 3974, 13, 576];
+    for (boundary, first_tail, next_tail) in [
+        (512usize, 40usize, 300usize),
+        (2048, 0, 77),    // exactly the dense budget
+        (2560, 130, 600), // sparse rows on both sides, a whole chunk after the restore
+    ] {
+        let prefix_tokens = &tokens[..boundary];
+        let next = tokens[boundary..]
+            .iter()
+            .rev()
+            .take(next_tail)
+            .copied()
+            .collect::<Vec<_>>();
+        // cold reference of the next turn
+        model.reset();
+        let cold_logits = model.forward_tokens(prefix_tokens)?.to_bytes()?;
+        let cold_boundary = state_bytes(&model)?;
+        let cold = continue_bytes(&mut model, &next, &decode)?;
+        let cold_state = state_bytes(&model)?;
+        // first turn: prefill, snapshot at the boundary, then further
+        model.reset();
+        let logits = model.forward_tokens(prefix_tokens)?;
+        let prefix = model.prefix_snapshot()?;
+        continue_bytes(
+            &mut model,
+            &tokens[boundary..boundary + first_tail],
+            &[13, 8829, 11, 330, 4086],
+        )?;
+        assert!(model.position() as usize > boundary);
+        let exported = model
+            .export_prefix(&prefix, &logits)?
+            .context("the live caches hold the prefix")?;
+        let entry = through_a_file(prefix_tokens, false, &exported)?;
+        assert_eq!(entry.tensors, exported, "boundary {boundary}: file bytes");
+        // the conversation is gone from memory
+        model.reset();
+        assert!(
+            model.export_prefix(&prefix, &logits)?.is_none(),
+            "a prefix of reset caches was exported"
+        );
+        let (restored, restored_logits) = model.import_prefix(boundary as i32, &entry.tensors)?;
+        assert_eq!(model.position() as usize, boundary);
+        assert_eq!(restored.offset() as usize, boundary);
+        assert_eq!(
+            restored_logits.to_bytes()?,
+            cold_logits,
+            "boundary {boundary}: logits"
+        );
+        assert_eq!(
+            first_difference(&state_bytes(&model)?, &cold_boundary),
+            None,
+            "boundary {boundary}: restored state"
+        );
+        // what the bridge then does with the prompt cache it was given
+        assert!(model.resume_prefix(&restored)?, "restored prefix refused");
+        assert_eq!(
+            first_difference(&continue_bytes(&mut model, &next, &decode)?, &cold),
+            None,
+            "boundary {boundary}: logits after the restore"
+        );
+        assert_eq!(
+            first_difference(&state_bytes(&model)?, &cold_state),
+            None,
+            "boundary {boundary}: final state"
+        );
+        // an export of the restored caches is the entry again
+        let again = model.prefix_snapshot()?;
+        drop(again);
+        // mutation: the keys of one attention layer moved by one row must change the logits
+        let mut shifted = entry.tensors.clone();
+        let keys = shifted
+            .iter_mut()
+            .find(|tensor| tensor.name.ends_with(".k"))
+            .context("no attention keys in the entry")?;
+        let row = keys.data.len() / keys.shape[1] as usize / boundary;
+        keys.data.rotate_left(row);
+        model.import_prefix(boundary as i32, &shifted)?;
+        assert!(
+            first_difference(&continue_bytes(&mut model, &next, &decode)?, &cold).is_some(),
+            "boundary {boundary}: shifted keys were not seen"
+        );
+        // malformed entries: nothing is restored
+        let mut short = entry.tensors.clone();
+        short.retain(|tensor| !tensor.name.ends_with(".blocks"));
+        let mut extra = entry.tensors.clone();
+        extra.push(crate::prefix_store::Tensor {
+            name: "L0.unknown".into(),
+            ..extra[0].clone()
+        });
+        let mut reshaped = entry.tensors.clone();
+        let values = reshaped
+            .iter_mut()
+            .find(|tensor| tensor.name.ends_with(".v"))
+            .context("no attention values in the entry")?;
+        values.shape.swap(1, 2);
+        for (label, bad) in [("missing", &short), ("extra", &extra), ("shape", &reshaped)] {
+            assert!(
+                model.import_prefix(boundary as i32, bad).is_err(),
+                "boundary {boundary}: {label} tensor accepted"
+            );
+            assert_eq!(model.position(), 0, "{label}: caches not reset");
+        }
+        assert!(
+            model
+                .import_prefix(boundary as i32 + 4, &entry.tensors)
+                .is_err(),
+            "another position accepted"
+        );
+        assert_eq!(model.position(), 0);
+    }
+    Ok(())
+}
+
+/// Every array of the MTP head's cache, as bytes.
+fn head_bytes(head: &Qwen4MtpHead) -> Result<Vec<Vec<u8>>> {
+    let qsa = head.qsa()?;
+    let mut out = vec![
+        qsa.keys.view()?.to_bytes()?,
+        qsa.values.view()?.to_bytes()?,
+        i64::from(qsa.offset).to_le_bytes().to_vec(),
+    ];
+    for array in [&qsa.blocks, &qsa.index_tail] {
+        out.push(match array {
+            Some(array) => array.to_bytes()?,
+            None => Vec::new(),
+        });
+    }
+    Ok(out)
+}
+
+/// SPEED-2026-12-06-QWEN4-PREFIX-STORE: the same with the MTP head: the trunk and the head
+/// restored from one file give the prompt logits and the greedy MTP tokens of a cold turn.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn mtp_prefix_store_matches_cold_prefill() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let path = model.checkpoint_path().to_path_buf();
+    let mut head = Qwen4MtpHead::load(&path, &model)?;
+    for (length, boundary) in [(1400usize, 1024usize), (2700, 2560)] {
+        let tokens = prompt_tokens(length);
+        let turn = |model: &mut Qwen4Moe, head: &mut Qwen4MtpHead| -> Result<(Vec<u8>, Vec<u32>)> {
+            let logits = mtp_prefill(model, head, &tokens)?;
+            let mut session = Qwen4MtpSession::new(2)?;
+            let mut emitted = vec![greedy(&logits)?];
+            while emitted.len() <= 40 {
+                let anchor = *emitted.last().context("anchor")?;
+                let limit = model.context_limit() as usize;
+                emitted.push(session.advance_sampled(
+                    model,
+                    head,
+                    anchor,
+                    limit,
+                    41 - emitted.len(),
+                    |_| true,
+                    None,
+                )?);
+            }
+            Ok((logits.to_bytes()?, emitted))
+        };
+        model.reset();
+        head.reset();
+        let cold = turn(&mut model, &mut head)?;
+        // first turn up to the boundary, prefix with the head, then further
+        model.reset();
+        head.reset();
+        let logits = mtp_prefill(&mut model, &mut head, &tokens[..boundary])?;
+        let head_boundary = head_bytes(&head)?;
+        assert!(
+            head_boundary[4].len() == (boundary - 1) % 4 * 128 * 2,
+            "the head's incomplete block is part of the oracle"
+        );
+        let mut prefix = model.prefix_snapshot()?;
+        prefix.set_head(head.prefix()?);
+        turn(&mut model, &mut head)?;
+        let position = prefix.head().context("head position")?;
+        let mut exported = model
+            .export_prefix(&prefix, &logits)?
+            .context("the live caches hold the prefix")?;
+        let trunk_only = exported.len();
+        exported.extend(
+            head.export_prefix(position, prefix.offset())?
+                .context("the head holds its rows")?,
+        );
+        assert!(exported.len() > trunk_only);
+        assert!(
+            head.export_prefix(position, prefix.offset() + 1)?.is_none(),
+            "another trunk position"
+        );
+        let entry = through_a_file(&tokens[..boundary], true, &exported)?;
+        assert!(entry.head);
+        model.reset();
+        head.reset();
+        assert!(head.export_prefix(position, prefix.offset())?.is_none());
+        let (mut restored, restored_logits) =
+            model.import_prefix(boundary as i32, &entry.tensors)?;
+        restored.set_head(head.import_prefix(boundary as i32, &entry.tensors)?);
+        assert_eq!(restored_logits.to_bytes()?, logits.to_bytes()?);
+        assert_eq!(
+            (model.position() as usize, head.position() as usize),
+            (boundary, boundary - 1)
+        );
+        assert_eq!(
+            first_difference(&head_bytes(&head)?, &head_boundary),
+            None,
+            "{length} tokens: restored head cache"
+        );
+        // what the bridge then does with the prompt cache it was given
+        let position = restored.head().context("restored head position")?;
+        assert!(head.can_resume(position, restored.offset()));
+        assert!(model.resume_prefix(&restored)?);
+        assert!(head.resume(position, restored.offset())?);
+        assert_eq!(
+            turn(&mut model, &mut head)?,
+            cold,
+            "{length} tokens: turn after the restore"
+        );
+        // mutation: a head whose rows moved by one must change the turn
+        let mut shifted = entry.tensors.clone();
+        let keys = shifted
+            .iter_mut()
+            .find(|tensor| tensor.name == "head.k")
+            .context("no head keys in the entry")?;
+        let row = keys.data.len() / keys.shape[1] as usize / (boundary - 1);
+        keys.data.rotate_left(row);
+        head.import_prefix(boundary as i32, &shifted)?;
+        assert_eq!(
+            first_difference(&head_bytes(&head)?, &head_boundary),
+            Some(0),
+            "{length} tokens: shifted head keys were not seen"
+        );
+        // a head entry without its rows is refused and leaves a reset head
+        let trunk = &entry.tensors[..trunk_only];
+        assert!(head.import_prefix(boundary as i32, trunk).is_err());
+        assert_eq!(head.position(), 0);
+    }
+    Ok(())
+}
+
+/// Rows a segment of `rows` rows pays in the expert kernel: whole 32-row sub-blocks today,
+/// or the smallest of 8, 16 and 32 per sub-block with `tiers`.
+fn paid_rows(rows: u32, tiers: bool) -> u32 {
+    let (full, rest) = (rows / 32, rows % 32);
+    let last = match rest {
+        0 => 0,
+        1..=8 if tiers => 8,
+        9..=16 if tiers => 16,
+        _ => 32,
+    };
+    full * 32 + last
+}
+
+#[test]
+fn paid_rows_follow_the_kernel_sub_blocks() {
+    for (rows, now, tiers) in [
+        (1, 32, 8),
+        (8, 32, 8),
+        (9, 32, 16),
+        (16, 32, 16),
+        (17, 32, 32),
+        (32, 32, 32),
+        (33, 64, 40),
+        (48, 64, 48),
+        (49, 64, 64),
+        (64, 64, 64),
+    ] {
+        assert_eq!(
+            (paid_rows(rows, false), paid_rows(rows, true)),
+            (now, tiers),
+            "{rows}"
+        );
+    }
+}
+
+/// RESEARCH-2026-12-06-QWEN4-PREFILL-PROJECTS, step 0 of P1 to P4 (no assertion on speed, no
+/// change of behavior): on a real prompt of `MLXL3_QWEN4_PROFILE_CONTEXT` tokens (default
+/// 16384, a multiple of 2048) followed by one group of 2048 tokens, prints
+///   P1/P2: useful and paid rows of the expert kernel, with and without 8/16/32 tiers, and
+///          the trellis decodes (segments) for 64- and 128-row segments;
+///   P4:    the union of the blocks the rows of one prompt chunk keep, over the visible blocks;
+///   P3:    hyper-connection reads and writes of 4 x 512 rows against 1 x 2048 rows, with a
+///          byte comparison.
+#[test]
+#[ignore = "profiling; needs MLXL3_QWEN4_TEST_MODEL, MLXL3_KL_TEXT and a physical Apple GPU; run alone"]
+fn profile_prefill_candidates() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let context: usize = std::env::var("MLXL3_QWEN4_PROFILE_CONTEXT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(16384);
+    assert!(context.is_multiple_of(2048), "context is whole groups");
+    let tokens = group_tokens(&model, context + 2048)?;
+    model.reset();
+    for group in tokens[..context].chunks(2048) {
+        model.forward_group_hidden(group)?;
+    }
+    crate::moe::ROUTE_TAPE.with(|tape| *tape.borrow_mut() = Some(Vec::new()));
+    super::QSA_TAPE.with(|tape| *tape.borrow_mut() = Some(Vec::new()));
+    let (_, streams) = model.forward_group_hidden(&tokens[context..])?;
+    let routes = crate::moe::ROUTE_TAPE
+        .with(|tape| tape.borrow_mut().take())
+        .context("no route tape")?;
+    let scores = super::QSA_TAPE
+        .with(|tape| tape.borrow_mut().take())
+        .context("no QSA tape")?;
+
+    // P1 / P2
+    let (mut useful, mut now, mut tiers, mut decodes, mut decodes128) =
+        (0u64, 0u64, 0u64, 0u64, 0u64);
+    let mut worst = 0f64;
+    for (selected, rows) in &routes {
+        let ids = selected.to_u32()?;
+        assert_eq!(ids.len(), *rows as usize * 8, "top-8 routes");
+        let mut counts = [0u32; 256];
+        for id in ids {
+            counts[id as usize] += 1;
+        }
+        let (mut layer_useful, mut layer_now) = (0u64, 0u64);
+        for count in counts {
+            let mut left = count;
+            while left > 0 {
+                let segment = left.min(64);
+                layer_useful += u64::from(segment);
+                layer_now += u64::from(paid_rows(segment, false));
+                tiers += u64::from(paid_rows(segment, true));
+                decodes += 1;
+                left -= segment;
+            }
+            decodes128 += u64::from(count.div_ceil(128));
+        }
+        useful += layer_useful;
+        now += layer_now;
+        worst = worst.max(layer_now as f64 / layer_useful as f64);
+    }
+    eprintln!(
+        "CAND routes: {} plans, rows per plan {:?}",
+        routes.len(),
+        routes
+            .iter()
+            .map(|(_, rows)| *rows)
+            .collect::<std::collections::BTreeSet<_>>()
+    );
+    eprintln!(
+        "CAND P1 rows: useful {useful}, paid now {now} (+{:.1} %, worst plan +{:.1} %), paid with tiers {tiers} (+{:.1} %): tiers save {:.1} % of the paid rows",
+        (now as f64 / useful as f64 - 1.) * 100.,
+        (worst - 1.) * 100.,
+        (tiers as f64 / useful as f64 - 1.) * 100.,
+        (1. - tiers as f64 / now as f64) * 100.
+    );
+    eprintln!(
+        "CAND P2 decodes: {decodes} segments of 64 rows, {decodes128} of 128 rows: {:.1} % fewer decodes",
+        (1. - decodes128 as f64 / decodes as f64) * 100.
+    );
+
+    // P4
+    let d = model.dims;
+    let (keep, ratio) = (d.index_blocks as usize, d.ratio as usize);
+    let mut fractions = Vec::new();
+    for (reduced, start, end) in &scores {
+        let [rows, count]: [i32; 2] = reduced.shape().try_into().ok().context("score shape")?;
+        let (rows, count) = (rows as usize, count as usize);
+        let values = reduced.astype(Dtype::Float32)?.to_f32()?;
+        assert_eq!(values.len(), rows * count);
+        let mut kept = vec![false; count];
+        for row in 0..rows {
+            let visible = (*start as usize + row + 1) / ratio;
+            if visible <= keep {
+                kept[..visible.min(count)]
+                    .iter_mut()
+                    .for_each(|k| *k = true);
+                continue;
+            }
+            let line = &values[row * count..(row + 1) * count];
+            let mut order = (0..count).collect::<Vec<_>>();
+            order.sort_by(|&a, &b| line[b].total_cmp(&line[a]));
+            for &block in &order[..keep] {
+                if block < visible {
+                    kept[block] = true;
+                }
+            }
+        }
+        let visible_last = *end as usize / ratio;
+        fractions.push(kept.iter().filter(|&&k| k).count() as f64 / visible_last as f64);
+    }
+    fractions.sort_by(f64::total_cmp);
+    if fractions.is_empty() {
+        eprintln!("CAND P4: no sparse attention pass at this context");
+    } else {
+        eprintln!(
+            "CAND P4 union of kept blocks / visible blocks over {} passes (ctx {context}, keep {keep} blocks): min {:.3}, median {:.3}, max {:.3}; a per-row selection keeps {:.3}",
+            fractions.len(),
+            fractions[0],
+            fractions[fractions.len() / 2],
+            fractions[fractions.len() - 1],
+            keep as f64 / ((context + 2048) / ratio) as f64
+        );
+    }
+
+    // P3
+    let hidden = d.hidden;
+    Array::eval_many(&streams.iter().collect::<Vec<_>>())?;
+    let whole = Array::concatenate(&streams.iter().collect::<Vec<_>>(), 0)?;
+    whole.eval()?;
+    let pass = |hc: &Hc, rows: &Array| -> Result<Array> {
+        let (mixed, gate) = hc.read(rows)?;
+        Hc::write(rows, &mixed, &gate.context("no injection gate")?, hidden)
+    };
+    let run = |grouped: bool| -> Result<(f64, Vec<Array>)> {
+        let t0 = std::time::Instant::now();
+        let mut outs = Vec::new();
+        for layer in &model.layers {
+            for hc in [&layer.attn_hc, &layer.mlp_hc] {
+                if grouped {
+                    outs.push(pass(hc, &whole)?);
+                } else {
+                    let parts = streams
+                        .iter()
+                        .map(|rows| pass(hc, rows))
+                        .collect::<Result<Vec<_>>>()?;
+                    outs.push(Array::concatenate(&parts.iter().collect::<Vec<_>>(), 0)?);
+                }
+            }
+        }
+        Array::eval_many(&outs.iter().collect::<Vec<_>>())?;
+        Ok((t0.elapsed().as_secs_f64() * 1e3, outs))
+    };
+    let (_, chunks) = run(false)?;
+    let (_, grouped) = run(true)?;
+    let different = chunks
+        .iter()
+        .zip(&grouped)
+        .map(|(a, b)| Ok(a.to_bytes()? != b.to_bytes()?))
+        .collect::<Result<Vec<bool>>>()?
+        .into_iter()
+        .filter(|&d| d)
+        .count();
+    drop((chunks, grouped));
+    let mut times = [Vec::new(), Vec::new()];
+    for _ in 0..3 {
+        for grouped in [false, true, true, false] {
+            times[usize::from(grouped)].push(run(grouped)?.0);
+        }
+    }
+    for (name, mut values) in ["4 x 512", "1 x 2048"].into_iter().zip(times) {
+        values.sort_by(f64::total_cmp);
+        eprintln!(
+            "CAND P3 HC read+write {name}: 80 passes median {:.1} ms, best {:.1} ms",
+            values[values.len() / 2],
+            values[0]
+        );
+    }
+    eprintln!("CAND P3 HC outputs: {different} of 80 differ between 4 x 512 and 1 x 2048 rows");
+    Ok(())
+}
+
+/// DIAG-2026-12-06-QWEN4-MOE-STAGES: where the time of a grouped prefill MoE goes, stage by
+/// stage, on the 40 real layers and the real MoE inputs of one group of 2048 tokens. Each
+/// stage is evaluated before the next one starts (so their sum is more than the unsynced
+/// pass, which is timed too); the staged output must be the bytes of the normal pass.
+#[test]
+#[ignore = "profiling; needs MLXL3_QWEN4_TEST_MODEL, MLXL3_KL_TEXT and a physical Apple GPU; run alone"]
+fn profile_moe_prefill_stages() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let hidden = model.dims.hidden;
+    let (rows, width) = (2048, 512);
+    let tokens = group_tokens(&model, 2048)?;
+    model.reset();
+    let (_, streams) = model.forward_group_hidden(&tokens)?;
+    let whole = Array::concatenate(&streams.iter().collect::<Vec<_>>(), 0)?;
+    let inputs = model
+        .layers
+        .iter()
+        .map(|layer| Ok(layer.mlp_hc.read(&whole)?.0))
+        .collect::<Result<Vec<_>>>()?;
+    Array::eval_many(&inputs.iter().collect::<Vec<_>>())?;
+    assert_eq!(inputs[0].shape(), [rows, hidden]);
+    let plain = || -> Result<(f64, Vec<Array>)> {
+        let t0 = std::time::Instant::now();
+        let outs = model
+            .layers
+            .iter()
+            .zip(&inputs)
+            .map(|(layer, x)| layer.moe.forward_slices(x, width))
+            .collect::<Result<Vec<_>>>()?;
+        Array::eval_many(&outs.iter().collect::<Vec<_>>())?;
+        Ok((t0.elapsed().as_secs_f64() * 1e3, outs))
+    };
+    // one layer at a time, evaluated, without stage points: what the syncs between layers cost
+    let layered = || -> Result<f64> {
+        let t0 = std::time::Instant::now();
+        for (layer, x) in model.layers.iter().zip(&inputs) {
+            layer.moe.forward_slices(x, width)?.eval()?;
+        }
+        Ok(t0.elapsed().as_secs_f64() * 1e3)
+    };
+    type Stages = Vec<(&'static str, f64)>;
+    let staged = || -> Result<(f64, Stages, Vec<Array>)> {
+        crate::moe::STAGE_TAPE
+            .with(|tape| *tape.borrow_mut() = Some((std::time::Instant::now(), Vec::new())));
+        let t0 = std::time::Instant::now();
+        let outs = model
+            .layers
+            .iter()
+            .zip(&inputs)
+            .map(|(layer, x)| layer.moe.forward_slices(x, width))
+            .collect::<Result<Vec<_>>>();
+        let total = t0.elapsed().as_secs_f64() * 1e3;
+        let stages = crate::moe::STAGE_TAPE
+            .with(|tape| tape.borrow_mut().take())
+            .context("no stage tape")?
+            .1;
+        Ok((total, stages, outs?))
+    };
+    let (_, reference) = plain()?;
+    let (_, stages, outs) = staged()?;
+    assert_eq!(stages.len() % 40, 0, "every layer records the same stages");
+    for (index, (a, b)) in reference.iter().zip(&outs).enumerate() {
+        assert_eq!(
+            a.to_bytes()?,
+            b.to_bytes()?,
+            "layer {index}: staged != plain"
+        );
+    }
+    drop((reference, outs));
+    let per_layer = stages.len() / 40;
+    let labels = stages[..per_layer]
+        .iter()
+        .map(|(label, _)| *label)
+        .collect::<Vec<_>>();
+    let mut plain_ms = Vec::new();
+    let mut layered_ms = Vec::new();
+    let mut staged_ms = Vec::new();
+    let mut by_stage = vec![Vec::new(); per_layer];
+    for _ in 0..6 {
+        plain_ms.push(plain()?.0);
+        layered_ms.push(layered()?);
+        let (total, stages, _) = staged()?;
+        staged_ms.push(total);
+        assert_eq!(stages.len(), per_layer * 40);
+        for (index, times) in by_stage.iter_mut().enumerate() {
+            let sum: f64 = stages
+                .iter()
+                .skip(index)
+                .step_by(per_layer)
+                .map(|(label, seconds)| {
+                    assert_eq!(*label, labels[index], "stage order");
+                    seconds * 1e3
+                })
+                .sum();
+            times.push(sum);
+        }
+    }
+    let median = |values: &mut Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        values[values.len() / 2]
+    };
+    let (plain_ms, layered_ms, staged_ms) = (
+        median(&mut plain_ms),
+        median(&mut layered_ms),
+        median(&mut staged_ms),
+    );
+    eprintln!(
+        "MOESTAGE 40 layers x 2048 rows: one graph {plain_ms:.1} ms, one evaluation per layer {layered_ms:.1} ms, staged {staged_ms:.1} ms (staged output bit-identical)"
+    );
+    for (label, times) in labels.iter().zip(&mut by_stage) {
+        let ms = median(times);
+        eprintln!(
+            "MOESTAGE {label:24} {ms:7.1} ms  {:5.1} % of staged",
+            ms / staged_ms * 100.
+        );
+    }
+    Ok(())
+}
+
+/// Restores the direct-glue switch and its mutation when a test leaves, even on a panic.
+struct DirectGlueGuard;
+
+impl Drop for DirectGlueGuard {
+    fn drop(&mut self) {
+        crate::moe::set_expert_direct_glue(None);
+        crate::moe::DIRECT_GLUE_MUTATION.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The MoE inputs of the 40 layers for one group of 2048 real rows, and the group's tokens.
+fn moe_group_inputs(model: &mut Qwen4Moe) -> Result<(Vec<u32>, Vec<Array>)> {
+    let tokens = group_tokens(model, 2048)?;
+    model.reset();
+    let (_, streams) = model.forward_group_hidden(&tokens)?;
+    let whole = Array::concatenate(&streams.iter().collect::<Vec<_>>(), 0)?;
+    let inputs = model
+        .layers
+        .iter()
+        .map(|layer| Ok(layer.mlp_hc.read(&whole)?.0))
+        .collect::<Result<Vec<_>>>()?;
+    Array::eval_many(&inputs.iter().collect::<Vec<_>>())?;
+    Ok((tokens, inputs))
+}
+
+/// SPEED-2026-12-06-QWEN4-MOE-DIRECT-GLUE: the segmented MoE without its three copies gives the
+/// bytes of the path with them, on 2048 rows and on a partial group, layer by layer and for the
+/// whole group; each temporary defect of the new path is counted.
+#[test]
+#[ignore = "requires the Qwen4-MoE EXL3 checkpoint and a Metal GPU"]
+fn direct_glue_matches_copies() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let _guard = DirectGlueGuard;
+    let width = 512;
+    let (tokens, inputs) = moe_group_inputs(&mut model)?;
+    let partial = inputs
+        .iter()
+        .map(|x| x.slice(0, 0, 700))
+        .collect::<Result<Vec<_>>>()?;
+    let run = |model: &Qwen4Moe, direct: bool| -> Result<Vec<Array>> {
+        crate::moe::set_expert_direct_glue(Some(direct));
+        let outs = model
+            .layers
+            .iter()
+            .zip(&inputs)
+            .chain(model.layers.iter().zip(&partial))
+            .map(|(layer, x)| layer.moe.forward_slices(x, width))
+            .collect::<Result<Vec<_>>>()?;
+        Array::eval_many(&outs.iter().collect::<Vec<_>>())?;
+        Ok(outs)
+    };
+    let bytes = |outs: &[Array]| outs.iter().map(Array::to_bytes).collect::<Result<Vec<_>>>();
+    // the reference stays alive, and freed buffers of the output size hold NaN: a row the new
+    // path leaves unwritten cannot show the reference's values
+    let reference = run(&model, false)?;
+    let want = bytes(&reference)?;
+    assert_eq!(want.len(), 80);
+    assert!(want.iter().all(|b| !b.is_empty()));
+    let poison = |model: &Qwen4Moe| -> Result<()> {
+        let hidden = model.dims.hidden;
+        let buffers = (0..8)
+            .map(|_| Array::from_f32(&vec![f32::NAN; (2048 * hidden) as usize], &[2048, hidden]))
+            .collect::<Result<Vec<_>>>()?;
+        Array::eval_many(&buffers.iter().collect::<Vec<_>>())
+    };
+    // the two paths really differ: the copies are stages of the old one only
+    let stages = |model: &Qwen4Moe, direct: bool| -> Result<Vec<&'static str>> {
+        crate::moe::set_expert_direct_glue(Some(direct));
+        crate::moe::STAGE_TAPE
+            .with(|tape| *tape.borrow_mut() = Some((std::time::Instant::now(), Vec::new())));
+        let out = model.layers[0].moe.forward_slices(&inputs[0], width);
+        let tape = crate::moe::STAGE_TAPE
+            .with(|tape| tape.borrow_mut().take())
+            .context("no stage tape")?;
+        out?;
+        Ok(tape.1.into_iter().map(|(label, _)| label).collect())
+    };
+    let (old, new) = (stages(&model, false)?, stages(&model, true)?);
+    for copy in ["gate/up interleave", "down input padding"] {
+        assert!(old.contains(&copy) && !new.contains(&copy), "{copy}");
+    }
+    poison(&model)?;
+    let got = bytes(&run(&model, true)?)?;
+    let mut values = 0;
+    for (index, (a, b)) in want.iter().zip(&got).enumerate() {
+        assert_eq!(a.len(), b.len(), "output {index}: size");
+        assert!(a == b, "output {index}: direct glue != copies");
+        values += a.len() / 4;
+        assert!(
+            a.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|v| f32::from_le_bytes(*v).is_finite()),
+            "output {index}: not finite"
+        );
+    }
+    let mut detected = [0usize; 4];
+    for mutation in 1u8..=3 {
+        crate::moe::DIRECT_GLUE_MUTATION.store(mutation, std::sync::atomic::Ordering::Relaxed);
+        poison(&model)?;
+        let mutant = bytes(&run(&model, true)?)?;
+        detected[mutation as usize] = want.iter().zip(&mutant).filter(|(a, b)| a != b).count();
+    }
+    crate::moe::DIRECT_GLUE_MUTATION.store(0, std::sync::atomic::Ordering::Relaxed);
+    eprintln!(
+        "DIRECTGLUE outputs changed out of 80: gate/up swapped {}, padding of ones {}, addend dropped {}",
+        detected[1], detected[2], detected[3]
+    );
+    assert_eq!(detected[1], 80, "swapped gate/up not detected everywhere");
+    assert_eq!(detected[3], 80, "dropped addend not detected everywhere");
+    poison(&model)?;
+    assert!(
+        bytes(&run(&model, true)?)? == want,
+        "restored path != copies"
+    );
+    // the whole group through the engine entry
+    let mut group = |direct: bool| -> Result<Vec<Vec<u8>>> {
+        crate::moe::set_expert_direct_glue(Some(direct));
+        model.reset();
+        let (logits, streams) = model.forward_group_hidden(&tokens)?;
+        std::iter::once(&logits)
+            .chain(&streams)
+            .map(Array::to_bytes)
+            .collect()
+    };
+    let (old, new) = (group(false)?, group(true)?);
+    assert!(old.len() >= 2 && old.iter().all(|b| !b.is_empty()));
+    assert!(old == new, "group: direct glue != copies");
+    eprintln!(
+        "DIRECTGLUE 80 MoE outputs ({values} values) and the group ({} arrays) bit-identical",
+        old.len()
+    );
+    Ok(())
+}
+
+/// SPEED-2026-12-06-QWEN4-MOE-DIRECT-GLUE: alternating timings of the MoE alone (40 layers, one
+/// graph) and of a whole 2048-token group, copies against direct glue.
+#[test]
+#[ignore = "profiling: requires the Qwen4-MoE EXL3 checkpoint and a Metal GPU"]
+fn profile_direct_glue() -> Result<()> {
+    let Some(mut model) = test_model() else {
+        return Ok(());
+    };
+    let _guard = DirectGlueGuard;
+    let width = 512;
+    let (tokens, inputs) = moe_group_inputs(&mut model)?;
+    let moe = |model: &Qwen4Moe, direct: bool| -> Result<f64> {
+        crate::moe::set_expert_direct_glue(Some(direct));
+        let t0 = std::time::Instant::now();
+        let outs = model
+            .layers
+            .iter()
+            .zip(&inputs)
+            .map(|(layer, x)| layer.moe.forward_slices(x, width))
+            .collect::<Result<Vec<_>>>()?;
+        Array::eval_many(&outs.iter().collect::<Vec<_>>())?;
+        Ok(t0.elapsed().as_secs_f64() * 1e3)
+    };
+    let group = |model: &mut Qwen4Moe, direct: bool| -> Result<f64> {
+        crate::moe::set_expert_direct_glue(Some(direct));
+        model.reset();
+        let t0 = std::time::Instant::now();
+        let (logits, streams) = model.forward_group_hidden(&tokens)?;
+        let mut all = vec![&logits];
+        all.extend(&streams);
+        Array::eval_many(&all)?;
+        Ok(t0.elapsed().as_secs_f64() * 1e3)
+    };
+    for direct in [false, true, false, true] {
+        moe(&model, direct)?;
+        group(&mut model, direct)?;
+    }
+    let mut times = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut wins = [0, 0];
+    for round in 0..8 {
+        // the order flips every round
+        let order = if round % 2 == 0 {
+            [false, true]
+        } else {
+            [true, false]
+        };
+        let mut pair = [[0.0; 2]; 2];
+        for direct in order {
+            pair[0][usize::from(direct)] = moe(&model, direct)?;
+        }
+        for direct in order {
+            pair[1][usize::from(direct)] = group(&mut model, direct)?;
+        }
+        for (kind, pair) in pair.iter().enumerate() {
+            times[kind * 2].push(pair[0]);
+            times[kind * 2 + 1].push(pair[1]);
+            wins[kind] += usize::from(pair[1] < pair[0]);
+        }
+        eprintln!(
+            "DIRECTGLUE round {round}: MoE copies {:.1} direct {:.1} ms, group copies {:.1} direct {:.1} ms",
+            pair[0][0], pair[0][1], pair[1][0], pair[1][1]
+        );
+    }
+    let median = |values: &mut Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        (values[values.len() / 2 - 1] + values[values.len() / 2]) / 2.
+    };
+    let [moe_old, moe_new, group_old, group_new] = times.each_mut().map(median);
+    eprintln!(
+        "DIRECTGLUE MoE 40 layers x 2048 rows: copies {moe_old:.1} ms, direct {moe_new:.1} ms ({:+.2} %), direct faster in {}/8 rounds",
+        (moe_new / moe_old - 1.) * 100.,
+        wins[0]
+    );
+    eprintln!(
+        "DIRECTGLUE group of 2048 tokens: copies {group_old:.1} ms, direct {group_new:.1} ms ({:+.2} %), direct faster in {}/8 rounds",
+        (group_new / group_old - 1.) * 100.,
+        wins[1]
+    );
+    Ok(())
+}

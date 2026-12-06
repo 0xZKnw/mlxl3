@@ -228,7 +228,11 @@ impl Moe {
             })
             .collect::<Result<Vec<_>>>()?;
         let logits = Array::concatenate(&logits.iter().collect::<Vec<_>>(), 0)?;
+        #[cfg(test)]
+        crate::moe::diag_stage("router projection", &[&logits])?;
         let (selected, scores) = router::topk(&logits.softmax_precise()?, self.top_k, true)?;
+        #[cfg(test)]
+        crate::moe::diag_stage("softmax + top-k", &[&selected, &scores])?;
         // The 2048 -> 1 shared-expert gate is the same kind of row-count
         // sensitive matmul (one tail row flipped when batched), so it too
         // keeps the slice widths; the EXL3 shared projections do not need to.
@@ -240,12 +244,21 @@ impl Moe {
             })
             .collect::<Result<Vec<_>>>()?;
         let multiplier = Array::concatenate(&multiplier.iter().collect::<Vec<_>>(), 0)?;
+        #[cfg(test)]
+        crate::moe::diag_stage("shared gate projection", &[&multiplier])?;
         let shared_inputs = self.shared_inputs.forward(x)?;
+        #[cfg(test)]
+        crate::moe::diag_stage("shared gate/up", &[&shared_inputs[0], &shared_inputs[1]])?;
         let shared = self
             .shared_down
             .forward(&shared_inputs[0].swiglu(&shared_inputs[1])?)?
             .mul(&multiplier.sigmoid()?)?;
-        self.experts.forward(x, &selected, &scores)?.add(&shared)
+        #[cfg(test)]
+        crate::moe::diag_stage("shared GLU + down", &[&shared])?;
+        let out = self.experts.forward_plus(x, &selected, &scores, &shared)?;
+        #[cfg(test)]
+        crate::moe::diag_stage("sum", &[&out])?;
+        Ok(out)
     }
 
     /// ENGINE-2026-12-04-QWEN4-MTP: [`Self::forward`] of 1 to 8 verification rows `[1, hidden]`,

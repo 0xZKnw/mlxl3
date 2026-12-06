@@ -82,6 +82,41 @@ impl GluActivation {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// RESEARCH-2026-12-06 step 0 diagnostics: the routes `(selected, rows)` of every plan made
+    /// while a recording is open (tests only).
+    pub(crate) static ROUTE_TAPE: std::cell::RefCell<Option<Vec<(Array, i32)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// An open stage recording: the instant the previous stage ended and the stages so far, each
+/// with its seconds.
+#[cfg(test)]
+pub(crate) type StageTape = Option<(std::time::Instant, Vec<(&'static str, f64)>)>;
+
+#[cfg(test)]
+thread_local! {
+    /// DIAG-2026-12-06-QWEN4-MOE-STAGES: while a recording is open, [`diag_stage`] evaluates
+    /// its arrays and keeps the time since the previous stage (tests only).
+    pub(crate) static STAGE_TAPE: std::cell::RefCell<StageTape> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Ends a stage of an open recording: `arrays` are evaluated and the time since the previous
+/// stage is kept under `label`. Nothing happens without a recording.
+#[cfg(test)]
+pub(crate) fn diag_stage(label: &'static str, arrays: &[&Array]) -> Result<()> {
+    STAGE_TAPE.with(|tape| {
+        if let Some((last, stages)) = tape.borrow_mut().as_mut() {
+            Array::eval_many(arrays)?;
+            stages.push((label, last.elapsed().as_secs_f64()));
+            *last = std::time::Instant::now();
+        }
+        Ok(())
+    })
+}
+
 struct RoutePlan {
     experts: Array,
     tokens: Array,
@@ -108,6 +143,13 @@ fn route_plan(
             && experts <= 256,
         "invalid segmented MoE routes"
     );
+    #[cfg(test)]
+    ROUTE_TAPE.with(|tape| -> Result<()> {
+        if let Some(tape) = tape.borrow_mut().as_mut() {
+            tape.push((selected.try_clone()?, rows));
+        }
+        Ok(())
+    })?;
     let padded = slots.checked_add(64).context("MoE padding overflow")?;
     let max_blocks = slots
         .checked_div(64)
@@ -614,6 +656,34 @@ fn glu_down_input(
     logical_hidden: i32,
     lane_order: bool,
 ) -> Result<Array> {
+    glu_down_input_from(
+        &[gate_up_raw],
+        gate_up_output_scales,
+        down_input_scales,
+        selected,
+        activation,
+        logical_hidden,
+        lane_order,
+        0,
+    )
+}
+
+/// `glu_down_input` over `[gate/up interleaved]` or over `[gate, up]` (one row per slot each,
+/// SPEED-2026-12-06-QWEN4-MOE-DIRECT-GLUE: no interleaving copy), followed by `pad` rows of
+/// zeros written by the kernel itself instead of a concatenation.
+#[allow(clippy::too_many_arguments)]
+fn glu_down_input_from(
+    sources: &[&Array],
+    gate_up_output_scales: &Array,
+    down_input_scales: &Array,
+    selected: &Array,
+    activation: GluActivation,
+    logical_hidden: i32,
+    lane_order: bool,
+    pad: i32,
+) -> Result<Array> {
+    let gate_up_raw = sources.first().context("missing gate/up output")?;
+    let split = sources.len() == 2;
     let [rows, hidden]: [i32; 2] = gate_up_raw
         .shape()
         .try_into()
@@ -624,9 +694,48 @@ fn glu_down_input(
         .try_fold(1i32, |n, &d| n.checked_mul(d))
         .context("MoE slot count overflow")?;
     ensure!(
-        slots > 0 && rows == slots * 2 && hidden > 0 && hidden % 128 == 0,
+        slots > 0
+            && sources.len() <= 2
+            && rows == if split { slots } else { slots * 2 }
+            && sources
+                .iter()
+                .all(|source| source.shape() == [rows, hidden] && source.dtype() == Dtype::Float16)
+            && hidden > 0
+            && hidden % 128 == 0
+            && pad >= 0
+            && (pad == 0 || !lane_order),
         "invalid fused SwiGLU dimensions"
     );
+    let padded = slots.checked_add(pad).context("SwiGLU padding overflow")?;
+    let (gate_read, up_read) = if split {
+        ("yg[slot * HIDDEN + column]", "yu[slot * HIDDEN + column]")
+    } else {
+        (
+            "ygu[(slot * 2u) * HIDDEN + column]",
+            "ygu[(slot * 2u + 1u) * HIDDEN + column]",
+        )
+    };
+    #[cfg(test)]
+    let (gate_read, up_read) = if split && direct_glue_mutation() == 1 {
+        (up_read, gate_read)
+    } else {
+        (gate_read, up_read)
+    };
+    let pad_value = "0.0f";
+    #[cfg(test)]
+    let pad_value = if direct_glue_mutation() == 2 {
+        "1.0f"
+    } else {
+        pad_value
+    };
+    // every thread of a group shares its slot, so a padding group leaves as a whole
+    let pad_guard = if pad > 0 {
+        format!(
+            "if (slot >= {slots}u) {{ xhat[slot * HIDDEN + column] = half({pad_value}); return; }}"
+        )
+    } else {
+        String::new()
+    };
     ensure!(
         selected.dtype() == Dtype::UInt32
             && gate_up_output_scales.shape().len() == 3
@@ -669,6 +778,7 @@ fn glu_down_input(
             uint slot = group / blocks;
             uint block = group - slot * blocks;
             uint column = block * 128u + tid;
+            {pad_guard}
             uint expert = uint(selected[slot]);
 
             threadgroup float gate_a[128];
@@ -678,8 +788,8 @@ fn glu_down_input(
             threadgroup float down_a[128];
             threadgroup float down_b[128];
 
-            gate_a[tid] = float(half(ygu[(slot * 2u) * HIDDEN + column]));
-            up_a[tid] = float(half(ygu[(slot * 2u + 1u) * HIDDEN + column]));
+            gate_a[tid] = float(half({gate_read}));
+            up_a[tid] = float(half({up_read}));
             {gate}
             {up}
             threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -701,22 +811,29 @@ fn glu_down_input(
             xhat[slot * HIDDEN + {output_column}] = half({down_finish} * HAD_SCALE);
         "#
     );
+    let mut names = if split { vec!["yg", "yu"] } else { vec!["ygu"] };
+    names.extend(["gu_svh", "down_suh", "selected"]);
+    let mut inputs = sources.to_vec();
+    inputs.extend([gate_up_output_scales, down_input_scales, selected]);
+    // the source text differs with the layout, the padding and the slot count it guards
+    let layout = if split || pad > 0 {
+        format!("_s{}_p{pad}_n{slots}", sources.len())
+    } else {
+        String::new()
+    };
+    #[cfg(test)]
+    let layout = format!("{layout}_m{}", direct_glue_mutation());
     Ok(array::metal_kernel(
-        &format!("mlxl3_rs_moe_glu_down_h{hidden}_{tag}_l{logical_hidden}_v2"),
-        &["ygu", "gu_svh", "down_suh", "selected"],
+        &format!("mlxl3_rs_moe_glu_down_h{hidden}_{tag}_l{logical_hidden}{layout}_v2"),
+        &names,
         &["xhat"],
         "",
         &source,
-        &[
-            gate_up_raw,
-            gate_up_output_scales,
-            down_input_scales,
-            selected,
-        ],
-        &[vec![slots, hidden]],
+        &inputs,
+        &[vec![padded, hidden]],
         &[Dtype::Float16],
         [
-            slots
+            padded
                 .checked_mul(hidden / 128)
                 .and_then(|n| n.checked_mul(128))
                 .context("SwiGLU grid overflow")?,
@@ -785,7 +902,22 @@ pub(crate) fn fused_finish_and_reduce(
     svh: &Array,
     scores: &Array,
 ) -> Result<Option<Array>> {
-    fused_finish_and_reduce_with(down, inverse, selected, svh, scores, 0)
+    fused_finish_and_reduce_with(down, inverse, selected, svh, scores, None, 0)
+}
+
+/// `fused_finish_and_reduce(..)? + addend` in the same kernel (SPEED-2026-12-06-QWEN4-MOE-DIRECT-GLUE):
+/// the F32 sum of a row, then one F32 addition of `float(addend)`, as the MLX `add` it replaces.
+/// `None` outside the contract of the reduction or for an addend that is not `[rows, width]`
+/// F16/F32.
+pub(crate) fn fused_finish_reduce_add(
+    down: &Array,
+    inverse: &Array,
+    selected: &Array,
+    svh: &Array,
+    scores: &Array,
+    addend: &Array,
+) -> Result<Option<Array>> {
+    fused_finish_and_reduce_with(down, inverse, selected, svh, scores, Some(addend), 0)
 }
 
 fn fused_finish_and_reduce_with(
@@ -794,6 +926,7 @@ fn fused_finish_and_reduce_with(
     selected: &Array,
     svh: &Array,
     scores: &Array,
+    addend: Option<&Array>,
     mutation: u8,
 ) -> Result<Option<Array>> {
     let (Ok([sorted, width]), Ok([experts, svh_width]), Ok([rows, top_k])) = (
@@ -812,6 +945,10 @@ fn fused_finish_and_reduce_with(
         || !(1..=16).contains(&top_k)
         || rows <= 0
         || experts <= 0
+        || addend.is_some_and(|addend| {
+            addend.shape() != [rows, width]
+                || !matches!(addend.dtype(), Dtype::Float16 | Dtype::Float32)
+        })
     {
         return Ok(None);
     }
@@ -830,16 +967,29 @@ fn fused_finish_and_reduce_with(
         "{}#define WIDTH {width}u\n#define TOP_K {top_k}u\n#define SCALE_BITS {}u\n#define MUTATION {mutation}\n",
         crate::linear::LANE_HADAMARD_HEADER,
         (1.0 / 128.0f32.sqrt()).to_bits(),
-    );
+    ) + if addend.is_some() {
+        "#define ADDEND 1\n"
+    } else {
+        ""
+    };
     let threads = 8 * top_k;
+    let mut names = vec!["down", "inverse", "selected", "svh", "scores"];
+    let mut inputs = vec![down, inverse, selected, svh, scores];
+    if let Some(addend) = addend {
+        names.push("addend");
+        inputs.push(addend);
+    }
     Ok(Some(
         array::metal_kernel(
-            &format!("mlxl3_rs_expert_fused_reduce_w{width}_k{top_k}_m{mutation}_v1"),
-            &["down", "inverse", "selected", "svh", "scores"],
+            &format!(
+                "mlxl3_rs_expert_fused_reduce_w{width}_k{top_k}_m{mutation}{}_v1",
+                if addend.is_some() { "_add" } else { "" }
+            ),
+            &names,
             &["out"],
             &header,
             include_str!("../shaders/_expert_fused_reduce.metal"),
-            &[down, inverse, selected, svh, scores],
+            &inputs,
             &[vec![rows, width]],
             &[Dtype::Float32],
             [(width / 128) * threads, rows, 1],
@@ -847,6 +997,42 @@ fn fused_finish_and_reduce_with(
         )?
         .remove(0),
     ))
+}
+
+/// SPEED-2026-12-06-QWEN4-MOE-DIRECT-GLUE: the segmented expert path feeds its kernels without the
+/// interleaving, padding and final-sum copies unless `MLXL3_EXPERT_DIRECT_GLUE=0`.
+fn expert_direct_glue() -> bool {
+    static VALUE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    match EXPERT_DIRECT_GLUE_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => false,
+        1 => true,
+        _ => *VALUE.get_or_init(|| {
+            fused_reduce_setting(std::env::var("MLXL3_EXPERT_DIRECT_GLUE").ok().as_deref())
+        }),
+    }
+}
+
+static EXPERT_DIRECT_GLUE_OVERRIDE: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(2);
+
+/// Test hook: force the direct glue on/off (`None` = env).
+#[cfg(test)]
+pub(crate) fn set_expert_direct_glue(value: Option<bool>) {
+    EXPERT_DIRECT_GLUE_OVERRIDE.store(
+        value.map_or(2, u8::from),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// Test hook: a temporary defect of the direct glue (1 = gate and up swapped, 2 = padding rows
+/// of ones, 3 = addend dropped), 0 = none.
+#[cfg(test)]
+pub(crate) static DIRECT_GLUE_MUTATION: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(test)]
+fn direct_glue_mutation() -> u8 {
+    DIRECT_GLUE_MUTATION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// SPEED-2026-12-03-INK2M-R: the fused reduction of the segmented (prefill) expert path runs unless
@@ -1281,6 +1467,45 @@ impl Exl3SwitchGlu {
         })
     }
 
+    /// `forward(x, selected, scores)? + addend`; the segmented (prefill) path folds the sum into
+    /// its reduction kernel (SPEED-2026-12-06-QWEN4-MOE-DIRECT-GLUE), every other path adds after.
+    pub fn forward_plus(
+        &self,
+        x: &Array,
+        selected: &Array,
+        scores: &Array,
+        addend: &Array,
+    ) -> Result<Array> {
+        let rows = x.shape().first().copied().unwrap_or(0);
+        if expert_direct_glue()
+            && x.shape() == [rows, self.input]
+            && selected.shape() == [rows, self.top_k]
+            && scores.shape() == [rows, self.top_k]
+            && self.segmented(rows)?
+        {
+            let slots = rows.checked_mul(self.top_k).context("MoE slot overflow")?;
+            return self.forward_segmented(
+                x,
+                &selected.reshape(&[slots])?,
+                scores,
+                rows,
+                Some(addend),
+            );
+        }
+        self.forward(x, selected, scores)?.add(addend)
+    }
+
+    /// Whether `forward` sends `rows` rows to the segmented path.
+    fn segmented(&self, rows: i32) -> Result<bool> {
+        Ok(!(self.half || self.down_half)
+            && !matches!(self.activation, GluActivation::Gelu)
+            && rows >= 64
+            && self.experts <= 256
+            && self.k != 7
+            && self.down_k != 7
+            && array::supports_exl3_tensor_ops()?)
+    }
+
     pub fn forward(&self, x: &Array, selected: &Array, scores: &Array) -> Result<Array> {
         let [rows, input]: [i32; 2] = x
             .shape()
@@ -1301,13 +1526,8 @@ impl Exl3SwitchGlu {
         if matches!(self.activation, GluActivation::Gelu) {
             return self.forward_gelu(x, &selected, scores, rows);
         }
-        if rows >= 64
-            && self.experts <= 256
-            && self.k != 7
-            && self.down_k != 7
-            && array::supports_exl3_tensor_ops()?
-        {
-            return self.forward_segmented(x, &selected, scores, rows);
+        if self.segmented(rows)? {
+            return self.forward_segmented(x, &selected, scores, rows, None);
         }
         // the Q36 lane layout is tuned for one width shared by every projection
         let lane_order = self.k == self.down_k
@@ -1397,7 +1617,7 @@ impl Exl3SwitchGlu {
             "half-integer expert K is not supported with GELU experts"
         );
         if rows >= 64 && self.experts <= 256 && array::supports_exl3_tensor_ops()? {
-            return self.forward_segmented(x, selected, scores, rows);
+            return self.forward_segmented(x, selected, scores, rows, None);
         }
         let x_gu = routed_inputs_small(
             x,
@@ -1662,7 +1882,7 @@ impl Exl3SwitchGlu {
                 && scores.shape() == [1, self.top_k],
             "invalid final MoE row"
         );
-        self.forward_segmented(x, &selected.reshape(&[self.top_k])?, scores, 1)
+        self.forward_segmented(x, &selected.reshape(&[self.top_k])?, scores, 1, None)
     }
 
     fn forward_segmented(
@@ -1671,7 +1891,9 @@ impl Exl3SwitchGlu {
         selected: &Array,
         scores: &Array,
         rows: i32,
+        addend: Option<&Array>,
     ) -> Result<Array> {
+        let direct = expert_direct_glue();
         let parallel = self.input == 2048
             && self.hidden == 512
             && self.logical_hidden == 512
@@ -1683,7 +1905,20 @@ impl Exl3SwitchGlu {
         #[cfg(test)]
         let parallel = parallel && !crate::linear::q36_reference();
         let plan = route_plan(selected, rows, self.top_k, self.experts, parallel)?;
+        #[cfg(test)]
+        diag_stage(
+            "route plan",
+            &[
+                &plan.experts,
+                &plan.tokens,
+                &plan.inverse,
+                &plan.table,
+                &plan.count,
+            ],
+        )?;
         let prepared = routed_inputs(x, &self.gu_suh, &plan, self.input)?;
+        #[cfg(test)]
+        diag_stage("routed inputs", &[&prepared])?;
         let gate = expert_segmented_qmm_rate(
             &prepared
                 .slice(0, 0, 1)?
@@ -1712,32 +1947,58 @@ impl Exl3SwitchGlu {
             self.half,
             self.cb,
         )?;
+        #[cfg(test)]
+        diag_stage("kernel gate+up", &[&gate, &up])?;
         let sorted = plan.experts.slice(0, 0, plan.slots)?;
-        let gate_up = Array::concatenate(
-            &[
-                &gate.reshape(&[plan.slots, 1, self.hidden])?,
-                &up.reshape(&[plan.slots, 1, self.hidden])?,
-            ],
-            1,
-        )?
-        .reshape(&[plan.slots * 2, self.hidden])?;
-        let down_input = glu_down_input(
-            &gate_up,
-            &self.gu_svh,
-            &self.down_suh,
-            &sorted,
-            self.activation,
-            self.logical_hidden,
-            false,
-        )?;
-        let down = expert_segmented_qmm_rate(
-            &Array::concatenate(
+        let down_padded = if direct {
+            let padded = glu_down_input_from(
+                &[&gate, &up],
+                &self.gu_svh,
+                &self.down_suh,
+                &sorted,
+                self.activation,
+                self.logical_hidden,
+                false,
+                plan.padded - plan.slots,
+            )?;
+            #[cfg(test)]
+            diag_stage("GLU + down input", &[&padded])?;
+            padded
+        } else {
+            let gate_up = Array::concatenate(
+                &[
+                    &gate.reshape(&[plan.slots, 1, self.hidden])?,
+                    &up.reshape(&[plan.slots, 1, self.hidden])?,
+                ],
+                1,
+            )?
+            .reshape(&[plan.slots * 2, self.hidden])?;
+            #[cfg(test)]
+            diag_stage("gate/up interleave", &[&gate_up])?;
+            let down_input = glu_down_input(
+                &gate_up,
+                &self.gu_svh,
+                &self.down_suh,
+                &sorted,
+                self.activation,
+                self.logical_hidden,
+                false,
+            )?;
+            #[cfg(test)]
+            diag_stage("GLU + down input", &[&down_input])?;
+            let padded = Array::concatenate(
                 &[
                     &down_input,
-                    &Array::zeros_dtype(&[64, self.hidden], Dtype::Float16)?,
+                    &Array::zeros_dtype(&[plan.padded - plan.slots, self.hidden], Dtype::Float16)?,
                 ],
                 0,
-            )?,
+            )?;
+            #[cfg(test)]
+            diag_stage("down input padding", &[&padded])?;
+            padded
+        };
+        let down = expert_segmented_qmm_rate(
+            &down_padded,
             &self.down_trellis,
             &plan,
             self.hidden,
@@ -1748,17 +2009,53 @@ impl Exl3SwitchGlu {
             self.down_half,
             self.cb,
         )?;
-        if expert_fused_reduce()
-            && let Some(out) =
+        #[cfg(test)]
+        diag_stage("kernel down", &[&down])?;
+        // the sum with the addend rides in the reduction kernel when its contract holds
+        let fused_addend = addend.filter(|_| direct);
+        #[cfg(test)]
+        let dropped = fused_addend.is_some() && direct_glue_mutation() == 3;
+        #[cfg(test)]
+        let fused_addend = fused_addend.filter(|_| !dropped);
+        if expert_fused_reduce() {
+            if let Some(addend) = fused_addend
+                && let Some(out) = fused_finish_reduce_add(
+                    &down,
+                    &plan.inverse,
+                    selected,
+                    &self.down_svh,
+                    scores,
+                    addend,
+                )?
+            {
+                #[cfg(test)]
+                diag_stage("finish + reduce", &[&out])?;
+                return Ok(out);
+            }
+            if let Some(out) =
                 fused_finish_and_reduce(&down, &plan.inverse, selected, &self.down_svh, scores)?
-        {
-            return Ok(out);
+            {
+                #[cfg(test)]
+                diag_stage("finish + reduce", &[&out])?;
+                #[cfg(test)]
+                if dropped {
+                    return Ok(out);
+                }
+                return match addend {
+                    Some(addend) => out.add(addend),
+                    None => Ok(out),
+                };
+            }
         }
-        finish_and_reduce(
+        let out = finish_and_reduce(
             &down.take(&plan.inverse, 0)?,
             &self.down_svh.take(selected, 0)?,
             scores,
-        )
+        )?;
+        match addend {
+            Some(addend) => out.add(addend),
+            None => Ok(out),
+        }
     }
 
     fn forward_gelu(
@@ -2434,6 +2731,7 @@ mod tests {
                         &selected_a,
                         &svh_a,
                         &scores_a,
+                        None,
                         mutation,
                     )?
                     .context("mutant declined")?;

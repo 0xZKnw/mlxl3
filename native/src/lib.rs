@@ -34,6 +34,7 @@ pub(crate) mod flash_calibration;
 pub mod image_budget;
 #[cfg(any(feature = "mlx", test, kani))]
 mod mtp_projection;
+pub mod prefix_store;
 pub mod quantize;
 pub mod tensor_layout;
 pub mod transaction;

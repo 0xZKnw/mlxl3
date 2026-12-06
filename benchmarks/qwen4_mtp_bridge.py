@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import queue
 import signal
 import subprocess
@@ -21,6 +22,10 @@ import sys
 import threading
 import time
 from pathlib import Path
+
+# The on-disk Qwen4 prefix store is on by default and persists across bridges: these cold
+# measurements keep it off unless the caller sets it (SPEED-2026-12-06-QWEN4-PREFIX-STORE).
+os.environ.setdefault("MLXL3_QWEN4_PREFIX_STORE", "0")
 
 CODE_PROMPT = (
     "Write a complete, well-commented Python module implementing a thread-safe LRU cache with "

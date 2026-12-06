@@ -43,7 +43,7 @@ impl Dtype {
             _ => 8,
         }
     }
-    fn from_code(code: i32) -> Result<Self> {
+    pub(crate) fn from_code(code: i32) -> Result<Self> {
         Ok(match code {
             0 => Self::Bool,
             1 => Self::UInt8,

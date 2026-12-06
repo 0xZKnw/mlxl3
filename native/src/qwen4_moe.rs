@@ -928,6 +928,14 @@ impl Cache {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// RESEARCH-2026-12-06 step 0 diagnostics: the block scores `(reduced, start, end)` of every
+    /// sparse attention pass made while a recording is open (tests only).
+    static QSA_TAPE: std::cell::RefCell<Option<Vec<(Array, i32, i32)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// SPEED-2026-12-05-QWEN4-QSA-SLICES: bytes of one F16 score matrix a masked prompt attention
 /// may hold; larger passes are cut in row slices.
 const QSA_SLICE_BUDGET_DEFAULT: u64 = 256 << 20;
@@ -1342,6 +1350,13 @@ out[i] = value * SCALE;",
             let iq = self.rotate(&iq, d.index_rope_dims, start, rows)?;
             let query = profile::stage("qsa.qkv", query)?;
             let reduced = profile::stage("qsa.scores", self.block_scores(&iq, rows, start)?)?;
+            #[cfg(test)]
+            QSA_TAPE.with(|tape| -> Result<()> {
+                if let Some(tape) = tape.borrow_mut().as_mut() {
+                    tape.push((reduced.try_clone()?, start, end));
+                }
+                Ok(())
+            })?;
             if rows == 1 {
                 self.sparse_gather(&query, &reduced, end)?
             } else {
@@ -3006,6 +3021,7 @@ impl Qwen4Moe {
 }
 
 mod mtp;
+mod store;
 pub use mtp::{Qwen4MtpHead, Qwen4MtpPrefix, Qwen4MtpSession};
 
 #[cfg(test)]

@@ -3273,6 +3273,323 @@ fn prefill_flash_mtp(
     Ok((target.prefill_mtp(head, tokens, cancelled)?, None, 0))
 }
 
+/// SPEED-2026-12-06-QWEN4-PREFIX-STORE: where Qwen4 prompt prefixes are kept on disk, and what
+/// an entry must have been written by to be read back.
+#[cfg(all(feature = "mlx", feature = "chat"))]
+struct Qwen4PrefixStore {
+    dir: PathBuf,
+    budget: u64,
+    /// Fingerprints of entries without and with the MTP head's state.
+    fingerprints: [String; 2],
+}
+
+#[cfg(all(feature = "mlx", feature = "chat"))]
+impl Qwen4PrefixStore {
+    /// `None` with `MLXL3_QWEN4_PREFIX_STORE=0` (on by default). Entries are bound to this
+    /// binary, this checkpoint's files and every `MLXL3_*` setting: anything else could change
+    /// the bits.
+    fn open(checkpoint: &std::path::Path) -> Result<Option<Self>> {
+        const SWITCH: &str = "MLXL3_QWEN4_PREFIX_STORE";
+        if !mlxl3_native::prefix_store::enabled_setting(std::env::var(SWITCH).ok().as_deref()) {
+            return Ok(None);
+        }
+        let dir = match std::env::var_os("MLXL3_QWEN4_PREFIX_STORE_DIR") {
+            Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+            _ => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?)
+                .join("Library/Caches/io.mlxl3.engine/qwen4-prefix"),
+        };
+        let budget = match std::env::var("MLXL3_QWEN4_PREFIX_STORE_MIB") {
+            Ok(value) => mlxl3_native::prefix_store::budget_setting(&value)
+                .context("MLXL3_QWEN4_PREFIX_STORE_MIB must be an integer in 64..=65536")?,
+            Err(std::env::VarError::NotPresent) => mlxl3_native::prefix_store::DEFAULT_BUDGET,
+            Err(error) => return Err(error.into()),
+        };
+        let stamp = |path: &std::path::Path| -> Result<String> {
+            let metadata = std::fs::metadata(path)?;
+            let modified = metadata
+                .modified()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |age| age.as_nanos());
+            Ok(format!("{}:{}:{modified}", path.display(), metadata.len()))
+        };
+        let checkpoint = checkpoint.canonicalize()?;
+        let mut files = std::fs::read_dir(&checkpoint)?
+            .map(|file| Ok(file?.path()))
+            .collect::<Result<Vec<_>>>()?;
+        files.retain(|path| path.is_file());
+        files.sort();
+        let files = files
+            .iter()
+            .map(|path| stamp(path))
+            .collect::<Result<Vec<_>>>()?
+            .join("\n");
+        let config = std::fs::read(checkpoint.join("config.json"))?;
+        let mut settings = std::env::vars_os()
+            .filter_map(|(name, value)| Some((name.into_string().ok()?, value)))
+            .filter(|(name, _)| {
+                name.starts_with("MLXL3_")
+                    && !name.starts_with(SWITCH)
+                    && name != "MLXL3_PROMPT_CACHE_TRACE"
+            })
+            .map(|(name, value)| format!("{name}={}", value.to_string_lossy()))
+            .collect::<Vec<_>>();
+        settings.sort();
+        let settings = settings.join("\n");
+        let binary = stamp(&std::env::current_exe()?)?;
+        let fingerprint = |head: &[u8]| {
+            mlxl3_native::prefix_store::fingerprint(&[
+                ("engine", env!("CARGO_PKG_VERSION").as_bytes()),
+                ("binary", binary.as_bytes()),
+                ("checkpoint", files.as_bytes()),
+                ("config", &config),
+                ("settings", settings.as_bytes()),
+                ("head", head),
+            ])
+        };
+        Ok(Some(Self {
+            dir,
+            budget,
+            fingerprints: [fingerprint(b"0"), fingerprint(b"1")],
+        }))
+    }
+
+    /// The store of this process, opened once for the checkpoint it serves.
+    fn shared(checkpoint: &std::path::Path) -> Option<std::sync::Arc<Self>> {
+        type Slot = Option<(PathBuf, Option<std::sync::Arc<Qwen4PrefixStore>>)>;
+        static STORE: std::sync::Mutex<Slot> = std::sync::Mutex::new(None);
+        let mut slot = STORE.lock().ok()?;
+        if slot.as_ref().is_none_or(|(path, _)| path != checkpoint) {
+            let opened = Self::open(checkpoint).unwrap_or_else(|error| {
+                eprintln!("Qwen4 prefix store disabled: {error:#}");
+                None
+            });
+            *slot = Some((checkpoint.to_path_buf(), opened.map(std::sync::Arc::new)));
+        }
+        slot.as_ref()?.1.clone()
+    }
+
+    fn trace(message: impl FnOnce() -> String) {
+        if std::env::var("MLXL3_PROMPT_CACHE_TRACE").as_deref() == Ok("1") {
+            eprintln!("Prefix store: {}", message());
+        }
+    }
+
+    /// Writes a prompt cache whose rows the live caches still hold. `Ok(false)`: nothing to
+    /// write (already there, or not a state a cold prefill of its tokens gives).
+    fn save(
+        &self,
+        target: &mlxl3_native::qwen4_moe::Qwen4Moe,
+        head: Option<&mlxl3_native::qwen4_moe::Qwen4MtpHead>,
+        saved: &PromptCache,
+    ) -> Result<bool> {
+        let CacheState::Qwen4(prefix) = &saved.state else {
+            return Ok(false);
+        };
+        if saved.warm
+            || saved.draft.is_some()
+            || saved.mtp.is_some()
+            || usize::try_from(prefix.offset()).ok() != Some(saved.tokens.len())
+        {
+            return Ok(false);
+        }
+        let fingerprint = &self.fingerprints[usize::from(head.is_some())];
+        let path = mlxl3_native::prefix_store::entry_path(&self.dir, fingerprint, &saved.tokens);
+        if path.is_file() {
+            mlxl3_native::prefix_store::touch(&path);
+            return Ok(false);
+        }
+        let started = Instant::now();
+        let Some(mut tensors) = target.export_prefix(prefix, &saved.logits)? else {
+            return Ok(false);
+        };
+        if let Some(head) = head {
+            let Some(position) = prefix.head() else {
+                return Ok(false);
+            };
+            let Some(rows) = head.export_prefix(position, prefix.offset())? else {
+                return Ok(false);
+            };
+            tensors.extend(rows);
+        }
+        let (path, bytes) = mlxl3_native::prefix_store::write(
+            &self.dir,
+            fingerprint,
+            &saved.tokens,
+            head.is_some(),
+            &tensors,
+        )?;
+        mlxl3_native::prefix_store::evict(&self.dir, self.budget, Some(&path));
+        Self::trace(|| {
+            format!(
+                "wrote {} tokens, {:.1} MiB in {:.0} ms",
+                saved.tokens.len(),
+                bytes as f64 / 1048576.,
+                started.elapsed().as_secs_f64() * 1e3
+            )
+        });
+        Ok(true)
+    }
+
+    /// Restores the longest stored prefix of `tokens` into the reset caches, as the prompt
+    /// cache a prefill of those tokens would have left. An unreadable entry is removed.
+    fn load(
+        &self,
+        target: &mut mlxl3_native::qwen4_moe::Qwen4Moe,
+        mut head: Option<&mut mlxl3_native::qwen4_moe::Qwen4MtpHead>,
+        tokens: &[u32],
+        conversation: &str,
+        chunk: usize,
+        entries: &[mlxl3_native::prefix_store::Summary],
+    ) -> Result<Option<PromptCache>> {
+        let Some(summary) =
+            mlxl3_native::prefix_store::select(entries, tokens, chunk, head.is_some())
+        else {
+            return Ok(None);
+        };
+        let started = Instant::now();
+        let fingerprint = &self.fingerprints[usize::from(head.is_some())];
+        let restored = (|| {
+            let entry = mlxl3_native::prefix_store::read(&summary.path, fingerprint)?;
+            anyhow::ensure!(entry.tokens == summary.tokens, "prefix entry changed");
+            let offset = i32::try_from(entry.tokens.len())?;
+            let (mut prefix, logits) = target.import_prefix(offset, &entry.tensors)?;
+            if let Some(head) = head.as_deref_mut() {
+                prefix.set_head(head.import_prefix(offset, &entry.tensors)?);
+            }
+            Ok(PromptCache {
+                conversation: conversation.to_owned(),
+                tokens: entry.tokens,
+                state: CacheState::Qwen4(prefix),
+                logits,
+                draft: None,
+                mtp: None,
+                tail: None,
+                warm: false,
+            })
+        })();
+        match restored {
+            Ok(saved) => {
+                mlxl3_native::prefix_store::touch(&summary.path);
+                Self::trace(|| {
+                    format!(
+                        "restored {} of {} tokens in {:.0} ms",
+                        saved.tokens.len(),
+                        tokens.len(),
+                        started.elapsed().as_secs_f64() * 1e3
+                    )
+                });
+                saved.within_budget()
+            }
+            Err(error) => {
+                // the trunk and the head must never be left one without the other
+                target.reset();
+                if let Some(head) = head {
+                    head.reset();
+                }
+                let _ = std::fs::remove_file(&summary.path);
+                Err(error)
+            }
+        }
+    }
+}
+
+/// SPEED-2026-12-06-QWEN4-PREFIX-STORE: before a Qwen4 prefill decides what it resumes. A
+/// prompt cache this prompt cannot resume (another conversation, another branch) is written
+/// to disk instead of being lost, and the longest stored prefix of the prompt takes its place.
+/// Returns the chunk boundary this prefill should end a span on to leave an entry other
+/// conversations with the same beginning can resume ([`qwen4_store_shared`]). A store failure
+/// never fails the request: the prompt is then prefilled as without a store.
+#[cfg(all(feature = "mlx", feature = "chat"))]
+fn qwen4_store_exchange(
+    model: &mut NativeChatModel,
+    head: Option<&mut mlxl3_native::qwen4_moe::Qwen4MtpHead>,
+    tokens: &[u32],
+    cache: &mut Option<PromptCache>,
+    conversation: &str,
+    chunk: usize,
+) -> Option<usize> {
+    let NativeChatModel::Qwen4(target) = model else {
+        return None;
+    };
+    let store = Qwen4PrefixStore::shared(target.checkpoint_path())?;
+    let resumable = cache.as_ref().is_some_and(|saved| {
+        saved.conversation == conversation
+            && matches!(saved.state, CacheState::Qwen4(_))
+            && mlxl3_native::reusable_prefix_len(&saved.tokens, tokens, chunk) > 0
+    });
+    let mut restored = match cache.as_ref() {
+        Some(saved) if resumable => saved.tokens.len(),
+        _ => 0,
+    };
+    if let Some(saved) = cache.as_ref().filter(|_| !resumable)
+        && let Err(error) = store.save(target, head.as_deref(), saved)
+    {
+        eprintln!("Qwen4 prefix not stored: {error:#}");
+    }
+    let fingerprint = &store.fingerprints[usize::from(head.is_some())];
+    let entries = mlxl3_native::prefix_store::list(&store.dir, fingerprint);
+    if !resumable {
+        match store.load(target, head, tokens, conversation, chunk, &entries) {
+            Ok(Some(saved)) => {
+                restored = saved.tokens.len();
+                *cache = Some(saved);
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("Stored Qwen4 prefix not restored: {error:#}"),
+        }
+    }
+    mlxl3_native::prefix_store::shared_boundary(&entries, tokens, chunk, restored)
+}
+
+/// SPEED-2026-12-06-QWEN4-PREFIX-STORE: the prefill stands on the boundary this prompt shares
+/// with a stored conversation: an entry of it serves the next one that starts the same way.
+#[cfg(all(feature = "mlx", feature = "chat"))]
+fn qwen4_store_shared(
+    model: &NativeChatModel,
+    head: Option<&mlxl3_native::qwen4_moe::Qwen4MtpHead>,
+    tokens: &[u32],
+    logits: &mlxl3_native::array::Array,
+    conversation: &str,
+) {
+    let NativeChatModel::Qwen4(target) = model else {
+        return;
+    };
+    let Some(store) = Qwen4PrefixStore::shared(target.checkpoint_path()) else {
+        return;
+    };
+    let result = (|| {
+        let Some(mut saved) = PromptCache::capture(conversation, tokens, model, logits, None)?
+        else {
+            return Ok(false);
+        };
+        if let (Some(head), CacheState::Qwen4(prefix)) = (head, &mut saved.state) {
+            prefix.set_head(head.prefix()?);
+        }
+        store.save(target, head, &saved)
+    })();
+    if let Err(error) = result {
+        eprintln!("Shared Qwen4 prefix not stored: {error:#}");
+    }
+}
+
+/// SPEED-2026-12-06-QWEN4-PREFIX-STORE: the prompt cache of a bridge that stops is written, so
+/// that the next one resumes the conversation.
+#[cfg(all(feature = "mlx", feature = "chat"))]
+fn qwen4_store_close(
+    model: &NativeChatModel,
+    head: Option<&mlxl3_native::qwen4_moe::Qwen4MtpHead>,
+    cache: Option<&PromptCache>,
+) {
+    let (NativeChatModel::Qwen4(target), Some(saved)) = (model, cache) else {
+        return;
+    };
+    if let Some(store) = Qwen4PrefixStore::shared(target.checkpoint_path())
+        && let Err(error) = store.save(target, head, saved)
+    {
+        eprintln!("Qwen4 prefix not stored: {error:#}");
+    }
+}
+
 /// ENGINE-2026-12-04-QWEN4-MTP: the Qwen4 prefill with its integrated MTP head. The trunk
 /// reads the same chunks as the plain prefill (same logits); the head caches the pair (output
 /// streams of token `i`, token `i + 1`) for every prompt token but the last, whose pair is the
@@ -3295,6 +3612,12 @@ fn prefill_qwen4_mtp(
     let reuse = reuse && images.is_empty();
     let result = (|| {
         let checkpoint = tokens.len() / CHUNK * CHUNK;
+        // SPEED-2026-12-06-QWEN4-PREFIX-STORE
+        let shared = (reuse && qwen4_prompt_cache())
+            .then(|| {
+                qwen4_store_exchange(model, Some(&mut *head), tokens, cache, conversation, CHUNK)
+            })
+            .flatten();
         let previous = cache.take().filter(|saved| {
             reuse
                 && qwen4_prompt_cache()
@@ -3370,10 +3693,17 @@ fn prefill_qwen4_mtp(
             let end =
                 mlxl3_native::prefill_span_end(start, tokens.len(), CHUNK, target.moe_group())
                     .context("invalid Qwen4 MTP prefill span")?;
+            // SPEED-2026-12-06-QWEN4-PREFIX-STORE: the shared boundary ends a span of its own
+            let end = shared
+                .filter(|&boundary| start < boundary && boundary < end)
+                .unwrap_or(end);
             let output = head.prefill_span(target, tokens, start, end)?;
             start = end;
             if reuse && end == checkpoint {
                 capture(model, head, end, &output)?;
+            } else if shared == Some(end) {
+                output.eval()?;
+                qwen4_store_shared(model, Some(&*head), &tokens[..end], &output, conversation);
             }
             logits = Some(output);
         }
@@ -4716,6 +5046,10 @@ fn prefill_round(
     // Preserve cold-prefill chunk boundaries: changing shapes can change floating
     // point rounding even when the mathematical prefix is the same.
     let checkpoint_offset = tokens.len() / chunk_size * chunk_size;
+    // SPEED-2026-12-06-QWEN4-PREFIX-STORE
+    let shared = (reuse && draft.is_none() && qwen4_prompt_cache())
+        .then(|| qwen4_store_exchange(model, None, tokens, cache, conversation, chunk_size))
+        .flatten();
     let previous = cache.take().filter(|saved| {
         reuse
             && images.is_empty()
@@ -4852,6 +5186,10 @@ fn prefill_round(
     };
     let mut start = cached;
     while let Some(end) = model.prefill_span_end(start, tokens.len(), chunk_size, group) {
+        // SPEED-2026-12-06-QWEN4-PREFIX-STORE: the shared boundary ends a span of its own
+        let end = shared
+            .filter(|&boundary| start < boundary && boundary < end)
+            .unwrap_or(end);
         let chunk = &tokens[start..end];
         let inner_checkpoint = reuse && start < checkpoint_offset && checkpoint_offset < end;
         report_prefill_progress(start, tokens.len())?;
@@ -4906,6 +5244,10 @@ fn prefill_round(
                 logits.as_ref().unwrap(),
                 dflash.as_ref(),
             )?;
+        } else if shared == Some(position) {
+            let logits = logits.as_ref().unwrap();
+            logits.eval()?;
+            qwen4_store_shared(&*model, None, &tokens[..position], logits, conversation);
         }
     }
     let logits = logits.context("no prefill output")?;
@@ -8541,6 +8883,15 @@ fn native_bridge(
             }))?,
         }
     }
+    // SPEED-2026-12-06-QWEN4-PREFIX-STORE: the next bridge resumes this conversation
+    qwen4_store_close(
+        &model,
+        match mtp_head.as_ref() {
+            Some((_, ChatMtpHead::Qwen4(head))) => Some(head),
+            _ => None,
+        },
+        prompt_cache.as_ref(),
+    );
     Ok(())
 }
 

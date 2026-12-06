@@ -141,7 +141,7 @@ fn evict_kept(tables: &crate::contracts::EvictTables, tops: &[f32]) -> Result<us
 /// ([`super::Qwen4Prefix::set_head`]). The rows themselves stay in the head.
 pub struct Qwen4MtpPrefix {
     epoch: u64,
-    mark: QsaMark,
+    pub(super) mark: QsaMark,
 }
 
 impl Qwen4MtpPrefix {
@@ -300,14 +300,14 @@ impl Qwen4MtpHead {
         self.evict = evict;
     }
 
-    fn qsa(&self) -> Result<&Qsa> {
+    pub(super) fn qsa(&self) -> Result<&Qsa> {
         match &self.layer.mixer {
             Mixer::Qsa(qsa) => Ok(qsa),
             Mixer::Gdn(_) => bail!("invalid Qwen4-MoE MTP attention"),
         }
     }
 
-    fn qsa_mut(&mut self) -> Result<&mut Qsa> {
+    pub(super) fn qsa_mut(&mut self) -> Result<&mut Qsa> {
         match &mut self.layer.mixer {
             Mixer::Qsa(qsa) => Ok(qsa),
             Mixer::Gdn(_) => bail!("invalid Qwen4-MoE MTP attention"),

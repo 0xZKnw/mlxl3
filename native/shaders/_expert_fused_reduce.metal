@@ -41,5 +41,10 @@ for (uint c = tid; c < 128u; c += 8u * TOP_K) {
         total = term + total;
 #endif
     }
+#ifdef ADDEND
+    // SPEED-2026-12-06-QWEN4-MOE-DIRECT-GLUE: the MLX `add` of the caller, one F32 addition after the sum
+    volatile float reduced = total;
+    total = reduced + float(addend[ulong(row) * WIDTH + base + c]);
+#endif
     out[ulong(row) * WIDTH + base + c] = total;
 }
