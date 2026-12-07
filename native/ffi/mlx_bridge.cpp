@@ -747,6 +747,20 @@ int mlxl3_array_unary(void* p, int operation, const int32_t* args, size_t nargs,
             mx::add(mx::array(1.0f), mx::erf(mx::multiply(x, mx::array(0.7071067811865475f))))), a.dtype());
         }
         case 28: return mx::fast::layer_norm(a, std::nullopt, std::nullopt, scalar);
+        // SPEED-2026-12-07-QWEN4-VISION-EXACT: the GELU (tanh) of the Qwen4 vision tower, the
+        // operations of `qwen4_vision::gelu_tanh` in their order, in one kernel; `scalar` is
+        // its sqrt(2 / pi) in f32
+        case 29: {
+          thread_local auto gelu = mx::compile([](const std::vector<mx::array>& x) {
+            auto dt = x[0].dtype();
+            auto squared = mx::multiply(x[0], x[0]);
+            auto cubic = mx::add(mx::multiply(squared, mx::array(0.044715f, dt)), mx::array(1.0f, dt));
+            auto inner = mx::multiply(mx::multiply(x[0], cubic), x[1]);
+            auto gate = mx::add(mx::tanh(inner), mx::array(1.0f, dt));
+            return std::vector<mx::array>{mx::multiply(mx::multiply(x[0], gate), mx::array(0.5f, dt))};
+          }, true);
+          return gelu({a, mx::array(scalar, a.dtype())})[0];
+        }
         // Inkling 2 Mini
         case 40: return mx::sqrt(a);
         case 41: return mx::log(a);
@@ -932,6 +946,19 @@ int mlxl3_array_fused(int operation, void* const* inputs, size_t count, float sc
             auto gain = mx::tanh(mx::matmul(v[0], v[2]));
             return std::vector<mx::array>{
               mx::add(mx::subtract(v[3], mx::multiply(forget, v[3])), mx::multiply(gain, v[4]))};
+          });
+          return f(in)[0];
+        }
+        case 4: {  // SPEED-2026-12-07-QWEN4-VISION-EXACT: lfm3::rotate_with in one graph
+          if (count != 3) throw std::invalid_argument("rotation takes x, cos, sin");
+          thread_local auto f = mx::compile([](const std::vector<mx::array>& v) {
+            auto halves = mx::split(v[0], 2, 3);
+            auto a = mx::astype(halves[0], mx::float32);
+            auto b = mx::astype(halves[1], mx::float32);
+            auto left = mx::add(mx::multiply(a, v[1]), mx::negative(mx::multiply(b, v[2])));
+            auto right = mx::add(mx::multiply(b, v[1]), mx::multiply(a, v[2]));
+            return std::vector<mx::array>{
+              mx::astype(mx::concatenate({left, right}, 3), v[0].dtype())};
           });
           return f(in)[0];
         }

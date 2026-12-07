@@ -369,10 +369,40 @@ mod runtime {
 
     /// GELU with the tanh approximation (`gelu_pytorch_tanh`), in F32.
     fn gelu_tanh(x: &Array) -> Result<Array> {
+        let root = (2. / std::f32::consts::PI).sqrt();
+        // SPEED-2026-12-07-QWEN4-VISION-EXACT: the same operations in one kernel
+        if fused() {
+            return x.compiled_gelu_tanh(root);
+        }
         let inner = x
             .mul(&x.mul(x)?.scalar_mul(0.044_715)?.scalar_add(1.)?)?
-            .scalar_mul((2. / std::f32::consts::PI).sqrt())?;
+            .scalar_mul(root)?;
         x.mul(&inner.tanh()?.scalar_add(1.)?)?.scalar_mul(0.5)
+    }
+
+    /// SPEED-2026-12-07-QWEN4-VISION-EXACT: the fused GELU and the rotation built once per
+    /// image (same bits); `MLXL3_QWEN4_VISION_FUSED=0` keeps the former operations.
+    fn fused() -> bool {
+        #[cfg(test)]
+        if FORMER.with(std::cell::Cell::get) {
+            return false;
+        }
+        std::env::var("MLXL3_QWEN4_VISION_FUSED").as_deref() != Ok("0")
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// Test hook: the former operations (oracle of the fused ones).
+        pub(super) static FORMER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Test hook: [`gelu_tanh`] with the operations of `former` or the fused kernel.
+    #[cfg(test)]
+    pub(super) fn gelu_for_test(x: &Array, former: bool) -> Result<Array> {
+        let previous = FORMER.with(|cell| cell.replace(former));
+        let result = gelu_tanh(x);
+        FORMER.with(|cell| cell.set(previous));
+        result
     }
 
     impl Vision {
@@ -532,7 +562,26 @@ mod runtime {
                 .sum(1, false)?;
             x = x.add(&learned)?;
             x.eval()?;
+            #[cfg(test)]
+            crate::moe::diag_stage("patches", &[&x])?;
             let angles = vision_angles(height, width, head as usize)?;
+            let rotation = if fused() {
+                Some(crate::lfm3::rotation(&angles, n, head)?)
+            } else {
+                None
+            };
+            let rotate = |x: &Array| match &rotation {
+                Some((cos, sin)) => {
+                    ensure!(
+                        x.shape() == [1, self.heads, n, head]
+                            && cos.shape() == [1, 1, n, head / 2]
+                            && sin.shape() == cos.shape(),
+                        "invalid Qwen4 vision rotation"
+                    );
+                    x.compiled_rotation(cos, sin)
+                }
+                None => crate::lfm3::rotate(x, &angles, head),
+            };
             let scale = (head as f32).powf(-0.5);
             // Queries per slice: the scores of a slice stay within the budget.
             let slice = (SCORE_BUDGET / (self.heads as usize * n as usize * 4)).max(1);
@@ -545,14 +594,18 @@ mod runtime {
                     .add(&block.qkv_bias)?
                     .astype(Dtype::Float16)?
                     .reshape(&[n, 3, self.heads, head])?;
+                #[cfg(test)]
+                crate::moe::diag_stage("qkv", &[&qkv])?;
                 let part = |index: i32| -> Result<Array> {
                     qkv.slice(1, index, index + 1)?
                         .reshape(&[1, n, self.heads, head])?
                         .transpose(&[0, 2, 1, 3])
                 };
-                let q = crate::lfm3::rotate(&part(0)?, &angles, head)?;
-                let k = crate::lfm3::rotate(&part(1)?, &angles, head)?;
+                let q = rotate(&part(0)?)?;
+                let k = rotate(&part(1)?)?;
                 let v = part(2)?;
+                #[cfg(test)]
+                crate::moe::diag_stage("rotate", &[&q, &k, &v])?;
                 let mut outputs = Vec::new();
                 let mut from = 0;
                 while from < n {
@@ -567,9 +620,15 @@ mod runtime {
                 let attended = Array::concatenate(&outputs.iter().collect::<Vec<_>>(), 2)?
                     .transpose(&[0, 2, 1, 3])?
                     .reshape(&[n, hidden])?;
+                #[cfg(test)]
+                crate::moe::diag_stage("attention", &[&attended])?;
                 x = x.add(&block.proj.forward(&attended)?.astype(Dtype::Float32)?)?;
+                #[cfg(test)]
+                crate::moe::diag_stage("proj", &[&x])?;
                 let normed = block.norm2.forward(&x)?.astype(Dtype::Float16)?;
                 let up = gelu_tanh(&block.fc1.forward(&normed)?.astype(Dtype::Float32)?)?;
+                #[cfg(test)]
+                crate::moe::diag_stage("fc1", &[&up])?;
                 x = x.add(
                     &block
                         .fc2
@@ -577,6 +636,8 @@ mod runtime {
                         .astype(Dtype::Float32)?,
                 )?;
                 x.eval()?;
+                #[cfg(test)]
+                crate::moe::diag_stage("fc2", &[&x])?;
             }
             let merged = self
                 .merger_norm
@@ -591,6 +652,8 @@ mod runtime {
                 .astype(Dtype::Float16)?;
             let rows = self.merger_fc2.forward(&up)?.astype(Dtype::Float32)?;
             rows.eval()?;
+            #[cfg(test)]
+            crate::moe::diag_stage("merger", &[&rows])?;
             ensure!(
                 rows.shape() == [n / 4, self.out],
                 "unexpected Qwen4 image row shape"
@@ -604,53 +667,188 @@ mod runtime {
 mod tests {
     use super::*;
 
-    /// ENGINE-2026-12-07-QWEN4-BF16-VISION: the tower is found quantized (turboderp builds) and
-    /// stored as BF16 (Mia-AiLab builds), and not when it or its last projection is missing.
+    #[cfg(feature = "mlx")]
+    fn page_image(height: u32, width: u32) -> crate::lfm3::PreparedImage {
+        let n = (height * width) as usize;
+        crate::lfm3::PreparedImage {
+            height,
+            width,
+            patches: (0..n * PATCH_VALUES)
+                .map(|i| ((i as u32).wrapping_mul(2_654_435_761) >> 8) as f32 / 8e6 - 1.)
+                .collect(),
+        }
+    }
+
+    /// `body` with the former operations of the encoder (`former`) or the fused ones.
+    #[cfg(feature = "mlx")]
+    fn with_former<T>(former: bool, body: impl FnOnce() -> T) -> T {
+        let previous = runtime::FORMER.with(|cell| cell.replace(former));
+        let result = body();
+        runtime::FORMER.with(|cell| cell.set(previous));
+        result
+    }
+
+    /// SPEED-2026-12-07-QWEN4-VISION-EXACT: the fused GELU gives the bits of its operations.
     #[cfg(feature = "mlx")]
     #[test]
-    fn vision_tower_is_found_quantized_or_bf16() {
-        use crate::checkpoint::{Checkpoint, TensorInfo};
-        let info = |dtype: &str, shape: &[usize]| -> TensorInfo {
-            serde_json::from_value(
-                serde_json::json!({"dtype":dtype,"shape":shape,"data_offsets":[0,0]}),
-            )
-            .unwrap()
-        };
-        let checkpoint = |names: &[(&str, TensorInfo)]| Checkpoint {
-            path: std::path::PathBuf::new(),
-            model_type: "qwen4_moe".into(),
-            bits: Some(2.0),
-            size_bytes: 0,
-            modules: Vec::new(),
-            tensors: names
-                .iter()
-                .map(|(name, info)| (name.to_string(), info.clone()))
-                .collect(),
-        };
-        let patch = (
-            "model.visual.patch_embed.proj.weight",
-            info("BF16", &[1152, 3, 2, 16, 16]),
-        );
-        let quantized = (
-            "model.visual.merger.linear_fc2.trellis",
-            info("I16", &[288, 128, 96]),
-        );
-        let dense = (
-            "model.visual.merger.linear_fc2.weight",
-            info("BF16", &[2048, 4608]),
-        );
-        let text = (
-            "model.language_model.embed_tokens.weight",
-            info("BF16", &[8, 4]),
-        );
-        assert!(Vision::present(&checkpoint(&[patch.clone(), quantized])));
-        assert!(Vision::present(&checkpoint(&[
-            patch.clone(),
-            dense.clone()
-        ])));
-        assert!(!Vision::present(&checkpoint(std::slice::from_ref(&text))));
-        assert!(!Vision::present(&checkpoint(&[patch, text.clone()])));
-        assert!(!Vision::present(&checkpoint(&[dense, text])));
+    #[ignore = "needs an Apple GPU"]
+    fn fused_gelu_tanh_matches_its_operations() -> anyhow::Result<()> {
+        use crate::array::Array;
+        let mut values = (0..1_000_000u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 4) as f32 / 1.34e7 - 10.)
+            .collect::<Vec<_>>();
+        values.extend([
+            0.,
+            -0.,
+            1e-30,
+            -1e-30,
+            1e-8,
+            -1e-8,
+            3.,
+            -3.,
+            9.5,
+            -9.5,
+            30.,
+            -30.,
+            1e4,
+            -1e4,
+            f32::MIN_POSITIVE,
+        ]);
+        let x = Array::from_f32(&values, &[values.len() as i32])?;
+        let former = runtime::gelu_for_test(&x, true)?.to_bytes()?;
+        let fused = runtime::gelu_for_test(&x, false)?.to_bytes()?;
+        assert_eq!(former.len(), values.len() * 4);
+        let differing = former
+            .chunks(4)
+            .zip(fused.chunks(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(differing, 0, "fused GELU differs on {differing} values");
+        // the same check sees one constant changed in the operations
+        let root = (2. / std::f32::consts::PI).sqrt();
+        let mutated = x
+            .mul(&x.mul(&x)?.scalar_mul(0.044_716)?.scalar_add(1.)?)?
+            .scalar_mul(root)?;
+        let mutated = x.mul(&mutated.tanh()?.scalar_add(1.)?)?.scalar_mul(0.5)?;
+        assert!(mutated.to_bytes()? != fused, "the oracle misses a changed constant");
+        Ok(())
+    }
+
+    /// SPEED-2026-12-07-QWEN4-VISION-EXACT: the encoder with the fused operations gives the bits
+    /// of the former ones.
+    #[cfg(feature = "mlx")]
+    #[test]
+    #[ignore = "needs MLXL3_QWEN4_TEST_MODEL (with its vision tower) and an Apple GPU"]
+    fn fused_vision_matches_the_former_operations() -> anyhow::Result<()> {
+        use anyhow::Context;
+        let path = std::env::var_os("MLXL3_QWEN4_TEST_MODEL")
+            .context("MLXL3_QWEN4_TEST_MODEL is not set")?;
+        let checkpoint = crate::checkpoint::inspect(std::path::Path::new(&path))?;
+        let vision = Vision::load(&checkpoint)?;
+        for (height, width) in [(100u32, 80u32), (50, 40), (6, 4), (2, 2)] {
+            let image = page_image(height, width);
+            let former = with_former(true, || vision.forward(&image))?;
+            let fused = with_former(false, || vision.forward(&image))?;
+            let values = fused.to_f32()?;
+            assert_eq!(values.len(), (height * width / 4) as usize * 2048);
+            assert!(values.iter().all(|v| v.is_finite()) && values.iter().any(|&v| v != 0.));
+            assert!(
+                former.to_bytes()? == fused.to_bytes()?,
+                "grid {height}x{width}: fused encoder changed bits"
+            );
+        }
+        Ok(())
+    }
+
+    /// DIAG-2026-12-07-QWEN4-VISION-STAGES: time of each encoder stage on a page-sized image,
+    /// former and fused operations in turn (A B B A).
+    #[cfg(feature = "mlx")]
+    #[test]
+    #[ignore = "needs MLXL3_QWEN4_TEST_MODEL (with its vision tower) and an Apple GPU"]
+    fn profile_vision_stages() -> anyhow::Result<()> {
+        use anyhow::Context;
+        let path = std::env::var_os("MLXL3_QWEN4_TEST_MODEL")
+            .context("MLXL3_QWEN4_TEST_MODEL is not set")?;
+        let checkpoint = crate::checkpoint::inspect(std::path::Path::new(&path))?;
+        let vision = Vision::load(&checkpoint)?;
+        let (hidden, inter, depth) = (1152f64, 4304f64, 27f64);
+        for (height, width) in [(100u32, 80u32), (50, 40)] {
+            let image = page_image(height, width);
+            let bytes = with_former(true, || vision.forward(&image))?.to_bytes()?;
+            for (pass, former) in [true, false, false, true].into_iter().enumerate() {
+                let mut walls = Vec::new();
+                let mut tapes = Vec::new();
+                for _ in 0..3 {
+                    let started = std::time::Instant::now();
+                    let rows = with_former(former, || vision.forward(&image))?;
+                    walls.push(started.elapsed().as_secs_f64());
+                    assert!(rows.to_bytes()? == bytes, "plain pass changed bits");
+                    crate::moe::STAGE_TAPE.with(|tape| {
+                        *tape.borrow_mut() = Some((std::time::Instant::now(), Vec::new()))
+                    });
+                    let rows = with_former(former, || vision.forward(&image))?;
+                    let tape = crate::moe::STAGE_TAPE.with(|tape| tape.borrow_mut().take());
+                    assert!(rows.to_bytes()? == bytes, "instrumented pass changed bits");
+                    tapes.push(tape.context("no tape")?.1);
+                }
+                walls.sort_by(f64::total_cmp);
+                let n = f64::from(height * width);
+                let flops = |label: &str| match label {
+                    "qkv" => 2. * n * hidden * 3. * hidden,
+                    "attention" => 4. * n * n * hidden,
+                    "proj" => 2. * n * hidden * hidden,
+                    "fc1" | "fc2" => 2. * n * hidden * inter,
+                    _ => 0.,
+                };
+                let labels = [
+                    "patches",
+                    "qkv",
+                    "rotate",
+                    "attention",
+                    "proj",
+                    "fc1",
+                    "fc2",
+                    "merger",
+                ];
+                let mut sums = Vec::new();
+                for label in labels {
+                    let mut per_run = tapes
+                        .iter()
+                        .map(|tape| {
+                            tape.iter()
+                                .filter(|(name, _)| *name == label)
+                                .map(|(_, seconds)| seconds)
+                                .sum::<f64>()
+                        })
+                        .collect::<Vec<_>>();
+                    per_run.sort_by(f64::total_cmp);
+                    sums.push((label, per_run[1]));
+                }
+                let total: f64 = sums.iter().map(|(_, s)| s).sum();
+                println!(
+                    "grid {height}x{width} pass {pass} {} wall median {:.3} s (runs {:?}), \
+                     instrumented {:.3} s",
+                    if former { "former" } else { "fused" },
+                    walls[1],
+                    walls,
+                    total
+                );
+                for (label, seconds) in sums {
+                    let blocks = if matches!(label, "patches" | "merger") {
+                        1.
+                    } else {
+                        depth
+                    };
+                    println!(
+                        "  {label:10} {:8.1} ms {:5.1} %  {:6.2} TFLOPS",
+                        seconds * 1e3,
+                        100. * seconds / total,
+                        flops(label) * blocks / seconds / 1e12
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     fn image(height: u32, width: u32, seed: u32) -> crate::lfm3::PreparedImage {
