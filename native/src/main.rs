@@ -2974,6 +2974,20 @@ impl NativeChatModel {
         model.prepare_images(tokens, images)
     }
 
+    /// SPEED-2026-12-07-QWEN4-IMAGE-PCACHE: [`Self::prepare_images`] with the keys a Qwen4
+    /// prefill already computed for its prompt cache (its images are not hashed twice).
+    fn prepare_keyed_images(
+        &mut self,
+        tokens: &[u32],
+        images: &[mlxl3_native::lfm3::PreparedImage],
+        keys: &[mlxl3_native::qwen4_vision::ImageKey],
+    ) -> Result<()> {
+        if let Self::Qwen4(model) = self {
+            return model.prepare_keyed_images(tokens, images, keys);
+        }
+        self.prepare_images(tokens, images)
+    }
+
     fn name(&self) -> &'static str {
         match self {
             Self::Gemma4(_) => "Gemma 4",
@@ -3385,7 +3399,9 @@ impl Qwen4PrefixStore {
         let CacheState::Qwen4(prefix) = &saved.state else {
             return Ok(false);
         };
+        // SPEED-2026-12-07-QWEN4-IMAGE-PCACHE: a state computed from images stays in memory
         if saved.warm
+            || !saved.images.is_empty()
             || saved.draft.is_some()
             || saved.mtp.is_some()
             || usize::try_from(prefix.offset()).ok() != Some(saved.tokens.len())
@@ -3465,6 +3481,7 @@ impl Qwen4PrefixStore {
                 mtp: None,
                 tail: None,
                 warm: false,
+                images: Vec::new(),
             })
         })();
         match restored {
@@ -3608,12 +3625,14 @@ fn prefill_qwen4_mtp(
     cancelled: &AtomicBool,
 ) -> Result<(mlxl3_native::array::Array, Option<DFlashChat>, usize)> {
     use mlxl3_native::qwen4_moe::PREFILL_CHUNK as CHUNK;
-    // ENGINE-2026-12-05-QWEN4-VISION: a state computed from image rows is neither resumed nor saved
-    let reuse = reuse && images.is_empty();
+    // SPEED-2026-12-07-QWEN4-IMAGE-PCACHE: a state computed from image rows is resumed by a
+    // prompt with the same images before its boundary (ENGINE-2026-12-05-QWEN4-VISION resumed
+    // none); the disk store keeps prompts without images only
+    let keys = mlxl3_native::qwen4_vision::image_keys(tokens, images)?;
     let result = (|| {
         let checkpoint = tokens.len() / CHUNK * CHUNK;
         // SPEED-2026-12-06-QWEN4-PREFIX-STORE
-        let shared = (reuse && qwen4_prompt_cache())
+        let shared = (reuse && images.is_empty() && qwen4_prompt_cache())
             .then(|| {
                 qwen4_store_exchange(model, Some(&mut *head), tokens, cache, conversation, CHUNK)
             })
@@ -3623,6 +3642,11 @@ fn prefill_qwen4_mtp(
                 && qwen4_prompt_cache()
                 && saved.conversation == conversation
                 && mlxl3_native::reusable_prefix_len(&saved.tokens, tokens, CHUNK) > 0
+                && mlxl3_native::qwen4_vision::same_images_before(
+                    &saved.images,
+                    &keys,
+                    saved.tokens.len(),
+                )
         });
         let mut cached = 0;
         let mut logits = None;
@@ -3650,7 +3674,7 @@ fn prefill_qwen4_mtp(
                 target.reset();
                 head.reset();
             }
-            target.prepare_images(tokens, images)?;
+            target.prepare_keyed_images(tokens, images, &keys)?;
         }
         // a resumed prefix is a new epoch of both caches: save it again where it still is
         // this prompt's boundary
@@ -4565,6 +4589,9 @@ struct PromptCache {
     /// AGENT-2026-11-26-LIVE-CACHE: taken in a state that went on from decoded rows: not the
     /// bits of a cold prefill, so a request without the live prompt cache does not resume it.
     warm: bool,
+    /// SPEED-2026-12-07-QWEN4-IMAGE-PCACHE: the images among `tokens` the state was computed
+    /// from; a prompt resumes it only with the same images at the same rows.
+    images: Vec<mlxl3_native::qwen4_vision::ImageKey>,
 }
 
 /// The saved model state of a `PromptCache`.
@@ -4663,6 +4690,7 @@ impl PromptCache {
                 mtp: None,
                 tail: None,
                 warm: false,
+                images: Vec::new(),
             };
             return saved.within_budget();
         }
@@ -4683,6 +4711,7 @@ impl PromptCache {
                 mtp: None,
                 tail: None,
                 warm: false,
+                images: Vec::new(),
             }
             .within_budget();
         }
@@ -4703,6 +4732,7 @@ impl PromptCache {
                 mtp: None,
                 tail: None,
                 warm: false,
+                images: mlxl3_native::qwen4_vision::keys_before(target.image_keys(), tokens.len()),
             }
             .within_budget();
         }
@@ -4746,6 +4776,7 @@ impl PromptCache {
             mtp: None,
             tail: None,
             warm: false,
+            images: Vec::new(),
         };
         saved.within_budget()
     }
@@ -4773,6 +4804,7 @@ impl PromptCache {
             mtp: None,
             tail: None,
             warm: false,
+            images: Vec::new(),
         }
         .within_budget()
     }
@@ -5036,8 +5068,16 @@ fn prefill_round(
         let (logits, cached) = target.prefill_dflash2_resumable(tokens, start, cancelled)?;
         return Ok((logits, None, cached));
     }
-    // a state computed from image features is neither resumed nor saved for a later turn
-    let reuse = reuse && images.is_empty();
+    // a state computed from image features is neither resumed nor saved for a later turn, but
+    // by Qwen4 (SPEED-2026-12-07-QWEN4-IMAGE-PCACHE), for a prompt with the same images before
+    // the saved boundary
+    let qwen4 = matches!(model, NativeChatModel::Qwen4(_));
+    let keys = if qwen4 {
+        mlxl3_native::qwen4_vision::image_keys(tokens, images)?
+    } else {
+        Vec::new()
+    };
+    let reuse = reuse && (qwen4 || images.is_empty());
     let chunk_size = if draft.is_some() {
         mlxl3_native::dflash::PREFILL_CHUNK
     } else {
@@ -5047,12 +5087,20 @@ fn prefill_round(
     // point rounding even when the mathematical prefix is the same.
     let checkpoint_offset = tokens.len() / chunk_size * chunk_size;
     // SPEED-2026-12-06-QWEN4-PREFIX-STORE
-    let shared = (reuse && draft.is_none() && qwen4_prompt_cache())
+    let shared = (reuse && images.is_empty() && draft.is_none() && qwen4_prompt_cache())
         .then(|| qwen4_store_exchange(model, None, tokens, cache, conversation, chunk_size))
         .flatten();
     let previous = cache.take().filter(|saved| {
         reuse
-            && images.is_empty()
+            && if qwen4 {
+                mlxl3_native::qwen4_vision::same_images_before(
+                    &saved.images,
+                    &keys,
+                    saved.tokens.len(),
+                )
+            } else {
+                images.is_empty()
+            }
             && saved.conversation == conversation
             && saved.mtp.is_none()
             && saved.draft.is_some() == draft.is_some()
@@ -5154,7 +5202,7 @@ fn prefill_round(
     if cached == 0 {
         model.reset();
     }
-    model.prepare_images(tokens, images)?;
+    model.prepare_keyed_images(tokens, images, &keys)?;
     let mut dflash = draft.map(|_| DFlashChat::new());
     if let Some(saved) = previous {
         let (NativeChatModel::Qwen(target), CacheState::Qwen(state)) = (&mut *model, saved.state)
@@ -11082,10 +11130,16 @@ mod tests {
     /// SPEED-2026-12-04-QWEN4-PCACHE through `prefill_round`, the entry of the bridge: a
     /// conversation that grows resumes its live state and gives the bits of a cold prefill.
     #[test]
-    #[ignore = "needs MLXL3_QWEN4_TEST_MODEL and an Apple GPU"]
+    #[ignore = "needs MLXL3_QWEN4_TEST_MODEL, MLXL3_QWEN4_PREFIX_STORE=0 and an Apple GPU"]
     fn bridge_qwen4_prefix_cache_replays_cold_logits_exactly() -> Result<()> {
         let path = std::env::var_os("MLXL3_QWEN4_TEST_MODEL")
             .context("MLXL3_QWEN4_TEST_MODEL is not set")?;
+        // the disk store restores prefixes across conversations and runs: these turns count
+        // the live prompt cache alone (the store has its own oracles)
+        anyhow::ensure!(
+            Qwen4PrefixStore::shared(std::path::Path::new(&path)).is_none(),
+            "run with MLXL3_QWEN4_PREFIX_STORE=0"
+        );
         anyhow::ensure!(
             qwen4_prompt_cache(),
             "the Qwen4 prompt cache is off (MLXL3_QWEN4_PROMPT_CACHE=0)"
@@ -11204,6 +11258,234 @@ mod tests {
             replay.to_bytes()? == logits.to_bytes()?,
             "replay after a reset"
         );
+        Ok(())
+    }
+
+    /// SPEED-2026-12-07-QWEN4-IMAGE-PCACHE: synthetic Qwen4 image of `height x width` patches.
+    fn qwen4_test_image(height: u32, width: u32, seed: u64) -> mlxl3_native::lfm3::PreparedImage {
+        let count = (height * width) as usize * mlxl3_native::qwen4_vision::PATCH_VALUES;
+        let mut state = seed.max(1);
+        let patches = (0..count)
+            .map(|_| {
+                state ^= state >> 12;
+                state ^= state << 25;
+                state ^= state >> 27;
+                let bits = state.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 40;
+                (bits as f32 / (1u64 << 24) as f32) * 2. - 1.
+            })
+            .collect();
+        mlxl3_native::lfm3::PreparedImage {
+            height,
+            width,
+            patches,
+        }
+    }
+
+    /// SPEED-2026-12-07-QWEN4-IMAGE-PCACHE: an Agent-like conversation that reads images: each
+    /// turn `(tokens, images, tokens expected from the cache)`. Images of 80 rows: `A` after the
+    /// first boundary, `B` cut by the third one; the last turns change `A` (same tokens).
+    #[allow(clippy::type_complexity)]
+    fn qwen4_image_turns() -> Vec<(Vec<u32>, Vec<mlxl3_native::lfm3::PreparedImage>, usize)> {
+        let pad = mlxl3_native::qwen4_vision::IMAGE_TOKEN_ID;
+        let text = |from: usize, count: usize| {
+            (from..from + count)
+                .map(|index| (index * 7 % 9973 + 1000) as u32)
+                .collect::<Vec<u32>>()
+        };
+        let image = |seed| qwen4_test_image(16, 20, seed);
+        let t0 = text(0, 600);
+        let mut t1 = t0.clone();
+        t1.extend([pad; 80]);
+        t1.extend(text(680, 420));
+        let mut t2 = t1.clone();
+        t2.extend(text(1100, 400));
+        t2.extend([pad; 80]);
+        t2.extend(text(1580, 120));
+        let mut t3 = t2.clone();
+        t3.extend(text(1700, 500));
+        let mut t4 = t3.clone();
+        t4.extend(text(2200, 400));
+        assert_eq!(
+            (t1.len(), t2.len(), t3.len(), t4.len()),
+            (1100, 1700, 2200, 2600)
+        );
+        vec![
+            (t0, vec![], 0),
+            // an image after the saved boundary
+            (t1, vec![image(1)], 512),
+            (t2, vec![image(1), image(2)], 1024),
+            // from inside the second image
+            (t3.clone(), vec![image(1), image(2)], 1536),
+            (t3.clone(), vec![image(1), image(2)], 2048),
+            // another first image at the same rows: the saved rows hold the old one
+            (t3, vec![image(3), image(2)], 0),
+            (t4.clone(), vec![image(3), image(2)], 2048),
+            // back to the first image: the state saved now holds the other one
+            (t4, vec![image(1), image(2)], 0),
+        ]
+    }
+
+    /// SPEED-2026-12-07-QWEN4-IMAGE-PCACHE through `prefill_round`: a prompt with images resumes
+    /// the prefix computed from the same images and gives the bits of a cold prefill; another
+    /// image at the same rows misses.
+    #[test]
+    #[ignore = "needs MLXL3_QWEN4_TEST_MODEL (with its vision tower) MLXL3_QWEN4_PREFIX_STORE=0 and an Apple GPU"]
+    fn bridge_qwen4_image_prefix_cache_replays_cold_logits_exactly() -> Result<()> {
+        let path = std::env::var_os("MLXL3_QWEN4_TEST_MODEL")
+            .context("MLXL3_QWEN4_TEST_MODEL is not set")?;
+        // the disk store restores prefixes across conversations and runs: these turns count
+        // the live prompt cache alone (the store has its own oracles)
+        anyhow::ensure!(
+            Qwen4PrefixStore::shared(std::path::Path::new(&path)).is_none(),
+            "run with MLXL3_QWEN4_PREFIX_STORE=0"
+        );
+        anyhow::ensure!(qwen4_prompt_cache(), "the Qwen4 prompt cache is off");
+        let mut model = NativeChatModel::load(std::path::Path::new(&path))?;
+        let forget = |model: &mut NativeChatModel| -> Result<()> {
+            let NativeChatModel::Qwen4(target) = model else {
+                bail!("not a Qwen4 checkpoint");
+            };
+            anyhow::ensure!(target.supports_images(), "no vision tower");
+            target.forget_encoded_images();
+            Ok(())
+        };
+        forget(&mut model)?;
+        let cancelled = AtomicBool::new(false);
+        let turns = qwen4_image_turns();
+        let mut expected = Vec::new();
+        for (tokens, images, _) in &turns {
+            // a cold reference encodes its images itself
+            forget(&mut model)?;
+            let (cold, _, count) = prefill_round(
+                &mut model, tokens, images, None, &mut None, "cold", false, &cancelled,
+            )?;
+            assert_eq!(count, 0);
+            let bytes = cold.to_bytes()?;
+            assert!(!bytes.is_empty());
+            let values = cold.astype(mlxl3_native::array::Dtype::Float32)?.to_f32()?;
+            assert!(values.iter().all(|v| v.is_finite()) && values.iter().any(|&v| v != 0.));
+            expected.push(bytes);
+        }
+        // the cold logits do see the images: another first image changes them
+        assert!(expected[4] != expected[5], "the image changed no logit");
+        forget(&mut model)?;
+        let mut cache = None;
+        for (turn, ((tokens, images, from_cache), expected)) in
+            turns.iter().zip(&expected).enumerate()
+        {
+            let (logits, _, count) = prefill_round(
+                &mut model, tokens, images, None, &mut cache, "img", true, &cancelled,
+            )?;
+            assert_eq!(count, *from_cache, "turn {turn}: tokens from the cache");
+            assert!(
+                logits.to_bytes()? == *expected,
+                "turn {turn}: logits differ from the cold prefill"
+            );
+            let saved = cache.as_ref().context("no prefix was saved")?;
+            assert_eq!(saved.tokens.len(), tokens.len() / 512 * 512, "turn {turn}");
+            let keys = mlxl3_native::qwen4_vision::image_keys(tokens, images)?;
+            assert_eq!(
+                saved.images,
+                mlxl3_native::qwen4_vision::keys_before(&keys, saved.tokens.len()),
+                "turn {turn}: saved image keys"
+            );
+            // the live decode goes past the saved prefix
+            for step in 0..3 {
+                model.forward((step + 2000) as u32)?.eval()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// SPEED-2026-12-07-QWEN4-IMAGE-PCACHE through `prefill_qwen4_mtp`, the Agent's prefill: the
+    /// same turns; the head resumed with the trunk drafts the same tokens as after a cold one.
+    #[test]
+    #[ignore = "needs MLXL3_QWEN4_TEST_MODEL (with its vision tower and MTP head) MLXL3_QWEN4_PREFIX_STORE=0 and an Apple GPU"]
+    fn bridge_qwen4_mtp_image_prefix_cache_replays_cold_logits_exactly() -> Result<()> {
+        let path = std::env::var_os("MLXL3_QWEN4_TEST_MODEL")
+            .context("MLXL3_QWEN4_TEST_MODEL is not set")?;
+        // the disk store restores prefixes across conversations and runs: these turns count
+        // the live prompt cache alone (the store has its own oracles)
+        anyhow::ensure!(
+            Qwen4PrefixStore::shared(std::path::Path::new(&path)).is_none(),
+            "run with MLXL3_QWEN4_PREFIX_STORE=0"
+        );
+        let path = std::path::Path::new(&path);
+        anyhow::ensure!(qwen4_prompt_cache(), "the Qwen4 prompt cache is off");
+        let mut model = NativeChatModel::load(path)?;
+        let mut head = {
+            let NativeChatModel::Qwen4(target) = &model else {
+                bail!("not a Qwen4 checkpoint");
+            };
+            anyhow::ensure!(target.supports_images() && target.has_mtp_head());
+            mlxl3_native::qwen4_moe::Qwen4MtpHead::load(path, target)?
+        };
+        let cancelled = AtomicBool::new(false);
+        // the prefill logits, the bits of three drafts from their argmax and their log-probs,
+        // the tokens from the cache
+        type Run = (Vec<u8>, Vec<u32>, Vec<u32>, usize);
+        let run = |model: &mut NativeChatModel,
+                   head: &mut mlxl3_native::qwen4_moe::Qwen4MtpHead,
+                   tokens: &[u32],
+                   images: &[mlxl3_native::lfm3::PreparedImage],
+                   cache: &mut Option<PromptCache>,
+                   reuse: bool|
+         -> Result<Run> {
+            let (logits, _, count) =
+                prefill_qwen4_mtp(model, head, tokens, images, cache, "img", reuse, &cancelled)?;
+            let bytes = logits.to_bytes()?;
+            let values = logits
+                .astype(mlxl3_native::array::Dtype::Float32)?
+                .to_f32()?;
+            anyhow::ensure!(values.iter().all(|v| v.is_finite()));
+            let anchor = values
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .map(|(index, _)| index as u32)
+                .context("empty logits")?;
+            let NativeChatModel::Qwen4(target) = &*model else {
+                bail!("not a Qwen4 checkpoint");
+            };
+            let hidden = target.mtp_hidden()?.try_clone()?;
+            let (drafts, logprobs) = head.draft_chain(target, &hidden, anchor, 3)?;
+            let logprobs = logprobs
+                .unwrap_or_default()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect();
+            Ok((bytes, drafts, logprobs, count))
+        };
+        let turns = qwen4_image_turns();
+        let mut expected = Vec::new();
+        for (tokens, images, _) in &turns {
+            let NativeChatModel::Qwen4(target) = &mut model else {
+                bail!("not a Qwen4 checkpoint");
+            };
+            target.forget_encoded_images();
+            let (bytes, drafts, logprobs, count) =
+                run(&mut model, &mut head, tokens, images, &mut None, false)?;
+            assert_eq!(count, 0);
+            expected.push((bytes, drafts, logprobs));
+        }
+        assert!(expected[4].0 != expected[5].0, "the image changed no logit");
+        if let NativeChatModel::Qwen4(target) = &mut model {
+            target.forget_encoded_images();
+        }
+        let mut cache = None;
+        for (turn, ((tokens, images, from_cache), expected)) in
+            turns.iter().zip(&expected).enumerate()
+        {
+            let (bytes, drafts, logprobs, count) =
+                run(&mut model, &mut head, tokens, images, &mut cache, true)?;
+            assert_eq!(count, *from_cache, "turn {turn}: tokens from the cache");
+            assert!(
+                bytes == expected.0,
+                "turn {turn}: logits differ from the cold prefill"
+            );
+            assert_eq!(drafts, expected.1, "turn {turn}: drafts");
+            assert_eq!(logprobs, expected.2, "turn {turn}: draft log-probs");
+        }
         Ok(())
     }
 }

@@ -220,6 +220,64 @@ impl Positions {
     }
 }
 
+/// SPEED-2026-12-07-QWEN4-IMAGE-PCACHE: an image of a prompt, as its first placeholder row and
+/// the digest of its prepared patches ([`crate::lfm3::PreparedImage::digest`]).
+pub type ImageKey = (usize, [u8; 32]);
+
+/// `(first row, length)` of each run of `<|image_pad|>` tokens of `tokens`, in order.
+pub fn image_runs(tokens: &[u32]) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    let mut index = 0;
+    while index < tokens.len() {
+        if tokens[index] == IMAGE_TOKEN_ID {
+            let first = index;
+            while index < tokens.len() && tokens[index] == IMAGE_TOKEN_ID {
+                index += 1;
+            }
+            runs.push((first, index - first));
+        } else {
+            index += 1;
+        }
+    }
+    runs
+}
+
+/// The keys of `images` placed at the placeholder runs of `tokens`: the `i`-th run must hold
+/// exactly the `i`-th image's tokens.
+pub fn image_keys(tokens: &[u32], images: &[crate::lfm3::PreparedImage]) -> Result<Vec<ImageKey>> {
+    let runs = image_runs(tokens);
+    ensure!(
+        runs.len() == images.len()
+            && runs
+                .iter()
+                .zip(images)
+                .all(|(&(_, length), image)| length == image.token_count()),
+        "image placeholders of the prompt do not match its {} images",
+        images.len()
+    );
+    Ok(runs
+        .iter()
+        .zip(images)
+        .map(|(&(first, _), image)| (first, image.digest()))
+        .collect())
+}
+
+/// The keys of the images that start before row `boundary` (an image cut by the boundary
+/// counts: its first rows are in the prefix).
+pub fn keys_before(keys: &[ImageKey], boundary: usize) -> Vec<ImageKey> {
+    keys.iter()
+        .copied()
+        .filter(|&(first, _)| first < boundary)
+        .collect()
+}
+
+/// Whether a prompt state saved after `boundary` rows with the images `saved` holds the rows
+/// a prompt with the images `current` would compute for its first `boundary` rows (the tokens
+/// being equal): the same images at the same rows, none missing, none extra.
+pub fn same_images_before(saved: &[ImageKey], current: &[ImageKey], boundary: usize) -> bool {
+    saved.iter().all(|&(first, _)| first < boundary) && keys_before(current, boundary) == saved
+}
+
 #[cfg(feature = "mlx")]
 pub use runtime::Vision;
 
@@ -593,6 +651,107 @@ mod tests {
         assert!(!Vision::present(&checkpoint(std::slice::from_ref(&text))));
         assert!(!Vision::present(&checkpoint(&[patch, text.clone()])));
         assert!(!Vision::present(&checkpoint(&[dense, text])));
+    }
+
+    fn image(height: u32, width: u32, seed: u32) -> crate::lfm3::PreparedImage {
+        let count = (height * width) as usize * PATCH_VALUES;
+        crate::lfm3::PreparedImage {
+            height,
+            width,
+            patches: (0..count)
+                .map(|i| ((i as u32).wrapping_mul(2_654_435_761) ^ seed) as f32 / 4e9)
+                .collect(),
+        }
+    }
+
+    /// SPEED-2026-12-07-QWEN4-IMAGE-PCACHE
+    #[test]
+    fn image_digest_follows_every_patch_bit_and_the_grid() {
+        let base = image(4, 6, 1);
+        assert_eq!(base.digest(), image(4, 6, 1).digest());
+        for index in [0, 1, base.patches.len() / 2, base.patches.len() - 1] {
+            let mut changed = image(4, 6, 1);
+            changed.patches[index] = f32::from_bits(changed.patches[index].to_bits() ^ 1);
+            assert_ne!(changed.digest(), base.digest(), "patch {index}");
+        }
+        // -0.0 and 0.0 compare equal as floats but are other bits
+        let mut zero = image(2, 2, 3);
+        zero.patches[5] = 0.0;
+        let mut negative = image(2, 2, 3);
+        negative.patches[5] = -0.0;
+        assert_ne!(zero.digest(), negative.digest());
+        // the same values on another grid
+        let mut transposed = image(6, 4, 1);
+        transposed.patches = base.patches.clone();
+        assert_ne!(transposed.digest(), base.digest());
+    }
+
+    #[test]
+    fn image_keys_pair_each_run_with_its_image() {
+        let pad = IMAGE_TOKEN_ID;
+        let (a, b) = (image(2, 4, 1), image(4, 2, 2));
+        let mut tokens = vec![1, 2];
+        tokens.extend([pad; 2]);
+        tokens.extend([3, 4, 5]);
+        tokens.extend([pad; 2]);
+        tokens.push(6);
+        assert_eq!(image_runs(&tokens), [(2, 2), (7, 2)]);
+        assert_eq!(
+            image_keys(&tokens, &[a, b]).unwrap(),
+            [(2, image(2, 4, 1).digest()), (7, image(4, 2, 2).digest())]
+        );
+        // a run per image, of its exact length
+        assert!(image_keys(&tokens, &[image(2, 4, 1)]).is_err());
+        assert!(image_keys(&tokens, &[image(2, 4, 1), image(4, 4, 2)]).is_err());
+        assert!(image_keys(&[1, 2, 3], &[image(2, 2, 1)]).is_err());
+        assert_eq!(image_keys(&[1, 2, 3], &[]).unwrap(), []);
+        assert_eq!(image_runs(&[pad, pad]), [(0, 2)]);
+        assert_eq!(image_runs(&[]), []);
+    }
+
+    #[test]
+    fn a_prefix_resumes_only_with_its_images() {
+        let (a, b, c) = ([1u8; 32], [2u8; 32], [3u8; 32]);
+        let current = [(100, a), (600, b), (1500, c)];
+        // text only before the boundary: an image after it does not matter
+        assert!(same_images_before(&[], &current, 100));
+        assert!(same_images_before(&[], &[], 512));
+        // the images before the boundary, one of them cut by it
+        assert!(same_images_before(&[(100, a)], &current, 512));
+        assert!(same_images_before(&[(100, a), (600, b)], &current, 1024));
+        assert!(same_images_before(&[(100, a), (600, b)], &current, 601));
+        // another image, the same image elsewhere, one missing, one extra
+        assert!(!same_images_before(&[(100, c)], &current, 512));
+        assert!(!same_images_before(&[(101, a)], &current, 512));
+        assert!(!same_images_before(&[], &current, 512));
+        assert!(!same_images_before(&[(100, a)], &current, 1024));
+        assert!(!same_images_before(
+            &[(100, a), (600, b), (1500, c)],
+            &current,
+            1024
+        ));
+        // a saved image past its own boundary is never a valid prefix
+        assert!(!same_images_before(
+            &[(100, a), (600, b)],
+            &current[..2],
+            600
+        ));
+        assert_eq!(keys_before(&current, 600), [(100, a)]);
+        assert_eq!(keys_before(&current, 0), []);
+        // exhaustive: for every subset of the current images and every boundary, a saved list
+        // resumes exactly when it is the images that start before the boundary
+        for boundary in 0..1700 {
+            for mask in 0..8u32 {
+                let saved = current
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| mask >> i & 1 == 1)
+                    .map(|(_, key)| *key)
+                    .collect::<Vec<_>>();
+                let expected = saved == keys_before(&current, boundary);
+                assert_eq!(same_images_before(&saved, &current, boundary), expected);
+            }
+        }
     }
 
     #[test]

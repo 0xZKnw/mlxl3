@@ -191,6 +191,24 @@ impl PreparedImage {
     pub fn token_count(&self) -> usize {
         (u64::from(self.height) * u64::from(self.width) / 4) as usize
     }
+
+    /// SPEED-2026-12-07-QWEN4-IMAGE-PCACHE: SHA-256 of the grid and of every patch value's bits,
+    /// so that a prompt state computed from this image is resumed only for the same image (its
+    /// placeholder tokens alone do not tell two images apart).
+    pub fn digest(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(self.height.to_le_bytes());
+        hasher.update(self.width.to_le_bytes());
+        hasher.update((self.patches.len() as u64).to_le_bytes());
+        let mut bytes = Vec::with_capacity(self.patches.len().min(1 << 16) * 4);
+        for chunk in self.patches.chunks(1 << 16) {
+            bytes.clear();
+            bytes.extend(chunk.iter().flat_map(|value| value.to_bits().to_le_bytes()));
+            hasher.update(&bytes);
+        }
+        hasher.finalize().into()
+    }
 }
 
 #[cfg(feature = "mlx")]
