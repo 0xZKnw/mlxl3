@@ -64,6 +64,35 @@ private actor RecognitionProbe {
     context.closePDF()
   }
 
+  /// A PDF whose pages are only a rasterized picture of `lines` (no text layer), like a scan.
+  static func scannedPDF(at url: URL, lines: [String], pages: Int) throws {
+    let width = 1224, height = 1584
+    guard let bitmap = CGContext(
+      data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    else { throw CheckFailure(message: "Cannot create scan bitmap") }
+    bitmap.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+    bitmap.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    for (index, text) in lines.enumerated() {
+      bitmap.textPosition = CGPoint(x: 100, y: 1400 - index * 90)
+      CTLineDraw(
+        CTLineCreateWithAttributedString(
+          NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 48)]) as CFAttributedString),
+        bitmap)
+    }
+    guard let picture = bitmap.makeImage() else { throw CheckFailure(message: "Cannot render scan") }
+    var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+    guard let context = CGContext(url as CFURL, mediaBox: &box, nil) else {
+      throw CheckFailure(message: "Cannot create scanned PDF fixture")
+    }
+    for _ in 0..<pages {
+      context.beginPDFPage(nil)
+      context.draw(picture, in: box)
+      context.endPDFPage()
+    }
+    context.closePDF()
+  }
+
   static func wav(at url: URL, frames: Int64) throws {
     guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 8_000, channels: 1, interleaved: true),
           let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8_000),
@@ -249,6 +278,35 @@ private actor RecognitionProbe {
     let scan = root.appendingPathComponent("scan.pdf")
     try pdf(at: scan, pages: [nil])
     try rejects(.empty) { _ = try ChatAttachmentImporter.read(scan) }
+    // APP-2026-12-07-SCANNED-PDF: a page that is only a picture of text is read by recognition,
+    // and a vision model also gets the page as a JPEG picture.
+    let photographed = root.appendingPathComponent("photographed.pdf")
+    try scannedPDF(at: photographed, lines: ["INVOICE CEDAR 4273", "Total due: 815 euros"], pages: 2)
+    let recognized = try ChatAttachmentImporter.read(photographed)
+    try require(
+      recognized.image == nil && recognized.text.contains("CEDAR 4273") && recognized.text.contains("815")
+        && recognized.text.contains("[Page 2]") && recognized.text.contains("Scanned PDF")
+        && !recognized.text.contains("attached as pictures"),
+      "Scanned PDF text not recognized: \(recognized.text)")
+    let withPages = try ChatAttachmentImporter.readFile(photographed, allowImages: true, pageImages: 1)
+    try require(
+      withPages.count == 2 && withPages[0].text.contains("Pages 1–1 are also attached")
+        && withPages[1].image?.mimeType == "image/jpeg" && withPages[1].fileName == "photographed · page 1.jpg"
+        && withPages[1].text.isEmpty,
+      "Scanned PDF page picture missing")
+    let scannedBatch = await ChatAttachmentImporter.loadChatFiles(
+      [photographed], existing: [], allowImages: true, locale: Locale(identifier: "en-US"),
+      recognize: { _, _ in "" })
+    try require(
+      scannedBatch.errors.isEmpty && scannedBatch.attachments.count == 3
+        && scannedBatch.attachments.dropFirst().allSatisfy { $0.image?.withinLimits == true },
+      "Scanned PDF batch: \(scannedBatch.errors) \(scannedBatch.attachments.count)")
+    let textOnlyBatch = await ChatAttachmentImporter.loadChatFiles(
+      [photographed], existing: [], allowImages: false, locale: Locale(identifier: "en-US"),
+      recognize: { _, _ in "" })
+    try require(
+      textOnlyBatch.attachments.count == 1 && textOnlyBatch.attachments[0].image == nil,
+      "Scanned PDF sent pictures to a text-only model")
     let locked = root.appendingPathComponent("locked.pdf")
     try pdf(at: locked, pages: ["secret"], locked: true)
     try rejects(.lockedPDF) { _ = try ChatAttachmentImporter.read(locked) }

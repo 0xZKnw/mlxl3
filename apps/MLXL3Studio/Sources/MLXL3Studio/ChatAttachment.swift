@@ -2,6 +2,7 @@ import Foundation
 import ImageIO
 import PDFKit
 import UniformTypeIdentifiers
+import Vision
 
 struct ChatImage: Codable, Sendable, Equatable {
   let mimeType: String
@@ -57,8 +58,8 @@ enum AttachmentImportError: Error, LocalizedError, Equatable {
         "Extracted text exceeds 256 KiB. Split the document.")
     case .empty:
       L(
-        "Ce fichier ne contient pas de texte lisible. Les PDF scannés nécessitent une reconnaissance de texte préalable.",
-        "This file has no readable text. Scanned PDFs need text recognition first.")
+        "Ce fichier ne contient pas de texte lisible, même après reconnaissance de texte.",
+        "This file has no readable text, even after text recognition.")
     case .invalidText:
       L(
         "Encodage non pris en charge ou contenu binaire. Utilisez UTF-8 ou UTF-16 avec BOM.",
@@ -101,6 +102,10 @@ enum ChatAttachmentImporter {
   static let maxTotalTextBytes = 512 * 1_024
   static let maxTotalImageBytes = 8 * 1_024 * 1_024
   static let imageContentTypes: [UTType] = [.png, .jpeg, .webP]
+  /// APP-2026-12-07-SCANNED-PDF: pages of a PDF without embedded text read by on-device text
+  /// recognition, and the longest side of their rendering (also the picture sent to a vision model).
+  static let maxScannedPages = 40
+  static let scannedPageLongSide: CGFloat = 2000
   // Some plain-text formats have no registered UTType on older macOS SDKs.
   private static let textExtensions: Set<String> = [
     "txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "xml", "yaml", "yml",
@@ -148,7 +153,19 @@ enum ChatAttachmentImporter {
           guard attachments.count < maxFiles else { throw AttachmentImportError.tooManyFiles }
           attachment = try await AudioFileTranscription.read(url, locale: locale, recognize: recognize)
         } else {
-          attachment = try read(url, allowImages: allowImages)
+          // A scanned PDF also brings its pages as pictures, in the slots left after its text.
+          let slots = allowImages ? max(0, maxFiles - attachments.count - 1) : 0
+          let parts = try readFile(url, allowImages: allowImages, pageImages: slots)
+          attachments = try adding(parts[0], to: attachments)
+          for page in parts.dropFirst() {
+            do {
+              attachments = try adding(page, to: attachments)
+            } catch {
+              errors.append("\(page.fileName): \(error.localizedDescription)")
+              break
+            }
+          }
+          continue
         }
         attachments = try adding(attachment, to: attachments)
       } catch is CancellationError {
@@ -187,6 +204,11 @@ enum ChatAttachmentImporter {
   }
 
   static func read(_ url: URL, allowImages: Bool = false) throws -> ChatAttachment {
+    try readFile(url, allowImages: allowImages, pageImages: 0)[0]
+  }
+
+  /// The file's attachment first, then up to `pageImages` page pictures of a scanned PDF.
+  static func readFile(_ url: URL, allowImages: Bool, pageImages: Int) throws -> [ChatAttachment] {
     guard url.isFileURL else { throw AttachmentImportError.notAFile }
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -216,9 +238,10 @@ enum ChatAttachmentImporter {
       guard data.count <= maxFileBytes else { throw AttachmentImportError.fileTooLarge }
     }
 
-    if isImage { return try readImage(data, fileName: url.lastPathComponent) }
+    if isImage { return [try readImage(data, fileName: url.lastPathComponent)] }
 
-    let text: String
+    var text: String
+    var pictures: [ChatAttachment] = []
     if ext == "pdf" {
       guard let pdf = PDFDocument(data: data) else { throw AttachmentImportError.invalidPDF }
       guard !pdf.isLocked else { throw AttachmentImportError.lockedPDF }
@@ -234,7 +257,11 @@ enum ChatAttachmentImporter {
         guard bytes <= maxTextBytes else { throw AttachmentImportError.textTooLarge }
         pages.append(section)
       }
-      text = pages.joined(separator: "\n\n")
+      if pages.isEmpty {
+        (text, pictures) = try readScannedPDF(pdf, fileName: url.lastPathComponent, pageImages: pageImages)
+      } else {
+        text = pages.joined(separator: "\n\n")
+      }
     } else {
       text = try decodeText(data)
     }
@@ -242,7 +269,81 @@ enum ChatAttachmentImporter {
       throw AttachmentImportError.empty
     }
     guard text.utf8.count <= maxTextBytes else { throw AttachmentImportError.textTooLarge }
-    return ChatAttachment(fileName: url.lastPathComponent, text: text, fileBytes: data.count)
+    return [ChatAttachment(fileName: url.lastPathComponent, text: text, fileBytes: data.count)] + pictures
+  }
+
+  /// APP-2026-12-07-SCANNED-PDF: the text of a PDF without embedded text, recognized on this Mac
+  /// page by page, and the first `pageImages` pages as JPEG pictures. Empty text and no picture
+  /// when nothing is found (the caller reports `.empty`).
+  static func readScannedPDF(_ pdf: PDFDocument, fileName: String, pageImages: Int) throws
+    -> (String, [ChatAttachment])
+  {
+    var sections: [String] = []
+    var pictures: [ChatAttachment] = []
+    var bytes = 0
+    let count = min(pdf.pageCount, maxScannedPages)
+    for index in 0..<count {
+      try Task.checkCancellation()
+      guard let page = pdf.page(at: index), let image = renderPage(page, longSide: scannedPageLongSide)
+      else { continue }
+      let recognized = try recognizeText(image).trimmingCharacters(in: .whitespacesAndNewlines)
+      if !recognized.isEmpty {
+        let section = "[Page \(index + 1)]\n" + recognized
+        bytes += section.utf8.count + 2
+        guard bytes <= maxTextBytes else { throw AttachmentImportError.textTooLarge }
+        sections.append(section)
+      }
+      if pictures.count < pageImages, let jpeg = jpegData(image) {
+        let base = (fileName as NSString).deletingPathExtension
+        pictures.append(try readImage(jpeg, fileName: "\(base) · page \(index + 1).jpg"))
+      }
+    }
+    guard !sections.isEmpty || !pictures.isEmpty else { return ("", []) }
+    var notes = ["[Scanned PDF: text recognized on this Mac, it may contain errors.]"]
+    if !pictures.isEmpty {
+      notes.append("[Pages 1–\(pictures.count) are also attached as pictures.]")
+    }
+    if pdf.pageCount > count {
+      notes.append("[Pages \(count + 1)–\(pdf.pageCount) were not read: limit of \(maxScannedPages) pages.]")
+    }
+    if sections.isEmpty { notes.append("[No text was recognized.]") }
+    return ((notes + sections).joined(separator: "\n\n"), pictures)
+  }
+
+  /// The page on white, its longest side `longSide` pixels.
+  static func renderPage(_ page: PDFPage, longSide: CGFloat) -> CGImage? {
+    let box = page.bounds(for: .mediaBox)
+    let size = page.rotation % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
+    guard size.width > 0, size.height > 0, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+    let scale = longSide / max(size.width, size.height)
+    let width = max(1, Int((size.width * scale).rounded())), height = max(1, Int((size.height * scale).rounded()))
+    guard let context = CGContext(
+      data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    else { return nil }
+    context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    context.scaleBy(x: scale, y: scale)
+    page.draw(with: .mediaBox, to: context)
+    return context.makeImage()
+  }
+
+  static func recognizeText(_ image: CGImage) throws -> String {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = true
+    request.automaticallyDetectsLanguage = true
+    try VNImageRequestHandler(cgImage: image).perform([request])
+    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+  }
+
+  static func jpegData(_ image: CGImage) -> Data? {
+    let output = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil)
+    else { return nil }
+    CGImageDestinationAddImage(
+      destination, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+    return CGImageDestinationFinalize(destination) ? output as Data : nil
   }
 
   static func readPastedImage(_ data: Data) throws -> ChatAttachment {
