@@ -821,7 +821,20 @@ mod tests {
             let current = run(0, &image)?;
             let current_bytes = current.to_bytes()?;
             let current = current.to_f32()?;
-            let fused = run(1, &image)?.to_f32()?;
+            let fused = run(1, &image)?;
+            let digest = |bytes: &[u8]| {
+                use sha2::Digest;
+                sha2::Sha256::digest(bytes)[..8]
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            };
+            println!(
+                "grid {height}x{width}: sha256 current {} fused96 {}",
+                digest(&current_bytes),
+                digest(&fused.to_bytes()?)
+            );
+            let fused = fused.to_f32()?;
             let one_call = run(3, &image)?.to_bytes()?;
             println!(
                 "grid {height}x{width}: one call identical to the slices: {}",
