@@ -394,6 +394,9 @@ mod runtime {
     thread_local! {
         /// Test hook: the former operations (oracle of the fused ones).
         pub(super) static FORMER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// DIAG-2026-12-07-QWEN4-VISION-FUSED-ATTN: 0 the attention of the encoder, 1 its heads
+        /// padded for the fused kernel, 2 in F32 (reference).
+        pub(super) static ATTENTION: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     }
 
     /// Test hook: [`gelu_tanh`] with the operations of `former` or the fused kernel.
@@ -583,9 +586,15 @@ mod runtime {
                 None => crate::lfm3::rotate(x, &angles, head),
             };
             let scale = (head as f32).powf(-0.5);
-            // Queries per slice: the scores of a slice stay within the budget.
-            let slice = (SCORE_BUDGET / (self.heads as usize * n as usize * 4)).max(1);
-            let slice = i32::try_from(slice.min(n as usize))?;
+            // Queries per slice: the scores of a slice stay within the budget. MLX 0.32.2 has a
+            // fused kernel for these heads and more than 8 queries: it keeps no scores, so one
+            // call gives the same bits with fewer waits (SPEED-2026-12-07-QWEN4-VISION-ONE-CALL).
+            let slice = if fused() && n > 8 && matches!(head, 64 | 72 | 80 | 96 | 128) {
+                n
+            } else {
+                let slice = (SCORE_BUDGET / (self.heads as usize * n as usize * 4)).max(1);
+                i32::try_from(slice.min(n as usize))?
+            };
             for block in &self.blocks {
                 let normed = block.norm1.forward(&x)?.astype(Dtype::Float16)?;
                 let qkv = normed
@@ -606,6 +615,31 @@ mod runtime {
                 let v = part(2)?;
                 #[cfg(test)]
                 crate::moe::diag_stage("rotate", &[&q, &k, &v])?;
+                #[cfg(test)]
+                let (q, k, v, slice) = match ATTENTION.with(std::cell::Cell::get) {
+                    // DIAG-2026-12-07-QWEN4-VISION-FUSED-ATTN: heads padded with zeros to 96
+                    // columns, one call of the fused kernel
+                    1 => {
+                        let pad = |x: &Array| -> Result<Array> {
+                            let zeros =
+                                Array::zeros_dtype(&[1, self.heads, n, 96 - head], x.dtype())?;
+                            Array::concatenate(&[x, &zeros], 3)
+                        };
+                        (pad(&q)?, pad(&k)?, pad(&v)?, n)
+                    }
+                    // the reference: the same attention in F32
+                    2 => {
+                        let f32 = |x: &Array| x.astype(Dtype::Float32);
+                        let slice = i32::try_from(
+                            (SCORE_BUDGET / (self.heads as usize * n as usize * 8)).max(1),
+                        )?
+                        .min(n);
+                        (f32(&q)?, f32(&k)?, f32(&v)?, slice)
+                    }
+                    // SPEED-2026-12-07-QWEN4-VISION-ONE-CALL: the current kernel, one call
+                    3 => (q, k, v, n),
+                    _ => (q, k, v, slice),
+                };
                 let mut outputs = Vec::new();
                 let mut from = 0;
                 while from < n {
@@ -617,9 +651,10 @@ mod runtime {
                     outputs.push(attended);
                     from = to;
                 }
-                let attended = Array::concatenate(&outputs.iter().collect::<Vec<_>>(), 2)?
-                    .transpose(&[0, 2, 1, 3])?
-                    .reshape(&[n, hidden])?;
+                let attended = Array::concatenate(&outputs.iter().collect::<Vec<_>>(), 2)?;
+                #[cfg(test)]
+                let attended = attended.slice(3, 0, head)?.astype(Dtype::Float16)?;
+                let attended = attended.transpose(&[0, 2, 1, 3])?.reshape(&[n, hidden])?;
                 #[cfg(test)]
                 crate::moe::diag_stage("attention", &[&attended])?;
                 x = x.add(&block.proj.forward(&attended)?.astype(Dtype::Float32)?)?;
@@ -730,7 +765,10 @@ mod tests {
             .mul(&x.mul(&x)?.scalar_mul(0.044_716)?.scalar_add(1.)?)?
             .scalar_mul(root)?;
         let mutated = x.mul(&mutated.tanh()?.scalar_add(1.)?)?.scalar_mul(0.5)?;
-        assert!(mutated.to_bytes()? != fused, "the oracle misses a changed constant");
+        assert!(
+            mutated.to_bytes()? != fused,
+            "the oracle misses a changed constant"
+        );
         Ok(())
     }
 
@@ -756,6 +794,98 @@ mod tests {
                 former.to_bytes()? == fused.to_bytes()?,
                 "grid {height}x{width}: fused encoder changed bits"
             );
+        }
+        Ok(())
+    }
+
+    /// DIAG-2026-12-07-QWEN4-VISION-FUSED-ATTN: speed and error of the fused attention (heads
+    /// padded to 96) against the current one, both against an F32 attention.
+    #[cfg(feature = "mlx")]
+    #[test]
+    #[ignore = "needs MLXL3_QWEN4_TEST_MODEL (with its vision tower) and an Apple GPU"]
+    fn fused_attention_speed_and_error() -> anyhow::Result<()> {
+        use anyhow::Context;
+        let path = std::env::var_os("MLXL3_QWEN4_TEST_MODEL")
+            .context("MLXL3_QWEN4_TEST_MODEL is not set")?;
+        let checkpoint = crate::checkpoint::inspect(std::path::Path::new(&path))?;
+        let vision = Vision::load(&checkpoint)?;
+        let run = |mode: u8, image: &crate::lfm3::PreparedImage| {
+            let previous = runtime::ATTENTION.with(|cell| cell.replace(mode));
+            let result = vision.forward(image);
+            runtime::ATTENTION.with(|cell| cell.set(previous));
+            result
+        };
+        for (height, width) in [(100u32, 80u32), (50, 40)] {
+            let image = page_image(height, width);
+            let reference = run(2, &image)?.to_f32()?;
+            let current = run(0, &image)?;
+            let current_bytes = current.to_bytes()?;
+            let current = current.to_f32()?;
+            let fused = run(1, &image)?.to_f32()?;
+            let one_call = run(3, &image)?.to_bytes()?;
+            println!(
+                "grid {height}x{width}: one call identical to the slices: {}",
+                one_call == current_bytes
+            );
+            assert!(
+                one_call == current_bytes,
+                "one call differs from the slices"
+            );
+            assert!(
+                reference
+                    .iter()
+                    .chain(&current)
+                    .chain(&fused)
+                    .all(|v| v.is_finite())
+            );
+            let error = |x: &[f32]| {
+                let (mut max, mut diff, mut norm) = (0f64, 0f64, 0f64);
+                for (a, r) in x.iter().zip(&reference) {
+                    let d = f64::from(a - r);
+                    max = max.max(d.abs());
+                    diff += d * d;
+                    norm += f64::from(*r) * f64::from(*r);
+                }
+                (max, (diff / norm).sqrt())
+            };
+            let (current_max, current_rel) = error(&current);
+            let (fused_max, fused_rel) = error(&fused);
+            println!(
+                "grid {height}x{width}: vs F32 attention, current max {current_max:.4e} rel \
+                 {current_rel:.4e}; fused max {fused_max:.4e} rel {fused_rel:.4e}"
+            );
+            for (pass, mode) in [0u8, 1, 1, 0, 3, 0, 0, 3].into_iter().enumerate() {
+                let mut walls = Vec::new();
+                for _ in 0..3 {
+                    let started = std::time::Instant::now();
+                    let rows = run(mode, &image)?;
+                    rows.eval()?;
+                    walls.push(started.elapsed().as_secs_f64());
+                    if mode == 0 || mode == 3 {
+                        assert!(rows.to_bytes()? == current_bytes);
+                    }
+                }
+                walls.sort_by(f64::total_cmp);
+                crate::moe::STAGE_TAPE.with(|tape| {
+                    *tape.borrow_mut() = Some((std::time::Instant::now(), Vec::new()))
+                });
+                run(mode, &image)?;
+                let tape = crate::moe::STAGE_TAPE.with(|tape| tape.borrow_mut().take());
+                let attention: f64 = tape
+                    .context("no tape")?
+                    .1
+                    .iter()
+                    .filter(|(name, _)| *name == "attention")
+                    .map(|(_, s)| s)
+                    .sum();
+                println!(
+                    "  pass {pass} {}: wall median {:.3} s {:?}, attention {:.1} ms",
+                    ["current", "fused96", "", "one-call"][usize::from(mode)],
+                    walls[1],
+                    walls,
+                    attention * 1e3
+                );
+            }
         }
         Ok(())
     }
