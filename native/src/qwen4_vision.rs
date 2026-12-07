@@ -318,12 +318,14 @@ mod runtime {
     }
 
     impl Vision {
-        /// Whether `c` carries the vision tower.
+        /// Whether `c` carries the vision tower, quantized (EXL3 projections) or stored as
+        /// BF16/F16 (ENGINE-2026-12-07-QWEN4-BF16-VISION): [`Projection::load`] reads both.
         pub fn present(c: &Checkpoint) -> bool {
+            let fc2 = "model.visual.merger.linear_fc2";
             c.tensors
                 .contains_key("model.visual.patch_embed.proj.weight")
-                && c.tensors
-                    .contains_key("model.visual.merger.linear_fc2.trellis")
+                && (c.tensors.contains_key(&format!("{fc2}.trellis"))
+                    || c.tensors.contains_key(&format!("{fc2}.weight")))
         }
 
         pub fn load(c: &Checkpoint) -> Result<Self> {
@@ -543,6 +545,55 @@ mod runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ENGINE-2026-12-07-QWEN4-BF16-VISION: the tower is found quantized (turboderp builds) and
+    /// stored as BF16 (Mia-AiLab builds), and not when it or its last projection is missing.
+    #[cfg(feature = "mlx")]
+    #[test]
+    fn vision_tower_is_found_quantized_or_bf16() {
+        use crate::checkpoint::{Checkpoint, TensorInfo};
+        let info = |dtype: &str, shape: &[usize]| -> TensorInfo {
+            serde_json::from_value(
+                serde_json::json!({"dtype":dtype,"shape":shape,"data_offsets":[0,0]}),
+            )
+            .unwrap()
+        };
+        let checkpoint = |names: &[(&str, TensorInfo)]| Checkpoint {
+            path: std::path::PathBuf::new(),
+            model_type: "qwen4_moe".into(),
+            bits: Some(2.0),
+            size_bytes: 0,
+            modules: Vec::new(),
+            tensors: names
+                .iter()
+                .map(|(name, info)| (name.to_string(), info.clone()))
+                .collect(),
+        };
+        let patch = (
+            "model.visual.patch_embed.proj.weight",
+            info("BF16", &[1152, 3, 2, 16, 16]),
+        );
+        let quantized = (
+            "model.visual.merger.linear_fc2.trellis",
+            info("I16", &[288, 128, 96]),
+        );
+        let dense = (
+            "model.visual.merger.linear_fc2.weight",
+            info("BF16", &[2048, 4608]),
+        );
+        let text = (
+            "model.language_model.embed_tokens.weight",
+            info("BF16", &[8, 4]),
+        );
+        assert!(Vision::present(&checkpoint(&[patch.clone(), quantized])));
+        assert!(Vision::present(&checkpoint(&[
+            patch.clone(),
+            dense.clone()
+        ])));
+        assert!(!Vision::present(&checkpoint(std::slice::from_ref(&text))));
+        assert!(!Vision::present(&checkpoint(&[patch, text.clone()])));
+        assert!(!Vision::present(&checkpoint(&[dense, text])));
+    }
 
     #[test]
     fn patch_order_is_the_processor_order() {
