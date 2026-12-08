@@ -459,8 +459,10 @@ run_after_preferences() {
     # Agent mode through pi: one real turn of the pinned pi release against a fake server.
     scripts/fetch-pi.sh
     await_compile pi-agent
+    # Its own waits add up to about 155 s (process 25, tree memory 20, fake server 20, real
+    # pi turn 90); a tighter guard would cut it before it reports which one ran out.
     MLXL3_PI="$PWD/build/pi/pi/pi" MLXL3_TEST_PYTHON="${test_python}" MLXL3_PI_FAKE_SERVER="$PWD/tests/pi-fake-openai.py" \
-        run_fixture_check "${test_dir}/pi-agent-check" | tee "${test_dir}/pi-agent.log"
+        fixture_timeout=240 run_fixture_check "${test_dir}/pi-agent-check" | tee "${test_dir}/pi-agent.log"
     grep -q '^Real pi turn checked' "${test_dir}/pi-agent.log"
     grep -q '^pi agent check passed' "${test_dir}/pi-agent.log"
     await_compile recommendations
