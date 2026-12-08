@@ -2370,7 +2370,7 @@ mod tests {
         );
     }
 
-    /// Network: `cargo test --lib --features mlx,chat cyber_frost_companions -- --ignored`.
+    /// Network test: run it alone with `-- --ignored`.
     #[test]
     #[ignore = "reads Hugging Face"]
     fn cyber_frost_companions_resolve_to_qwen4_tokenizer_compat() {
