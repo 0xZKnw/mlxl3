@@ -152,6 +152,7 @@ import SwiftUI
     let recovered = try task.turnResult(user: userWithoutReceipts, assistant: responseWithoutReceipts)
     check(recovered?.newDocument == "recovered.txt" && recovered?.commands.isEmpty == true,
       "A malformed command receipt lost the file result or reported success")
+    count += try checkUnversionedFiles(root: root)
     let source = root.appendingPathComponent("original")
     let workspace = root.appendingPathComponent("task/files")
     try files.createDirectory(at: source, withIntermediateDirectories: true)
@@ -583,6 +584,133 @@ import SwiftUI
     print(
       "Workspace checks passed: \(count), CPU-only Git/controller/native full-window navigation; no model, Metal or WebGL test"
     )
+  }
+
+  /// A turn that leaves files too large to version (a 210 MB site mirror) must not fail its
+  /// checkpoint with "The item couldn’t be opened because it is too large": the files stay
+  /// on disk, out of the history, and the count is reported once.
+  private static func checkUnversionedFiles(root: URL) throws -> Int {
+    let files = FileManager.default
+    var count = 0
+    func check(_ valid: Bool, _ message: String) {
+      precondition(valid, message)
+      count += 1
+    }
+    let mib = 1024 * 1024
+    // The Agent writes through its shell, not through the app's 2 MiB editor writes.
+    func put(_ data: Data, _ path: String, in folder: URL) throws {
+      let url = folder.appendingPathComponent(path)
+      try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try data.write(to: url)
+    }
+    let task = AgentProjectStore(workspace: root.appendingPathComponent("unversioned-task/files"))
+    let user = UUID(), assistant = UUID()
+    check(try task.checkpoint(messageID: user, startingTurn: true) == nil, "An empty task reported unversioned files")
+    try AgentProjectStore.write(Data("<!doctype html><p>mirror</p>".utf8), path: "index.html", root: task.workspace)
+    // Exactly at the per-file limit: versioned. One byte over: left out.
+    try put(Data(repeating: 7, count: 2 * mib), "at-limit.bin", in: task.workspace)
+    try put(Data(repeating: 9, count: 2 * mib + 1), "assets/video.mp4", in: task.workspace)
+    let reported = try task.checkpoint(messageID: assistant)
+    check(try reported == 1 && (try task.state().unversionedFiles) == 1,
+      "A file over 2 MiB failed the turn checkpoint or was not counted: \(String(describing: reported))")
+    let result = try task.turnResult(user: user, assistant: assistant)
+    check(result.map { Set($0.files.map(\.path)) } == ["index.html", "at-limit.bin"],
+      "The turn result must list the versioned files only")
+    check(try files.fileExists(atPath: task.workspace.appendingPathComponent("assets/video.mp4").path)
+      && (try task.paths(at: task.versions().first!.id)).contains("assets/video.mp4") == false,
+      "An unversioned file was deleted or entered the history")
+    // The same files at the next turn: no new alert.
+    let nextUser = UUID(), nextAssistant = UUID()
+    check(try task.checkpoint(messageID: nextUser, startingTurn: true) == nil
+      && (try task.checkpoint(messageID: nextAssistant)) == nil,
+      "Unchanged unversioned files were reported again")
+    // Past the 64 MiB total: 32 more files of 2 MiB, so 33 files of 2 MiB are present.
+    for index in 0..<32 {
+      try put(Data(repeating: UInt8(index), count: 2 * mib), "pages/\(index).bin", in: task.workspace)
+    }
+    let totalUser = UUID(), totalAssistant = UUID()
+    let totalReported = try task.checkpoint(messageID: totalUser, startingTurn: true)
+    let inventory = try task.files()
+    let versioned = try task.paths(at: task.versions().first!.id)
+    let versionedBytes = try versioned.reduce(0) {
+      $0 + (try files.attributesOfItem(atPath: task.workspace.appendingPathComponent($1).path)[.size] as! Int)
+    }
+    // 34 files of 2 MiB or more fit 32 at most; index.html may be one of those left out.
+    check(totalReported == inventory.tooLarge && inventory.tooLarge >= 3 && inventory.tooLarge <= 4
+      && versioned.count + inventory.tooLarge == 35 && versionedBytes <= AgentProjectStore.maximumBytes
+      && Set(versioned) == Set(inventory.paths),
+      "A task past 64 MiB failed its checkpoint or miscounted: \(String(describing: totalReported)), \(inventory.tooLarge)")
+    try task.checkpoint(messageID: totalAssistant)
+    // Removing the large files clears the count.
+    try files.removeItem(at: task.workspace.appendingPathComponent("pages"))
+    try files.removeItem(at: task.workspace.appendingPathComponent("assets"))
+    let cleared = try task.checkpoint(messageID: UUID(), startingTurn: true)
+    check(try cleared == nil && (try task.state().unversionedFiles) == 0, "The unversioned count was not cleared")
+    // A versioned file that grows past 2 MiB reads as deleted in the history: restoring an
+    // earlier version must not overwrite its current bytes.
+    func unversionedConflict(_ body: () throws -> Void) -> Bool {
+      do { try body(); return false } catch let error as NSError {
+        return error.domain == "MLXL3.Project" && error.code == 8
+      }
+    }
+    let smallVersion = try task.versions().first!.id
+    let grown = Data(repeating: 5, count: 2 * mib + 1)
+    try put(grown, "at-limit.bin", in: task.workspace)
+    try task.checkpoint(messageID: UUID())
+    check(try unversionedConflict { try task.restore(smallVersion) }
+      && Data(contentsOf: task.workspace.appendingPathComponent("at-limit.bin")) == grown,
+      "Restoring overwrote a file left out of the history")
+    try files.removeItem(at: task.workspace.appendingPathComponent("at-limit.bin"))
+    try task.restore(smallVersion)
+    check(try Data(contentsOf: task.workspace.appendingPathComponent("at-limit.bin")).count == 2 * mib,
+      "Restoring a missing versioned file must still work")
+    // Applying a copy must never delete an original that only left the history for its size.
+    let photoSource = root.appendingPathComponent("photo-source")
+    try put(Data("small photo".utf8), "photo.jpg", in: photoSource)
+    try put(Data("notes".utf8), "notes.txt", in: photoSource)
+    let photoTask = AgentProjectStore(workspace: root.appendingPathComponent("photo-task/files"))
+    try photoTask.importProject(photoSource)
+    try put(Data(repeating: 4, count: 3 * mib), "photo.jpg", in: photoTask.workspace)
+    try photoTask.checkpoint(messageID: UUID())
+    let photoLatest = try photoTask.versions().first!.id
+    check(try unversionedConflict { try photoTask.apply(reviewedRevision: photoLatest) }
+      && Data(contentsOf: photoSource.appendingPathComponent("photo.jpg")) == Data("small photo".utf8),
+      "Applying deleted an original that only left the history for its size")
+    // Past 4,000 files: the turn still checkpoints, the extra file is counted.
+    let crowded = AgentProjectStore(workspace: root.appendingPathComponent("crowded-task/files"))
+    try files.createDirectory(at: crowded.workspace, withIntermediateDirectories: true)
+    for index in 0...AgentProjectStore.maximumFiles {
+      try Data("\(index)".utf8).write(to: crowded.workspace.appendingPathComponent("f\(index).txt"))
+    }
+    check(try crowded.checkpoint(messageID: UUID()) == 1
+      && (try crowded.paths(at: crowded.versions().first!.id)).count == AgentProjectStore.maximumFiles,
+      "A task past 4,000 files failed its checkpoint or miscounted")
+    // Importing a project from elsewhere still refuses one too large to copy.
+    let importer = AgentProjectStore(workspace: root.appendingPathComponent("large-import/files"))
+    let large = root.appendingPathComponent("large-source")
+    try files.createDirectory(at: large, withIntermediateDirectories: true)
+    for index in 0...32 {
+      try Data(repeating: 1, count: 2 * mib).write(to: large.appendingPathComponent("\(index).bin"))
+    }
+    do {
+      try importer.importProject(large)
+      check(false, "A project over 64 MiB was imported")
+    } catch let error as CocoaError where error.code == .fileReadTooLarge {
+      count += 1
+    }
+    // A user's folder: recorded for the footer, but no alert (its files are the user's own).
+    let folder = root.appendingPathComponent("user-folder")
+    try files.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data(repeating: 3, count: 2 * mib + 1).write(to: folder.appendingPathComponent("big.bin"))
+    let direct = AgentProjectStore(workspace: folder, metadata: root.appendingPathComponent("user-folder-meta"))
+    check(try direct.checkpoint(messageID: UUID()) == nil && (try direct.state().unversionedFiles) == 1,
+      "A user's folder must record unversioned files without an alert")
+    check(AgentProjectStore.unversionedNotice(2).contains("2"), "The notice must name the count")
+    try? files.removeItem(at: task.workspace.deletingLastPathComponent())
+    try? files.removeItem(at: crowded.workspace.deletingLastPathComponent())
+    try? files.removeItem(at: large)
+    print("Agent unversioned files: oversize, 64 MiB and 4,000-file limits keep turns checkpointed (\(count) checks)")
+    return count
   }
 
   @MainActor private static func checkDeliverableActions(studio: StudioModel, root: URL) async throws -> Int {

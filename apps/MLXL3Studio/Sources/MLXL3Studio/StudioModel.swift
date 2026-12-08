@@ -1719,8 +1719,11 @@ final class StudioModel: ObservableObject {
         }
         let userID = UUID()
         if currentConversation?.agent == true, let workspace = agentWorkspaceURL {
-            do { try agentStore(for: workspace).checkpoint(messageID: userID, startingTurn: true) }
-            catch { featureError = error.localizedDescription; return }
+            do {
+                if let unversioned = try agentStore(for: workspace).checkpoint(messageID: userID, startingTurn: true) {
+                    featureError = AgentProjectStore.unversionedNotice(unversioned)
+                }
+            } catch { featureError = error.localizedDescription; return }
         }
         voice.stop()
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3617,8 +3620,9 @@ extension StudioModel {
         Task {
             if afterEngineStop { await bridge.waitForRetiringProcesses() }
             do {
-                try await Task.detached { try store.checkpoint(messageID: messageID) }.value
+                let unversioned = try await Task.detached { try store.checkpoint(messageID: messageID) }.value
                 agentStudioBusy = false
+                if let unversioned { featureError = AgentProjectStore.unversionedNotice(unversioned) }
                 onSaved?()
             } catch {
                 agentStudioBusy = false
