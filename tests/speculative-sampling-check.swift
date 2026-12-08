@@ -570,6 +570,12 @@ extension StudioModel {
       "Mia-AiLab/Qwen4-35B-A3B-EXL3-3.0bpw": qwen38,
       "Mia-AiLab/Qwen4-35B-A3B-EXL3-3.5bpw": qwen38,
       "Mia-AiLab/Qwen4-35B-A3B-EXL3-24GB": qwen38,
+      "Mia-AiLab/Cyber-Frost-35B-EXL3-2.0bpw": qwen38,
+      "Mia-AiLab/Cyber-Frost-35B-EXL3-2.5bpw": qwen38,
+      "Mia-AiLab/Cyber-Frost-35B-EXL3-16GB": qwen38,
+      "Mia-AiLab/Cyber-Frost-35B-EXL3-3.0bpw": qwen38,
+      "Mia-AiLab/Cyber-Frost-35B-EXL3-3.5bpw": qwen38,
+      "Mia-AiLab/Cyber-Frost-35B-EXL3-24GB": qwen38,
       "0xzknw/Inkling-2-Mini-EXL3-3.33bpw": [[1.0, 0, 1, 1, 0]],
       "0xzknw/MiniCPM5-15B-A2.5B-EXL3-4.55bpw": [[1.0, 0, 0.95, 1, 0], [0.7, 20, 0.8, 1, 1.5], [0.7, 0, 0.95, 1.05, 0]],
     ]
@@ -606,6 +612,7 @@ extension StudioModel {
       ("Qwen4-35B-A3B-EXL3-2.46bpw", "0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw"),
       ("Qwen4-35B-A3B-EXL3-2.0bpw-0123abcd", "Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw"),
       ("Qwen4-35B-A3B-EXL3-16GB-0123abcd", "Mia-AiLab/Qwen4-35B-A3B-EXL3-16GB"),
+      ("Cyber-Frost-35B-EXL3-2.0bpw-a4b70362", "Mia-AiLab/Cyber-Frost-35B-EXL3-2.0bpw"),
     ] {
       try check(SamplingPresets.repository(name: folder, path: "/m/" + folder) == repository,
         "Qwen4 download resolved to the wrong repository: " + folder)

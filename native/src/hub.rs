@@ -1673,6 +1673,131 @@ fn cleanup_download_stage(stage: &Path, remove: impl FnOnce(&Path) -> std::io::R
     }
 }
 
+// ENGINE-2026-12-08-TOKENIZER-COMPANIONS: some EXL3 releases (Mia-AiLab/Cyber-Frost-35B-EXL3-*)
+// ship only `tokenizer_config.json`, while the engine always reads `tokenizer.json`. Their model
+// card names the source model as `base_model`; walk that chain (Cyber-Frost -> Blackfrost-AI ->
+// Qwen/Qwen4-35B-A3B) to the first repository with a `tokenizer.json`, at its root or in the
+// `tokenizer-compat/` folder Qwen4 uses, and install it pinned to that commit's content identity.
+const COMPANION_HOPS: usize = 3;
+const COMPANION_FOLDERS: [&str; 2] = ["", "tokenizer-compat/"];
+
+/// The `base_model` entries of a model card's YAML front matter, as a scalar or a list.
+fn readme_base_models(readme: &str) -> Vec<String> {
+    let mut lines = readme.lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return Vec::new();
+    }
+    let clean = |value: &str| {
+        value
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .to_owned()
+    };
+    let mut result = Vec::new();
+    let mut in_list = false;
+    for line in lines {
+        if line.trim_end() == "---" {
+            break;
+        }
+        if in_list {
+            if let Some(item) = line.trim_start().strip_prefix("- ")
+                && line.starts_with([' ', '-'])
+            {
+                result.push(clean(item));
+                continue;
+            }
+            in_list = false;
+        }
+        if let Some(value) = line.strip_prefix("base_model:") {
+            let value = value.trim();
+            if value.is_empty() {
+                in_list = true;
+            } else if let Some(items) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+                result.extend(items.split(',').map(clean));
+            } else {
+                result.push(clean(value));
+            }
+        }
+    }
+    // A model card is remote text: also refuse dot segments, which would walk the API path.
+    result.retain(|repo| valid_repo(repo) && repo.split('/').all(|part| !part.starts_with('.')));
+    result
+}
+
+/// The folder (`""` or `"tokenizer-compat/"`) whose `tokenizer.json` a repository provides.
+fn companion_folder<'a>(files: impl Fn(&str) -> bool) -> Option<&'a str> {
+    COMPANION_FOLDERS
+        .into_iter()
+        .find(|folder| files(&format!("{folder}tokenizer.json")))
+}
+
+/// Companion files missing from the selected checkpoint: `tokenizer.json`, and the chat template
+/// when neither a `chat_template*` file nor a `tokenizer_config.json` string template is present.
+fn missing_companions(
+    selected: &BTreeMap<String, String>,
+    config_has_template: bool,
+) -> Vec<&'static str> {
+    let mut missing = Vec::new();
+    if !selected.contains_key("tokenizer.json") {
+        missing.push("tokenizer.json");
+        if !config_has_template
+            && !selected
+                .keys()
+                .any(|name| name.starts_with("chat_template"))
+        {
+            missing.push("chat_template.jinja");
+        }
+    }
+    missing
+}
+
+/// `(repository, commit, [(local name, remote file)])`.
+type Companions = (String, String, Vec<(&'static str, RepoFile)>);
+
+/// The companions from the first `base_model` ancestor with
+/// a `tokenizer.json`; `missing` always starts with `tokenizer.json`.
+fn resolve_companions(readme: &str, missing: &[&'static str]) -> Result<Companions> {
+    let mut readme = readme.to_owned();
+    for _ in 0..COMPANION_HOPS {
+        let Some(base) = readme_base_models(&readme).into_iter().next() else {
+            break;
+        };
+        let metadata = info(&base, "main")
+            .with_context(|| format!("reading the tokenizer of base model {base}"))?;
+        let mut files: BTreeMap<_, _> = metadata
+            .siblings
+            .into_iter()
+            .map(|file| (file.rfilename.clone(), file))
+            .collect();
+        if let Some(folder) = companion_folder(|name| files.contains_key(name)) {
+            let companions = missing
+                .iter()
+                .filter_map(|local| {
+                    files
+                        .remove(&format!("{folder}{local}"))
+                        .map(|file| (*local, file))
+                })
+                .collect();
+            return Ok((base, metadata.sha, companions));
+        }
+        readme = match files.get("README.md") {
+            Some(file) if file.size > 0 && file.size <= 256_000 => String::from_utf8_lossy(&get(
+                &format!(
+                    "https://huggingface.co/{}/resolve/{}/README.md",
+                    encode(&base),
+                    encode(&metadata.sha)
+                ),
+                256_000,
+            )?)
+            .into_owned(),
+            _ => break,
+        };
+    }
+    bail!(
+        "this repository has no tokenizer.json and none of its base models (model card `base_model`) provides one"
+    )
+}
+
 fn run_download(
     request: &PendingDownload,
     registry_path: &Path,
@@ -1734,6 +1859,17 @@ fn run_download(
             .context("selected checkpoint file disappeared")?
             .content_identity()?;
     }
+    // Resolve before any transfer: a checkpoint without tokenizer.json can never load.
+    let companions = if selected.files.contains_key("tokenizer.json") {
+        None
+    } else {
+        let (base, commit, files) =
+            resolve_companions(&detail.readme, &["tokenizer.json", "chat_template.jinja"])?;
+        for (_, file) in &files {
+            file.content_identity()?;
+        }
+        Some((base, commit, files))
+    };
     let snapshot = stage.join("snapshot");
     let cancelled = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&cancelled))?;
@@ -1771,6 +1907,44 @@ fn run_download(
         )?;
     }
 
+    let mut extra = Vec::new();
+    if let Some((base, commit, files)) = companions {
+        let config_has_template = selected
+            .files
+            .get("tokenizer_config.json")
+            .and_then(|remote| fs::read(snapshot.join(remote)).ok())
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|config| config["chat_template"].is_string());
+        let missing = missing_companions(&selected.files, config_has_template);
+        let directory = snapshot.join(".companions");
+        fs::create_dir_all(&directory)?;
+        for (local, file) in files {
+            if !missing.contains(&local) {
+                continue;
+            }
+            let target = directory.join(local);
+            ensure_checkpoint_file(
+                &format!(
+                    "https://huggingface.co/{}/resolve/{}/{}?download=true",
+                    encode(&base),
+                    encode(&commit),
+                    encode(&file.rfilename)
+                ),
+                &file,
+                &target,
+                &cancelled,
+                |phase| {
+                    progress(
+                        directory_bytes(&snapshot).min(request.size_bytes),
+                        request.size_bytes,
+                        phase,
+                    )
+                },
+            )?;
+            extra.push((local, file, target));
+        }
+    }
+
     progress(request.size_bytes, request.size_bytes, "verify");
     check_download_cancelled(&cancelled)?;
     let assembled = stage.join("model");
@@ -1789,6 +1963,14 @@ fn run_download(
             "checkpoint content changed before publication"
         );
         fs::hard_link(&source, &target).or_else(|_| fs::copy(&source, &target).map(|_| ()))?;
+    }
+    for (local, file, source) in &extra {
+        ensure!(
+            file.matches(source, &cancelled)?,
+            "tokenizer companion changed before publication"
+        );
+        let target = assembled.join(local);
+        fs::hard_link(source, &target).or_else(|_| fs::copy(source, &target).map(|_| ()))?;
     }
     crate::checkpoint::inspect(&assembled)?;
     let destination = PathBuf::from(&request.destination);
@@ -2185,6 +2367,102 @@ mod tests {
         assert_eq!(preview.kv_bytes_per_token, None);
         assert!(
             !model_preview(&serde_json::json!({"model_type":"minicpm5"})).architecture_supported
+        );
+    }
+
+    /// Network: `cargo test --lib --features mlx,chat cyber_frost_companions -- --ignored`.
+    #[test]
+    #[ignore = "reads Hugging Face"]
+    fn cyber_frost_companions_resolve_to_qwen4_tokenizer_compat() {
+        let detail = details(
+            "Mia-AiLab/Cyber-Frost-35B-EXL3-2.0bpw",
+            Some("5aa672cf18dd901fdde529066e79654e71f5b2a2"),
+        )
+        .unwrap();
+        let variant = &detail.variants[0];
+        assert!(!variant.files.contains_key("tokenizer.json"));
+        let (base, commit, files) =
+            resolve_companions(&detail.readme, &["tokenizer.json", "chat_template.jinja"]).unwrap();
+        assert_eq!(base, "Qwen/Qwen4-35B-A3B");
+        assert_eq!(commit.len(), 40);
+        let names: Vec<_> = files
+            .iter()
+            .map(|(local, file)| (*local, file.rfilename.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("tokenizer.json", "tokenizer-compat/tokenizer.json"),
+                (
+                    "chat_template.jinja",
+                    "tokenizer-compat/chat_template.jinja"
+                ),
+            ]
+        );
+        // Same bytes as the tokenizer.json Mia-AiLab ships with its plain Qwen4 builds.
+        assert_eq!(
+            files[0].1.content_identity().unwrap(),
+            (
+                "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e",
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn tokenizer_companions_follow_the_model_card_and_fill_only_gaps() {
+        // The real Mia-AiLab/Cyber-Frost-35B-EXL3-2.0bpw front matter (5aa672cf).
+        let card = "---\nbase_model: Blackfrost-AI/Cyber-Frost-35B\nbase_model_relation: quantized\nlicense: apache-2.0\ntags:\n- exl3\n---\n# Cyber-Frost";
+        assert_eq!(readme_base_models(card), ["Blackfrost-AI/Cyber-Frost-35B"]);
+        assert_eq!(
+            readme_base_models(
+                "---\nbase_model:\n- 'Qwen/Qwen4-35B-A3B'\n  - \"a/b\"\ntags:\n- c/d\n---"
+            ),
+            ["Qwen/Qwen4-35B-A3B", "a/b"]
+        );
+        assert_eq!(
+            readme_base_models("---\nbase_model: [x/y, \"z/w\"]\n---"),
+            ["x/y", "z/w"]
+        );
+        // No front matter, a key outside it, or an invalid repository name yields nothing.
+        assert!(readme_base_models("base_model: x/y").is_empty());
+        assert!(readme_base_models("---\ntitle: t\n---\nbase_model: x/y").is_empty());
+        assert!(readme_base_models("---\nbase_model: ../etc\n---").is_empty());
+        assert!(readme_base_models("").is_empty());
+
+        // Qwen/Qwen4-35B-A3B keeps its Hugging Face tokenizer in tokenizer-compat/.
+        let qwen4 = [
+            "tiktoken.model",
+            "tokenizer-compat/tokenizer.json",
+            "tokenizer_config.json",
+        ];
+        assert_eq!(
+            companion_folder(|name| qwen4.contains(&name)),
+            Some("tokenizer-compat/")
+        );
+        let root = ["tokenizer.json", "tokenizer-compat/tokenizer.json"];
+        assert_eq!(companion_folder(|name| root.contains(&name)), Some(""));
+        // Blackfrost-AI/Cyber-Frost-35B: tiktoken only, keep walking.
+        assert_eq!(companion_folder(|name| name == "tiktoken.model"), None);
+
+        let selected = |names: &[&str]| -> BTreeMap<String, String> {
+            names
+                .iter()
+                .map(|name| (name.to_string(), name.to_string()))
+                .collect()
+        };
+        let cyber = selected(&["config.json", "tokenizer_config.json"]);
+        assert_eq!(
+            missing_companions(&cyber, false),
+            ["tokenizer.json", "chat_template.jinja"]
+        );
+        // A string template in tokenizer_config.json or a shipped template file is kept.
+        assert_eq!(missing_companions(&cyber, true), ["tokenizer.json"]);
+        let templated = selected(&["config.json", "chat_template.jinja"]);
+        assert_eq!(missing_companions(&templated, false), ["tokenizer.json"]);
+        // A complete checkpoint never borrows anything.
+        assert!(
+            missing_companions(&selected(&["config.json", "tokenizer.json"]), false).is_empty()
         );
     }
 
