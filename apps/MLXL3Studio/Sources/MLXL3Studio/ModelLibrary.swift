@@ -129,6 +129,16 @@ final class ModelLibrary: ObservableObject {
             .init(id: "Mia-AiLab/Qwen4-35B-A3B-EXL3-3.5bpw", label: "3.5 bpw", revision: "df3d72290f7ea7bacfc71d673806552536b80e21"),
             .init(id: "Mia-AiLab/Qwen4-35B-A3B-EXL3-24GB", label: "24 GB", revision: "9db95bc0262e15e2eb0d1efe5330fbe5aebd86b1"),
         ]),
+        // Cyber-Frost 35B (Blackfrost-AI's cybersecurity fine-tune of Qwen4-35B-A3B), same six Mia-AiLab builds.
+        // The repos ship no tokenizer.json: the engine installs Qwen4's from the model card's base_model chain.
+        .init(id: "Mia-AiLab/Cyber-Frost-35B-EXL3-2.0bpw", title: "Cyber-Frost", parameters: "35B · A3B · Qwen4", quantization: "6 quants mcg · Engram SSD", symbol: "shield.lefthalf.filled", revision: "5aa672cf18dd901fdde529066e79654e71f5b2a2", preferredVariant: "", choices: [
+            .init(id: "Mia-AiLab/Cyber-Frost-35B-EXL3-2.0bpw", label: "2.0 bpw", revision: "5aa672cf18dd901fdde529066e79654e71f5b2a2"),
+            .init(id: "Mia-AiLab/Cyber-Frost-35B-EXL3-2.5bpw", label: "2.5 bpw", revision: "e1fb9eb2832f265483b9be4dab2a3588058ab8e3"),
+            .init(id: "Mia-AiLab/Cyber-Frost-35B-EXL3-16GB", label: "16 GB", revision: "914f7cdc0c3fb365809c3186b3d2234442fe4e6c"),
+            .init(id: "Mia-AiLab/Cyber-Frost-35B-EXL3-3.0bpw", label: "3.0 bpw", revision: "39e5f79b7eed5ec54cab1275b62c5ef5c2bbecd9"),
+            .init(id: "Mia-AiLab/Cyber-Frost-35B-EXL3-3.5bpw", label: "3.5 bpw", revision: "297ce0b3b9ee94b34f59fe441c65da8cc33548f6"),
+            .init(id: "Mia-AiLab/Cyber-Frost-35B-EXL3-24GB", label: "24 GB", revision: "a6926b7e733dc832dd752a706078f3545ac72f99"),
+        ]),
         .init(id: "UnstableLlama/Qwen3.6-35B-A3B-exl3-2.49bpw", title: "Qwen3.6", parameters: "35B · A3B", quantization: "2.49 bpw", symbol: "sparkles", revision: "91a4efc46c1fece6426ece167f127d29d075f392", preferredVariant: nil),
         .init(id: "turboderp/Qwen3.8-27B-exl3", title: "Qwen3.8", parameters: "27B", quantization: "2.00 bpw", symbol: "square.stack.3d.up", revision: "e5e1f4b37c77641e465e24adf5f44d01bdd48de2", preferredVariant: nil),
         .init(id: "turboderp/Qwen3.8-Flash-Next-exl3", title: "Qwen3.8", parameters: "Flash Next", quantization: "2.05 bpw · SSD", symbol: "bolt", revision: "65c895314393431c09050b2e04e250836b3a6eb4", preferredVariant: nil),

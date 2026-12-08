@@ -99,6 +99,12 @@ enum SamplingPresets {
         "Mia-AiLab/Qwen4-35B-A3B-EXL3-3.0bpw": qwen38,
         "Mia-AiLab/Qwen4-35B-A3B-EXL3-3.5bpw": qwen38,
         "Mia-AiLab/Qwen4-35B-A3B-EXL3-24GB": qwen38,
+        "Mia-AiLab/Cyber-Frost-35B-EXL3-2.0bpw": qwen38,
+        "Mia-AiLab/Cyber-Frost-35B-EXL3-2.5bpw": qwen38,
+        "Mia-AiLab/Cyber-Frost-35B-EXL3-16GB": qwen38,
+        "Mia-AiLab/Cyber-Frost-35B-EXL3-3.0bpw": qwen38,
+        "Mia-AiLab/Cyber-Frost-35B-EXL3-3.5bpw": qwen38,
+        "Mia-AiLab/Cyber-Frost-35B-EXL3-24GB": qwen38,
         "0xzknw/Inkling-2-Mini-EXL3-3.33bpw": inkling2,
         "0xzknw/MiniCPM5-15B-A2.5B-EXL3-4.55bpw": miniCPM5,
     ]
