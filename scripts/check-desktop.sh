@@ -157,6 +157,16 @@ await_compile() {
     [[ -s "${log}" ]] && cat "${log}"
     if [[ "${code}" != 0 ]]; then
         print -u2 "Compilation ${name} failed with status ${code}"
+        # The other checks compiled in the background: show their failures too, so one
+        # hosted run reports every source the runner's compiler rejects.
+        local other other_code other_seconds
+        for other in "${compile_dir}"/*.status(N); do
+            [[ "${other}" == "${result}" ]] && continue
+            read -r other_code other_seconds < "${other}" || continue
+            [[ "${other_code}" == 0 ]] && continue
+            print -u2 "Compilation ${other:t:r} also failed with status ${other_code}:"
+            head -c 6000 "${other:r}.log" >&2
+        done
         exit 1
     fi
     print "Compiled ${name} in ${seconds} s"
@@ -391,7 +401,9 @@ run_rest() {
     # The Agent's preview and view_image through the real app (WebKit, ImageIO; no model).
     "${test_python}" tests/check-agent-preview.py "${binary_dir}/MLXL3Studio"
     await_compile studio-modes
-    fixture_timeout=180 run_fixture_check "${test_dir}/studio-modes-check" "$PWD/tests/fake-mode-engine.py" | tee "${test_dir}/studio-modes.log"
+    # About 75 s on an M-series Mac; hosted runners took 131 s on 2026-11-26 and over
+    # 180 s once the 2x Lab frames were read (Actions run 48048335695, 12 of 17 frames).
+    fixture_timeout=420 run_fixture_check "${test_dir}/studio-modes-check" "$PWD/tests/fake-mode-engine.py" | tee "${test_dir}/studio-modes.log"
     grep -q "^Studio modes checks passed:" "${test_dir}/studio-modes.log"
     await_compile model-storage
     run_fixture_check "${test_dir}/model-storage-check"
@@ -457,8 +469,13 @@ run_after_preferences() {
     # Agent mode through pi: one real turn of the pinned pi release against a fake server.
     scripts/fetch-pi.sh
     await_compile pi-agent
+    # Its own waits add up to about 155 s (process 25, tree memory 20, fake server 20, real
+    # pi turn 90); a tighter guard would cut it before it reports which one ran out. A
+    # one-thread cooperative pool turns any task that blocks a thread (as PiProcess's pipe
+    # reads once did, hanging 3-core runners) into a hang here, whatever the core count.
+    LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 \
     MLXL3_PI="$PWD/build/pi/pi/pi" MLXL3_TEST_PYTHON="${test_python}" MLXL3_PI_FAKE_SERVER="$PWD/tests/pi-fake-openai.py" \
-        run_fixture_check "${test_dir}/pi-agent-check" | tee "${test_dir}/pi-agent.log"
+        fixture_timeout=240 run_fixture_check "${test_dir}/pi-agent-check" | tee "${test_dir}/pi-agent.log"
     grep -q '^Real pi turn checked' "${test_dir}/pi-agent.log"
     grep -q '^pi agent check passed' "${test_dir}/pi-agent.log"
     await_compile recommendations

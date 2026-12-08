@@ -154,6 +154,9 @@ formatted=(
     tests/test_image21_edit_vision.py
     tests/test_image21_worker.py
     tests/test_kani_ci.py
+    scripts/check_test_counts.py
+    tests/test_check_test_counts.py
+    tests/test_workflows.py
     tests/test_kani_manifest.py
     tests/test_lfm25_quality.py
     tests/test_mtp_model_switch.py
@@ -268,6 +271,7 @@ done
 "$python" -B docs/measurements/flashnext-agent-cache-2026-11-26/test_flash_agent_trial.py
 "$python" -B -m unittest discover -s docs/measurements/flashnext-dflash2-agent-cache-2026-11-27 -p 'test_*.py'
 "$python" -m pytest -q -p no:cacheprovider --import-mode=importlib tests/test_kani_ci.py \
+    tests/test_check_test_counts.py tests/test_workflows.py \
     docs/measurements/post-p08-dense-epilogue-20261031/bounded_guard_selftest.py \
     "$cold"/gpu_runner_selftest.py \
     docs/measurements/decode-profile-20261031/natural-r2/attribution-partial/test_analysis_contracts.py \

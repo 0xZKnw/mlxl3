@@ -360,15 +360,28 @@ import Foundation
     serverProcess.executableURL = URL(fileURLWithPath: python)
     serverProcess.arguments = ["-I", server.path, portFile.path, log.path]
     serverProcess.standardOutput = FileHandle.nullDevice
+    let serverErrors = root.appendingPathComponent("server.err")
+    FileManager.default.createFile(atPath: serverErrors.path, contents: nil)
+    serverProcess.standardError = try FileHandle(forWritingTo: serverErrors)
     try serverProcess.run()
     defer { if serverProcess.isRunning { serverProcess.terminate(); serverProcess.waitUntilExit() } }
     var port: Int?
-    let portDeadline = Date().addingTimeInterval(20)
-    while port == nil && Date() < portDeadline {
+    let portStarted = Date()
+    let portDeadline = portStarted.addingTimeInterval(20)
+    while port == nil && serverProcess.isRunning && Date() < portDeadline {
       port = (try? String(contentsOf: portFile, encoding: .utf8)).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
       if port == nil { try await Task.sleep(for: .milliseconds(50)) }
     }
-    guard let port else { check(false, "fake server started"); return true }
+    guard let port else {
+      // Say why: still starting, exited, or written somewhere else.
+      let running = serverProcess.isRunning
+      let errors = (try? String(contentsOf: serverErrors, encoding: .utf8)) ?? ""
+      let files = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+      check(false, "fake server started: \(python) after \(Int(Date().timeIntervalSince(portStarted))) s, "
+        + (running ? "still running" : "exit \(serverProcess.terminationStatus)")
+        + ", files \(files.sorted()), stderr: \(errors.suffix(1500))")
+      return true
+    }
     let agent = root.appendingPathComponent("agent")
     let sessions = root.appendingPathComponent("sessions")
     let work = root.appendingPathComponent("task", isDirectory: true)
@@ -400,7 +413,7 @@ import Foundation
     check(starts.count == 2 && starts.allSatisfy { $0.toolCallID == "call_1" } && starts[0].arguments == nil
           && starts[1].arguments?.text.contains("echo hello") == true,
           "announced call: row by name, then the same row with its arguments: \(starts.map { ($0.toolCallID ?? "", $0.arguments?.text ?? "nil") })")
-    check(events.firstIndex { $0.type == "tool_start" }! < events.firstIndex { $0.type == "context_usage" } ?? .max,
+    check((events.firstIndex { $0.type == "tool_start" } ?? .max) < (events.firstIndex { $0.type == "context_usage" } ?? .max),
           "the row appears before the model's reply ends")
     check(events.first { $0.type == "tool_result" }?.text?.contains("a.txt") == true, "tool output shown")
     check(events.last?.assistantContext == "Done: a.txt written.", "final answer")

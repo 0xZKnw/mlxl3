@@ -16,8 +16,8 @@
     {
       "windows": "apps/MLXL3Windows/core/src/hub.rs",
       "native": "native/src/hub.rs",
-      "reviewed_blob": "a734115133ceb15342560cb369751d9fc333a731",
-      "not_ported": "The Mac catalog itself (MLX models, MTP heads, DFlash/DSpark drafters, d1, MiniCPM5); Windows lists EXL3 repositories. Download staging, pinning and file-name checks are the shared part. qwen4_moe in the Mac model types and cache preview; shards listed by an index under other names than model* (SourceHat Qwen4 MLX checkpoints, Mac only; EXL3 repositories name their shards model-*). Repositories without quantization_config.json, selected from config.json + model.safetensors.index.json and confirmed by the EXL3 summary embedded in config.json (Mia-AiLab Qwen4 builds; the Windows engine has no Qwen4 path yet)."
+      "reviewed_blob": "92d9ed1536200adc18cc7d6f283ee4644b31280d",
+      "not_ported": "The Mac catalog itself (MLX models, MTP heads, DFlash/DSpark drafters, d1, MiniCPM5); Windows lists EXL3 repositories. Download staging, pinning and file-name checks are the shared part. qwen4_moe in the Mac model types and cache preview; shards listed by an index under other names than model* (SourceHat Qwen4 MLX checkpoints, Mac only; EXL3 repositories name their shards model-*). Repositories without quantization_config.json, selected from config.json + model.safetensors.index.json and confirmed by the EXL3 summary embedded in config.json (Mia-AiLab Qwen4 builds; the Windows engine has no Qwen4 path yet). Tokenizer companions from the model card's base_model chain for EXL3 repositories without tokenizer.json (Mia-AiLab Cyber-Frost, Qwen4-based: same reason)."
     }
   ]
 }

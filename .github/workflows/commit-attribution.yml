@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 5
     steps:
       # Full commit history without file contents, except this check's scripts.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           filter: blob:none

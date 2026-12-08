@@ -20,13 +20,13 @@ jobs:
     env:
       MLXL3_SCREENSHOTS: test-results
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "24.20.0"
           cache: npm
           cache-dependency-path: website/package-lock.json
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         id: installer_python
         with:
           python-version: "3.13.9"
@@ -50,7 +50,7 @@ jobs:
       - run: npm test
         env:
           MLXL3_TEST_PYTHON: ${{ steps.installer_python.outputs.python-path }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: website-screenshots
@@ -60,11 +60,11 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "24.20.0"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         id: installer_python
         with:
           python-version: "3.13.9"

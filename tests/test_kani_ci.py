@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -93,7 +94,8 @@ def test_invalid_parts_are_rejected(value):
 
 
 def test_workflow_matrix_runs_every_part_of_all_proofs_exactly_once():
-    workflow = (ROOT / ".github/workflows/rust.yml").read_text()
+    workflow = (ROOT / ".github/workflows/kani.yml").read_text()
+    assert "kani" not in (ROOT / ".github/workflows/rust.yml").read_text().lower()
     entries = re.findall(
         r"^\s+- \{ shard: (\w+), part: (\d+), parts: (\d+) \}$", workflow, re.MULTILINE
     )
@@ -112,7 +114,15 @@ def test_workflow_matrix_runs_every_part_of_all_proofs_exactly_once():
         assert count <= len(ci.select_names(names, shard))
     assert "--shard ${{ matrix.shard }} --balance measured" in workflow
     assert "--part ${{ matrix.part }}/${{ matrix.parts }}" in workflow
+    workers = re.findall(r"--workers (\d+)", workflow)
+    assert len(workers) == 1 and 1 <= int(workers[0]) <= ci.MAX_WORKERS
     assert "continue-on-error" not in workflow
+    # The proofs only read the crate and the orchestration: every path the
+    # workflow filters on must exist, and the crate sources must be among them.
+    paths = re.findall(r"^      - ([\w./*-]+)$", workflow, re.MULTILINE)
+    assert {"native/**", "Cargo.toml", "Cargo.lock", "build.rs", "scripts/kani_ci.py"} <= set(paths)
+    for path in paths:
+        assert list(ROOT.glob(path.replace("/**", ""))) or (ROOT / path).exists(), path
 
 
 def test_measured_parts_partition_all_proofs_and_bound_the_longest_part():
@@ -542,9 +552,11 @@ def test_parser_loop_discovery_fails_closed_on_invalid_or_ambiguous_inventory(ch
 def test_parser_discovery_and_verification_share_the_harness_deadline(tmp_path, monkeypatch):
     now = [0.0]
     budgets = []
+    environments = []
 
-    def run(command, log, timeout):
+    def run(command, log, timeout, env=None, on_start=None):
         budgets.append(timeout)
+        environments.append(env)
         log.write_text(parser_loops() if "--show-loops" in command else success(ci.PARSER_HARNESS))
         now[0] += 2
         return {"status": "completed", "seconds": 2, "returncode": 0}
@@ -552,8 +564,12 @@ def test_parser_discovery_and_verification_share_the_harness_deadline(tmp_path, 
     monkeypatch.setattr(ci.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(ci, "run_process", run)
     record = {"name": ci.PARSER_HARNESS, "command": ["cargo", "--output-format", "regular"]}
-    assert ci.execute_proof(record, tmp_path / "proof.log", 10, 7)["status"] == "completed"
+    worker = {"CARGO_TARGET_DIR": str(tmp_path / "worker")}
+    result = ci.execute_proof(record, tmp_path / "proof.log", 10, 7, env=worker)
+    assert result["status"] == "completed"
     assert budgets == [7, 5]
+    # Loop discovery and verification both build in the worker's own directory.
+    assert environments == [worker, worker]
     assert record["command"][-2] == "--unwindset"
     assert record["loop_inventory"]["status"] == "completed"
 
@@ -625,11 +641,18 @@ def fake_cargo(tmp_path, monkeypatch):
         "  Path('kani-list.json').write_text(os.environ['FAKE_INVENTORY'])\n"
         " sys.exit(0)\n"
         "name = sys.argv[sys.argv.index('--harness') + 1]\n"
+        "begin = time.time()\n"
+        "if os.environ.get('FAKE_DELAY'): time.sleep(float(os.environ['FAKE_DELAY']))\n"
+        "with open('calls.log', 'a') as calls:\n"
+        " target = os.environ.get('CARGO_TARGET_DIR', '')\n"
+        " copied = Path(target, 'kani', 'marker').exists() if target else False\n"
+        " calls.write(f'{name}\\t{target}\\t{copied}\\t{begin}\\t{time.time()}\\n')\n"
         "if '--show-loops' in sys.argv:\n"
         " print(os.environ['FAKE_LOOPS']); sys.exit(0)\n"
         "if name.endswith('tuning_never_selects_missing_or_slower_candidate') and '--verbose' in sys.argv: sys.exit(101)\n"
         "if os.environ.get('FAKE_SLEEP'):\n"
         " Path('started').write_text(str(os.getpid()))\n"
+        " with open('started.pids', 'a') as pids: pids.write(f'{os.getpid()}\\n')\n"
         " time.sleep(30)\n"
         "if name == os.environ.get('FAKE_EMPTY'): sys.exit(0)\n"
         f"if name == {ci.PARSER_HARNESS!r}: print('  - Stub: super :: parse_slot_capacity -> proof_two_byte_capacity')\n"
@@ -801,6 +824,226 @@ def test_termination_saves_incomplete_verdict_and_reaps_child(fake_cargo, monkey
         assert report["status"] == "failure"
         assert report["proofs"][0]["status"] == "interrupted"
         assert report["proofs"][1]["status"] == "pending"
+    finally:
+        if runner.poll() is None:
+            runner.kill()
+        runner.wait()
+
+
+def calls():
+    rows = [line.split("\t") for line in Path("calls.log").read_text().splitlines()]
+    return [
+        (name, target, copied == "True", float(a), float(b)) for name, target, copied, a, b in rows
+    ]
+
+
+@pytest.mark.parametrize("value", ["0", "9", "-1", "01", "a", "", "1.5"])
+def test_invalid_worker_counts_are_rejected(value):
+    with pytest.raises(argparse.ArgumentTypeError, match="workers"):
+        ci.worker_count(value)
+    assert [ci.worker_count(str(n)) for n in range(1, ci.MAX_WORKERS + 1)] == list(
+        range(1, ci.MAX_WORKERS + 1)
+    )
+
+
+def test_workers_start_longest_recorded_proof_first():
+    records = [{"name": n} for n in ["d", "a", "c", "new", "b"]]
+    seconds = {"a": 10.0, "b": 6.0, "c": 5.0, "d": 6.0}
+    order = [records[i]["name"] for i in ci.longest_first(records, seconds)]
+    # Independent oracle: the unrecorded proof weighs the median (6.0); ties by name.
+    assert order == ["a", "b", "d", "new", "c"]
+    assert ci.longest_first([], seconds) == []
+
+
+@pytest.mark.parametrize("workers", [2, 3])
+def test_workers_verify_each_proof_once_in_its_own_copy_of_the_build(
+    fake_cargo, monkeypatch, workers
+):
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    Path("target/kani").mkdir(parents=True)
+    Path("target/kani/marker").write_text("listed build")
+    monkeypatch.setenv("FAKE_DELAY", "0.2")
+    args = ["--shard", "core", "--report-dir"]
+    assert ci.main([*args, "serial"]) == 0
+    serial = json.loads(Path("serial/report.json").read_text())
+    Path("calls.log").unlink()
+    assert ci.main([*args, "parallel", "--workers", str(workers)]) == 0
+    report = json.loads(Path("parallel/report.json").read_text())
+    assert report["workers"] == workers and report["status"] == "success"
+    # Same proofs, same order and verdicts as one worker; each ran exactly once.
+    assert [(r["name"], r["status"]) for r in report["proofs"]] == [
+        (r["name"], r["status"]) for r in serial["proofs"]
+    ]
+    ran = calls()
+    assert sorted(name for name, *_ in ran) == sorted(r["name"] for r in report["proofs"])
+    target = Path("target").resolve()
+    by_worker = {}
+    for record in report["proofs"]:
+        by_worker.setdefault(record["worker"], []).append(record["name"])
+    assert set(by_worker) == set(range(workers))
+    for name, directory, copied, *_ in ran:
+        worker = next(r["worker"] for r in report["proofs"] if r["name"] == name)
+        if worker == 0:
+            assert directory == "" and not copied
+        else:
+            assert directory == str(target / "kani-workers" / str(worker)) and copied
+    # The proofs really overlapped, never beyond the worker count.
+    events = sorted([(a, 1) for *_, a, _ in ran] + [(b, -1) for *_, b in ran])
+    level = peak = 0
+    for _, change in events:
+        level += change
+        peak = max(peak, level)
+    assert 2 <= peak <= workers
+
+
+@pytest.mark.parametrize("workers", [2, 3])
+def test_long_proofs_run_alone_and_the_rest_overlap(tmp_path, monkeypatch, workers):
+    long = ci.EXCLUSIVE_SECONDS
+    seconds = {"heavy": long * 2, "edge": long, "mid": long - 1, "m2": 50.0, "m3": 40.0}
+    seconds |= {f"s{i}": 10.0 + i for i in range(6)}
+    names = ["s3", "m2", "heavy", "s0", "mid", "s5", "edge", "m3", "s1", "s2", "s4"]
+    records = [{"name": n, "status": "pending"} for n in names]
+    report = {"status": "incomplete", "proofs": records}
+    spans, guard = {}, threading.Lock()
+
+    def execute(record, log, timeout, deadline, env=None, on_start=None):
+        begin = time.monotonic()
+        time.sleep(0.05)
+        with guard:
+            spans[record["name"]] = (begin, time.monotonic())
+        log.write_text(success(record["name"]))
+        return {"status": "success", "seconds": 0.05}
+
+    monkeypatch.setattr(ci, "measured_seconds", lambda: seconds)
+    monkeypatch.setattr(ci, "execute_proof", execute)
+    environments = [None] + [dict(os.environ)] * (workers - 1)
+    assert ci.run_proofs(
+        records,
+        tmp_path,
+        report,
+        tmp_path / "report.json",
+        10,
+        time.monotonic() + 60,
+        environments,
+    )
+    assert sorted(spans) == sorted(names)
+    assert all(r["status"] == "success" for r in records)
+
+    def overlap(a, b):
+        return spans[a][0] < spans[b][1] and spans[b][0] < spans[a][1]
+
+    # Independent oracle from the recorded lengths: at or over the threshold, alone.
+    exclusive = [n for n in names if seconds[n] >= long]
+    assert sorted(exclusive) == ["edge", "heavy"]
+    for name in exclusive:
+        assert not any(overlap(name, other) for other in names if other != name), name
+    # Longest first: nothing starts before the exclusive proofs have finished.
+    assert max(spans[n][1] for n in exclusive) <= min(
+        spans[n][0] for n in names if n not in exclusive
+    )
+    shared = [n for n in names if n not in exclusive]
+    assert any(overlap(a, b) for a in shared for b in shared if a < b)
+
+
+def test_a_crashed_worker_neither_hangs_the_others_nor_passes(tmp_path, monkeypatch):
+    seconds = {"heavy": ci.EXCLUSIVE_SECONDS * 2, "a": 20.0, "b": 10.0, "c": 5.0}
+    records = [{"name": n, "status": "pending"} for n in ["c", "heavy", "a", "b"]]
+    report = {"status": "incomplete", "proofs": records}
+
+    def execute(record, log, timeout, deadline, env=None, on_start=None):
+        if record["name"] == "heavy":  # exclusive: the others wait for it
+            raise RuntimeError("worker crash")
+        log.write_text(success(record["name"]))
+        return {"status": "success", "seconds": 0.01}
+
+    monkeypatch.setattr(ci, "measured_seconds", lambda: seconds)
+    monkeypatch.setattr(ci, "execute_proof", execute)
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)
+    outcome = []
+    runner = threading.Thread(
+        target=lambda: outcome.append(
+            ci.run_proofs(
+                records,
+                tmp_path,
+                report,
+                tmp_path / "report.json",
+                10,
+                time.monotonic() + 60,
+                [None, dict(os.environ)],
+            )
+        ),
+        daemon=True,
+    )
+    runner.start()
+    runner.join(10)
+    assert not runner.is_alive(), "a crashed worker blocked the others"
+    assert outcome == [False] and report["status"] == "failure"
+    assert {r["name"]: r["status"] for r in records} == {
+        "heavy": "running",
+        "a": "success",
+        "b": "success",
+        "c": "success",
+    }
+
+
+def test_parallel_failure_stays_isolated_and_fails_the_aggregate(fake_cargo, monkeypatch):
+    monkeypatch.setenv("FAKE_FAIL", "core::a")
+    assert ci.main(["--shard", "core", "--report-dir", "results", "--workers", "3"]) == 1
+    report = json.loads(Path("results/report.json").read_text())
+    assert report["status"] == "failure"
+    failed = [r["name"] for r in report["proofs"] if r["status"] != "success"]
+    assert failed == ["core::a"]
+    assert len(report["proofs"]) > 3
+
+
+def test_parallel_deadline_marks_every_unstarted_proof_failed(tmp_path):
+    records = [{"name": f"p{i}", "status": "pending"} for i in range(5)]
+    report = {"status": "incomplete", "proofs": records}
+    environments = [None, dict(os.environ), dict(os.environ)]
+    assert not ci.run_proofs(
+        records, tmp_path, report, tmp_path / "report.json", 1, 0, environments
+    )
+    assert [r["status"] for r in records] == ["budget_exhausted"] * 5
+
+
+# allocator has no proof recorded at EXCLUSIVE_SECONDS, so three run together;
+# core starts with one, which runs alone while the other workers wait.
+@pytest.mark.parametrize(("shard", "running"), [("allocator", 3), ("core", 1)])
+def test_parallel_termination_reaps_every_running_proof(fake_cargo, monkeypatch, shard, running):
+    seconds = ci.measured_seconds()
+    exclusive = [
+        n
+        for n in ci.select_names(ci.required_names(), shard)
+        if seconds.get(n, 0) >= ci.EXCLUSIVE_SECONDS
+    ]
+    assert bool(exclusive) == (running == 1)
+    monkeypatch.setenv("FAKE_SLEEP", "1")
+    command = [sys.executable, str(ROOT / "scripts/kani_ci.py"), "--shard", shard]
+    runner = subprocess.Popen(
+        [*command, "--report-dir", "results", "--workers", "3"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        pids = []
+        while len(pids) < running and time.monotonic() < deadline:
+            if Path("started.pids").exists():
+                pids = Path("started.pids").read_text().split()
+            time.sleep(0.01)
+        time.sleep(0.5)  # no further proof may start beside them
+        pids = Path("started.pids").read_text().split()
+        assert len(pids) == running
+        runner.send_signal(signal.SIGTERM)
+        assert runner.wait(timeout=10) == 1
+        for pid in pids:
+            with pytest.raises(ProcessLookupError):
+                os.kill(int(pid), 0)
+        report = json.loads(Path("results/report.json").read_text())
+        statuses = [r["status"] for r in report["proofs"]]
+        assert report["status"] == "failure"
+        assert statuses.count("interrupted") == running, sorted(set(statuses))
+        assert set(statuses) == {"interrupted", "pending"}
     finally:
         if runner.poll() is None:
             runner.kill()

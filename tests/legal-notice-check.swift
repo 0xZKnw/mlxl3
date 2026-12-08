@@ -6,7 +6,10 @@ import Foundation
         var checks = 0
         func check(_ condition: @autoclosure () -> Bool, _ message: String) {
             checks += 1
-            precondition(condition(), message)
+            // Evaluated first: the compiler of Xcode 26.6 (the hosted runner default) rejects passing the
+            // autoclosure on into precondition's own (SendingRisksDataRace).
+            let passed = condition()
+            precondition(passed, message)
         }
         let repo = "https://github.com/0xZKnw/mlxl3"
         check(LegalNotice.licenseIdentifier == "GPL-3.0-or-later", "Wrong license identifier")

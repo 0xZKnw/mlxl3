@@ -1,9 +1,34 @@
 name: EXL3 conversion contracts
 
+# The converter, its Python harnesses and fixtures; engine, app and prose
+# changes skip it. The daily run on main checks everything regardless.
 on:
   push:
     branches: [main]
+    paths:
+      - src/**
+      - scripts/**
+      - benchmarks/**
+      - tests/**
+      - apps/MLXL3Studio/Vendor/**
+      - docs/measurements/quant-*/**
+      - pyproject.toml
+      - packaging/**
+      - .github/workflows/quantization.yml
   pull_request:
+    paths:
+      - src/**
+      - scripts/**
+      - benchmarks/**
+      - tests/**
+      - apps/MLXL3Studio/Vendor/**
+      - docs/measurements/quant-*/**
+      - pyproject.toml
+      - packaging/**
+      - .github/workflows/quantization.yml
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,34 +39,17 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  inkling-fixtures:
+  # The miniature Inkling and Qwen Flash reference models share one torch
+  # install; tests/test_quantization_studio.py runs once for both.
+  reference-fixtures:
     runs-on: macos-26
-    timeout-minutes: 15
-    env:
-      HF_HUB_OFFLINE: '1'
-      PYTHONPATH: scripts:benchmarks
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-      - name: Install CPU oracle and test dependencies
-        run: python -m pip install torch==2.15.0 transformers==5.24.0 numpy==2.5.5 safetensors==0.8.0 tokenizers==0.23.3 pytest==9.1.1
-      - name: Check the Studio and the miniature reference models offline
-        run: |
-          python -m pytest -q tests/test_quantization_studio.py tests/test_physical_inkling_conversion.py
-          python tests/physical_inkling_conversion.py --fixture-only --output build/inkling-dense
-          python tests/physical_inkling_conversion.py --fixture-only --variant sparse --output build/inkling-sparse
-  qwen-flash-fixtures:
-    runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       HF_HUB_OFFLINE: '1'
       PYTHONPATH: tests:scripts:benchmarks
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: pip
@@ -50,8 +58,14 @@ jobs:
           python -m pip install torch==2.15.0 transformers==5.24.0 numpy==2.5.5
           safetensors==0.8.0 tokenizers==0.23.3 pytest==9.1.1
           crosshair-tool==0.0.101 z3-solver==5.1.0.0
-      - name: Check Studio and the Flash conversion test harness
-        run: python -m pytest -q tests/test_quantization_studio.py tests/test_physical_qwen_flash_conversion.py
+      - name: Check the Studio and the Inkling and Flash conversion harnesses
+        run: |
+          python -m pytest -q tests/test_quantization_studio.py tests/test_physical_inkling_conversion.py \
+            tests/test_physical_qwen_flash_conversion.py
+      - name: Generate the miniature Inkling references offline
+        run: |
+          python tests/physical_inkling_conversion.py --fixture-only --output build/inkling-dense
+          python tests/physical_inkling_conversion.py --fixture-only --variant sparse --output build/inkling-sparse
       - name: Generate the all-expert and sparse Flash references offline
         run: |
           python tests/physical_qwen_flash_conversion.py --fixture-only --variant all --rows 128 --output build/qwen-flash-all
@@ -75,8 +89,8 @@ jobs:
       MLXL3_SKIP_METAL_CHECK: '1'
       PYTHONPATH: src:scripts:benchmarks:tests
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: pip
