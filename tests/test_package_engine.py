@@ -144,16 +144,16 @@ def cli_project(tmp_path):
     shutil.copyfile(Path(engine.__file__).resolve().parents[1] / "LICENSE", root / "LICENSE")
     notices = root / "LICENSES"
     notices.mkdir()
-    for name in ("MTPLX-NOTICE.txt", "TensorFold-NOTICE.txt", "Apache-2.0.txt", "MLX-VLM-MIT.txt"):
+    for name in (
+        "MTPLX-NOTICE.txt",
+        "TensorFold-NOTICE.txt",
+        "Apache-2.0.txt",
+        "MLX-VLM-MIT.txt",
+        "PonyExl3-NOTICE.txt",
+    ):
         shutil.copyfile(
             Path(engine.__file__).resolve().parents[1] / "LICENSES" / name, notices / name
         )
-    notice = root / "apps/MLXL3Studio/Vendor/PonyExl3/NOTICE"
-    notice.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(
-        Path(engine.__file__).resolve().parents[1] / "apps/MLXL3Studio/Vendor/PonyExl3/NOTICE",
-        notice,
-    )
     return root
 
 

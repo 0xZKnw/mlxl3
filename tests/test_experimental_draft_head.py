@@ -13,6 +13,12 @@ spec = importlib.util.spec_from_file_location(
 )
 draft = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(draft)
+reference = importlib.util.module_from_spec(
+    spec := importlib.util.spec_from_file_location(
+        "exl3_reference", Path(__file__).parents[1] / "scripts/exl3_reference.py"
+    )
+)
+spec.loader.exec_module(reference)
 
 
 def test_compact_id_padding_and_invalid_subsets():
@@ -173,9 +179,9 @@ def test_codec_matches_scalar_all_bitrates(k, mcg):
     )
     expected = scalar_inner(packed, k, mcg)
     assert np.array_equal(
-        draft.decode_inner(packed, k, mcg).view(np.uint16), expected.view(np.uint16)
+        reference.decode_inner(packed, k, mcg).view(np.uint16), expected.view(np.uint16)
     )
-    assert np.array_equal(draft.decode_inner(packed.view(np.int16), k, mcg), expected)
+    assert np.array_equal(reference.decode_inner(packed.view(np.int16), k, mcg), expected)
 
 
 @pytest.mark.parametrize("k", range(1, 9))
@@ -184,11 +190,11 @@ def test_mul1_codec_matches_independent_scalar_windows(k):
     packed = rng.integers(0, 65536, (2, 3, 16 * k), dtype=np.uint16)
     expected = scalar_inner(packed, k, False, mul1=True)
     for values in (packed, packed.view(np.int16)):
-        actual = draft.decode_inner(values, k, False, mul1=True)
+        actual = reference.decode_inner(values, k, False, mul1=True)
         assert np.isfinite(actual).all() and actual.size == 1536
         np.testing.assert_array_equal(actual.view(np.uint16), expected.view(np.uint16))
     with pytest.raises(ValueError, match="codebook"):
-        draft.decode_inner(packed, k, True, mul1=True)
+        reference.decode_inner(packed, k, True, mul1=True)
 
 
 def hadamard():
@@ -211,16 +217,16 @@ def test_rotations_scales_orientation_and_chunks(mul1):
     rotation = hadamard()
     out_rotation = np.kron(np.eye(2, dtype=np.float32), rotation)
     expected = (rotation @ inner @ out_rotation).T * su.astype(np.float32) * sv[:, None]
-    full = draft.effective_weight(packed, 6, not mul1, su, sv, mul1=mul1)
+    full = reference.effective_weight(packed, 6, not mul1, su, sv, mul1=mul1)
     np.testing.assert_allclose(full, expected, rtol=5e-5, atol=2e-5)
     chunks = [
-        draft.effective_weight(
+        reference.effective_weight(
             packed[:, i : i + 8], 6, not mul1, su, sv[i * 16 : (i + 8) * 16], mul1=mul1
         )
         for i in (0, 8)
     ]
     assert np.array_equal(np.concatenate(chunks), full)
-    np.testing.assert_allclose(draft.rotate128(draft.rotate128(inner)), inner, atol=2e-5)
+    np.testing.assert_allclose(reference.rotate128(reference.rotate128(inner)), inner, atol=2e-5)
 
 
 def test_chunk_boundaries_and_failures():
@@ -249,14 +255,16 @@ def test_chunk_boundaries_and_failures():
         ((8, 96), "uint16", 6),
     ]:
         with pytest.raises(ValueError):
-            draft.decode_inner(np.zeros(shape, dtype=dtype), k, True)
+            reference.decode_inner(np.zeros(shape, dtype=dtype), k, True)
     with pytest.raises(ValueError):
-        draft.rotate128(np.zeros((2, 127)))
+        reference.rotate128(np.zeros((2, 127)))
     with pytest.raises(ValueError):
-        draft.effective_weight(np.zeros((8, 8, 96), np.uint16), 6, True, np.ones(127), np.ones(128))
+        reference.effective_weight(
+            np.zeros((8, 8, 96), np.uint16), 6, True, np.ones(127), np.ones(128)
+        )
     for mcg, mul1 in [(True, True), (1, False), (False, 0), (None, False)]:
         with pytest.raises(ValueError, match="codebook"):
-            draft.decode_inner(np.zeros((8, 8, 96), np.uint16), 6, mcg, mul1)
+            reference.decode_inner(np.zeros((8, 8, 96), np.uint16), 6, mcg, mul1)
 
 
 @pytest.mark.parametrize("codebook", ["mcg", "mul1"])
@@ -308,7 +316,7 @@ def test_exporter_real_artifact_chunks_and_no_overwrite(tmp_path, monkeypatch, c
         }
         expected = mx.quantize(
             mx.array(
-                draft.effective_weight(
+                reference.effective_weight(
                     packed, 6, codebook == "mcg", su, sv, mul1=codebook == "mul1"
                 ),
                 dtype=mx.float16,

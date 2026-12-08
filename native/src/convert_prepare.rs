@@ -1,9 +1,10 @@
 //! Converter preparation on the CPU: calibration Hessian, damping and block LDL.
 //!
-//! Each step mirrors the maintained NumPy converter operation for operation and calls
+//! Each step mirrors PonyExl3's NumPy converter operation for operation and calls
 //! the Accelerate entry points NumPy itself links (`$NEWLAPACK$ILP64`), so the same
 //! machine produces the same bits. Parity is a tested property, not a guarantee of
-//! the BLAS: `tests/physical_convert_prepare.py` compares against NumPy.
+//! the BLAS: `tests/physical_convert_prepare.py` compares against digests frozen from
+//! the NumPy code (opti.md, CONVERT-RUST C1a and CONVERT-INDEP-20261208).
 use anyhow::{Result, bail, ensure};
 
 /// LDL diagonal block, equal to the LDLQ tile height.

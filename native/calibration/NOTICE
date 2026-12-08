@@ -1,0 +1,22 @@
+Default calibration corpus: WikiText-2 (raw)
+============================================
+
+`wikitext2.txt` in this directory is a ~900 KB excerpt of the WikiText-2 (raw)
+dataset. MLXL3's EXL3 converter (`mlxl3-convert capture-calibration`) uses it
+as the default calibration text, so a conversion works offline without the
+user supplying their own text.
+
+Source : Salesforce/wikitext, configuration `wikitext-2-raw-v1`
+         (https://huggingface.co/datasets/Salesforce/wikitext), derived from
+         Wikipedia.
+Dataset : Merity, Xiong, Bradbury, Socher, "Pointer Sentinel Mixture Models"
+         (2016), arXiv:1609.07843.
+License : Creative Commons Attribution-ShareAlike 3.0 (CC BY-SA 3.0)
+         https://creativecommons.org/licenses/by-sa/3.0/
+
+Modification: a contiguous subset of the `train` split was concatenated into a
+single UTF-8 text file; no content was otherwise altered. The excerpt was
+prepared by the PonyExl3 project (https://github.com/beamivalice/PonyExl3,
+revision 8e7fa6b1556f59fc669e25087903b279b9b0346f) and is redistributed here
+unmodified under CC BY-SA 3.0. This license applies only to this corpus; the
+rest of MLXL3 is licensed separately (see the repository LICENSE).

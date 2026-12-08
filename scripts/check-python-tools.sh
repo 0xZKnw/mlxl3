@@ -99,17 +99,12 @@ formatted=(
     scripts/summarize_flash_profile.py
     scripts/telegram_release.py
     src/mlxl3_quantizer/capture.py
-    src/mlxl3_quantizer/feedback.py
-    src/mlxl3_quantizer/native.py
-    src/mlxl3_quantizer/process.py
     src/mlxl3_quantizer/transforms.py
     tests/cold_legacy_contracts.py
     tests/image21-metal.py
     tests/physical_flash_ar_bridge.py
     tests/physical_flash_nt2.py
     tests/physical_model_ops.py
-    tests/physical_native_converter_host.py
-    tests/physical_native_feedback.py
     tests/physical_qwen_bridge.py
     tests/physical_qwen35_quality.py
     tests/test_build_manifest.py
@@ -165,10 +160,7 @@ formatted=(
     tests/test_native_ar_profile.py
     tests/test_native_ar_profile_analysis.py
     tests/test_native_capture.py
-    tests/test_native_converter_host.py
-    tests/test_native_feedback.py
     tests/test_native_json_process.py
-    tests/test_native_quantizer.py
     tests/test_native_trace_analyzer.py
     tests/test_native_transforms.py
     tests/test_package_engine.py

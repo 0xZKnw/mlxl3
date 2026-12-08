@@ -76,7 +76,8 @@ Interactive `run` supports `/clear` and `/exit` and remains greedy. Its default
 output budget is 128; `--max-tokens 0` continues until EOS or the context limit.
 The Desktop bridge provides the broader sampling/MCP controls. Chat templates
 and tokenization use local model files; unsupported layouts fail explicitly.
-The offline PonyExl3 conversion workflow remains separate and Python-based.
+EXL3 conversion runs in the engine itself (`convert-model`, `capture-calibration`,
+`teacher-logits`; Desktop ships it as `mlxl3-convert`), without PonyExl3 or Python.
 
 `scripts/build-macos-app.sh` builds Rust with `mlx,chat`, builds Swift, bundles
 `mlxl3`, `libmlx.dylib`, `libjaccl.dylib` and `mlx.metallib`, and signs local

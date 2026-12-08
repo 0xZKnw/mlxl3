@@ -7,7 +7,6 @@ import hashlib
 import json
 import math
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -147,50 +146,15 @@ def native_window(
     }
 
 
-def teacher_windows(source, data, tokens, window, destination):
-    import mlx.core as mx
-    from ponyexl3.convert.fixtures import SafetensorIndex
-    from quantize_lfm25_moe import capture_lfm_moe
-
-    count = window_count(tokens, window)
-    vocabulary = json.loads((source / "config.json").read_text())["vocab_size"]
-    with tempfile.TemporaryDirectory(prefix="mlxl3-lfm25-teacher-") as directory:
-        temporary = Path(directory)
-        hidden_path = temporary / "hidden.npy"
-        capture_lfm_moe(
-            source,
-            ["model.layers.0.conv.in_proj"],
-            temporary / "capture",
-            text_path=data,
-            rows=tokens,
-            seq_len=window,
-            max_seqs=count,
-            hidden_output=hidden_path,
-        )
-        hidden = np.load(hidden_path, allow_pickle=False)
-    if hidden.ndim != 3 or hidden.shape[:2] != (count, window) or not np.isfinite(hidden).all():
-        raise ValueError("invalid layerwise BF16 teacher hidden states")
-    weight = mx.array(SafetensorIndex(source).read_tensor("model.embed_tokens.weight")).astype(
-        mx.bfloat16
-    )
-    for number, sequence in enumerate(hidden):
-        logits = mx.array(sequence).astype(mx.bfloat16) @ weight.T
-        values = np.array(logits.astype(mx.float32))
-        if values.shape != (window, vocabulary) or not np.isfinite(values).all():
-            raise ValueError("invalid BF16 teacher logits")
-        np.save(destination / f"teacher-{number:02d}.npy", values)
-        del logits, values
-        mx.clear_cache()
-    del weight
-    mx.clear_cache()
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("quantized", type=Path)
     parser.add_argument("--native-binary", type=Path, required=True)
     parser.add_argument("--data", type=Path, required=True)
+    # `teacher-NN.npy`: FP32 BF16-source logits `[window, vocab]` of each window,
+    # produced beforehand (for example by `mlxl3-convert teacher-logits`).
+    parser.add_argument("--teacher-dir", type=Path, required=True)
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--tokens", type=int, default=2048)
@@ -207,7 +171,7 @@ def main(argv=None):
         "tokens": args.tokens,
         "window": args.window,
         "windows": [],
-        "execution": "layerwise BF16 teacher; native single-token forward, reset each window",
+        "execution": "precomputed BF16 teacher; native single-token forward, reset each window",
         "source": str(args.source),
         "model": str(args.quantized),
         "native_sha256": hashlib.sha256(args.native_binary.read_bytes()).hexdigest(),
@@ -225,19 +189,14 @@ def main(argv=None):
         if len(ids) != args.tokens + 1 or not all(0 <= token < vocabulary for token in ids):
             raise ValueError("evaluation corpus is too short or has invalid token IDs")
         report["token_sha256"] = hashlib.sha256(np.asarray(ids, dtype="<u4").tobytes()).hexdigest()
-        report["stage"] = "BF16 teacher"
-        args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
-        teacher_windows(args.source, args.data, args.tokens, args.window, args.work_dir)
-        import mlx.core as mx
-
-        mx.clear_cache()
-        report["teacher_mlx_active_bytes_after_clear"] = mx.get_active_memory()
         for number in range(count):
             report["stage"] = f"native window {number + 1}/{count}"
             start = number * args.window
             teacher = np.load(
-                args.work_dir / f"teacher-{number:02d}.npy", mmap_mode="r", allow_pickle=False
+                args.teacher_dir / f"teacher-{number:02d}.npy", mmap_mode="r", allow_pickle=False
             )
+            if teacher.shape != (args.window, vocabulary) or not np.isfinite(teacher).all():
+                raise ValueError(f"invalid BF16 teacher logits for window {number + 1}")
             result = native_window(
                 args.native_binary,
                 args.quantized,

@@ -1,0 +1,356 @@
+{
+  "schema": 2,
+  "status": "complete",
+  "parity": true,
+  "set": "full",
+  "oracle": "frozen PonyExl3 8e7fa6b digests",
+  "numpy": "2.5.2",
+  "engine_sha256": "a59f896fc4fb5c4ede8a8fc19e036605354db05545501711f9adbf7ef1b1547b",
+  "cases": [
+    {
+      "case": [
+        300,
+        128,
+        0.025,
+        0.0,
+        "plain"
+      ],
+      "seconds": {
+        "engine_process": 0.32253845800005365
+      },
+      "outcome": "complete",
+      "values": 16384,
+      "different": [],
+      "scalars": {
+        "diag_mean": [
+          8.837484359741211,
+          8.837484359741211
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "5a959e838a899c16850b36dabe3dcc65b756ebf6a335c13a1461d2bca8b0234c",
+      "equal": true
+    },
+    {
+      "case": [
+        1000,
+        256,
+        0.025,
+        0.0,
+        "dead"
+      ],
+      "seconds": {
+        "engine_process": 0.020099041998037137
+      },
+      "outcome": "complete",
+      "values": 65536,
+      "different": [],
+      "scalars": {
+        "diag_mean": [
+          5.218031883239746,
+          5.218031883239746
+        ],
+        "dead": [
+          3,
+          3
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "a7ca5119a83d10d08129899f4f51ed2d395183017c816beee3a45a4c5ce7a867",
+      "equal": true
+    },
+    {
+      "case": [
+        700,
+        384,
+        0.025,
+        0.3,
+        "plain"
+      ],
+      "seconds": {
+        "engine_process": 0.018946124997455627
+      },
+      "outcome": "complete",
+      "values": 147456,
+      "different": [],
+      "scalars": {
+        "diag_mean": [
+          3.914414167404175,
+          3.914414167404175
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "2c1f830936001c621c00b15d1e50637f67ac9371052e65c4fe7fd0b9d2e18704",
+      "equal": true
+    },
+    {
+      "case": [
+        2049,
+        1024,
+        0.025,
+        0.0,
+        "plain"
+      ],
+      "seconds": {
+        "engine_process": 0.03793379200214986
+      },
+      "outcome": "complete",
+      "values": 1048576,
+      "different": [],
+      "scalars": {
+        "diag_mean": [
+          2.1578197479248047,
+          2.1578197479248047
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "b83d67f6399412b645a0c041f0e8e561a047f3caa7cecd2426d780d734af3cd9",
+      "equal": true
+    },
+    {
+      "case": [
+        4096,
+        2048,
+        0.025,
+        0.0,
+        "dead"
+      ],
+      "seconds": {
+        "engine_process": 0.12231754099775571
+      },
+      "outcome": "complete",
+      "values": 4194304,
+      "different": [],
+      "scalars": {
+        "diag_mean": [
+          1.629176139831543,
+          1.629176139831543
+        ],
+        "dead": [
+          3,
+          3
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "d3bb290b650c3b00300835f4c81af4694c5b77668b7b9b0ba6bc18a5486088e0",
+      "equal": true
+    },
+    {
+      "case": [
+        64,
+        128,
+        0.025,
+        0.0,
+        "deficient"
+      ],
+      "seconds": {
+        "engine_process": 0.014453040996158961
+      },
+      "outcome": "complete",
+      "values": 16384,
+      "different": [],
+      "scalars": {
+        "diag_mean": [
+          10.58925724029541,
+          10.58925724029541
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "c8e6ef939f7b5d42639fefd46e809a841dc3dad50b05e17919f02211049d1ea6",
+      "equal": true
+    },
+    {
+      "case": [
+        64,
+        128,
+        1e-07,
+        0.0,
+        "deficient"
+      ],
+      "seconds": {
+        "engine_process": 0.013920500001404434
+      },
+      "outcome": "complete",
+      "values": 16384,
+      "different": [],
+      "scalars": {
+        "diag_mean": [
+          9.616305351257324,
+          9.616305351257324
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "293f8091e454396667315b7808e1905c18c651ba7a35e276f8eea65e2157deef",
+      "equal": true
+    },
+    {
+      "case": [
+        64,
+        128,
+        3e-08,
+        0.0,
+        "deficient"
+      ],
+      "seconds": {
+        "engine_process": 0.013515375001588836
+      },
+      "outcome": "complete",
+      "values": 16384,
+      "different": [],
+      "scalars": {
+        "diag_mean": [
+          7.728031635284424,
+          7.728031635284424
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          1,
+          1
+        ]
+      },
+      "factor_sha256": "27290326b9cdd09cfd7330dcb9bf929a466958981d87df3f716be8375bc410aa",
+      "equal": true
+    },
+    {
+      "case": [
+        200,
+        512,
+        1e-07,
+        0.5,
+        "deficient"
+      ],
+      "seconds": {
+        "engine_process": 0.01838875000248663
+      },
+      "outcome": "complete",
+      "values": 262144,
+      "different": [],
+      "scalars": {
+        "diag_mean": [
+          3.1900980472564697,
+          3.1900980472564697
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "88563391a8c4d853a4054566416d7842e49dcaa411a2739e5d77bc806361b143",
+      "equal": true
+    },
+    {
+      "case": [
+        3,
+        32,
+        0.025,
+        1.0,
+        "plain"
+      ],
+      "seconds": {
+        "engine_process": 0.014715874996909406
+      },
+      "outcome": "complete",
+      "values": 1024,
+      "different": [],
+      "scalars": {
+        "diag_mean": [
+          12.88593578338623,
+          12.88593578338623
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "612c14517f2d6c52a4ff3c9481d66a3b956216ffd95ac6994691ccb85212ce1f",
+      "equal": true
+    },
+    {
+      "case": [
+        9000,
+        7680,
+        0.025,
+        0.0,
+        "plain"
+      ],
+      "seconds": {
+        "engine_process": 2.0438012500017066
+      },
+      "outcome": "complete",
+      "values": 58982400,
+      "different": [],
+      "scalars": {
+        "diag_mean": [
+          1.2536654472351074,
+          1.2536654472351074
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "54f63f8913b5304510e6a9419b78b02c0fb426c76d978a02ce8be53c671798e1",
+      "equal": true
+    }
+  ],
+  "covers": {
+    "retries": true,
+    "rejected": false
+  }
+}

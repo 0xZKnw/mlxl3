@@ -1,4 +1,4 @@
-"""Independent Flash Next oracle: mlx-vlm architecture and upstream PonyExl3.
+"""Independent Flash Next oracle: mlx-vlm architecture and a NumPy EXL3 decoder.
 
 Only selected experts and PLE rows are read. Never instantiate a second target
 checkpoint in the same process. Outputs are correctness fixtures, not benchmarks.
@@ -266,7 +266,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--pony", type=Path, default=Path("build/research-ponyexl3"))
     parser.add_argument("--tokens", default="248044,1,42,248044,7")
     parser.add_argument("--norm-only", action="store_true")
     parser.add_argument("--projections-only", action="store_true")
@@ -291,8 +290,9 @@ def main():
         norm_reference(args.model, args.output)
         return
     tokens = parse_tokens(args.tokens)
-    sys.path.insert(0, str(args.pony.resolve()))
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     import mlx.core as mx
+    from exl3_reference import public_weight
     from mlx import nn
     from mlx_vlm.models.activations import swiglu
     from mlx_vlm.models.qwen3_5.gated_delta import _compute_g_beta
@@ -303,16 +303,16 @@ def main():
         Qwen4ExpGatedResidual,
         TextConfig,
     )
-    from ponyexl3.mlx.exl3_linear import EXL3Linear
-    from ponyexl3.mlx.layer_state import clear_layer_caches
-    from ponyexl3.ref.layer import EXL3Layer
+
+    def clear_layer_caches():
+        mx.clear_cache()
 
     args.output.mkdir(parents=True, exist_ok=False)
     report = {
         "status": "in_progress",
         "tokens": tokens,
         "steps": [],
-        "reference": "mlx-vlm 0.7.3 + PonyExl3 8e7fa6b",
+        "reference": "mlx-vlm 0.7.3 + scripts/exl3_reference.py",
         "branch_dtype": "float16",
         "mode": "eval",
         "activation": "upstream compiled float16 swiglu",
@@ -334,25 +334,24 @@ def main():
         def __init__(self, prefix, logical_output=None):
             super().__init__()
             t = store.read(prefix + ".trellis")
-            layer = EXL3Layer(
-                prefix,
-                t.shape[0] * 16,
-                t.shape[1] * 16,
-                t.shape[2] // 16,
+            # Decoded once on the CPU by the independent NumPy reference, then a
+            # dense FP16 product: the oracle shares no EXL3 code with the engine.
+            weight = public_weight(
                 t,
                 store.read(prefix + ".suh"),
                 store.read(prefix + ".svh"),
+                t.shape[2] // 16,
                 mul1=prefix + ".mul1" in store.entries,
                 mcg=prefix + ".mcg" in store.entries,
             )
-            self._linear = EXL3Linear(layer).release_source()
-            self._in = layer.in_features
-            self._out = logical_output or layer.out_features
+            self._weight = mx.array(weight.astype(np.float16))
+            self._in = t.shape[0] * 16
+            self._out = logical_output or t.shape[1] * 16
 
         def __call__(self, x):
             if x.shape[-1] < self._in:
                 x = mx.pad(x, [(0, 0)] * (x.ndim - 1) + [(0, self._in - x.shape[-1])])
-            return self._linear(x)[..., : self._out]
+            return (x.astype(mx.float16) @ self._weight.T)[..., : self._out]
 
     class Routed(nn.Module):
         def __init__(self, prefix):

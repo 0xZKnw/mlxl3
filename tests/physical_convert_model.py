@@ -1,20 +1,17 @@
-"""Byte parity of the engine's whole-model conversion against PonyExl3's e2e converter.
+"""Byte check of the engine's whole-model conversion against frozen digests.
 
 Physical Metal test: run alone on the GPU. Synthetic BF16 checkpoints and FP16
-calibration rows are converted twice: by `mlxl3-rs convert-model`, and by the
-maintained converter (`ponyexl3.cli.convert`, or the `scripts/quantize_lfm26.py`
-adapter) run unchanged in a child process with its `native` search backend and the
-calibration pre-placed in its work directory so the resumable pipeline skips capture.
-Every output file except the two run manifests must be byte-identical, and the bit
-plan, measured scores and budget accounting must be equal.
+calibration rows are converted by `mlxl3-rs convert-model`. The expectations in
+`tests/fixtures/native-converter/golden.json` are the digests of every bundle file
+(the run manifest aside), the bit plan, budget accounting and measured scores that
+PonyExl3 8e7fa6b's e2e converter (and the LFM2, LFM2-MoE and Ling adapters built on
+it) produced from the same inputs with its `native` search backend, recorded in a
+run where the engine matched it byte for byte (opti.md, CONVERT-INDEP-20261208).
 """
 
 import argparse
 import hashlib
-import importlib.util
 import json
-import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,10 +19,9 @@ import time
 from pathlib import Path
 
 import numpy as np
+from converter_golden import bytes_digest, load
 
-ROOT = Path(__file__).resolve().parents[1]
-VENDOR = ROOT / "apps/MLXL3Studio/Vendor/PonyExl3"
-MANIFESTS = {"ponyexl3_convert_manifest.json", "mlxl3_convert_report.json"}
+MANIFEST = "mlxl3_convert_report.json"
 HIDDEN, INTERMEDIATE, VOCAB = 256, 512, 384
 
 
@@ -350,69 +346,22 @@ CASES = {
 # Fixed per case so adding cases never changes another case's data.
 SEEDS = {"generic": 0, "lfm2": 1, "uniform": 2, "lfm2_moe": 3, "ling": 4, "lfm2_moe_wide": 5}
 MOE = {"lfm2_moe", "ling"}
+PLAN_FIELDS = [
+    "total_weight",
+    "target_weighted_bits",
+    "spent_weighted_bits",
+    "baseline_weighted_bits",
+    "average_bits",
+    "feasible",
+    "objective",
+    "baseline_objective",
+    "selected",
+]
 SETS = {
     "smoke": ["lfm2"],
     "full": ["generic", "lfm2", "uniform"],
     "moe": ["lfm2_moe", "ling", "lfm2_moe_wide"],
 }
-
-
-def oracle_child(argv):
-    """Child process: the maintained converter, unchanged except its backend choice."""
-    family = argv.pop(0)
-    sys.path[:0] = [str(ROOT / "src"), str(VENDOR), str(ROOT / "scripts")]
-    options = dict(zip(argv[::2], argv[1::2], strict=True))
-    source, work = Path(options["--in-dir"]), Path(options["--work-dir"])
-
-    def adapter(name):
-        spec = importlib.util.spec_from_file_location(name, ROOT / f"scripts/{name}.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-
-    if family in MOE:
-        from ponyexl3.convert.capture import default_calibration_text
-
-        text = default_calibration_text()
-        # The adapters' capture returns early on a matching `complete.json` signature
-        # (`--calibration-rows 250 --calibration-seq-len 2048` defaults).
-        signature = {"rows": 250, "seq_len": 2048, "max_seqs": None}
-        if family == "ling":
-            from ponyexl3.convert import capture
-            from ponyexl3.convert.discovery import discover_exl3_module_keys
-
-            module = adapter("quantize_ling")
-            # As in the adapter: installed before `ponyexl3.cli.convert` is imported.
-            capture.capture_calibration_activations = module.capture_ling
-            modules = discover_exl3_module_keys(source, include_routed_experts=True)
-            signature |= {
-                "source": str(source.resolve()),
-                "text_sha256": hashlib.sha256(Path(text).read_bytes()).hexdigest(),
-            }
-        else:
-            from ponyexl3.convert.fixtures import SafetensorIndex
-
-            module = adapter("quantize_lfm25_moe")
-            config = json.loads((source / "config.json").read_text())
-            modules = module.expected_projections(config)
-            index = SafetensorIndex(source)
-            signature |= module.calibration_source_identity(source, index, text)
-        signature["modules"] = sorted(modules)
-        (work / "calibration.safetensors" / "complete.json").write_text(json.dumps(signature))
-    import ponyexl3.cli.convert as cli
-
-    # The CLI offers auto/cpu/metal only; `native` is the per-module engine path.
-    cli._resolve_search_backend = lambda _value: "native"
-    if family == "lfm2":
-        entry = adapter("quantize_lfm26").main
-    elif family in MOE:
-        entry = module.main
-    else:
-        entry = cli.main
-    sys.argv = ["convert", *argv]
-    code = entry()
-    print(json.dumps({"mlx_imported": "mlx.core" in sys.modules}), file=sys.stderr)
-    raise SystemExit(code)
 
 
 def run(command, *, timeout, env=None, cwd=None):
@@ -431,91 +380,79 @@ def files(directory):
     for path in sorted(directory.iterdir()):
         if path.is_symlink() or not path.is_file():
             raise RuntimeError(f"unexpected entry {path}")
-        if path.name not in MANIFESTS:
+        if path.name != MANIFEST:
             out[path.name] = path.read_bytes()
     return out
 
 
-def convert_case(name, binary, root, timeout):
+def source_digest(source, calibration):
+    """One digest of every generated input file, to tell an environment change from a bug."""
+    root = source.parent
+    paths = [*source.rglob("*"), calibration, *calibration.rglob("*")]
+    digest = hashlib.sha256()
+    for path in sorted(p for p in paths if p.is_file()):
+        digest.update(f"{path.relative_to(root)}\0".encode())
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def convert_case(name, binary, root, timeout, frozen):
     family, builder, bits, head_bits, codebook, shard_gb = CASES[name]
+    if [frozen[k] for k in ("family", "bits", "head_bits", "codebook", "shard_size_gb")] != [
+        family,
+        bits,
+        head_bits,
+        codebook,
+        shard_gb,
+    ]:
+        raise RuntimeError(f"{name} does not match its frozen expectation")
     rng = np.random.default_rng(20261202 + SEEDS[name])
     source = root / "source"
     source.mkdir()
     acts = builder(source, rng)
-    work = root / "oracle-work"
-    work.mkdir()
     if family in MOE:
         # The MoE captures write one `<module>.npy` per module into a folder.
         calibration = root / "calibration"
         calibration.mkdir()
         for key, rows in acts.items():
             np.save(calibration / f"{key}.npy", rows)
-        shutil.copytree(calibration, work / "calibration.safetensors")
     else:
         from safetensors.numpy import save_file
 
         calibration = root / "calibration.safetensors"
         save_file(acts, str(calibration))
-        shutil.copy2(calibration, work / "calibration.safetensors")
+    inputs = source_digest(source, calibration)
+    if inputs != frozen["inputs"]:
+        raise RuntimeError(f"{name}: inputs differ from the frozen run")
     common = ["--bits", str(bits), "--head-bits", str(head_bits), "--codebook", codebook]
     common += ["--shard-size-gb", str(shard_gb)]
-    env = {**os.environ, "MLXL3_NATIVE_ENGINE": str(binary)}
-    env.pop("MLXL3_QUANT_EXCLUDE_PREFIXES", None)
-    env.pop("PONYEXL3_E2E_NO_REUSE", None)
-    oracle_out = root / "oracle"
-    child = [sys.executable, str(Path(__file__).resolve()), "--oracle-child", family]
-    child += [
-        "--in-dir",
-        str(source),
-        "--out-dir",
-        str(oracle_out),
-        "--work-dir",
-        str(work),
-        *common,
-    ]
-    oracle_process, oracle_seconds = run(child, timeout=timeout, env=env)
-    mlx_imported = json.loads(oracle_process.stderr.strip().splitlines()[-1])["mlx_imported"]
     engine_out = root / "engine"
     command = [str(binary), "convert-model", str(source), str(engine_out)]
     command += ["--calibration", str(calibration), "--family", family, *common]
     engine_process, engine_seconds = run(command, timeout=timeout)
     summary = json.loads(engine_process.stdout)
-    report = json.loads((engine_out / "mlxl3_convert_report.json").read_text())
+    report = json.loads((engine_out / MANIFEST).read_text())
     if summary.get("status") != "complete" or report.get("status") != "complete":
         raise RuntimeError("incomplete engine conversion")
 
-    expected, actual = files(oracle_out), files(engine_out)
+    expected, actual = frozen["files"], {n: bytes_digest(b) for n, b in files(engine_out).items()}
     shards = [n for n in expected if n.endswith(".safetensors")]
     if not shards or "quantization_config.json" not in expected:
-        raise RuntimeError("the oracle produced no bundle")
+        raise RuntimeError("the frozen bundle has no shard or no quantization config")
     different = sorted(n for n in expected.keys() & actual.keys() if expected[n] != actual[n])
-    config = json.loads(expected["quantization_config.json"])["tensor_storage"]
+    config = json.loads((engine_out / "quantization_config.json").read_text())["tensor_storage"]
     layers = {k: v for k, v in config.items() if v.get("quant_format") == "exl3"}
 
-    plan = json.loads((work / "measurement.plan.json").read_text())
-    ours = report["plan"]
-    plan_fields = ["bit_plan"]
-    if plan.get("mode") != "fixed_uniform":
-        plan_fields += [
-            "total_weight",
-            "target_weighted_bits",
-            "spent_weighted_bits",
-            "baseline_weighted_bits",
-            "average_bits",
-            "feasible",
-            "objective",
-            "baseline_objective",
-            "selected",
-        ]
-    plan_diff = sorted(f for f in plan_fields if plan.get(f) != ours.get(f))
-    records = json.loads((work / "measurements.json").read_text()).get("records", [])
-    expected_scores = sorted((r["module"], r["k"], r["score"]) for r in records)
+    plan, ours = frozen["plan"], report["plan"]
+    uniform = frozen["plan_mode"] == "fixed_uniform"
+    plan_fields = ["bit_plan", *([] if uniform else PLAN_FIELDS)]
+    if sorted(plan) != sorted(plan_fields):
+        raise RuntimeError("the frozen plan lacks a field")
+    plan_diff = sorted(f for f in plan_fields if plan[f] != ours.get(f))
+    expected_scores = [tuple(s) for s in frozen["scores"]]
     actual_scores = sorted(
-        (r["module"], r["k"], r["score"])
-        for r in report["measurements"]
-        if plan.get("mode") != "fixed_uniform"
+        (r["module"], r["k"], r["score"]) for r in report["measurements"] if not uniform
     )
-    ks = sorted({int(v) for v in plan["bit_plan"].values()})
     return {
         "case": name,
         "family": family,
@@ -523,33 +460,31 @@ def convert_case(name, binary, root, timeout):
         "head_bits": head_bits,
         "codebook": codebook,
         "shard_size_gb": shard_gb,
-        "plan_mode": plan.get("mode"),
+        "plan_mode": frozen["plan_mode"],
         "modules": len(layers),
         "plain_tensors": len(config) - len(layers),
-        "plan_ks": ks,
-        "upgrades": len(plan.get("upgrades", [])),
-        "files": {"oracle": sorted(expected), "engine": sorted(actual)},
-        "file_bytes": {n: len(b) for n, b in expected.items()},
+        "plan_ks": sorted({int(v) for v in ours["bit_plan"].values()}),
+        "files": {"frozen": sorted(expected), "engine": sorted(actual)},
+        "file_bytes": {n: d["bytes"] for n, d in actual.items()},
         "shards": len(shards),
         "different_files": different,
         "plan_fields_different": plan_diff,
         "scores": {"count": len(expected_scores), "equal": expected_scores == actual_scores},
-        "oracle_imported_mlx": mlx_imported,
         "equal": (
             sorted(expected) == sorted(actual)
             and not different
             and not plan_diff
             and expected_scores == actual_scores
-            and (plan.get("mode") == "fixed_uniform" or len(expected_scores) > 0)
+            and (uniform or len(expected_scores) > 0)
         ),
-        "seconds": {"oracle_process": oracle_seconds, "engine_process": engine_seconds},
-        "bundle_sha256": hashlib.sha256(b"".join(actual[n] for n in sorted(actual))).hexdigest(),
+        "seconds": {"engine_process": engine_seconds},
+        "bundle_sha256": hashlib.sha256(
+            b"".join(bytes.fromhex(actual[n]["sha256"]) for n in sorted(actual))
+        ).hexdigest(),
     }
 
 
 def main():
-    if len(sys.argv) > 1 and sys.argv[1] == "--oracle-child":
-        oracle_child(sys.argv[2:])
     parser = argparse.ArgumentParser()
     parser.add_argument("--engine", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -564,20 +499,22 @@ def main():
     if busy.stdout.strip():
         parser.error(f"another mlxl3-rs process is running: {busy.stdout.split()}")
     report = {
-        "schema": 1,
+        "schema": 2,
         "status": "failed",
         "parity": False,
         "set": args.set,
+        "oracle": "frozen PonyExl3 8e7fa6b digests",
         "python": sys.version.split()[0],
         "numpy": np.__version__,
         "engine_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "cases": [],
     }
     try:
+        golden = load("model")
         parity = True
         for name in args.case or SETS[args.set]:
             with tempfile.TemporaryDirectory(prefix="mlxl3-convert-model-") as directory:
-                case = convert_case(name, binary, Path(directory), args.timeout)
+                case = convert_case(name, binary, Path(directory), args.timeout, golden[name])
             parity &= case["equal"]
             report["cases"].append(case)
             print(

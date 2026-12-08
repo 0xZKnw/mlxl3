@@ -4,8 +4,8 @@ cd "${0:A:h:h}"
 test_dir="$(mktemp -d -t mlxl3-studios)"
 trap 'rm -rf "${test_dir}"' EXIT
 test_python="${MLXL3_TEST_PYTHON:-$(command -v python3)}"
-export PYTHONPATH="$PWD/src:$PWD/scripts:$PWD/benchmarks:$PWD/apps/MLXL3Studio/Vendor/PonyExl3${PYTHONPATH:+:$PYTHONPATH}"
-"${test_python}" -m pytest -q tests/test_quantization_studio.py tests/test_lfm_conversion_adapter.py
+export PYTHONPATH="$PWD/src:$PWD/scripts:$PWD/benchmarks${PYTHONPATH:+:$PYTHONPATH}"
+"${test_python}" -m pytest -q tests/test_quantization_studio.py
 # check-desktop.sh compiles both binaries ahead of time with the same flags.
 studios_bin="${MLXL3_STUDIOS_CHECK_BIN:-}"
 agent_bin="${MLXL3_STUDIOS_AGENT_BIN:-}"

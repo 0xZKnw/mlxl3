@@ -24,7 +24,7 @@ def project(tmp_path):
         "LICENSES/TensorFold-NOTICE.txt",
         "LICENSES/Apache-2.0.txt",
         "LICENSES/MLX-VLM-MIT.txt",
-        "apps/MLXL3Studio/Vendor/PonyExl3/NOTICE",
+        "LICENSES/PonyExl3-NOTICE.txt",
     ]:
         destination = tmp_path / name
         destination.parent.mkdir(parents=True, exist_ok=True)

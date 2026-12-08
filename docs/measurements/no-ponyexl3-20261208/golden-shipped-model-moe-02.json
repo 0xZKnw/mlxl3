@@ -1,0 +1,199 @@
+{
+  "schema": 2,
+  "status": "complete",
+  "parity": true,
+  "set": "moe",
+  "oracle": "frozen PonyExl3 8e7fa6b digests",
+  "python": "3.12.14",
+  "numpy": "2.5.2",
+  "engine_sha256": "efc1de72cd0ebe652c0bae1994008c6d203c75845634c67706edae6dec73fd37",
+  "cases": [
+    {
+      "case": "lfm2_moe",
+      "family": "lfm2_moe",
+      "bits": 4.5,
+      "head_bits": 6,
+      "codebook": "mcg",
+      "shard_size_gb": 0.0003,
+      "plan_mode": "global_hessian_shrinkage",
+      "modules": 33,
+      "plain_tensors": 11,
+      "plan_ks": [
+        4,
+        5
+      ],
+      "files": {
+        "frozen": [
+          "LICENSE",
+          "config.json",
+          "model-00001-of-00004.safetensors",
+          "model-00002-of-00004.safetensors",
+          "model-00003-of-00004.safetensors",
+          "model-00004-of-00004.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer.json"
+        ],
+        "engine": [
+          "LICENSE",
+          "config.json",
+          "model-00001-of-00004.safetensors",
+          "model-00002-of-00004.safetensors",
+          "model-00003-of-00004.safetensors",
+          "model-00004-of-00004.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer.json"
+        ]
+      },
+      "file_bytes": {
+        "LICENSE": 23,
+        "config.json": 183,
+        "model-00001-of-00004.safetensors": 300984,
+        "model-00002-of-00004.safetensors": 309680,
+        "model-00003-of-00004.safetensors": 327492,
+        "model-00004-of-00004.safetensors": 233056,
+        "model.safetensors.index.json": 12324,
+        "quantization_config.json": 32442,
+        "tokenizer.json": 340
+      },
+      "shards": 4,
+      "different_files": [],
+      "plan_fields_different": [],
+      "scores": {
+        "count": 66,
+        "equal": true
+      },
+      "equal": true,
+      "seconds": {
+        "engine_process": 7.467907415993977
+      },
+      "bundle_sha256": "09caa333df0e4090c0e4acff635b398719abad73d7b09c6292e962a52ff5ce14"
+    },
+    {
+      "case": "ling",
+      "family": "ling",
+      "bits": 3.5,
+      "head_bits": 6,
+      "codebook": "mcg",
+      "shard_size_gb": 0.0003,
+      "plan_mode": "global_hessian_shrinkage",
+      "modules": 23,
+      "plain_tensors": 9,
+      "plan_ks": [
+        3,
+        4,
+        6
+      ],
+      "files": {
+        "frozen": [
+          "config.json",
+          "generation_config.json",
+          "model-00001-of-00003.safetensors",
+          "model-00002-of-00003.safetensors",
+          "model-00003-of-00003.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer.json"
+        ],
+        "engine": [
+          "config.json",
+          "generation_config.json",
+          "model-00001-of-00003.safetensors",
+          "model-00002-of-00003.safetensors",
+          "model-00003-of-00003.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer.json"
+        ]
+      },
+      "file_bytes": {
+        "config.json": 353,
+        "generation_config.json": 20,
+        "model-00001-of-00003.safetensors": 303772,
+        "model-00002-of-00003.safetensors": 321224,
+        "model-00003-of-00003.safetensors": 249584,
+        "model.safetensors.index.json": 8507,
+        "quantization_config.json": 22727,
+        "tokenizer.json": 340
+      },
+      "shards": 3,
+      "different_files": [],
+      "plan_fields_different": [],
+      "scores": {
+        "count": 45,
+        "equal": true
+      },
+      "equal": true,
+      "seconds": {
+        "engine_process": 5.6624052910046885
+      },
+      "bundle_sha256": "970f717686abbef934f96b0140dceb52fed43b11e432943c86f4f5c2dee0a42d"
+    },
+    {
+      "case": "lfm2_moe_wide",
+      "family": "lfm2_moe",
+      "bits": 4.5,
+      "head_bits": 6,
+      "codebook": "mcg",
+      "shard_size_gb": 0.0003,
+      "plan_mode": "global_hessian_shrinkage",
+      "modules": 45,
+      "plain_tensors": 11,
+      "plan_ks": [
+        4,
+        5
+      ],
+      "files": {
+        "frozen": [
+          "LICENSE",
+          "config.json",
+          "model-00001-of-00005.safetensors",
+          "model-00002-of-00005.safetensors",
+          "model-00003-of-00005.safetensors",
+          "model-00004-of-00005.safetensors",
+          "model-00005-of-00005.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer.json"
+        ],
+        "engine": [
+          "LICENSE",
+          "config.json",
+          "model-00001-of-00005.safetensors",
+          "model-00002-of-00005.safetensors",
+          "model-00003-of-00005.safetensors",
+          "model-00004-of-00005.safetensors",
+          "model-00005-of-00005.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer.json"
+        ]
+      },
+      "file_bytes": {
+        "LICENSE": 23,
+        "config.json": 184,
+        "model-00001-of-00005.safetensors": 201268,
+        "model-00002-of-00005.safetensors": 293888,
+        "model-00003-of-00005.safetensors": 312976,
+        "model-00004-of-00005.safetensors": 316908,
+        "model-00005-of-00005.safetensors": 289964,
+        "model.safetensors.index.json": 16620,
+        "quantization_config.json": 43420,
+        "tokenizer.json": 340
+      },
+      "shards": 5,
+      "different_files": [],
+      "plan_fields_different": [],
+      "scores": {
+        "count": 90,
+        "equal": true
+      },
+      "equal": true,
+      "seconds": {
+        "engine_process": 9.834631958998216
+      },
+      "bundle_sha256": "9ed2687c3cb1e2c7353ff2db0d666f7d929d8301a0a45182c899737488621974"
+    }
+  ]
+}
