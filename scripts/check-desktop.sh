@@ -391,7 +391,9 @@ run_rest() {
     # The Agent's preview and view_image through the real app (WebKit, ImageIO; no model).
     "${test_python}" tests/check-agent-preview.py "${binary_dir}/MLXL3Studio"
     await_compile studio-modes
-    fixture_timeout=180 run_fixture_check "${test_dir}/studio-modes-check" "$PWD/tests/fake-mode-engine.py" | tee "${test_dir}/studio-modes.log"
+    # About 75 s on an M-series Mac; hosted runners took 131 s on 2026-11-26 and over
+    # 180 s once the 2x Lab frames were read (Actions run 48048335695, 12 of 17 frames).
+    fixture_timeout=420 run_fixture_check "${test_dir}/studio-modes-check" "$PWD/tests/fake-mode-engine.py" | tee "${test_dir}/studio-modes.log"
     grep -q "^Studio modes checks passed:" "${test_dir}/studio-modes.log"
     await_compile model-storage
     run_fixture_check "${test_dir}/model-storage-check"

@@ -4,7 +4,7 @@ The check workflows (`check.yml`, `rust.yml`, `kani.yml`, `desktop.yml`, `quanti
 
 - `check.yml`: on any change except Markdown notes and the website, the Python tooling lint and self-checks (`scripts/check-python-tools.sh`) with CrossHair searches and the review ledgers (MLX sites, environment variables, Windows ports) on Linux, and the full pytest suite on macOS.
 - `rust.yml`: Rust tests and lint on Linux and macOS: every non-ignored `mlx,chat` lib and binary test (`scripts/check_test_counts.py` fails the job if a suite is missing or the count falls), the direct-Metal tests and quantize CLI, Metal shader compilation, sanitizers, and the shipped MLX package.
-- `kani.yml`: every Kani proof in 6 parts balanced by recorded durations (`scripts/kani_durations.json`), each running 3 proofs at a time in separate copies of the build, longest first.
+- `kani.yml`: every Kani proof in 6 parts balanced by recorded durations (`scripts/kani_durations.json`), each running 3 proofs at a time in separate copies of the build, longest first; a proof recorded at 200 s or more runs alone.
 - `desktop.yml`: the macOS Desktop app on the Xcode 27 SDK, its preferences and image checks, and the other Desktop, studio and protocol checks (`scripts/check-desktop.sh`).
 - `windows-desktop.yml`: Windows core/UI checks and the NSIS installer, attached to Desktop releases.
 - `quantization.yml`: conversion and quantization contracts.

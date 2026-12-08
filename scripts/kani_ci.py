@@ -49,6 +49,11 @@ MAX_PARTS = 64
 # CARGO_TARGET_DIR); sharing one would let a neighbour overwrite the artifacts a
 # running proof is reading.
 MAX_WORKERS = 8
+# A proof recorded at this length or more runs alone. Next to two others on a
+# 4-vCPU hosted runner a proof took up to 2.48 times its recorded duration
+# (Actions run 48048335440, 541 proofs, 3 workers), so a longer one could reach
+# the 600 s harness budget only because of its neighbours.
+EXCLUSIVE_SECONDS = 200.0
 # kani-compiler codegen for this crate exceeds 6 GiB of address space on the
 # hosted runners; 12 GiB still bounds CBMC while leaving headroom to compile.
 MEMORY_BYTES = 12 * 1024**3
@@ -431,10 +436,12 @@ def run_parallel_proofs(records, directory, report, report_path, timeout, deadli
     """Run the records on len(environments) workers, each in its own build directory.
 
     Each proof keeps its own log, harness timeout and verdict; the shared deadline
-    still bounds the whole job. On interruption no new proof starts, running
-    proofs are stopped and recorded as interrupted, and the rest stay pending.
+    still bounds the whole job. A proof recorded at EXCLUSIVE_SECONDS or more
+    starts only once the others have finished, and none starts beside it. On
+    interruption no new proof starts, running proofs are stopped and recorded
+    as interrupted, and the rest stay pending.
     """
-    lock = threading.Lock()
+    lock = threading.Condition()  # re-entrant: started() runs under it
     stop = threading.Event()
     active = set()
     try:
@@ -442,6 +449,8 @@ def run_parallel_proofs(records, directory, report, report_path, timeout, deadli
     except (OSError, ValueError):
         seconds = {}
     queue = longest_first(records, seconds)
+    alone = {i for i in queue if seconds.get(records[i]["name"], 0.0) >= EXCLUSIVE_SECONDS}
+    state = {"running": 0, "alone": False}
 
     def started(child):
         with lock:
@@ -449,9 +458,22 @@ def run_parallel_proofs(records, directory, report, report_path, timeout, deadli
             if stop.is_set():
                 stop_group(child)
 
-    def work(worker, env):
+    def work(worker, env, done):
+        try:
+            serve(worker, env)
+        finally:
+            done.set()
+
+    def serve(worker, env):
         while True:
             with lock:
+                # The queue head waits: no proof overtakes an exclusive one.
+                while (
+                    queue
+                    and not stop.is_set()
+                    and (state["alone"] or (queue[0] in alone and state["running"]))
+                ):
+                    lock.wait()
                 if stop.is_set() or not queue:
                     return
                 index = queue.pop(0)
@@ -463,43 +485,60 @@ def run_parallel_proofs(records, directory, report, report_path, timeout, deadli
                     continue
                 log = proof_log(directory, index, record)
                 record.update(log=log.name, status="running", worker=worker)
+                state["running"] += 1
+                state["alone"] = index in alone
                 save_report(report_path, report)
             children = []
-            result = execute_proof(
-                record,
-                log,
-                min(timeout, remaining),
-                deadline,
-                env=env,
-                on_start=lambda child, children=children: (children.append(child), started(child)),
-            )
-            with lock:
-                active.difference_update(children)
-                if stop.is_set() and result["status"] in {"signal", "process_error"}:
-                    result["status"] = "interrupted"
-                finish_record(record, result, log)
-                if record["status"] == "interrupted":
-                    stop.set()
-                save_report(report_path, report)
+            try:
+                result = execute_proof(
+                    record,
+                    log,
+                    min(timeout, remaining),
+                    deadline,
+                    env=env,
+                    on_start=lambda child, children=children: (
+                        children.append(child),
+                        started(child),
+                    ),
+                )
+                with lock:
+                    active.difference_update(children)
+                    if stop.is_set() and result["status"] in {"signal", "process_error"}:
+                        result["status"] = "interrupted"
+                    finish_record(record, result, log)
+                    if record["status"] == "interrupted":
+                        stop.set()
+                    save_report(report_path, report)
+            finally:
+                # Even if this worker fails, the others must not wait on it; its
+                # record then stays "running", which fails the aggregate.
+                with lock:
+                    active.difference_update(children)
+                    state["running"] -= 1
+                    state["alone"] = False
+                    lock.notify_all()
 
+    # Each worker reports its own end: a signal that interrupts Thread.join can
+    # leave the joined thread marked as stopped while it still records its proof.
+    done = [threading.Event() for _ in environments]
     threads = [
-        threading.Thread(target=work, args=(worker, env), daemon=True)
+        threading.Thread(target=work, args=(worker, env, done[worker]), daemon=True)
         for worker, env in enumerate(environments)
     ]
     for thread in threads:
         thread.start()
     try:
-        for thread in threads:
-            while thread.is_alive():
-                thread.join(0.2)
+        while not all(event.is_set() for event in done):
+            time.sleep(0.2)
     except (KeyboardInterrupt, InterruptedError):
         with lock:
             stop.set()
+            lock.notify_all()
             running = list(active)
         for child in running:
             stop_group(child)
-        for thread in threads:
-            thread.join()
+        while not all(event.is_set() for event in done):
+            time.sleep(0.05)
     return conclude(records, report, report_path)
 
 

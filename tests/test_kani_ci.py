@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -895,6 +896,96 @@ def test_workers_verify_each_proof_once_in_its_own_copy_of_the_build(
     assert 2 <= peak <= workers
 
 
+@pytest.mark.parametrize("workers", [2, 3])
+def test_long_proofs_run_alone_and_the_rest_overlap(tmp_path, monkeypatch, workers):
+    long = ci.EXCLUSIVE_SECONDS
+    seconds = {"heavy": long * 2, "edge": long, "mid": long - 1, "m2": 50.0, "m3": 40.0}
+    seconds |= {f"s{i}": 10.0 + i for i in range(6)}
+    names = ["s3", "m2", "heavy", "s0", "mid", "s5", "edge", "m3", "s1", "s2", "s4"]
+    records = [{"name": n, "status": "pending"} for n in names]
+    report = {"status": "incomplete", "proofs": records}
+    spans, guard = {}, threading.Lock()
+
+    def execute(record, log, timeout, deadline, env=None, on_start=None):
+        begin = time.monotonic()
+        time.sleep(0.05)
+        with guard:
+            spans[record["name"]] = (begin, time.monotonic())
+        log.write_text(success(record["name"]))
+        return {"status": "success", "seconds": 0.05}
+
+    monkeypatch.setattr(ci, "measured_seconds", lambda: seconds)
+    monkeypatch.setattr(ci, "execute_proof", execute)
+    environments = [None] + [dict(os.environ)] * (workers - 1)
+    assert ci.run_proofs(
+        records,
+        tmp_path,
+        report,
+        tmp_path / "report.json",
+        10,
+        time.monotonic() + 60,
+        environments,
+    )
+    assert sorted(spans) == sorted(names)
+    assert all(r["status"] == "success" for r in records)
+
+    def overlap(a, b):
+        return spans[a][0] < spans[b][1] and spans[b][0] < spans[a][1]
+
+    # Independent oracle from the recorded lengths: at or over the threshold, alone.
+    exclusive = [n for n in names if seconds[n] >= long]
+    assert sorted(exclusive) == ["edge", "heavy"]
+    for name in exclusive:
+        assert not any(overlap(name, other) for other in names if other != name), name
+    # Longest first: nothing starts before the exclusive proofs have finished.
+    assert max(spans[n][1] for n in exclusive) <= min(
+        spans[n][0] for n in names if n not in exclusive
+    )
+    shared = [n for n in names if n not in exclusive]
+    assert any(overlap(a, b) for a in shared for b in shared if a < b)
+
+
+def test_a_crashed_worker_neither_hangs_the_others_nor_passes(tmp_path, monkeypatch):
+    seconds = {"heavy": ci.EXCLUSIVE_SECONDS * 2, "a": 20.0, "b": 10.0, "c": 5.0}
+    records = [{"name": n, "status": "pending"} for n in ["c", "heavy", "a", "b"]]
+    report = {"status": "incomplete", "proofs": records}
+
+    def execute(record, log, timeout, deadline, env=None, on_start=None):
+        if record["name"] == "heavy":  # exclusive: the others wait for it
+            raise RuntimeError("worker crash")
+        log.write_text(success(record["name"]))
+        return {"status": "success", "seconds": 0.01}
+
+    monkeypatch.setattr(ci, "measured_seconds", lambda: seconds)
+    monkeypatch.setattr(ci, "execute_proof", execute)
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)
+    outcome = []
+    runner = threading.Thread(
+        target=lambda: outcome.append(
+            ci.run_proofs(
+                records,
+                tmp_path,
+                report,
+                tmp_path / "report.json",
+                10,
+                time.monotonic() + 60,
+                [None, dict(os.environ)],
+            )
+        ),
+        daemon=True,
+    )
+    runner.start()
+    runner.join(10)
+    assert not runner.is_alive(), "a crashed worker blocked the others"
+    assert outcome == [False] and report["status"] == "failure"
+    assert {r["name"]: r["status"] for r in records} == {
+        "heavy": "running",
+        "a": "success",
+        "b": "success",
+        "c": "success",
+    }
+
+
 def test_parallel_failure_stays_isolated_and_fails_the_aggregate(fake_cargo, monkeypatch):
     monkeypatch.setenv("FAKE_FAIL", "core::a")
     assert ci.main(["--shard", "core", "--report-dir", "results", "--workers", "3"]) == 1
@@ -915,9 +1006,19 @@ def test_parallel_deadline_marks_every_unstarted_proof_failed(tmp_path):
     assert [r["status"] for r in records] == ["budget_exhausted"] * 5
 
 
-def test_parallel_termination_reaps_every_running_proof(fake_cargo, monkeypatch):
+# allocator has no proof recorded at EXCLUSIVE_SECONDS, so three run together;
+# core starts with one, which runs alone while the other workers wait.
+@pytest.mark.parametrize(("shard", "running"), [("allocator", 3), ("core", 1)])
+def test_parallel_termination_reaps_every_running_proof(fake_cargo, monkeypatch, shard, running):
+    seconds = ci.measured_seconds()
+    exclusive = [
+        n
+        for n in ci.select_names(ci.required_names(), shard)
+        if seconds.get(n, 0) >= ci.EXCLUSIVE_SECONDS
+    ]
+    assert bool(exclusive) == (running == 1)
     monkeypatch.setenv("FAKE_SLEEP", "1")
-    command = [sys.executable, str(ROOT / "scripts/kani_ci.py"), "--shard", "core"]
+    command = [sys.executable, str(ROOT / "scripts/kani_ci.py"), "--shard", shard]
     runner = subprocess.Popen(
         [*command, "--report-dir", "results", "--workers", "3"],
         stdout=subprocess.DEVNULL,
@@ -926,11 +1027,13 @@ def test_parallel_termination_reaps_every_running_proof(fake_cargo, monkeypatch)
     try:
         deadline = time.monotonic() + 10
         pids = []
-        while len(pids) < 3 and time.monotonic() < deadline:
+        while len(pids) < running and time.monotonic() < deadline:
             if Path("started.pids").exists():
                 pids = Path("started.pids").read_text().split()
             time.sleep(0.01)
-        assert len(pids) == 3
+        time.sleep(0.5)  # no further proof may start beside them
+        pids = Path("started.pids").read_text().split()
+        assert len(pids) == running
         runner.send_signal(signal.SIGTERM)
         assert runner.wait(timeout=10) == 1
         for pid in pids:
@@ -939,7 +1042,7 @@ def test_parallel_termination_reaps_every_running_proof(fake_cargo, monkeypatch)
         report = json.loads(Path("results/report.json").read_text())
         statuses = [r["status"] for r in report["proofs"]]
         assert report["status"] == "failure"
-        assert statuses.count("interrupted") == 3
+        assert statuses.count("interrupted") == running, sorted(set(statuses))
         assert set(statuses) == {"interrupted", "pending"}
     finally:
         if runner.poll() is None:
