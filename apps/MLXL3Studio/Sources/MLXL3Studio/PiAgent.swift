@@ -414,7 +414,13 @@ final class PiProcess {
     try process.run()
     let handle = output.fileHandleForReading
     let errorHandle = errors.fileHandleForReading
-    Task.detached { [weak self] in
+    let process = self.process
+    // AGENT-2026-12-08-PI-THREADS: the two pipe reads and the exit wait block until pi
+    // writes or leaves, so they run on threads of their own. As detached tasks they held
+    // three threads of Swift's cooperative pool (as wide as the CPU count) for the whole
+    // life of pi: on a 3-core runner one pi starved every other task, including the one
+    // that kills a pi ignoring SIGTERM. The main queue keeps records and the exit in order.
+    Thread.detachNewThread { [weak self] in
       var pending = Data()
       while true {
         let chunk = handle.availableData
@@ -426,29 +432,32 @@ final class PiProcess {
           if line.last == 13 { line.removeLast() }
           guard !line.isEmpty, let record = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
           nonisolated(unsafe) let sendable = record
-          await MainActor.run { self?.onRecord?(sendable) }
+          DispatchQueue.main.async { MainActor.assumeIsolated { self?.onRecord?(sendable) } }
         }
         // A record larger than 64 MiB is not a record pi sends; drop it rather than grow.
         if pending.count > 64 << 20 { pending.removeAll() }
       }
     }
-    Task.detached { [weak self] in
+    Thread.detachNewThread { [weak self] in
       while true {
         let chunk = errorHandle.availableData
         if chunk.isEmpty { break }
         let text = String(decoding: chunk, as: UTF8.self)
-        await MainActor.run {
-          guard let self else { return }
-          self.stderrTail = String((self.stderrTail + text).suffix(4000))
+        DispatchQueue.main.async {
+          MainActor.assumeIsolated {
+            guard let self else { return }
+            self.stderrTail = String((self.stderrTail + text).suffix(4000))
+          }
         }
       }
     }
-    let process = self.process
-    Task.detached { [weak self] in
+    Thread.detachNewThread { [weak self] in
       process.waitUntilExit()
       let status = process.terminationStatus
-      try? await Task.sleep(for: .milliseconds(100))
-      await MainActor.run { self?.onExit?(status, self?.stderrTail ?? "") }
+      // Records read just before the exit are queued first; let the last ones arrive.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+        MainActor.assumeIsolated { self?.onExit?(status, self?.stderrTail ?? "") }
+      }
     }
   }
 
@@ -466,8 +475,7 @@ final class PiProcess {
     let process = self.process
     guard process.isRunning else { return }
     process.terminate()
-    Task.detached {
-      try? await Task.sleep(for: .seconds(3))
+    DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
       if process.isRunning { kill(process.processIdentifier, SIGKILL) }
     }
   }

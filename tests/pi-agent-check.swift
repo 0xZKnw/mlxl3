@@ -400,7 +400,7 @@ import Foundation
     check(starts.count == 2 && starts.allSatisfy { $0.toolCallID == "call_1" } && starts[0].arguments == nil
           && starts[1].arguments?.text.contains("echo hello") == true,
           "announced call: row by name, then the same row with its arguments: \(starts.map { ($0.toolCallID ?? "", $0.arguments?.text ?? "nil") })")
-    check(events.firstIndex { $0.type == "tool_start" }! < events.firstIndex { $0.type == "context_usage" } ?? .max,
+    check((events.firstIndex { $0.type == "tool_start" } ?? .max) < (events.firstIndex { $0.type == "context_usage" } ?? .max),
           "the row appears before the model's reply ends")
     check(events.first { $0.type == "tool_result" }?.text?.contains("a.txt") == true, "tool output shown")
     check(events.last?.assistantContext == "Done: a.txt written.", "final answer")
