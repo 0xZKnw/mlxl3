@@ -157,6 +157,16 @@ await_compile() {
     [[ -s "${log}" ]] && cat "${log}"
     if [[ "${code}" != 0 ]]; then
         print -u2 "Compilation ${name} failed with status ${code}"
+        # The other checks compiled in the background: show their failures too, so one
+        # hosted run reports every source the runner's compiler rejects.
+        local other other_code other_seconds
+        for other in "${compile_dir}"/*.status(N); do
+            [[ "${other}" == "${result}" ]] && continue
+            read -r other_code other_seconds < "${other}" || continue
+            [[ "${other_code}" == 0 ]] && continue
+            print -u2 "Compilation ${other:t:r} also failed with status ${other_code}:"
+            head -c 6000 "${other:r}.log" >&2
+        done
         exit 1
     fi
     print "Compiled ${name} in ${seconds} s"
