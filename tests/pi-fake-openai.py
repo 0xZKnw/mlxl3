@@ -10,6 +10,7 @@ the check instead of passing silently.
 import http.server
 import json
 import os
+import socketserver
 import sys
 import threading
 
@@ -94,7 +95,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
 
 
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+class Server(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer.server_bind resolves socket.getfqdn(host), a reverse lookup that can
+        # outlast the check's 20 s port wait on hosted macOS runners (as in
+        # fake-mode-engine.py). The fake never uses server_name.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+server = Server(("127.0.0.1", 0), Handler)
 with open(port_file + ".tmp", "w") as handle:
     handle.write(str(server.server_address[1]))
 os.replace(port_file + ".tmp", port_file)
