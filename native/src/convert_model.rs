@@ -1039,7 +1039,7 @@ fn check_qwen35(source_dir: &Path, modules: &[Module], options: &Options) -> Res
     Ok(())
 }
 
-/// `quantize_lfm25_moe.expected_projections`, minus exclusions, must be the module set.
+/// The former `quantize_lfm25_moe.expected_projections`, minus exclusions, must be the module set.
 fn check_lfm2_moe(source: &Source, modules: &[Module], options: &Options) -> Result<()> {
     let config: Value = serde_json::from_slice(&std::fs::read(source.dir.join("config.json"))?)
         .context("invalid config.json")?;

@@ -89,8 +89,6 @@ jobs:
           python scripts/generate_packed_trellis_shaders.py --check
       - name: Check host contracts and benchmark failure gates
         run: |
-          ruff format --check tests/lfm25_calibration_contracts.py
-          ruff check tests/lfm25_calibration_contracts.py
           ruff format --check scripts/quantize_lfm25_modal.py tests/test_lfm25_modal.py tests/lfm25_modal_contracts.py
           ruff check scripts/quantize_lfm25_modal.py tests/test_lfm25_modal.py tests/lfm25_modal_contracts.py
           python -m compileall -q scripts/quantize_lfm25_modal.py tests/test_lfm25_modal.py tests/lfm25_modal_contracts.py
@@ -161,11 +159,6 @@ jobs:
           }
           check_contract inkling_row_bytes 2
           check_contract inkling_candidate_bytes 3
-      - name: Search for counterexamples to routed calibration alignment
-        run: |
-          crosshair check tests/lfm25_calibration_contracts.py --report_all --per_condition_timeout=20 > build/proofs/calibration-crosshair.log 2>&1
-          cat build/proofs/calibration-crosshair.log
-          python -c "from pathlib import Path; text = Path('build/proofs/calibration-crosshair.log').read_text(); assert text.count('info: Confirmed over all paths.') == 3, text"
       - name: Check CUDA launch contracts without allocating cloud resources
         run: |
           crosshair check tests/lfm25_modal_contracts.py --report_all --per_condition_timeout=20 > build/proofs/modal-crosshair.log 2>&1
