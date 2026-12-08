@@ -1,0 +1,642 @@
+{
+  "schema": 1,
+  "status": "complete",
+  "parity": true,
+  "tiles": 256,
+  "repeats": 1,
+  "baseline": "reference",
+  "candidate": "ported",
+  "engine_sha256": "a59f896fc4fb5c4ede8a8fc19e036605354db05545501711f9adbf7ef1b1547b",
+  "variants": [
+    {
+      "k": 2,
+      "codebook": 0,
+      "seconds": {
+        "reference": [
+          0.26604054200288374
+        ],
+        "ported": [
+          0.21653958300157683
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 8192
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.26604054200288374,
+        "ported": 0.21653958300157683
+      }
+    },
+    {
+      "k": 2,
+      "codebook": 1,
+      "seconds": {
+        "reference": [
+          0.25052675000188174
+        ],
+        "ported": [
+          0.21016433399927337
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 8192
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.25052675000188174,
+        "ported": 0.21016433399927337
+      }
+    },
+    {
+      "k": 2,
+      "codebook": 2,
+      "seconds": {
+        "reference": [
+          0.2564741669993964
+        ],
+        "ported": [
+          0.20797408299404196
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 8192
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.2564741669993964,
+        "ported": 0.20797408299404196
+      }
+    },
+    {
+      "k": 3,
+      "codebook": 0,
+      "seconds": {
+        "reference": [
+          0.18988654199347366
+        ],
+        "ported": [
+          0.1720665419998113
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 12288
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.18988654199347366,
+        "ported": 0.1720665419998113
+      }
+    },
+    {
+      "k": 3,
+      "codebook": 1,
+      "seconds": {
+        "reference": [
+          0.18499029099621112
+        ],
+        "ported": [
+          0.16891675000078976
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 12288
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.18499029099621112,
+        "ported": 0.16891675000078976
+      }
+    },
+    {
+      "k": 3,
+      "codebook": 2,
+      "seconds": {
+        "reference": [
+          0.1951415410003392
+        ],
+        "ported": [
+          0.1694422919972567
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 12288
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.1951415410003392,
+        "ported": 0.1694422919972567
+      }
+    },
+    {
+      "k": 4,
+      "codebook": 0,
+      "seconds": {
+        "reference": [
+          0.17138354199414607
+        ],
+        "ported": [
+          0.15372062499955064
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 16384
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.17138354199414607,
+        "ported": 0.15372062499955064
+      }
+    },
+    {
+      "k": 4,
+      "codebook": 1,
+      "seconds": {
+        "reference": [
+          0.16175591699720826
+        ],
+        "ported": [
+          0.1463737910016789
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 16384
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.16175591699720826,
+        "ported": 0.1463737910016789
+      }
+    },
+    {
+      "k": 4,
+      "codebook": 2,
+      "seconds": {
+        "reference": [
+          0.1506494580025901
+        ],
+        "ported": [
+          0.15939554099895759
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 16384
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.1506494580025901,
+        "ported": 0.15939554099895759
+      }
+    },
+    {
+      "k": 5,
+      "codebook": 0,
+      "seconds": {
+        "reference": [
+          0.16121808299794793
+        ],
+        "ported": [
+          0.16642654199677054
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 20480
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.16121808299794793,
+        "ported": 0.16642654199677054
+      }
+    },
+    {
+      "k": 5,
+      "codebook": 1,
+      "seconds": {
+        "reference": [
+          0.1612499580005533
+        ],
+        "ported": [
+          0.11079650000465335
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 20480
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.1612499580005533,
+        "ported": 0.11079650000465335
+      }
+    },
+    {
+      "k": 5,
+      "codebook": 2,
+      "seconds": {
+        "reference": [
+          0.180120666998846
+        ],
+        "ported": [
+          0.14863758299907204
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 20480
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.180120666998846,
+        "ported": 0.14863758299907204
+      }
+    },
+    {
+      "k": 6,
+      "codebook": 0,
+      "seconds": {
+        "reference": [
+          0.15284454099310096
+        ],
+        "ported": [
+          0.1497054580031545
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 24576
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.15284454099310096,
+        "ported": 0.1497054580031545
+      }
+    },
+    {
+      "k": 6,
+      "codebook": 1,
+      "seconds": {
+        "reference": [
+          0.15933445799601031
+        ],
+        "ported": [
+          0.10857629200472729
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 24576
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.15933445799601031,
+        "ported": 0.10857629200472729
+      }
+    },
+    {
+      "k": 6,
+      "codebook": 2,
+      "seconds": {
+        "reference": [
+          0.17356562500208383
+        ],
+        "ported": [
+          0.11243683299835538
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 24576
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.17356562500208383,
+        "ported": 0.11243683299835538
+      }
+    },
+    {
+      "k": 7,
+      "codebook": 0,
+      "seconds": {
+        "reference": [
+          0.17929087499942398
+        ],
+        "ported": [
+          0.13745079200452892
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 28672
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.17929087499942398,
+        "ported": 0.13745079200452892
+      }
+    },
+    {
+      "k": 7,
+      "codebook": 1,
+      "seconds": {
+        "reference": [
+          0.15203029099939158
+        ],
+        "ported": [
+          0.12863658300193492
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 28672
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.15203029099939158,
+        "ported": 0.12863658300193492
+      }
+    },
+    {
+      "k": 7,
+      "codebook": 2,
+      "seconds": {
+        "reference": [
+          0.16398279200075194
+        ],
+        "ported": [
+          0.14414420800312655
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 28672
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.16398279200075194,
+        "ported": 0.14414420800312655
+      }
+    },
+    {
+      "k": 8,
+      "codebook": 0,
+      "seconds": {
+        "reference": [
+          0.14948824999737553
+        ],
+        "ported": [
+          0.11835237500054063
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 32768
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.14948824999737553,
+        "ported": 0.11835237500054063
+      }
+    },
+    {
+      "k": 8,
+      "codebook": 1,
+      "seconds": {
+        "reference": [
+          0.15151945799880195
+        ],
+        "ported": [
+          0.09682395900017582
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 32768
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.15151945799880195,
+        "ported": 0.09682395900017582
+      }
+    },
+    {
+      "k": 8,
+      "codebook": 2,
+      "seconds": {
+        "reference": [
+          0.17628958400018746
+        ],
+        "ported": [
+          0.13618512499670032
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 32768
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "ported": 0
+      },
+      "median": {
+        "reference": 0.17628958400018746,
+        "ported": 0.13618512499670032
+      }
+    }
+  ]
+}

@@ -28,9 +28,7 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_TEXT = (
-    ROOT / "apps/MLXL3Studio/Vendor/PonyExl3/ponyexl3/convert/calibration_data/wikitext2.txt"
-)
+DEFAULT_TEXT = ROOT / "native/calibration/wikitext2.txt"
 # Pre-registered (opti.md, C4a): per module, relative Frobenius error of the rows
 # and of the Hessian X^T X / n.
 ROW_TOLERANCE = 2e-2

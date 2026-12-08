@@ -88,7 +88,7 @@ def build_info(root: Path, runtime: Path, sdk: str) -> dict:
         ),
         "runtime": "Rust + Metal" if engine["backend"] == "metal" else "Rust + MLX 0.32.2",
         "engine": engine,
-        "quantizer_runtime": "PonyExl3 + MLX",
+        "quantizer_runtime": "mlxl3-convert (Rust + MLX + Metal)",
         "signing": "ad-hoc; not notarized",
         "swift_sdk": sdk,
         "swift_sdk_version": sdk_version(sdk),

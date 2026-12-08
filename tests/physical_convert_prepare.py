@@ -1,39 +1,39 @@
-"""Bitwise parity of the engine's Hessian/LDL preparation against the NumPy converter.
+"""Bitwise check of the engine's Hessian/LDL preparation against frozen digests.
 
-CPU only (Accelerate on both sides), no GPU. The oracle is the maintained converter
-code called unchanged; the engine runs `prepare-ldl` in its own process.
+CPU only (Accelerate), no GPU. The expectations in
+`tests/fixtures/native-converter/golden.json` are the SHA-256 digests of what
+PonyExl3 8e7fa6b's NumPy converter produced on the same inputs, recorded in a run
+where the engine matched it bit for bit (opti.md, CONVERT-INDEP-20261208). The
+inputs come from NumPy's generator and an Accelerate matmul: an input digest
+mismatch means the environment changed, not the engine.
 """
 
 import argparse
 import hashlib
 import json
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
 
 import numpy as np
+from converter_golden import array_digest, load
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "src"), str(ROOT / "apps/MLXL3Studio/Vendor/PonyExl3")]
-# rows, features, sigma_reg, shrinkage, kind
-CASES = {
-    "smoke": [(300, 128, 0.025, 0.0, "plain"), (64, 128, 1e-7, 0.0, "deficient")],
-    "full": [
-        (300, 128, 0.025, 0.0, "plain"),
-        (1000, 256, 0.025, 0.0, "dead"),
-        (700, 384, 0.025, 0.3, "plain"),
-        (2049, 1024, 0.025, 0.0, "plain"),
-        (4096, 2048, 0.025, 0.0, "dead"),
-        (64, 128, 0.025, 0.0, "deficient"),
-        (64, 128, 1e-7, 0.0, "deficient"),
-        (64, 128, 3e-8, 0.0, "deficient"),
-        (200, 512, 1e-7, 0.5, "deficient"),
-        (3, 32, 0.025, 1.0, "plain"),
-        (9000, 7680, 0.025, 0.0, "plain"),
-    ],
-}
+# rows, features, sigma_reg, shrinkage, kind; the seed is 20261202 + index.
+CASES = [
+    (300, 128, 0.025, 0.0, "plain"),
+    (1000, 256, 0.025, 0.0, "dead"),
+    (700, 384, 0.025, 0.3, "plain"),
+    (2049, 1024, 0.025, 0.0, "plain"),
+    (4096, 2048, 0.025, 0.0, "dead"),
+    (64, 128, 0.025, 0.0, "deficient"),
+    (64, 128, 1e-7, 0.0, "deficient"),
+    (64, 128, 3e-8, 0.0, "deficient"),
+    (200, 512, 1e-7, 0.5, "deficient"),
+    (3, 32, 0.025, 1.0, "plain"),
+    (9000, 7680, 0.025, 0.0, "plain"),
+]
+SETS = {"smoke": [0, 6], "full": list(range(len(CASES)))}
 
 
 def activations(rows, features, kind, seed):
@@ -48,26 +48,6 @@ def activations(rows, features, kind, seed):
     if kind == "dead":
         x[:, [0, 17, features - 1]] = 0
     return np.ascontiguousarray(x, dtype=np.float32)
-
-
-def oracle(x, sigma, shrinkage):
-    from ponyexl3.convert import hessian
-
-    started = time.perf_counter()
-    try:
-        prepared, _ = hessian._prepare_activation_hessian(
-            x, sigma_reg=sigma, hessian_shrinkage=shrinkage
-        )
-        ldl = hessian.block_ldl(prepared.hessian, block_size=16, sigma_reg=sigma)
-    except np.linalg.LinAlgError:
-        return None, time.perf_counter() - started
-    return {
-        "hessian": ldl.hessian,
-        "factor": ldl.l,
-        "diag_mean": prepared.diag_mean,
-        "dead": int(prepared.dead.sum()),
-        "retries": ldl.retries,
-    }, time.perf_counter() - started
 
 
 def engine(binary, x, sigma, shrinkage, timeout):
@@ -124,32 +104,37 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--engine", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--set", choices=sorted(CASES), default="smoke")
+    parser.add_argument("--set", choices=sorted(SETS), default="smoke")
     parser.add_argument("--timeout", type=float, default=1800)
     args = parser.parse_args()
     binary = args.engine.resolve(strict=True)
     if args.output.exists():
         parser.error("--output already exists")
     report = {
-        "schema": 1,
+        "schema": 2,
         "status": "failed",
         "parity": False,
         "set": args.set,
+        "oracle": "frozen PonyExl3 8e7fa6b digests",
         "numpy": np.__version__,
         "engine_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "cases": [],
     }
     try:
+        golden = load("prepare")
         parity = True
-        for number, case in enumerate(CASES[args.set]):
+        for number in SETS[args.set]:
+            case = CASES[number]
+            frozen = golden[str(number)]
+            if frozen["case"] != list(case) or frozen["seed"] != 20261202 + number:
+                raise RuntimeError(f"case {number} does not match its frozen expectation")
             rows, features, sigma, shrinkage, kind = case
             x = activations(rows, features, kind, 20261202 + number)
-            expected, numpy_seconds = oracle(x, sigma, shrinkage)
+            if array_digest(x) != frozen["input"]:
+                raise RuntimeError(f"case {number}: inputs differ from the frozen run")
+            expected = frozen["expected"]
             actual, engine_seconds, error = engine(binary, x, sigma, shrinkage, args.timeout)
-            entry = {
-                "case": list(case),
-                "seconds": {"numpy": numpy_seconds, "engine_process": engine_seconds},
-            }
+            entry = {"case": list(case), "seconds": {"engine_process": engine_seconds}}
             report["cases"].append(entry)
             if expected is None or actual is None:
                 # Both sides must refuse the same non-positive-definite Hessian.
@@ -157,25 +142,20 @@ def main():
                 entry["engine_error"] = error
                 entry["equal"] = expected is None and actual is None
             else:
-                different = {}
-                for name in ("hessian", "factor"):
-                    a, b = expected[name], actual[name]
-                    if a.shape != (features, features) or b.shape != a.shape or a.size == 0:
-                        raise RuntimeError(f"{name} has an unexpected shape")
-                    if not (np.isfinite(a).all() and np.isfinite(b).all()):
-                        raise RuntimeError(f"nonfinite {name}")
-                    different[name] = int(np.count_nonzero(a.view(np.uint32) != b.view(np.uint32)))
+                different = [
+                    name
+                    for name in ("hessian", "factor")
+                    if array_digest(actual[name]) != expected[name]
+                ]
                 scalars = {k: [expected[k], actual[k]] for k in ("diag_mean", "dead", "retries")}
                 entry.update(
                     outcome="complete",
                     values=features * features,
                     different=different,
                     scalars=scalars,
-                    factor_sha256=hashlib.sha256(actual["factor"].tobytes()).hexdigest(),
+                    factor_sha256=array_digest(actual["factor"])["sha256"],
                 )
-                entry["equal"] = not any(different.values()) and all(
-                    a == b for a, b in scalars.values()
-                )
+                entry["equal"] = not different and all(a == b for a, b in scalars.values())
             parity &= entry["equal"]
         outcomes = [c["outcome"] for c in report["cases"]]
         retried = any(c.get("scalars", {}).get("retries", [0])[0] > 0 for c in report["cases"])

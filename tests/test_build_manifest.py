@@ -27,7 +27,7 @@ def project(tmp_path):
         "LICENSES/TensorFold-NOTICE.txt",
         "LICENSES/Apache-2.0.txt",
         "LICENSES/MLX-VLM-MIT.txt",
-        "apps/MLXL3Studio/Vendor/PonyExl3/NOTICE",
+        "LICENSES/PonyExl3-NOTICE.txt",
         "apps/MLXL3Studio/Resources/Info.plist",
     ]:
         target = tmp_path / name
@@ -93,7 +93,7 @@ def test_metadata_uses_verified_artifact_with_unset_or_stale_build_flag(project,
         "version": "2.0.2",
         "sha256": hashlib.sha256((runtime / "mlxl3").read_bytes()).hexdigest(),
     }
-    assert data["quantizer_runtime"] == "PonyExl3 + MLX"
+    assert data["quantizer_runtime"] == "mlxl3-convert (Rust + MLX + Metal)"
     assert data["swift_sdk"] == "/fixture/SDK" and data["commit"]
 
 

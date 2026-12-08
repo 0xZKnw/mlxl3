@@ -1,8 +1,7 @@
 # `mlxl3_quantizer` package
 
-- `checkpoint.py` and `options.py`: checkpoint inspection and conversion options.
-- `metal.py`, `packing.py`, and `pack_trellis.metal`: quantization and packing with MLX/Metal.
-- `native.py` and `process.py`: launching and communicating with native workers.
-- `capture.py`, `transforms.py`, and `feedback.py`: captures, transformations, and computations used during conversion.
+- `checkpoint.py`: EXL3 checkpoint inspection and validation.
+- `capture.py`: reading the engine's native calibration captures.
+- `transforms.py`: the Hadamard transforms used by conversion, as NumPy references.
 
-Model-specific adapters are in [scripts/](../../scripts/README.md) and regression tests in [tests/](../../tests/README.md). Dependencies and packaged data are defined in [pyproject.toml](../../pyproject.toml).
+Conversion is done by the engine's `mlxl3-convert` ([native/](../../native/README.md)). Regression tests are in [tests/](../../tests/README.md). Dependencies are defined in [pyproject.toml](../../pyproject.toml).

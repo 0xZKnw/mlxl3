@@ -314,12 +314,10 @@ def load_reference_model(folder, config):
 
 
 def decoded_oracle(folder, destination, config, ids):
-    """Reconstruct EXL3 matrices with the vendored CPU oracle solely inside this physical test."""
+    """Reconstruct EXL3 matrices with the independent NumPy decoder inside this physical test."""
     import torch
+    from exl3_reference import public_weight
     from safetensors.torch import load_file
-
-    sys.path.insert(0, str(ROOT / "apps/MLXL3Studio/Vendor/PonyExl3"))
-    from ponyexl3.ref.reconstruct import reconstruct_public_weights
 
     model = load_reference_model(folder, config)
     tensors = {}
@@ -338,15 +336,19 @@ def decoded_oracle(folder, destination, config, ids):
                 ):
                     key = f"model.llm.layers.{layer}.mlp.experts.{expert}.{role}_proj"
                     trellis = tensors[key + ".trellis"].numpy()
-                    # Reference reconstructs W for x @ W; F.linear expects transposed W.
-                    decoded = reconstruct_public_weights(
-                        trellis,
-                        tensors[key + ".suh"].numpy(),
-                        tensors[key + ".svh"].numpy(),
-                        trellis.shape[-1] // 16,
-                        mcg=key + ".mcg" in tensors,
-                        mul1=key + ".mul1" in tensors,
-                    ).T.astype(np.float32)
+                    # Independent NumPy decode, `[outputs, inputs]` like F.linear.
+                    decoded = (
+                        public_weight(
+                            trellis,
+                            tensors[key + ".suh"].numpy(),
+                            tensors[key + ".svh"].numpy(),
+                            trellis.shape[-1] // 16,
+                            mcg=key + ".mcg" in tensors,
+                            mul1=key + ".mul1" in tensors,
+                        )
+                        .astype(np.float16)
+                        .astype(np.float32)
+                    )
                     original = parameter.float().numpy()
                     if decoded.shape != original.shape or not np.isfinite(decoded).all():
                         raise ValueError(f"Malformed reconstructed weight at {key}")

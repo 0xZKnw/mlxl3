@@ -263,11 +263,10 @@ def test_main_records_failure_and_preserves_previous_attempt(tmp_path, monkeypat
         from_pretrained=lambda _: types.SimpleNamespace(encode=lambda _: [0, 1, 0])
     )
     monkeypatch.setitem(sys.modules, "transformers", module)
-
-    def interrupted(*args):
-        raise ValueError("teacher interrupted")
-
-    monkeypatch.setattr(quality, "teacher_windows", interrupted)
+    teachers = tmp_path / "teachers"
+    teachers.mkdir()
+    # A teacher of the wrong width must stop the run before any native window.
+    np.save(teachers / "teacher-00.npy", np.zeros((2, 3), np.float32))
     argv = [
         str(source),
         str(tmp_path),
@@ -275,6 +274,8 @@ def test_main_records_failure_and_preserves_previous_attempt(tmp_path, monkeypat
         str(fake_native(tmp_path, "ok")),
         "--data",
         str(data),
+        "--teacher-dir",
+        str(teachers),
         "--work-dir",
         str(tmp_path / "work"),
         "--output",
@@ -284,7 +285,7 @@ def test_main_records_failure_and_preserves_previous_attempt(tmp_path, monkeypat
         "--window",
         "2",
     ]
-    with pytest.raises(ValueError, match="teacher interrupted"):
+    with pytest.raises(ValueError, match="invalid BF16 teacher logits"):
         quality.main(argv)
     report = json.loads(output.read_text())
     assert report["status"] == "failed" and report["windows"] == []
@@ -306,19 +307,10 @@ def test_main_completes_only_with_all_native_rows(tmp_path, monkeypatch):
     tokenizer.PreTrainedTokenizerFast = types.SimpleNamespace(
         from_pretrained=lambda _: types.SimpleNamespace(encode=lambda _: [0, 1, 0])
     )
-    core = types.ModuleType("mlx.core")
-    core.clear_cache = lambda: None
-    core.get_active_memory = lambda: 0
-    mlx = types.ModuleType("mlx")
-    mlx.core = core
     monkeypatch.setitem(sys.modules, "transformers", tokenizer)
-    monkeypatch.setitem(sys.modules, "mlx", mlx)
-    monkeypatch.setitem(sys.modules, "mlx.core", core)
-
-    def teacher(source, data, tokens, window, destination):
-        np.save(destination / "teacher-00.npy", np.zeros((window, 2)))
-
-    monkeypatch.setattr(quality, "teacher_windows", teacher)
+    teachers = tmp_path / "teachers"
+    teachers.mkdir()
+    np.save(teachers / "teacher-00.npy", np.zeros((2, 2), np.float32))
     quality.main(
         [
             str(source),
@@ -327,6 +319,8 @@ def test_main_completes_only_with_all_native_rows(tmp_path, monkeypatch):
             str(fake_native(tmp_path, "ok")),
             "--data",
             str(data),
+            "--teacher-dir",
+            str(teachers),
             "--work-dir",
             str(tmp_path / "work"),
             "--output",

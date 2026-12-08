@@ -815,10 +815,7 @@ def default_calibration() -> Path:
     bundle = getattr(sys, "_MEIPASS", None)
     if bundle:
         return Path(bundle) / "calibration" / "wikitext2.txt"
-    return (
-        Path(__file__).resolve().parents[1]
-        / "apps/MLXL3Studio/Vendor/PonyExl3/ponyexl3/convert/calibration_data/wikitext2.txt"
-    )
+    return Path(__file__).resolve().parents[1] / "native/calibration/wikitext2.txt"
 
 
 PROGRESS = (
