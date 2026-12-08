@@ -1,0 +1,642 @@
+{
+  "schema": 1,
+  "status": "complete",
+  "parity": true,
+  "tiles": 256,
+  "repeats": 1,
+  "baseline": "reference",
+  "candidate": "packed",
+  "engine_sha256": "a59f896fc4fb5c4ede8a8fc19e036605354db05545501711f9adbf7ef1b1547b",
+  "variants": [
+    {
+      "k": 2,
+      "codebook": 0,
+      "seconds": {
+        "reference": [
+          0.19938704200467328
+        ],
+        "packed": [
+          0.15960500000073807
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 8192
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 3
+      },
+      "median": {
+        "reference": 0.19938704200467328,
+        "packed": 0.15960500000073807
+      }
+    },
+    {
+      "k": 2,
+      "codebook": 1,
+      "seconds": {
+        "reference": [
+          0.2030499169995892
+        ],
+        "packed": [
+          0.13097216699679848
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 8192
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 3
+      },
+      "median": {
+        "reference": 0.2030499169995892,
+        "packed": 0.13097216699679848
+      }
+    },
+    {
+      "k": 2,
+      "codebook": 2,
+      "seconds": {
+        "reference": [
+          0.22199954200186767
+        ],
+        "packed": [
+          0.15001154200581368
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 8192
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 3
+      },
+      "median": {
+        "reference": 0.22199954200186767,
+        "packed": 0.15001154200581368
+      }
+    },
+    {
+      "k": 3,
+      "codebook": 0,
+      "seconds": {
+        "reference": [
+          0.1577294160015299
+        ],
+        "packed": [
+          0.12174145899916766
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 12288
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 3
+      },
+      "median": {
+        "reference": 0.1577294160015299,
+        "packed": 0.12174145899916766
+      }
+    },
+    {
+      "k": 3,
+      "codebook": 1,
+      "seconds": {
+        "reference": [
+          0.16604954099602764
+        ],
+        "packed": [
+          0.1221125000010943
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 12288
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 3
+      },
+      "median": {
+        "reference": 0.16604954099602764,
+        "packed": 0.1221125000010943
+      }
+    },
+    {
+      "k": 3,
+      "codebook": 2,
+      "seconds": {
+        "reference": [
+          0.18149845900188666
+        ],
+        "packed": [
+          0.15574862500216113
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 12288
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 3
+      },
+      "median": {
+        "reference": 0.18149845900188666,
+        "packed": 0.15574862500216113
+      }
+    },
+    {
+      "k": 4,
+      "codebook": 0,
+      "seconds": {
+        "reference": [
+          0.1328082909967634
+        ],
+        "packed": [
+          0.14832533399749082
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 16384
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 3
+      },
+      "median": {
+        "reference": 0.1328082909967634,
+        "packed": 0.14832533399749082
+      }
+    },
+    {
+      "k": 4,
+      "codebook": 1,
+      "seconds": {
+        "reference": [
+          0.1387404169945512
+        ],
+        "packed": [
+          0.11171399999875575
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 16384
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 3
+      },
+      "median": {
+        "reference": 0.1387404169945512,
+        "packed": 0.11171399999875575
+      }
+    },
+    {
+      "k": 4,
+      "codebook": 2,
+      "seconds": {
+        "reference": [
+          0.1582837500027381
+        ],
+        "packed": [
+          0.14848450000135927
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 16384
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 0
+      },
+      "median": {
+        "reference": 0.1582837500027381,
+        "packed": 0.14848450000135927
+      }
+    },
+    {
+      "k": 5,
+      "codebook": 0,
+      "seconds": {
+        "reference": [
+          0.12922370900196256
+        ],
+        "packed": [
+          0.11429870899883099
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 20480
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 0
+      },
+      "median": {
+        "reference": 0.12922370900196256,
+        "packed": 0.11429870899883099
+      }
+    },
+    {
+      "k": 5,
+      "codebook": 1,
+      "seconds": {
+        "reference": [
+          0.1275889160024235
+        ],
+        "packed": [
+          0.11021624999557389
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 20480
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 0
+      },
+      "median": {
+        "reference": 0.1275889160024235,
+        "packed": 0.11021624999557389
+      }
+    },
+    {
+      "k": 5,
+      "codebook": 2,
+      "seconds": {
+        "reference": [
+          0.15415908399882028
+        ],
+        "packed": [
+          0.11540675000287592
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 20480
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 0
+      },
+      "median": {
+        "reference": 0.15415908399882028,
+        "packed": 0.11540675000287592
+      }
+    },
+    {
+      "k": 6,
+      "codebook": 0,
+      "seconds": {
+        "reference": [
+          0.13212249999924097
+        ],
+        "packed": [
+          0.11074716599978274
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 24576
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 0
+      },
+      "median": {
+        "reference": 0.13212249999924097,
+        "packed": 0.11074716599978274
+      }
+    },
+    {
+      "k": 6,
+      "codebook": 1,
+      "seconds": {
+        "reference": [
+          0.1230163750005886
+        ],
+        "packed": [
+          0.11462804199982202
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 24576
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 0
+      },
+      "median": {
+        "reference": 0.1230163750005886,
+        "packed": 0.11462804199982202
+      }
+    },
+    {
+      "k": 6,
+      "codebook": 2,
+      "seconds": {
+        "reference": [
+          0.1474532909996924
+        ],
+        "packed": [
+          0.11104874999728054
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 24576
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 0
+      },
+      "median": {
+        "reference": 0.1474532909996924,
+        "packed": 0.11104874999728054
+      }
+    },
+    {
+      "k": 7,
+      "codebook": 0,
+      "seconds": {
+        "reference": [
+          0.12162541600264376
+        ],
+        "packed": [
+          0.10539658299967414
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 28672
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 0
+      },
+      "median": {
+        "reference": 0.12162541600264376,
+        "packed": 0.10539658299967414
+      }
+    },
+    {
+      "k": 7,
+      "codebook": 1,
+      "seconds": {
+        "reference": [
+          0.11917616699793143
+        ],
+        "packed": [
+          0.11299074999988079
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 28672
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 0
+      },
+      "median": {
+        "reference": 0.11917616699793143,
+        "packed": 0.11299074999988079
+      }
+    },
+    {
+      "k": 7,
+      "codebook": 2,
+      "seconds": {
+        "reference": [
+          0.15156491700327024
+        ],
+        "packed": [
+          0.11770295899623306
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 28672
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 0
+      },
+      "median": {
+        "reference": 0.15156491700327024,
+        "packed": 0.11770295899623306
+      }
+    },
+    {
+      "k": 8,
+      "codebook": 0,
+      "seconds": {
+        "reference": [
+          0.12655108299804851
+        ],
+        "packed": [
+          0.09437616699869977
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 32768
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 0
+      },
+      "median": {
+        "reference": 0.12655108299804851,
+        "packed": 0.09437616699869977
+      }
+    },
+    {
+      "k": 8,
+      "codebook": 1,
+      "seconds": {
+        "reference": [
+          0.11802495799929602
+        ],
+        "packed": [
+          0.08646804100135341
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 32768
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 0
+      },
+      "median": {
+        "reference": 0.11802495799929602,
+        "packed": 0.08646804100135341
+      }
+    },
+    {
+      "k": 8,
+      "codebook": 2,
+      "seconds": {
+        "reference": [
+          0.13020387500000652
+        ],
+        "packed": [
+          0.09941520799475256
+        ]
+      },
+      "different": {
+        "decoded.f32": 0,
+        "states.u16": 0,
+        "packed.u16": 0
+      },
+      "words": {
+        "decoded.f32": 65536,
+        "states.u16": 65536,
+        "packed.u16": 32768
+      },
+      "retried_tiles": {
+        "reference": 0,
+        "packed": 0
+      },
+      "median": {
+        "reference": 0.13020387500000652,
+        "packed": 0.09941520799475256
+      }
+    }
+  ]
+}

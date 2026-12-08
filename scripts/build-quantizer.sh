@@ -12,8 +12,7 @@ python_bin="${MLXL3_BUILD_PYTHON:-$PWD/.venv/bin/python}"
 cargo_bin="${MLXL3_CARGO:-${HOME}/.cargo/bin/cargo}"
 [[ -x "${cargo_bin}" ]] || cargo_bin="$(command -v cargo)"
 # The converter ports PonyExl3's conversion pipeline (Apache-2.0): its notices ship.
-vendor="$PWD/apps/MLXL3Studio/Vendor/PonyExl3"
-corpus="${vendor}/ponyexl3/convert/calibration_data"
+corpus="$PWD/native/calibration"
 package="build/quantizer/mlxl3-quantize"
 converter_target="${MLXL3_CONVERTER_TARGET_DIR:-$PWD/build/converter-target}"
 
@@ -45,7 +44,8 @@ export PYTHONPATH="$PWD/scripts:$PWD/benchmarks${PYTHONPATH:+:$PYTHONPATH}"
     --exclude-module mlxl3_quantizer --exclude-module torch --exclude-module transformers \
     --exclude-module scipy --exclude-module PIL \
     --add-data "${corpus}/wikitext2.txt:calibration" --add-data "${corpus}/NOTICE:calibration" \
-    --add-data "${vendor}/LICENSE:PonyExl3Notices" --add-data "${vendor}/NOTICE:PonyExl3Notices" \
+    --add-data "$PWD/LICENSES/Apache-2.0.txt:PonyExl3Notices" \
+    --add-data "$PWD/LICENSES/PonyExl3-NOTICE.txt:PonyExl3Notices" \
     scripts/quantization_studio.py
 
 converter="${package}/mlxl3-convert"
@@ -73,7 +73,7 @@ for forbidden in ponyexl3 mlx mlx_lm mlxl3_quantizer torch transformers; do
     fi
 done
 [[ -f "${package}/_internal/calibration/wikitext2.txt" && -f "${package}/_internal/calibration/NOTICE" ]]
-[[ -f "${package}/_internal/PonyExl3Notices/LICENSE" && -f "${package}/_internal/PonyExl3Notices/NOTICE" ]]
+[[ -f "${package}/_internal/PonyExl3Notices/Apache-2.0.txt" && -f "${package}/_internal/PonyExl3Notices/PonyExl3-NOTICE.txt" ]]
 
 "${python_bin}" - "${converter}" <<'PY'
 import hashlib, json, subprocess, sys
@@ -84,7 +84,7 @@ paths = [
     root / "scripts/quantization_studio.py",
     root / "scripts/native_json_process.py",
     root / "benchmarks/eval_lfm25_quality.py",
-    root / "apps/MLXL3Studio/Vendor/PonyExl3/ponyexl3/convert/calibration_data/wikitext2.txt",
+    root / "native/calibration/wikitext2.txt",
 ]
 metadata = {
     "source": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),

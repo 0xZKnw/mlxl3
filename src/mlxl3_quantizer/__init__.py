@@ -1,14 +1,8 @@
-"""Optional developer-only EXL3 quantization helpers."""
+"""Developer-only EXL3 helpers: checkpoint checks, capture files and transforms.
+
+Conversion itself is the engine's `mlxl3-convert` (Rust, MLX and Metal).
+"""
 
 from .checkpoint import list_exl3_modules, validate_checkpoint_files
-from .metal import quantize_tiles_mlx
-from .native import quantize_tiles_native
-from .packing import pack_trellis_mlx
 
-__all__ = [
-    "list_exl3_modules",
-    "pack_trellis_mlx",
-    "quantize_tiles_mlx",
-    "quantize_tiles_native",
-    "validate_checkpoint_files",
-]
+__all__ = ["list_exl3_modules", "validate_checkpoint_files"]

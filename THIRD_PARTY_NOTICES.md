@@ -232,14 +232,14 @@ integrated kernel structures from PonyExl3. MLXL3 changes the
 dispatch API, compile-time specialization, permutation embedding, split-K
 policy, row crossover, output layout, and integration/tests. PonyExl3 is
 licensed under the Apache License, Version 2.0; a copy is provided in
-`LICENSES/Apache-2.0.txt`.
+`LICENSES/Apache-2.0.txt`, and PonyExl3's NOTICE in `LICENSES/PonyExl3-NOTICE.txt`.
 
-The optional converter in `src/mlxl3_quantizer/metal.py` also adapts PonyExl3's Metal
-trellis-search source. MLXL3 modifies predecessor sharing, exact codebook
+MLXL3 no longer vendors or runs PonyExl3: the former Python converter
+(`src/mlxl3_quantizer/metal.py` and the PonyExl3 patches) was removed on
+2026-12-08. The engine's trellis-search shaders, which adapt PonyExl3's Metal
+trellis-search source (MLXL3 modifies predecessor sharing, exact codebook
 lookups, backpointer storage, search ordering, synchronization and scratch
-batching. The bounded allocator-cache modification is distributed separately
-in `scripts/patches/ponyexl3-bounded-conversion-cache.patch` under the same
-Apache-2.0 terms. These conversion helpers are not used by inference.
+batching), keep this attribution.
 
 ## MLX Swift LM
 
@@ -343,10 +343,13 @@ Desktop's `mlxl3-convert` (the engine built with `mlx,direct-metal,chat`) ports
 PonyExl3's conversion pipeline at 8e7fa6b1556f59fc669e25087903b279b9b0346f
 (Hessian regularization, LDL/LDLQ, candidate measurement, bit allocation, bundle
 layout) and MLXL3's LFM adapters; PonyExl3 is Apache-2.0 and the conversion
-package ships its LICENSE and NOTICE. The default calibration text,
-`calibration/wikitext2.txt`, is the WikiText-2 (raw) excerpt distributed with
-PonyExl3 (Salesforce/wikitext `wikitext-2-raw-v1`; Merity, Xiong, Bradbury and
-Socher, "Pointer Sentinel Mixture Models", 2016), redistributed unmodified under
+package ships its license and NOTICE (`LICENSES/Apache-2.0.txt`,
+`LICENSES/PonyExl3-NOTICE.txt`). The converter is self-contained: PonyExl3 is
+neither shipped nor needed to convert or to test conversions. The default
+calibration text, `native/calibration/wikitext2.txt` (`calibration/wikitext2.txt`
+in the package), is the WikiText-2 (raw) excerpt prepared by PonyExl3
+(Salesforce/wikitext `wikitext-2-raw-v1`; Merity, Xiong, Bradbury and Socher,
+"Pointer Sentinel Mixture Models", 2016), redistributed unmodified under
 Creative Commons Attribution-ShareAlike 3.0; its NOTICE ships beside it.
 
 ## LFM3 / LFM3-VL architecture references

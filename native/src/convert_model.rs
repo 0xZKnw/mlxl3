@@ -3,8 +3,9 @@
 //!
 //! Discovery, candidate measurement, the budgeted bit allocation, emission and shard
 //! packing follow PonyExl3's end-to-end converter (`cli/convert.py` with its per-module
-//! `native` search path, plus the `quantize_lfm26.py` adapter for `lfm2`). PonyExl3 is
-//! not used here; it remains the parity oracle of `tests/physical_convert_model.py`.
+//! `native` search path, plus MLXL3's former `quantize_lfm26.py` adapter for `lfm2`).
+//! PonyExl3 is not used here or in the tests: `tests/physical_convert_model.py` checks
+//! the bundles against digests frozen from PonyExl3's output.
 use crate::{
     checkpoint::{self, TensorInfo},
     codec::Codebook,
@@ -49,7 +50,7 @@ const ASSETS: [&str; 10] = [
 pub enum Family {
     /// Original Qwen3.8-Flash-Next BF16 experts, in SSD-readable 2-bit MUL1 records.
     QwenFlash,
-    /// `ponyexl3.cli.convert` as is.
+    /// PonyExl3's generic `cli/convert.py` rules.
     Generic,
     /// The dense LFM2 adapter: conv/feed-forward projections, `w1/w3` siblings,
     /// codebook marker tensors and the source `LICENSE`.
@@ -57,9 +58,11 @@ pub enum Family {
     /// LFM3 (`model_type: lfm3`), which PonyExl3 has no adapter for: the LFM2 rules,
     /// with `sliding_attention` layers counted as attention layers.
     Lfm3,
-    /// `quantize_lfm25_moe.py`: the LFM2 rules plus routed experts.
+    /// LFM2 MoE, ported from the former `quantize_lfm25_moe.py`: the LFM2 rules plus
+    /// routed experts.
     Lfm2Moe,
-    /// `quantize_ling.py` (`bailing_hybrid`): the LFM2 rules plus routed experts.
+    /// Ling (`bailing_hybrid`), ported from the former `quantize_ling.py`: the LFM2 rules
+    /// plus routed experts.
     Ling,
     /// Dense Qwen3.5 (`model_type: qwen3_5`, CONVERT-QWEN): the generic rules on the
     /// language model only (the vision tower and MTP head stay as they are or are left
@@ -98,7 +101,7 @@ impl Family {
         }
     }
 
-    /// `quantize_lfm26.patch_converter` applies: LFM projections, `w1/w3`, markers.
+    /// What the former `quantize_lfm26.patch_converter` applied: LFM projections, `w1/w3`, markers.
     fn adapter(self) -> bool {
         matches!(self, Self::Lfm2 | Self::Lfm3 | Self::Lfm2Moe | Self::Ling)
     }

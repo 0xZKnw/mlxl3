@@ -18,7 +18,7 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_AR_FIXTURE_DIR` | `native/src/qwen4/profile.rs:423` |
 | `MLXL3_AR_FIXTURE_MODE` | `native/src/qwen4/profile.rs:424` |
 | `MLXL3_BUILD_PROFILE` | `native/src/direct_bridge.rs:178`, `native/src/hybrid_main.rs:67`, `native/src/main.rs:1777`, `native/src/main.rs:8349` (+1) |
-| `MLXL3_BUILD_REVISION` | `native/src/convert_model.rs:1717`, `native/src/direct_bridge.rs:178`, `native/src/hybrid_main.rs:66`, `native/src/main.rs:1776` (+2) |
+| `MLXL3_BUILD_REVISION` | `native/src/convert_model.rs:1720`, `native/src/direct_bridge.rs:178`, `native/src/hybrid_main.rs:66`, `native/src/main.rs:1776` (+2) |
 | `MLXL3_CACHE_COMPACTION` | `native/src/inkling2.rs:4566` |
 | `MLXL3_CURRENT_POOL_CAPTURE` | `native/src/flash_cache_profile/shared/current.rs:289`, `native/src/flash_cache_profile/shared/current.rs:299`, `native/src/flash_cache_profile/shared/current.rs:508` |
 | `MLXL3_CURRENT_POOL_REPORT` | `native/src/flash_cache_profile/shared/current.rs:290`, `native/src/flash_cache_profile/shared/current.rs:300`, `native/src/flash_cache_profile/shared/current.rs:568` |

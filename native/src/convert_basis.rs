@@ -1,10 +1,11 @@
 //! Converter quantization basis on the CPU: random signs, row/column scales, the
 //! 128-point Hadamard rotations and the global-scale search.
 //!
-//! Operation-for-operation port of the maintained NumPy converter (`regularize.py`,
+//! Operation-for-operation port of PonyExl3's NumPy converter (`regularize.py`,
 //! `transforms.py`, `ref/hadamard.py`), with NumPy's own PCG64/ziggurat stream and the
-//! Accelerate `sgemm` NumPy links. Parity is a tested property:
-//! `tests/physical_convert_module.py` compares every output against the Python code.
+//! Accelerate `sgemm` NumPy links. Parity was established against that code (opti.md,
+//! CONVERT-RUST C1b); `tests/physical_convert_module.py` now checks every output against
+//! the digests frozen from it.
 use crate::ziggurat_f32::{FI, KI, WI};
 use anyhow::{Result, ensure};
 

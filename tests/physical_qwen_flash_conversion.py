@@ -544,8 +544,8 @@ def decode_output(source, destination, ids, bits):
     """Use the independent CPU EXL3 reference for weights and Transformers for the network."""
     import torch
 
-    sys.path.insert(0, str(ROOT / "apps/MLXL3Studio/Vendor/PonyExl3"))
-    from ponyexl3.ref.reconstruct import reconstruct_public_weights
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from exl3_reference import public_weight
 
     torch.set_num_threads(1)
     original, stored = read_shards(source), read_shards(destination)
@@ -590,14 +590,18 @@ def decode_output(source, destination, ids, bits):
                 ):
                     name = f"{prefix}.{role}"
                     seen.update(f"{name}.{part}" for part in PARTS)
-                    # The reference returns the public x@W layout, torch Linear uses W.T.
-                    decoded = reconstruct_public_weights(
-                        stored[name + ".trellis"].numpy(),
-                        stored[name + ".suh"].numpy(),
-                        stored[name + ".svh"].numpy(),
-                        bits,
-                        mul1=True,
-                    ).T.astype(np.float32)
+                    # Independent NumPy decode, `[outputs, inputs]` like torch Linear.
+                    decoded = (
+                        public_weight(
+                            stored[name + ".trellis"].numpy(),
+                            stored[name + ".suh"].numpy(),
+                            stored[name + ".svh"].numpy(),
+                            bits,
+                            mul1=True,
+                        )
+                        .astype(np.float16)
+                        .astype(np.float32)
+                    )
                     if decoded.shape != parameter.shape or not np.isfinite(decoded).all():
                         raise ValueError(f"Invalid decoded projection {name}")
                     w = parameter.numpy()

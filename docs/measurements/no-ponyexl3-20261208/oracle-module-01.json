@@ -1,0 +1,773 @@
+{
+  "schema": 1,
+  "status": "complete",
+  "parity": true,
+  "set": "full",
+  "numpy": "2.5.2",
+  "engine_sha256": "aa4a84bd94d86fdbeee8cf10c32a87cbc5c7fb1cc1842ddbcda469488ee6121f",
+  "cases": [
+    {
+      "oracle_digest": {
+        "suh": {
+          "dtype": "<f4",
+          "shape": [
+            128
+          ],
+          "sha256": "c3328c8cd20ac71471c18f050e46c9d346a404f11af7efb8c34445202fbb33ad"
+        },
+        "svh": {
+          "dtype": "<f4",
+          "shape": [
+            256
+          ],
+          "sha256": "c7628c9352bd2a777551b223cffa37f9ea89757abcd81ec074e36b678d0ec5e8"
+        },
+        "packed": {
+          "dtype": "<u2",
+          "shape": [
+            8,
+            16,
+            64
+          ],
+          "sha256": "1d291bc43ba1e0951485ee59053dd7ea1031bebfdc45e4635ace7540fd520dde"
+        },
+        "scalars": {
+          "regularize_g_scale": 0.8923718811182807,
+          "regularize_g_scale_mse": 0.006861890904821153,
+          "regularize_g_scale_evals": 13.0,
+          "regularize_zero_out_scales": 1.0,
+          "regularize_zero_in_scales": 0.0,
+          "hessian_diag_mean": 0.010006731376051903,
+          "ldl_retries": 0.0,
+          "public_mse": 4.185955913271755e-05,
+          "public_rel_rms": 0.055357861978640066,
+          "output_mse": 0.003751691182454427,
+          "output_rel_rms": 0.04261469650863213
+        }
+      },
+      "case": [
+        128,
+        256,
+        300,
+        4,
+        1
+      ],
+      "values": {
+        "suh": 128,
+        "svh": 256,
+        "packed": 8192
+      },
+      "different": {
+        "suh": 0,
+        "svh": 0,
+        "packed": 0
+      },
+      "scalars": {
+        "regularize_g_scale": [
+          0.8923718811182807,
+          0.8923718811182807
+        ],
+        "regularize_g_scale_mse": [
+          0.006861890904821153,
+          0.006861890904821153
+        ],
+        "regularize_g_scale_evals": [
+          13.0,
+          13.0
+        ],
+        "regularize_zero_out_scales": [
+          1.0,
+          1.0
+        ],
+        "regularize_zero_in_scales": [
+          0.0,
+          0.0
+        ],
+        "hessian_diag_mean": [
+          0.010006731376051903,
+          0.010006731376051903
+        ],
+        "ldl_retries": [
+          0.0,
+          0.0
+        ],
+        "public_mse": [
+          4.185955913271755e-05,
+          4.185955913271755e-05
+        ],
+        "public_rel_rms": [
+          0.055357861978640066,
+          0.055357861978640066
+        ],
+        "output_mse": [
+          0.003751691182454427,
+          0.003751691182454427
+        ],
+        "output_rel_rms": [
+          0.04261469650863213,
+          0.04261469650863213
+        ]
+      },
+      "equal": true,
+      "seconds": {
+        "oracle": 1.4956801250009448,
+        "engine_process": 0.2836122090011486
+      },
+      "packed_sha256": "1d291bc43ba1e0951485ee59053dd7ea1031bebfdc45e4635ace7540fd520dde"
+    },
+    {
+      "oracle_digest": {
+        "suh": {
+          "dtype": "<f4",
+          "shape": [
+            256
+          ],
+          "sha256": "4c9d58036403600c4fd7a8eb30439b5a0184ec3d1fb88bdad0a3dcd374958062"
+        },
+        "svh": {
+          "dtype": "<f4",
+          "shape": [
+            128
+          ],
+          "sha256": "0429a569a54b1e8aacc9be4702346dd3636d85881c43e313d9c7208cca6b8cbe"
+        },
+        "packed": {
+          "dtype": "<u2",
+          "shape": [
+            16,
+            8,
+            48
+          ],
+          "sha256": "7c0a2cce9248ea0bf329ca58073a8b031823f507acd9c28e59d6e02fcd614bd0"
+        },
+        "scalars": {
+          "regularize_g_scale": 0.9509123361599208,
+          "regularize_g_scale_mse": 0.027025378127995735,
+          "regularize_g_scale_evals": 13.0,
+          "regularize_zero_out_scales": 1.0,
+          "regularize_zero_in_scales": 0.0,
+          "hessian_diag_mean": 0.0060656713321805,
+          "ldl_retries": 0.0,
+          "public_mse": 0.0001672110811341554,
+          "public_rel_rms": 0.14096903265440566,
+          "output_mse": 0.010990397135416666,
+          "output_rel_rms": 0.06248435276705203
+        }
+      },
+      "case": [
+        256,
+        128,
+        150,
+        3,
+        0
+      ],
+      "values": {
+        "suh": 256,
+        "svh": 128,
+        "packed": 6144
+      },
+      "different": {
+        "suh": 0,
+        "svh": 0,
+        "packed": 0
+      },
+      "scalars": {
+        "regularize_g_scale": [
+          0.9509123361599208,
+          0.9509123361599208
+        ],
+        "regularize_g_scale_mse": [
+          0.027025378127995735,
+          0.027025378127995735
+        ],
+        "regularize_g_scale_evals": [
+          13.0,
+          13.0
+        ],
+        "regularize_zero_out_scales": [
+          1.0,
+          1.0
+        ],
+        "regularize_zero_in_scales": [
+          0.0,
+          0.0
+        ],
+        "hessian_diag_mean": [
+          0.0060656713321805,
+          0.0060656713321805
+        ],
+        "ldl_retries": [
+          0.0,
+          0.0
+        ],
+        "public_mse": [
+          0.0001672110811341554,
+          0.0001672110811341554
+        ],
+        "public_rel_rms": [
+          0.14096903265440566,
+          0.14096903265440566
+        ],
+        "output_mse": [
+          0.010990397135416666,
+          0.010990397135416666
+        ],
+        "output_rel_rms": [
+          0.06248435276705203,
+          0.06248435276705203
+        ]
+      },
+      "equal": true,
+      "seconds": {
+        "oracle": 1.07697520799411,
+        "engine_process": 0.17306279199692653
+      },
+      "packed_sha256": "7c0a2cce9248ea0bf329ca58073a8b031823f507acd9c28e59d6e02fcd614bd0"
+    },
+    {
+      "oracle_digest": {
+        "suh": {
+          "dtype": "<f4",
+          "shape": [
+            384
+          ],
+          "sha256": "2769367d7c6b7db3dfff60729a01ae5937a87d4bd6aae14d437606c9bbf58c39"
+        },
+        "svh": {
+          "dtype": "<f4",
+          "shape": [
+            512
+          ],
+          "sha256": "eed25bc5892289d8890d56ca26f0afaf93e2090dc13daa6350a536a36ba55c89"
+        },
+        "packed": {
+          "dtype": "<u2",
+          "shape": [
+            24,
+            32,
+            32
+          ],
+          "sha256": "5fbf3e2bbd31649c3601c129fdfe1e0e142cb472d7958566f82d3cfdbf4a55a0"
+        },
+        "scalars": {
+          "regularize_g_scale": 1.0254075523465143,
+          "regularize_g_scale_mse": 0.10332583139681048,
+          "regularize_g_scale_evals": 13.0,
+          "regularize_zero_out_scales": 1.0,
+          "regularize_zero_in_scales": 0.0,
+          "hessian_diag_mean": 0.003918630536645651,
+          "ldl_retries": 0.0,
+          "public_mse": 0.000469368960087498,
+          "public_rel_rms": 0.2645060554439113,
+          "output_mse": 0.07321380615234375,
+          "output_rel_rms": 0.16202033710696467
+        }
+      },
+      "case": [
+        384,
+        512,
+        400,
+        2,
+        1
+      ],
+      "values": {
+        "suh": 384,
+        "svh": 512,
+        "packed": 24576
+      },
+      "different": {
+        "suh": 0,
+        "svh": 0,
+        "packed": 0
+      },
+      "scalars": {
+        "regularize_g_scale": [
+          1.0254075523465143,
+          1.0254075523465143
+        ],
+        "regularize_g_scale_mse": [
+          0.10332583139681048,
+          0.10332583139681048
+        ],
+        "regularize_g_scale_evals": [
+          13.0,
+          13.0
+        ],
+        "regularize_zero_out_scales": [
+          1.0,
+          1.0
+        ],
+        "regularize_zero_in_scales": [
+          0.0,
+          0.0
+        ],
+        "hessian_diag_mean": [
+          0.003918630536645651,
+          0.003918630536645651
+        ],
+        "ldl_retries": [
+          0.0,
+          0.0
+        ],
+        "public_mse": [
+          0.000469368960087498,
+          0.000469368960087498
+        ],
+        "public_rel_rms": [
+          0.2645060554439113,
+          0.2645060554439113
+        ],
+        "output_mse": [
+          0.07321380615234375,
+          0.07321380615234375
+        ],
+        "output_rel_rms": [
+          0.16202033710696467,
+          0.16202033710696467
+        ]
+      },
+      "equal": true,
+      "seconds": {
+        "oracle": 3.780011833005119,
+        "engine_process": 0.3461739159974968
+      },
+      "packed_sha256": "5fbf3e2bbd31649c3601c129fdfe1e0e142cb472d7958566f82d3cfdbf4a55a0"
+    },
+    {
+      "oracle_digest": {
+        "suh": {
+          "dtype": "<f4",
+          "shape": [
+            256
+          ],
+          "sha256": "b3b4c9e9476f67ca1434234fb66338f66e0aed0101119ac89b0d016116489ede"
+        },
+        "svh": {
+          "dtype": "<f4",
+          "shape": [
+            256
+          ],
+          "sha256": "332b9982792379a7f8beb56526d73c185f116df728e4c7708af4c580fbcce008"
+        },
+        "packed": {
+          "dtype": "<u2",
+          "shape": [
+            16,
+            16,
+            128
+          ],
+          "sha256": "c0332be3c0a45aecfd5992cbf210c14454eb87f65c0ef8da8baa3a990a80fcba"
+        },
+        "scalars": {
+          "regularize_g_scale": 0.7391109801023816,
+          "regularize_g_scale_mse": 3.413734330267436e-05,
+          "regularize_g_scale_evals": 13.0,
+          "regularize_zero_out_scales": 1.0,
+          "regularize_zero_in_scales": 0.0,
+          "hessian_diag_mean": 0.008690379559993744,
+          "ldl_retries": 0.0,
+          "public_mse": 1.8587425643090683e-07,
+          "public_rel_rms": 0.00472727216148173,
+          "output_mse": 1.722419634461403e-05,
+          "output_rel_rms": 0.0028263614243941673
+        }
+      },
+      "case": [
+        256,
+        256,
+        250,
+        8,
+        1
+      ],
+      "values": {
+        "suh": 256,
+        "svh": 256,
+        "packed": 32768
+      },
+      "different": {
+        "suh": 0,
+        "svh": 0,
+        "packed": 0
+      },
+      "scalars": {
+        "regularize_g_scale": [
+          0.7391109801023816,
+          0.7391109801023816
+        ],
+        "regularize_g_scale_mse": [
+          3.413734330267436e-05,
+          3.413734330267436e-05
+        ],
+        "regularize_g_scale_evals": [
+          13.0,
+          13.0
+        ],
+        "regularize_zero_out_scales": [
+          1.0,
+          1.0
+        ],
+        "regularize_zero_in_scales": [
+          0.0,
+          0.0
+        ],
+        "hessian_diag_mean": [
+          0.008690379559993744,
+          0.008690379559993744
+        ],
+        "ldl_retries": [
+          0.0,
+          0.0
+        ],
+        "public_mse": [
+          1.8587425643090683e-07,
+          1.8587425643090683e-07
+        ],
+        "public_rel_rms": [
+          0.00472727216148173,
+          0.00472727216148173
+        ],
+        "output_mse": [
+          1.722419634461403e-05,
+          1.722419634461403e-05
+        ],
+        "output_rel_rms": [
+          0.0028263614243941673,
+          0.0028263614243941673
+        ]
+      },
+      "equal": true,
+      "seconds": {
+        "oracle": 0.9715365410011145,
+        "engine_process": 0.14031287499528844
+      },
+      "packed_sha256": "c0332be3c0a45aecfd5992cbf210c14454eb87f65c0ef8da8baa3a990a80fcba"
+    },
+    {
+      "oracle_digest": {
+        "suh": {
+          "dtype": "<f4",
+          "shape": [
+            128
+          ],
+          "sha256": "7d3643badda1851651d6002324151287cea78f78e254d73ae3b3be2e118f70fe"
+        },
+        "svh": {
+          "dtype": "<f4",
+          "shape": [
+            384
+          ],
+          "sha256": "2ce161117d0328fbb48049e7b7683bb53e810d1f80a2dd4f3142a11758b9c880"
+        },
+        "packed": {
+          "dtype": "<u2",
+          "shape": [
+            8,
+            24,
+            96
+          ],
+          "sha256": "957d2708424795e1f6a9a4d6282468ba8e1ac632a2b744903693a9d50068f441"
+        },
+        "scalars": {
+          "regularize_g_scale": 0.7007957548484071,
+          "regularize_g_scale_mse": 0.0004477594304661233,
+          "regularize_g_scale_evals": 13.0,
+          "regularize_zero_out_scales": 1.0,
+          "regularize_zero_in_scales": 0.0,
+          "hessian_diag_mean": 0.01684843748807907,
+          "ldl_retries": 0.0,
+          "public_mse": 2.9950706448289566e-06,
+          "public_rel_rms": 0.014015203855136507,
+          "output_mse": 0.0002212965985139211,
+          "output_rel_rms": 0.010231019888339953
+        }
+      },
+      "case": [
+        128,
+        384,
+        200,
+        6,
+        2
+      ],
+      "values": {
+        "suh": 128,
+        "svh": 384,
+        "packed": 18432
+      },
+      "different": {
+        "suh": 0,
+        "svh": 0,
+        "packed": 0
+      },
+      "scalars": {
+        "regularize_g_scale": [
+          0.7007957548484071,
+          0.7007957548484071
+        ],
+        "regularize_g_scale_mse": [
+          0.0004477594304661233,
+          0.0004477594304661233
+        ],
+        "regularize_g_scale_evals": [
+          13.0,
+          13.0
+        ],
+        "regularize_zero_out_scales": [
+          1.0,
+          1.0
+        ],
+        "regularize_zero_in_scales": [
+          0.0,
+          0.0
+        ],
+        "hessian_diag_mean": [
+          0.01684843748807907,
+          0.01684843748807907
+        ],
+        "ldl_retries": [
+          0.0,
+          0.0
+        ],
+        "public_mse": [
+          2.9950706448289566e-06,
+          2.9950706448289566e-06
+        ],
+        "public_rel_rms": [
+          0.014015203855136507,
+          0.014015203855136507
+        ],
+        "output_mse": [
+          0.0002212965985139211,
+          0.0002212965985139211
+        ],
+        "output_rel_rms": [
+          0.010231019888339953,
+          0.010231019888339953
+        ]
+      },
+      "equal": true,
+      "seconds": {
+        "oracle": 1.016386750001402,
+        "engine_process": 0.19196879099763464
+      },
+      "packed_sha256": "957d2708424795e1f6a9a4d6282468ba8e1ac632a2b744903693a9d50068f441"
+    },
+    {
+      "oracle_digest": {
+        "suh": {
+          "dtype": "<f4",
+          "shape": [
+            1024
+          ],
+          "sha256": "5d631a7e3c1d9985e7445418e06b8a10a693d97572622603ac45c3bc9e6baf32"
+        },
+        "svh": {
+          "dtype": "<f4",
+          "shape": [
+            512
+          ],
+          "sha256": "7012bbe7891c1cf0c9b1969cb5ffb89fab8ee3e1aa62c06056f5bb959af814fe"
+        },
+        "packed": {
+          "dtype": "<u2",
+          "shape": [
+            64,
+            32,
+            80
+          ],
+          "sha256": "18bba95411056fbef191586bfafbb54f81a9663019b69bd4162caab24bf61871"
+        },
+        "scalars": {
+          "regularize_g_scale": 0.8631016535974607,
+          "regularize_g_scale_mse": 0.0018446991401720229,
+          "regularize_g_scale_evals": 13.0,
+          "regularize_zero_out_scales": 1.0,
+          "regularize_zero_in_scales": 0.0,
+          "hessian_diag_mean": 0.0036905354354530573,
+          "ldl_retries": 0.0,
+          "public_mse": 5.09718302055262e-06,
+          "public_rel_rms": 0.0354824937147097,
+          "output_mse": 0.0029541546957833425,
+          "output_rel_rms": 0.02539002522423715
+        }
+      },
+      "case": [
+        1024,
+        512,
+        2100,
+        5,
+        1
+      ],
+      "values": {
+        "suh": 1024,
+        "svh": 512,
+        "packed": 163840
+      },
+      "different": {
+        "suh": 0,
+        "svh": 0,
+        "packed": 0
+      },
+      "scalars": {
+        "regularize_g_scale": [
+          0.8631016535974607,
+          0.8631016535974607
+        ],
+        "regularize_g_scale_mse": [
+          0.0018446991401720229,
+          0.0018446991401720229
+        ],
+        "regularize_g_scale_evals": [
+          13.0,
+          13.0
+        ],
+        "regularize_zero_out_scales": [
+          1.0,
+          1.0
+        ],
+        "regularize_zero_in_scales": [
+          0.0,
+          0.0
+        ],
+        "hessian_diag_mean": [
+          0.0036905354354530573,
+          0.0036905354354530573
+        ],
+        "ldl_retries": [
+          0.0,
+          0.0
+        ],
+        "public_mse": [
+          5.09718302055262e-06,
+          5.09718302055262e-06
+        ],
+        "public_rel_rms": [
+          0.0354824937147097,
+          0.0354824937147097
+        ],
+        "output_mse": [
+          0.0029541546957833425,
+          0.0029541546957833425
+        ],
+        "output_rel_rms": [
+          0.02539002522423715,
+          0.02539002522423715
+        ]
+      },
+      "equal": true,
+      "seconds": {
+        "oracle": 1.520532959002594,
+        "engine_process": 0.6124116249993676
+      },
+      "packed_sha256": "18bba95411056fbef191586bfafbb54f81a9663019b69bd4162caab24bf61871"
+    },
+    {
+      "oracle_digest": {
+        "suh": {
+          "dtype": "<f4",
+          "shape": [
+            2048
+          ],
+          "sha256": "56186f3c786f41e808c29d0d26263871a5200e75a98cf1874f847aa32eabe77d"
+        },
+        "svh": {
+          "dtype": "<f4",
+          "shape": [
+            1536
+          ],
+          "sha256": "784ca1eb96fb81a49aa2d916cf45ae663affc8cdd5c17f49543fcf41f312ed6d"
+        },
+        "packed": {
+          "dtype": "<u2",
+          "shape": [
+            128,
+            96,
+            64
+          ],
+          "sha256": "7db725b537f026c73cc32f55c832d9c87430fbc67efe1ecf188f72a223f36c78"
+        },
+        "scalars": {
+          "regularize_g_scale": 0.9070069948786907,
+          "regularize_g_scale_mse": 0.006969948493614729,
+          "regularize_g_scale_evals": 13.0,
+          "regularize_zero_out_scales": 1.0,
+          "regularize_zero_in_scales": 0.0,
+          "hessian_diag_mean": 0.0028535148594528437,
+          "ldl_retries": 0.0,
+          "public_mse": 2.4175960182522733e-05,
+          "public_rel_rms": 0.08553201789331102,
+          "output_mse": 0.014662240649026537,
+          "output_rel_rms": 0.04384181424098624
+        }
+      },
+      "case": [
+        2048,
+        1536,
+        2100,
+        4,
+        1
+      ],
+      "values": {
+        "suh": 2048,
+        "svh": 1536,
+        "packed": 786432
+      },
+      "different": {
+        "suh": 0,
+        "svh": 0,
+        "packed": 0
+      },
+      "scalars": {
+        "regularize_g_scale": [
+          0.9070069948786907,
+          0.9070069948786907
+        ],
+        "regularize_g_scale_mse": [
+          0.006969948493614729,
+          0.006969948493614729
+        ],
+        "regularize_g_scale_evals": [
+          13.0,
+          13.0
+        ],
+        "regularize_zero_out_scales": [
+          1.0,
+          1.0
+        ],
+        "regularize_zero_in_scales": [
+          0.0,
+          0.0
+        ],
+        "hessian_diag_mean": [
+          0.0028535148594528437,
+          0.0028535148594528437
+        ],
+        "ldl_retries": [
+          0.0,
+          0.0
+        ],
+        "public_mse": [
+          2.4175960182522733e-05,
+          2.4175960182522733e-05
+        ],
+        "public_rel_rms": [
+          0.08553201789331102,
+          0.08553201789331102
+        ],
+        "output_mse": [
+          0.014662240649026537,
+          0.014662240649026537
+        ],
+        "output_rel_rms": [
+          0.04384181424098624,
+          0.04384181424098624
+        ]
+      },
+      "equal": true,
+      "seconds": {
+        "oracle": 5.279522333003115,
+        "engine_process": 1.7652975000019069
+      },
+      "packed_sha256": "7db725b537f026c73cc32f55c832d9c87430fbc67efe1ecf188f72a223f36c78"
+    }
+  ]
+}

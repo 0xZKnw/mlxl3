@@ -4607,7 +4607,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    #[ignore = "physical M5, full pinned checkpoint and independent mlx-vlm/PonyExl3 fixture"]
+    #[ignore = "physical M5, full pinned checkpoint and independent mlx-vlm + exl3_reference.py fixture"]
     fn flash_matches_independent_reference_states_and_logits() -> Result<()> {
         let root = std::env::var("MLXL3_FLASH_REFERENCE")?;
         let root = Path::new(&root);

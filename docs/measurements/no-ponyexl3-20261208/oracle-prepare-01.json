@@ -1,0 +1,630 @@
+{
+  "schema": 1,
+  "status": "complete",
+  "parity": true,
+  "set": "full",
+  "numpy": "2.5.2",
+  "engine_sha256": "aa4a84bd94d86fdbeee8cf10c32a87cbc5c7fb1cc1842ddbcda469488ee6121f",
+  "cases": [
+    {
+      "case": [
+        300,
+        128,
+        0.025,
+        0.0,
+        "plain"
+      ],
+      "seconds": {
+        "numpy": 0.0006456670016632415,
+        "engine_process": 0.32114841600559885
+      },
+      "oracle_digest": {
+        "hessian": {
+          "dtype": "<f4",
+          "shape": [
+            128,
+            128
+          ],
+          "sha256": "96caa29501af5c8b44647ba72eb42691586010d6ad44a3861b883d1ea2f2a9f5"
+        },
+        "factor": {
+          "dtype": "<f4",
+          "shape": [
+            128,
+            128
+          ],
+          "sha256": "5a959e838a899c16850b36dabe3dcc65b756ebf6a335c13a1461d2bca8b0234c"
+        },
+        "diag_mean": 8.837484359741211,
+        "dead": 0,
+        "retries": 0
+      },
+      "outcome": "complete",
+      "values": 16384,
+      "different": {
+        "hessian": 0,
+        "factor": 0
+      },
+      "scalars": {
+        "diag_mean": [
+          8.837484359741211,
+          8.837484359741211
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "5a959e838a899c16850b36dabe3dcc65b756ebf6a335c13a1461d2bca8b0234c",
+      "equal": true
+    },
+    {
+      "case": [
+        1000,
+        256,
+        0.025,
+        0.0,
+        "dead"
+      ],
+      "seconds": {
+        "numpy": 0.0018025829995167442,
+        "engine_process": 0.021883458000957035
+      },
+      "oracle_digest": {
+        "hessian": {
+          "dtype": "<f4",
+          "shape": [
+            256,
+            256
+          ],
+          "sha256": "8443cb19aee968a4da829f0a7e08c8e59aef68ee8c76c2b2e46e2caa0d719a91"
+        },
+        "factor": {
+          "dtype": "<f4",
+          "shape": [
+            256,
+            256
+          ],
+          "sha256": "a7ca5119a83d10d08129899f4f51ed2d395183017c816beee3a45a4c5ce7a867"
+        },
+        "diag_mean": 5.218031883239746,
+        "dead": 3,
+        "retries": 0
+      },
+      "outcome": "complete",
+      "values": 65536,
+      "different": {
+        "hessian": 0,
+        "factor": 0
+      },
+      "scalars": {
+        "diag_mean": [
+          5.218031883239746,
+          5.218031883239746
+        ],
+        "dead": [
+          3,
+          3
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "a7ca5119a83d10d08129899f4f51ed2d395183017c816beee3a45a4c5ce7a867",
+      "equal": true
+    },
+    {
+      "case": [
+        700,
+        384,
+        0.025,
+        0.3,
+        "plain"
+      ],
+      "seconds": {
+        "numpy": 0.002643125000759028,
+        "engine_process": 0.01997187500091968
+      },
+      "oracle_digest": {
+        "hessian": {
+          "dtype": "<f4",
+          "shape": [
+            384,
+            384
+          ],
+          "sha256": "24f6874c96967b81a63f2bdeb0824e03116e5207426939403039abab90566ece"
+        },
+        "factor": {
+          "dtype": "<f4",
+          "shape": [
+            384,
+            384
+          ],
+          "sha256": "2c1f830936001c621c00b15d1e50637f67ac9371052e65c4fe7fd0b9d2e18704"
+        },
+        "diag_mean": 3.914414167404175,
+        "dead": 0,
+        "retries": 0
+      },
+      "outcome": "complete",
+      "values": 147456,
+      "different": {
+        "hessian": 0,
+        "factor": 0
+      },
+      "scalars": {
+        "diag_mean": [
+          3.914414167404175,
+          3.914414167404175
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "2c1f830936001c621c00b15d1e50637f67ac9371052e65c4fe7fd0b9d2e18704",
+      "equal": true
+    },
+    {
+      "case": [
+        2049,
+        1024,
+        0.025,
+        0.0,
+        "plain"
+      ],
+      "seconds": {
+        "numpy": 0.017466166005760897,
+        "engine_process": 0.03586458299832884
+      },
+      "oracle_digest": {
+        "hessian": {
+          "dtype": "<f4",
+          "shape": [
+            1024,
+            1024
+          ],
+          "sha256": "413bc9633acc526e116de2cae88765510f5e87b072385f040e93557a4b68ac9a"
+        },
+        "factor": {
+          "dtype": "<f4",
+          "shape": [
+            1024,
+            1024
+          ],
+          "sha256": "b83d67f6399412b645a0c041f0e8e561a047f3caa7cecd2426d780d734af3cd9"
+        },
+        "diag_mean": 2.1578197479248047,
+        "dead": 0,
+        "retries": 0
+      },
+      "outcome": "complete",
+      "values": 1048576,
+      "different": {
+        "hessian": 0,
+        "factor": 0
+      },
+      "scalars": {
+        "diag_mean": [
+          2.1578197479248047,
+          2.1578197479248047
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "b83d67f6399412b645a0c041f0e8e561a047f3caa7cecd2426d780d734af3cd9",
+      "equal": true
+    },
+    {
+      "case": [
+        4096,
+        2048,
+        0.025,
+        0.0,
+        "dead"
+      ],
+      "seconds": {
+        "numpy": 0.08672287499939557,
+        "engine_process": 0.11468712500209222
+      },
+      "oracle_digest": {
+        "hessian": {
+          "dtype": "<f4",
+          "shape": [
+            2048,
+            2048
+          ],
+          "sha256": "7eec8e3a66c30882ea578b2a20771fecd8be854cad6c96fb64d3452a4a3a0a2f"
+        },
+        "factor": {
+          "dtype": "<f4",
+          "shape": [
+            2048,
+            2048
+          ],
+          "sha256": "d3bb290b650c3b00300835f4c81af4694c5b77668b7b9b0ba6bc18a5486088e0"
+        },
+        "diag_mean": 1.629176139831543,
+        "dead": 3,
+        "retries": 0
+      },
+      "outcome": "complete",
+      "values": 4194304,
+      "different": {
+        "hessian": 0,
+        "factor": 0
+      },
+      "scalars": {
+        "diag_mean": [
+          1.629176139831543,
+          1.629176139831543
+        ],
+        "dead": [
+          3,
+          3
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "d3bb290b650c3b00300835f4c81af4694c5b77668b7b9b0ba6bc18a5486088e0",
+      "equal": true
+    },
+    {
+      "case": [
+        64,
+        128,
+        0.025,
+        0.0,
+        "deficient"
+      ],
+      "seconds": {
+        "numpy": 0.0003143330031889491,
+        "engine_process": 0.014440625003771856
+      },
+      "oracle_digest": {
+        "hessian": {
+          "dtype": "<f4",
+          "shape": [
+            128,
+            128
+          ],
+          "sha256": "474de9b9e229b091e62fa7347971e07e3268d5ae6ad816e368554be4c35dee17"
+        },
+        "factor": {
+          "dtype": "<f4",
+          "shape": [
+            128,
+            128
+          ],
+          "sha256": "c8e6ef939f7b5d42639fefd46e809a841dc3dad50b05e17919f02211049d1ea6"
+        },
+        "diag_mean": 10.58925724029541,
+        "dead": 0,
+        "retries": 0
+      },
+      "outcome": "complete",
+      "values": 16384,
+      "different": {
+        "hessian": 0,
+        "factor": 0
+      },
+      "scalars": {
+        "diag_mean": [
+          10.58925724029541,
+          10.58925724029541
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "c8e6ef939f7b5d42639fefd46e809a841dc3dad50b05e17919f02211049d1ea6",
+      "equal": true
+    },
+    {
+      "case": [
+        64,
+        128,
+        1e-07,
+        0.0,
+        "deficient"
+      ],
+      "seconds": {
+        "numpy": 0.0003019580035470426,
+        "engine_process": 0.013459833004162647
+      },
+      "oracle_digest": {
+        "hessian": {
+          "dtype": "<f4",
+          "shape": [
+            128,
+            128
+          ],
+          "sha256": "b26602d03d30a939d7a230d5662dd18fccddd5b6c66735e9bf16ad4a6d6d8663"
+        },
+        "factor": {
+          "dtype": "<f4",
+          "shape": [
+            128,
+            128
+          ],
+          "sha256": "293f8091e454396667315b7808e1905c18c651ba7a35e276f8eea65e2157deef"
+        },
+        "diag_mean": 9.616305351257324,
+        "dead": 0,
+        "retries": 0
+      },
+      "outcome": "complete",
+      "values": 16384,
+      "different": {
+        "hessian": 0,
+        "factor": 0
+      },
+      "scalars": {
+        "diag_mean": [
+          9.616305351257324,
+          9.616305351257324
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "293f8091e454396667315b7808e1905c18c651ba7a35e276f8eea65e2157deef",
+      "equal": true
+    },
+    {
+      "case": [
+        64,
+        128,
+        3e-08,
+        0.0,
+        "deficient"
+      ],
+      "seconds": {
+        "numpy": 0.0003725419956026599,
+        "engine_process": 0.013635374998557381
+      },
+      "oracle_digest": {
+        "hessian": {
+          "dtype": "<f4",
+          "shape": [
+            128,
+            128
+          ],
+          "sha256": "a190466ef4c8d65a7c1f1873da0feafeb06d4feffc5a0f028ca240c2fc3bd043"
+        },
+        "factor": {
+          "dtype": "<f4",
+          "shape": [
+            128,
+            128
+          ],
+          "sha256": "27290326b9cdd09cfd7330dcb9bf929a466958981d87df3f716be8375bc410aa"
+        },
+        "diag_mean": 7.728031635284424,
+        "dead": 0,
+        "retries": 1
+      },
+      "outcome": "complete",
+      "values": 16384,
+      "different": {
+        "hessian": 0,
+        "factor": 0
+      },
+      "scalars": {
+        "diag_mean": [
+          7.728031635284424,
+          7.728031635284424
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          1,
+          1
+        ]
+      },
+      "factor_sha256": "27290326b9cdd09cfd7330dcb9bf929a466958981d87df3f716be8375bc410aa",
+      "equal": true
+    },
+    {
+      "case": [
+        200,
+        512,
+        1e-07,
+        0.5,
+        "deficient"
+      ],
+      "seconds": {
+        "numpy": 0.002918999998655636,
+        "engine_process": 0.021925375003775116
+      },
+      "oracle_digest": {
+        "hessian": {
+          "dtype": "<f4",
+          "shape": [
+            512,
+            512
+          ],
+          "sha256": "9050766da06ee47cf2fe592f7dd125f5524ce549ecfaff11d1d3d084944baaea"
+        },
+        "factor": {
+          "dtype": "<f4",
+          "shape": [
+            512,
+            512
+          ],
+          "sha256": "88563391a8c4d853a4054566416d7842e49dcaa411a2739e5d77bc806361b143"
+        },
+        "diag_mean": 3.1900980472564697,
+        "dead": 0,
+        "retries": 0
+      },
+      "outcome": "complete",
+      "values": 262144,
+      "different": {
+        "hessian": 0,
+        "factor": 0
+      },
+      "scalars": {
+        "diag_mean": [
+          3.1900980472564697,
+          3.1900980472564697
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "88563391a8c4d853a4054566416d7842e49dcaa411a2739e5d77bc806361b143",
+      "equal": true
+    },
+    {
+      "case": [
+        3,
+        32,
+        0.025,
+        1.0,
+        "plain"
+      ],
+      "seconds": {
+        "numpy": 0.00020258400036254898,
+        "engine_process": 0.014328249999380205
+      },
+      "oracle_digest": {
+        "hessian": {
+          "dtype": "<f4",
+          "shape": [
+            32,
+            32
+          ],
+          "sha256": "d9a33d829b24bdb8c272d44bc754826a993b2f1f5b56837b007801bacde9d937"
+        },
+        "factor": {
+          "dtype": "<f4",
+          "shape": [
+            32,
+            32
+          ],
+          "sha256": "612c14517f2d6c52a4ff3c9481d66a3b956216ffd95ac6994691ccb85212ce1f"
+        },
+        "diag_mean": 12.88593578338623,
+        "dead": 0,
+        "retries": 0
+      },
+      "outcome": "complete",
+      "values": 1024,
+      "different": {
+        "hessian": 0,
+        "factor": 0
+      },
+      "scalars": {
+        "diag_mean": [
+          12.88593578338623,
+          12.88593578338623
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "612c14517f2d6c52a4ff3c9481d66a3b956216ffd95ac6994691ccb85212ce1f",
+      "equal": true
+    },
+    {
+      "case": [
+        9000,
+        7680,
+        0.025,
+        0.0,
+        "plain"
+      ],
+      "seconds": {
+        "numpy": 1.8258778329982306,
+        "engine_process": 1.8726978340055211
+      },
+      "oracle_digest": {
+        "hessian": {
+          "dtype": "<f4",
+          "shape": [
+            7680,
+            7680
+          ],
+          "sha256": "59cfeb34e4643f6c08f8a8d16007a552199d714abc2ddd9d4c84893893acddfe"
+        },
+        "factor": {
+          "dtype": "<f4",
+          "shape": [
+            7680,
+            7680
+          ],
+          "sha256": "54f63f8913b5304510e6a9419b78b02c0fb426c76d978a02ce8be53c671798e1"
+        },
+        "diag_mean": 1.2536654472351074,
+        "dead": 0,
+        "retries": 0
+      },
+      "outcome": "complete",
+      "values": 58982400,
+      "different": {
+        "hessian": 0,
+        "factor": 0
+      },
+      "scalars": {
+        "diag_mean": [
+          1.2536654472351074,
+          1.2536654472351074
+        ],
+        "dead": [
+          0,
+          0
+        ],
+        "retries": [
+          0,
+          0
+        ]
+      },
+      "factor_sha256": "54f63f8913b5304510e6a9419b78b02c0fb426c76d978a02ce8be53c671798e1",
+      "equal": true
+    }
+  ],
+  "covers": {
+    "retries": true,
+    "rejected": false
+  }
+}

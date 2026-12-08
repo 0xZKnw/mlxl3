@@ -1,0 +1,869 @@
+{
+  "schema": 1,
+  "status": "complete",
+  "parity": true,
+  "set": "full",
+  "python": "3.12.14",
+  "numpy": "2.5.2",
+  "engine_sha256": "aa4a84bd94d86fdbeee8cf10c32a87cbc5c7fb1cc1842ddbcda469488ee6121f",
+  "cases": [
+    {
+      "oracle_digest": {
+        "files": {
+          "config.json": {
+            "bytes": 43,
+            "sha256": "cbbd0c14bc56d6eb63803b09289e482139153a3720e06a11b9858fb07119c6ce"
+          },
+          "generation_config.json": {
+            "bytes": 20,
+            "sha256": "3014493ea95beb9501a683f2569f79a7620807cc0cbb1a60d9d06bbddd98f9fa"
+          },
+          "model-00001-of-00007.safetensors": {
+            "bytes": 75240,
+            "sha256": "e15b6292678f415e0da227e57461c01ad3dc6060c19c20c9be25cbaa9d6bd1f5"
+          },
+          "model-00002-of-00007.safetensors": {
+            "bytes": 199048,
+            "sha256": "ccb4378e9885dba256bc47d043e86638066505cb322653f84a19f96e200cde2d"
+          },
+          "model-00003-of-00007.safetensors": {
+            "bytes": 201936,
+            "sha256": "ac805cf13e9d0da0f01f60e49791b736cfdb467426b0b23c5b18d09486b95704"
+          },
+          "model-00004-of-00007.safetensors": {
+            "bytes": 196992,
+            "sha256": "abceec8f514eee2d4ab662e8242aa9915684c8f69a9fe06db7937c2b648179fe"
+          },
+          "model-00005-of-00007.safetensors": {
+            "bytes": 133616,
+            "sha256": "77ac964a9b8c1acfd0dbf2bb54e8acf2d1a65f9c157a475434f4d33790684785"
+          },
+          "model-00006-of-00007.safetensors": {
+            "bytes": 206128,
+            "sha256": "80be4f27c90a8bea0aeef3e7f607039b63646cd2ae9ec77bc2e90d617b7a50c4"
+          },
+          "model-00007-of-00007.safetensors": {
+            "bytes": 21268,
+            "sha256": "a583288525ee56ac2cf4485f8d618b672b8fe350d4a2c0ef78e7eb12bccea891"
+          },
+          "model.safetensors.index.json": {
+            "bytes": 4327,
+            "sha256": "4b0a71754f2daa2e2864c55ac2e2e8e86db14f5929264d0a449e641b27fe77f0"
+          },
+          "quantization_config.json": {
+            "bytes": 13347,
+            "sha256": "e3ada47a573b93375b6a2b9e0b4dadf810b4d3c3ae65c909249279ed0929c346"
+          },
+          "tokenizer.json": {
+            "bytes": 45,
+            "sha256": "b63b68208b09bc6130aa586c73fdb6f462042450c6664606676e76acbfce195d"
+          }
+        },
+        "plan_mode": "global_hessian_shrinkage",
+        "plan": {
+          "bit_plan": {
+            "lm_head": 6,
+            "model.layers.0.mlp.down_proj": 4,
+            "model.layers.0.mlp.gate_proj": 4,
+            "model.layers.0.mlp.up_proj": 4,
+            "model.layers.0.self_attn.k_proj": 5,
+            "model.layers.0.self_attn.o_proj": 5,
+            "model.layers.0.self_attn.q_proj": 5,
+            "model.layers.0.self_attn.v_proj": 5,
+            "model.layers.1.mlp.down_proj": 4,
+            "model.layers.1.mlp.gate_proj": 4,
+            "model.layers.1.mlp.up_proj": 4,
+            "model.layers.1.self_attn.k_proj": 5,
+            "model.layers.1.self_attn.o_proj": 5,
+            "model.layers.1.self_attn.q_proj": 5,
+            "model.layers.1.self_attn.v_proj": 5
+          },
+          "total_weight": 1277952,
+          "target_weighted_bits": 5750784,
+          "spent_weighted_bits": 5701632,
+          "baseline_weighted_bits": 5308416,
+          "average_bits": 4.461538461538462,
+          "feasible": true,
+          "objective": 0.0342715703083459,
+          "baseline_objective": 0.040971558580007526,
+          "selected": [
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 6,
+              "module": "lm_head",
+              "score": 0.011079650526048736,
+              "weight": 98304
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 4,
+              "module": "model.layers.0.mlp.down_proj",
+              "score": 0.031206377362298816,
+              "weight": 131072
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 4,
+              "module": "model.layers.0.mlp.gate_proj",
+              "score": 0.048627133466909514,
+              "weight": 131072
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 4,
+              "module": "model.layers.0.mlp.up_proj",
+              "score": 0.047269997684662036,
+              "weight": 131072
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 5,
+              "module": "model.layers.0.self_attn.k_proj",
+              "score": 0.02205194574662845,
+              "weight": 32768
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 5,
+              "module": "model.layers.0.self_attn.o_proj",
+              "score": 0.021660301173275,
+              "weight": 65536
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 5,
+              "module": "model.layers.0.self_attn.q_proj",
+              "score": 0.019727147613798957,
+              "weight": 65536
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 5,
+              "module": "model.layers.0.self_attn.v_proj",
+              "score": 0.02173549446402869,
+              "weight": 32768
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 4,
+              "module": "model.layers.1.mlp.down_proj",
+              "score": 0.03210179842757647,
+              "weight": 131072
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 4,
+              "module": "model.layers.1.mlp.gate_proj",
+              "score": 0.049322559773812266,
+              "weight": 131072
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 4,
+              "module": "model.layers.1.mlp.up_proj",
+              "score": 0.047566665278901146,
+              "weight": 131072
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 5,
+              "module": "model.layers.1.self_attn.k_proj",
+              "score": 0.026946324297146898,
+              "weight": 32768
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 5,
+              "module": "model.layers.1.self_attn.o_proj",
+              "score": 0.02483197149890108,
+              "weight": 65536
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 5,
+              "module": "model.layers.1.self_attn.q_proj",
+              "score": 0.02515072601174135,
+              "weight": 65536
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 5,
+              "module": "model.layers.1.self_attn.v_proj",
+              "score": 0.025500105367466278,
+              "weight": 32768
+            }
+          ]
+        },
+        "scores": [
+          [
+            "lm_head",
+            6,
+            0.011079650526048736
+          ],
+          [
+            "model.layers.0.mlp.down_proj",
+            4,
+            0.031206377362298816
+          ],
+          [
+            "model.layers.0.mlp.down_proj",
+            5,
+            0.016281582737245833
+          ],
+          [
+            "model.layers.0.mlp.gate_proj",
+            4,
+            0.048627133466909514
+          ],
+          [
+            "model.layers.0.mlp.gate_proj",
+            5,
+            0.02468164826275282
+          ],
+          [
+            "model.layers.0.mlp.up_proj",
+            4,
+            0.047269997684662036
+          ],
+          [
+            "model.layers.0.mlp.up_proj",
+            5,
+            0.02438311675118207
+          ],
+          [
+            "model.layers.0.self_attn.k_proj",
+            4,
+            0.04447215203952411
+          ],
+          [
+            "model.layers.0.self_attn.k_proj",
+            5,
+            0.02205194574662845
+          ],
+          [
+            "model.layers.0.self_attn.o_proj",
+            4,
+            0.04008147709825811
+          ],
+          [
+            "model.layers.0.self_attn.o_proj",
+            5,
+            0.021660301173275
+          ],
+          [
+            "model.layers.0.self_attn.q_proj",
+            4,
+            0.03865981169339251
+          ],
+          [
+            "model.layers.0.self_attn.q_proj",
+            5,
+            0.019727147613798957
+          ],
+          [
+            "model.layers.0.self_attn.v_proj",
+            4,
+            0.04035986244716542
+          ],
+          [
+            "model.layers.0.self_attn.v_proj",
+            5,
+            0.02173549446402869
+          ],
+          [
+            "model.layers.1.mlp.down_proj",
+            4,
+            0.03210179842757647
+          ],
+          [
+            "model.layers.1.mlp.down_proj",
+            5,
+            0.01590835512778258
+          ],
+          [
+            "model.layers.1.mlp.gate_proj",
+            4,
+            0.049322559773812266
+          ],
+          [
+            "model.layers.1.mlp.gate_proj",
+            5,
+            0.024882779724412527
+          ],
+          [
+            "model.layers.1.mlp.up_proj",
+            4,
+            0.047566665278901146
+          ],
+          [
+            "model.layers.1.mlp.up_proj",
+            5,
+            0.024316105887702947
+          ],
+          [
+            "model.layers.1.self_attn.k_proj",
+            4,
+            0.050421043068103084
+          ],
+          [
+            "model.layers.1.self_attn.k_proj",
+            5,
+            0.026946324297146898
+          ],
+          [
+            "model.layers.1.self_attn.o_proj",
+            4,
+            0.04867790719689435
+          ],
+          [
+            "model.layers.1.self_attn.o_proj",
+            5,
+            0.02483197149890108
+          ],
+          [
+            "model.layers.1.self_attn.q_proj",
+            4,
+            0.04979621343231203
+          ],
+          [
+            "model.layers.1.self_attn.q_proj",
+            5,
+            0.02515072601174135
+          ],
+          [
+            "model.layers.1.self_attn.v_proj",
+            4,
+            0.050589828668999706
+          ],
+          [
+            "model.layers.1.self_attn.v_proj",
+            5,
+            0.025500105367466278
+          ]
+        ]
+      },
+      "case": "generic",
+      "family": "generic",
+      "bits": 4.5,
+      "head_bits": 6,
+      "codebook": "mcg",
+      "shard_size_gb": 0.0002,
+      "plan_mode": "global_hessian_shrinkage",
+      "modules": 15,
+      "plain_tensors": 10,
+      "plan_ks": [
+        4,
+        5,
+        6
+      ],
+      "upgrades": 8,
+      "files": {
+        "oracle": [
+          "config.json",
+          "generation_config.json",
+          "model-00001-of-00007.safetensors",
+          "model-00002-of-00007.safetensors",
+          "model-00003-of-00007.safetensors",
+          "model-00004-of-00007.safetensors",
+          "model-00005-of-00007.safetensors",
+          "model-00006-of-00007.safetensors",
+          "model-00007-of-00007.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer.json"
+        ],
+        "engine": [
+          "config.json",
+          "generation_config.json",
+          "model-00001-of-00007.safetensors",
+          "model-00002-of-00007.safetensors",
+          "model-00003-of-00007.safetensors",
+          "model-00004-of-00007.safetensors",
+          "model-00005-of-00007.safetensors",
+          "model-00006-of-00007.safetensors",
+          "model-00007-of-00007.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer.json"
+        ]
+      },
+      "file_bytes": {
+        "config.json": 43,
+        "generation_config.json": 20,
+        "model-00001-of-00007.safetensors": 75240,
+        "model-00002-of-00007.safetensors": 199048,
+        "model-00003-of-00007.safetensors": 201936,
+        "model-00004-of-00007.safetensors": 196992,
+        "model-00005-of-00007.safetensors": 133616,
+        "model-00006-of-00007.safetensors": 206128,
+        "model-00007-of-00007.safetensors": 21268,
+        "model.safetensors.index.json": 4327,
+        "quantization_config.json": 13347,
+        "tokenizer.json": 45
+      },
+      "shards": 7,
+      "different_files": [],
+      "plan_fields_different": [],
+      "scores": {
+        "count": 29,
+        "equal": true
+      },
+      "oracle_imported_mlx": true,
+      "equal": true,
+      "seconds": {
+        "oracle_process": 28.981958666998253,
+        "engine_process": 4.078159750002669
+      },
+      "bundle_sha256": "07c7477bafd30271df6f4d4254cde5784d601304346a0c209ae3d0da9b2e782e"
+    },
+    {
+      "oracle_digest": {
+        "files": {
+          "LICENSE": {
+            "bytes": 23,
+            "sha256": "c31b8829b8d98549625fcab1b5ac97af99524b7552a441e0d105469b68fbd1ef"
+          },
+          "chat_template.jinja": {
+            "bytes": 15,
+            "sha256": "7f3de14b4a359865a98f84be7a9314754b7e14e8e23524e2553e4effaa9d18e1"
+          },
+          "config.json": {
+            "bytes": 114,
+            "sha256": "5845098f62f229b7104f5ae667e51cd01243999691402e6a24e538ea30a9d641"
+          },
+          "model-00001-of-00004.safetensors": {
+            "bytes": 300984,
+            "sha256": "99291d20b6d2d5c2d43ffa6a33cbae7ae1591e902c3363ead5bc3d0848d69aaf"
+          },
+          "model-00002-of-00004.safetensors": {
+            "bytes": 279232,
+            "sha256": "cc25ea10df8913b41ef79b9d87b6516248c5d996e2987c3710953a83d384938e"
+          },
+          "model-00003-of-00004.safetensors": {
+            "bytes": 321960,
+            "sha256": "d16c243eb944922998fbc8bd294bebdf4e854cf94c0ea87857d719ea82ac12e3"
+          },
+          "model-00004-of-00004.safetensors": {
+            "bytes": 16496,
+            "sha256": "06b07fb63d2dcd1ad07c6fbb2cd06ae53c40f6228f877d3221d4c923993f4002"
+          },
+          "model.safetensors.index.json": {
+            "bytes": 4561,
+            "sha256": "1be4482a685fbfca94959c994e2ca59c415c8386fcd109ed3538acaec136023e"
+          },
+          "quantization_config.json": {
+            "bytes": 12624,
+            "sha256": "3c9c6b0a60f06f0096ef477cc41fe8d6b21726dc20630fe6c80328c0d28136e1"
+          },
+          "tokenizer_config.json": {
+            "bytes": 27,
+            "sha256": "5ea62ff913da1ee53df32c836472bb9ac326479a00ac21838fdaefaf6a8a83c0"
+          }
+        },
+        "plan_mode": "global_hessian_shrinkage",
+        "plan": {
+          "bit_plan": {
+            "model.layers.0.conv.in_proj": 4,
+            "model.layers.0.conv.out_proj": 5,
+            "model.layers.0.feed_forward.w1": 5,
+            "model.layers.0.feed_forward.w2": 4,
+            "model.layers.0.feed_forward.w3": 5,
+            "model.layers.1.feed_forward.w1": 5,
+            "model.layers.1.feed_forward.w2": 4,
+            "model.layers.1.feed_forward.w3": 5,
+            "model.layers.1.self_attn.k_proj": 4,
+            "model.layers.1.self_attn.out_proj": 4,
+            "model.layers.1.self_attn.q_proj": 4,
+            "model.layers.1.self_attn.v_proj": 4
+          },
+          "total_weight": 1245184,
+          "target_weighted_bits": 5603328,
+          "spent_weighted_bits": 5570560,
+          "baseline_weighted_bits": 4980736,
+          "average_bits": 4.473684210526316,
+          "feasible": true,
+          "objective": 0.03283364279470595,
+          "baseline_objective": 0.04408223631596451,
+          "selected": [
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 4,
+              "module": "model.layers.0.conv.in_proj",
+              "score": 0.04658434716438379,
+              "weight": 196608
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 5,
+              "module": "model.layers.0.conv.out_proj",
+              "score": 0.022774960035045637,
+              "weight": 65536
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 5,
+              "module": "model.layers.0.feed_forward.w1",
+              "score": 0.02418628470403133,
+              "weight": 131072
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 4,
+              "module": "model.layers.0.feed_forward.w2",
+              "score": 0.03356737602093791,
+              "weight": 131072
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 5,
+              "module": "model.layers.0.feed_forward.w3",
+              "score": 0.024224348208704383,
+              "weight": 131072
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 5,
+              "module": "model.layers.1.feed_forward.w1",
+              "score": 0.025180617082851905,
+              "weight": 131072
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 4,
+              "module": "model.layers.1.feed_forward.w2",
+              "score": 0.03205532902007041,
+              "weight": 131072
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 5,
+              "module": "model.layers.1.feed_forward.w3",
+              "score": 0.024448373053745705,
+              "weight": 131072
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 4,
+              "module": "model.layers.1.self_attn.k_proj",
+              "score": 0.04540329817576828,
+              "weight": 32768
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 4,
+              "module": "model.layers.1.self_attn.out_proj",
+              "score": 0.04479723308970238,
+              "weight": 65536
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 4,
+              "module": "model.layers.1.self_attn.q_proj",
+              "score": 0.04535558452596163,
+              "weight": 65536
+            },
+            {
+              "hessian_shrinkage": 0.0,
+              "k": 4,
+              "module": "model.layers.1.self_attn.v_proj",
+              "score": 0.04226417737396914,
+              "weight": 32768
+            }
+          ]
+        },
+        "scores": [
+          [
+            "model.layers.0.conv.in_proj",
+            4,
+            0.04658434716438379
+          ],
+          [
+            "model.layers.0.conv.in_proj",
+            5,
+            0.02420739601131654
+          ],
+          [
+            "model.layers.0.conv.out_proj",
+            4,
+            0.044584495859230355
+          ],
+          [
+            "model.layers.0.conv.out_proj",
+            5,
+            0.022774960035045637
+          ],
+          [
+            "model.layers.0.feed_forward.w1",
+            4,
+            0.04761762782342242
+          ],
+          [
+            "model.layers.0.feed_forward.w1",
+            5,
+            0.02418628470403133
+          ],
+          [
+            "model.layers.0.feed_forward.w2",
+            4,
+            0.03356737602093791
+          ],
+          [
+            "model.layers.0.feed_forward.w2",
+            5,
+            0.016847320754596763
+          ],
+          [
+            "model.layers.0.feed_forward.w3",
+            4,
+            0.047999724844226446
+          ],
+          [
+            "model.layers.0.feed_forward.w3",
+            5,
+            0.024224348208704383
+          ],
+          [
+            "model.layers.1.feed_forward.w1",
+            4,
+            0.049155171865430024
+          ],
+          [
+            "model.layers.1.feed_forward.w1",
+            5,
+            0.025180617082851905
+          ],
+          [
+            "model.layers.1.feed_forward.w2",
+            4,
+            0.03205532902007041
+          ],
+          [
+            "model.layers.1.feed_forward.w2",
+            5,
+            0.01644803268575387
+          ],
+          [
+            "model.layers.1.feed_forward.w3",
+            4,
+            0.04922396905611843
+          ],
+          [
+            "model.layers.1.feed_forward.w3",
+            5,
+            0.024448373053745705
+          ],
+          [
+            "model.layers.1.self_attn.k_proj",
+            4,
+            0.04540329817576828
+          ],
+          [
+            "model.layers.1.self_attn.k_proj",
+            5,
+            0.022333094161739866
+          ],
+          [
+            "model.layers.1.self_attn.out_proj",
+            4,
+            0.04479723308970238
+          ],
+          [
+            "model.layers.1.self_attn.out_proj",
+            5,
+            0.02361400169941517
+          ],
+          [
+            "model.layers.1.self_attn.q_proj",
+            4,
+            0.04535558452596163
+          ],
+          [
+            "model.layers.1.self_attn.q_proj",
+            5,
+            0.023086692200908955
+          ],
+          [
+            "model.layers.1.self_attn.v_proj",
+            4,
+            0.04226417737396914
+          ],
+          [
+            "model.layers.1.self_attn.v_proj",
+            5,
+            0.021195334993581554
+          ]
+        ]
+      },
+      "case": "lfm2",
+      "family": "lfm2",
+      "bits": 4.5,
+      "head_bits": 6,
+      "codebook": "mcg",
+      "shard_size_gb": 0.0003,
+      "plan_mode": "global_hessian_shrinkage",
+      "modules": 12,
+      "plain_tensors": 9,
+      "plan_ks": [
+        4,
+        5
+      ],
+      "upgrades": 5,
+      "files": {
+        "oracle": [
+          "LICENSE",
+          "chat_template.jinja",
+          "config.json",
+          "model-00001-of-00004.safetensors",
+          "model-00002-of-00004.safetensors",
+          "model-00003-of-00004.safetensors",
+          "model-00004-of-00004.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer_config.json"
+        ],
+        "engine": [
+          "LICENSE",
+          "chat_template.jinja",
+          "config.json",
+          "model-00001-of-00004.safetensors",
+          "model-00002-of-00004.safetensors",
+          "model-00003-of-00004.safetensors",
+          "model-00004-of-00004.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer_config.json"
+        ]
+      },
+      "file_bytes": {
+        "LICENSE": 23,
+        "chat_template.jinja": 15,
+        "config.json": 114,
+        "model-00001-of-00004.safetensors": 300984,
+        "model-00002-of-00004.safetensors": 279232,
+        "model-00003-of-00004.safetensors": 321960,
+        "model-00004-of-00004.safetensors": 16496,
+        "model.safetensors.index.json": 4561,
+        "quantization_config.json": 12624,
+        "tokenizer_config.json": 27
+      },
+      "shards": 4,
+      "different_files": [],
+      "plan_fields_different": [],
+      "scores": {
+        "count": 24,
+        "equal": true
+      },
+      "oracle_imported_mlx": true,
+      "equal": true,
+      "seconds": {
+        "oracle_process": 25.943874917000358,
+        "engine_process": 3.9542688750007073
+      },
+      "bundle_sha256": "bd0eb4b5c65cc34d9311b20b0191f7faa4982a4ae71e3ccdf72a1eb8f6b4be3a"
+    },
+    {
+      "oracle_digest": {
+        "files": {
+          "config.json": {
+            "bytes": 43,
+            "sha256": "cbbd0c14bc56d6eb63803b09289e482139153a3720e06a11b9858fb07119c6ce"
+          },
+          "generation_config.json": {
+            "bytes": 20,
+            "sha256": "3014493ea95beb9501a683f2569f79a7620807cc0cbb1a60d9d06bbddd98f9fa"
+          },
+          "model-00001-of-00001.safetensors": {
+            "bytes": 960580,
+            "sha256": "3d56ae3aba17343e727d6f880402bf27efc25ac8613e5587a11fdf8fcad9a992"
+          },
+          "model.safetensors.index.json": {
+            "bytes": 4326,
+            "sha256": "e6da1a974bf44924999c5c53bbd56faaf0d94323e09ab25db623ad990f3d2022"
+          },
+          "quantization_config.json": {
+            "bytes": 13347,
+            "sha256": "21f79e53cd0ce0cb29917beb92cbdf5944543c73ef89b05cc83a9fd9c27c9f8a"
+          },
+          "tokenizer.json": {
+            "bytes": 45,
+            "sha256": "b63b68208b09bc6130aa586c73fdb6f462042450c6664606676e76acbfce195d"
+          }
+        },
+        "plan_mode": "fixed_uniform",
+        "plan": {
+          "bit_plan": {
+            "lm_head": 4,
+            "model.layers.0.mlp.down_proj": 4,
+            "model.layers.0.mlp.gate_proj": 4,
+            "model.layers.0.mlp.up_proj": 4,
+            "model.layers.0.self_attn.k_proj": 4,
+            "model.layers.0.self_attn.o_proj": 4,
+            "model.layers.0.self_attn.q_proj": 4,
+            "model.layers.0.self_attn.v_proj": 4,
+            "model.layers.1.mlp.down_proj": 4,
+            "model.layers.1.mlp.gate_proj": 4,
+            "model.layers.1.mlp.up_proj": 4,
+            "model.layers.1.self_attn.k_proj": 4,
+            "model.layers.1.self_attn.o_proj": 4,
+            "model.layers.1.self_attn.q_proj": 4,
+            "model.layers.1.self_attn.v_proj": 4
+          }
+        },
+        "scores": []
+      },
+      "case": "uniform",
+      "family": "generic",
+      "bits": 4.0,
+      "head_bits": 4,
+      "codebook": "mul1",
+      "shard_size_gb": 5.0,
+      "plan_mode": "fixed_uniform",
+      "modules": 15,
+      "plain_tensors": 10,
+      "plan_ks": [
+        4
+      ],
+      "upgrades": 0,
+      "files": {
+        "oracle": [
+          "config.json",
+          "generation_config.json",
+          "model-00001-of-00001.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer.json"
+        ],
+        "engine": [
+          "config.json",
+          "generation_config.json",
+          "model-00001-of-00001.safetensors",
+          "model.safetensors.index.json",
+          "quantization_config.json",
+          "tokenizer.json"
+        ]
+      },
+      "file_bytes": {
+        "config.json": 43,
+        "generation_config.json": 20,
+        "model-00001-of-00001.safetensors": 960580,
+        "model.safetensors.index.json": 4326,
+        "quantization_config.json": 13347,
+        "tokenizer.json": 45
+      },
+      "shards": 1,
+      "different_files": [],
+      "plan_fields_different": [],
+      "scores": {
+        "count": 0,
+        "equal": true
+      },
+      "oracle_imported_mlx": true,
+      "equal": true,
+      "seconds": {
+        "oracle_process": 18.037532415997703,
+        "engine_process": 4.940503707999596
+      },
+      "bundle_sha256": "1b02e50d5a0ef6ab72bba89079b63ba76f6c973f814aab6d08ac0c0f3d3bd57f"
+    }
+  ]
+}
