@@ -1558,6 +1558,11 @@ impl Array {
             mlxl3_array_fused(operation, pointers.as_ptr(), pointers.len(), scalar, out)
         })
     }
+    /// SPEED-2026-12-07-QWEN4-VISION-EXACT: `lfm3::rotate_with` (half-split rotation in F32,
+    /// back to the input dtype) as one compiled graph.
+    pub(crate) fn compiled_rotation(&self, cos: &Self, sin: &Self) -> Result<Self> {
+        Self::fused(4, &[self, cos, sin], 0.)
+    }
     /// `x * min(t / (|x * scale| + 1e-6), 1)` over the last axis, in FP32 (one compiled kernel graph).
     pub fn l2_clip_scaled(&self, scale: &Self, threshold: f32) -> Result<Self> {
         ensure!(
@@ -1939,6 +1944,12 @@ impl Array {
     }
     pub(crate) fn compiled_silu(&self) -> Result<Self> {
         self.unary(26, &[], 0., 0)
+    }
+    /// SPEED-2026-12-07-QWEN4-VISION-EXACT: `0.5 * x * (1 + tanh(x * (x * x * 0.044715 + 1) *
+    /// root))` in one compiled kernel, the operations in that order (`root`: sqrt(2 / pi)).
+    pub(crate) fn compiled_gelu_tanh(&self, root: f32) -> Result<Self> {
+        ensure!(root.is_finite(), "array scalar must be finite");
+        self.unary(29, &[], root, 0)
     }
     pub fn conv1d(&self, weight: &Self, groups: i32) -> Result<Self> {
         self.binary(weight, 5, groups, 0.)

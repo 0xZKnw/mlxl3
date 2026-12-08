@@ -191,6 +191,24 @@ impl PreparedImage {
     pub fn token_count(&self) -> usize {
         (u64::from(self.height) * u64::from(self.width) / 4) as usize
     }
+
+    /// SPEED-2026-12-07-QWEN4-IMAGE-PCACHE: SHA-256 of the grid and of every patch value's bits,
+    /// so that a prompt state computed from this image is resumed only for the same image (its
+    /// placeholder tokens alone do not tell two images apart).
+    pub fn digest(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(self.height.to_le_bytes());
+        hasher.update(self.width.to_le_bytes());
+        hasher.update((self.patches.len() as u64).to_le_bytes());
+        let mut bytes = Vec::with_capacity(self.patches.len().min(1 << 16) * 4);
+        for chunk in self.patches.chunks(1 << 16) {
+            bytes.clear();
+            bytes.extend(chunk.iter().flat_map(|value| value.to_bits().to_le_bytes()));
+            hasher.update(&bytes);
+        }
+        hasher.finalize().into()
+    }
 }
 
 #[cfg(feature = "mlx")]
@@ -266,6 +284,12 @@ mod runtime {
                 && angles.iter().all(|a| a.is_finite()),
             "invalid rotary angles"
         );
+        let (cos, sin) = rotation(angles, time, dim)?;
+        rotate_with(x, &cos, &sin, dim)
+    }
+
+    /// The `[1, 1, time, dim / 2]` cosines and sines of `angles` that [`rotate_with`] reads.
+    pub(crate) fn rotation(angles: &[f32], time: i32, dim: i32) -> Result<(Array, Array)> {
         let cos = Array::from_f32(
             &angles.iter().map(|a| a.cos()).collect::<Vec<_>>(),
             &[1, 1, time, dim / 2],
@@ -274,10 +298,25 @@ mod runtime {
             &angles.iter().map(|a| a.sin()).collect::<Vec<_>>(),
             &[1, 1, time, dim / 2],
         )?;
+        Ok((cos, sin))
+    }
+
+    /// SPEED-2026-12-07-QWEN4-VISION-EXACT: [`rotate`] with its cosines and sines built once
+    /// ([`rotation`]), for inputs rotated by the same angles.
+    pub(crate) fn rotate_with(x: &Array, cos: &Array, sin: &Array, dim: i32) -> Result<Array> {
+        ensure!(
+            x.shape().len() == 4
+                && x.shape()[3] == dim
+                && dim > 0
+                && dim % 2 == 0
+                && cos.shape() == [1, 1, x.shape()[2], dim / 2]
+                && sin.shape() == cos.shape(),
+            "invalid rotary input"
+        );
         let a = x.slice(3, 0, dim / 2)?.astype(Dtype::Float32)?;
         let b = x.slice(3, dim / 2, dim)?.astype(Dtype::Float32)?;
-        let left = a.mul(&cos)?.add(&b.mul(&sin)?.negative()?)?;
-        let right = b.mul(&cos)?.add(&a.mul(&sin)?)?;
+        let left = a.mul(cos)?.add(&b.mul(sin)?.negative()?)?;
+        let right = b.mul(cos)?.add(&a.mul(sin)?)?;
         Array::concatenate(&[&left, &right], 3)?.astype(x.dtype())
     }
 
@@ -781,7 +820,7 @@ pub use runtime::Lfm3;
 #[cfg(feature = "mlx")]
 pub use runtime::PromptLookup;
 #[cfg(feature = "mlx")]
-pub(crate) use runtime::{Rope, rotate, sliding_mask};
+pub(crate) use runtime::{Rope, rotate, rotation, sliding_mask};
 
 #[cfg(test)]
 mod tests {

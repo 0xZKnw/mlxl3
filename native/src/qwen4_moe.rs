@@ -2247,7 +2247,15 @@ pub struct Qwen4Moe {
     vision: Option<Box<crate::qwen4_vision::Vision>>,
     images: Vec<(i32, Array)>,
     positions: crate::qwen4_vision::Positions,
+    /// SPEED-2026-12-07-QWEN4-IMAGE-PCACHE: the images of the prompt the live caches were
+    /// computed from, and the rows of the last images encoded (most recent last), by digest.
+    image_keys: Vec<crate::qwen4_vision::ImageKey>,
+    encoded: std::collections::VecDeque<([u8; 32], Array)>,
 }
+
+/// SPEED-2026-12-07-QWEN4-IMAGE-PCACHE: encoded images kept for the next prompts (an Agent
+/// round reads the pages of the previous ones again); a page is ≈ 2 000 rows, 16 MiB.
+const ENCODED_IMAGES: usize = 8;
 
 const EMBEDDINGS: &str = "model.language_model.embed_tokens";
 
@@ -2434,6 +2442,8 @@ impl Qwen4Moe {
             vision: None,
             images: Vec::new(),
             positions: Default::default(),
+            image_keys: Vec::new(),
+            encoded: Default::default(),
         })
     }
 
@@ -2457,50 +2467,98 @@ impl Qwen4Moe {
     }
 
     /// ENGINE-2026-12-05-QWEN4-VISION: encodes `images` and places their rows at the
-    /// `<|image_pad|>` runs of `tokens`, the whole prompt from position 0: the `i`-th run must
-    /// hold exactly the `i`-th image's tokens. The next passes read those rows instead of the
-    /// placeholder embeddings, and every row after an image takes its shifted position. An empty
-    /// list only clears the previous prompt's images.
+    /// `<|image_pad|>` runs of `tokens`: the `i`-th run must hold exactly the `i`-th image's
+    /// tokens. The next passes read those rows instead of the placeholder embeddings, and every
+    /// row after an image takes its shifted position. An empty list only clears the previous
+    /// prompt's images.
     pub fn prepare_images(
         &mut self,
         tokens: &[u32],
         images: &[crate::lfm3::PreparedImage],
     ) -> Result<()> {
+        let keys = crate::qwen4_vision::image_keys(tokens, images)?;
+        self.prepare_keyed_images(tokens, images, &keys)
+    }
+
+    /// [`Self::prepare_images`] with the images' keys ([`crate::qwen4_vision::image_keys`]).
+    /// SPEED-2026-12-07-QWEN4-IMAGE-PCACHE: the prompt may go on from a resumed prefix (offset
+    /// above 0) whose rows were computed from the same images at the same rows: only the images
+    /// that reach the rows still to read are encoded, and an image encoded for a recent prompt
+    /// is not encoded again.
+    pub fn prepare_keyed_images(
+        &mut self,
+        tokens: &[u32],
+        images: &[crate::lfm3::PreparedImage],
+        keys: &[crate::qwen4_vision::ImageKey],
+    ) -> Result<()> {
+        let previous = std::mem::take(&mut self.image_keys);
         self.images.clear();
         self.set_positions(Default::default());
+        let offset = usize::try_from(self.offset)?;
+        // the rows already in the caches are those of the same images, or the prompt is invalid
+        ensure!(
+            crate::qwen4_vision::same_images_before(
+                &crate::qwen4_vision::keys_before(&previous, offset),
+                keys,
+                offset
+            ),
+            "Qwen4 cached rows were computed from other images"
+        );
         if images.is_empty() {
+            ensure!(keys.is_empty(), "Qwen4 image keys without images");
             return Ok(());
         }
         ensure!(
             self.vision_present,
             "this Qwen4 checkpoint has no vision encoder"
         );
-        ensure!(
-            self.offset == 0,
-            "Qwen4 images need a prompt prefilled from its start"
-        );
-        let mut runs = Vec::new();
-        let mut index = 0;
-        while index < tokens.len() {
-            if tokens[index] == crate::qwen4_vision::IMAGE_TOKEN_ID {
-                let first = index;
-                while index < tokens.len() && tokens[index] == crate::qwen4_vision::IMAGE_TOKEN_ID {
-                    index += 1;
-                }
-                runs.push((first, index - first));
-            } else {
-                index += 1;
-            }
-        }
+        let runs = crate::qwen4_vision::image_runs(tokens);
         ensure!(
             runs.len() == images.len()
-                && runs
-                    .iter()
-                    .zip(images)
-                    .all(|(&(_, length), image)| length == image.token_count()),
+                && keys.len() == images.len()
+                && runs.iter().zip(images).zip(keys).all(
+                    |((&(first, length), image), &(key, _))| {
+                        length == image.token_count() && first == key
+                    }
+                ),
             "image placeholders of the prompt do not match its {} images",
             images.len()
         );
+        let mut placed = Vec::with_capacity(images.len());
+        let mut spans = Vec::with_capacity(images.len());
+        for ((&(first, length), image), (_, digest)) in runs.iter().zip(images).zip(keys) {
+            let first_row = i32::try_from(first)?;
+            spans.push(crate::qwen4_vision::ImageSpan {
+                first: first_row,
+                rows: i32::try_from(image.height / crate::qwen4_vision::MERGE)?,
+                columns: i32::try_from(image.width / crate::qwen4_vision::MERGE)?,
+            });
+            // rows before the offset are never embedded again
+            if first + length <= offset {
+                continue;
+            }
+            let rows = self.encoded_rows(image, digest)?;
+            placed.push((first_row, rows));
+        }
+        self.set_positions(crate::qwen4_vision::Positions::new(spans)?);
+        self.images = placed;
+        self.image_keys = keys.to_vec();
+        Ok(())
+    }
+
+    /// SPEED-2026-12-07-QWEN4-IMAGE-PCACHE: the rows `[n, hidden]` (F32 holding F16 values) of
+    /// `image`, encoded once for its digest while it stays among the last encoded images.
+    fn encoded_rows(
+        &mut self,
+        image: &crate::lfm3::PreparedImage,
+        digest: &[u8; 32],
+    ) -> Result<Array> {
+        if let Some(index) = self.encoded.iter().position(|(key, _)| key == digest) {
+            let entry = self.encoded.remove(index).context("encoded image entry")?;
+            let rows = entry.1.try_clone()?;
+            self.encoded.push_back(entry);
+            return Ok(rows);
+        }
         if self.vision.is_none() {
             let checkpoint = crate::checkpoint::inspect(&self.path)?;
             self.vision = Some(Box::new(crate::qwen4_vision::Vision::load(&checkpoint)?));
@@ -2513,26 +2571,30 @@ impl Qwen4Moe {
             vision.output_size() == self.dims.hidden,
             "Qwen4 vision rows do not match the language model"
         );
-        let mut placed = Vec::with_capacity(images.len());
-        let mut spans = Vec::with_capacity(images.len());
-        for (&(first, _), image) in runs.iter().zip(images) {
-            // the language model reads them as it reads its embedding rows (F16)
-            let rows = vision
-                .forward(image)?
-                .astype(Dtype::Float16)?
-                .astype(Dtype::Float32)?;
-            rows.eval()?;
-            let first = i32::try_from(first)?;
-            spans.push(crate::qwen4_vision::ImageSpan {
-                first,
-                rows: i32::try_from(image.height / crate::qwen4_vision::MERGE)?,
-                columns: i32::try_from(image.width / crate::qwen4_vision::MERGE)?,
-            });
-            placed.push((first, rows));
+        // the language model reads them as it reads its embedding rows (F16)
+        let rows = vision
+            .forward(image)?
+            .astype(Dtype::Float16)?
+            .astype(Dtype::Float32)?;
+        rows.eval()?;
+        if encoded_cache_enabled() {
+            if self.encoded.len() >= ENCODED_IMAGES {
+                self.encoded.pop_front();
+            }
+            self.encoded.push_back((*digest, rows.try_clone()?));
         }
-        self.set_positions(crate::qwen4_vision::Positions::new(spans)?);
-        self.images = placed;
-        Ok(())
+        Ok(rows)
+    }
+
+    /// SPEED-2026-12-07-QWEN4-IMAGE-PCACHE: drops the kept encoded images (the next prompts
+    /// encode theirs again).
+    pub fn forget_encoded_images(&mut self) {
+        self.encoded.clear();
+    }
+
+    /// SPEED-2026-12-07-QWEN4-IMAGE-PCACHE: the keys of the images of the current prompt.
+    pub fn image_keys(&self) -> &[crate::qwen4_vision::ImageKey] {
+        &self.image_keys
     }
 
     /// ENGINE-2026-12-04-QWEN4-MTP: the checkpoint directory this model was loaded from.
@@ -3014,10 +3076,17 @@ impl Qwen4Moe {
             layer.reset();
         }
         self.images.clear();
+        self.image_keys.clear();
         if !self.positions.is_empty() {
             self.set_positions(Default::default());
         }
     }
+}
+
+/// SPEED-2026-12-07-QWEN4-IMAGE-PCACHE: whether encoded images are kept for the next prompts
+/// (`MLXL3_QWEN4_IMAGE_CACHE=0` encodes every image of every prompt, as before).
+fn encoded_cache_enabled() -> bool {
+    std::env::var("MLXL3_QWEN4_IMAGE_CACHE").as_deref() != Ok("0")
 }
 
 mod mtp;
