@@ -291,6 +291,15 @@ struct AgentStudioView: View {
         ).font(StudioFonts.ui(11)).foregroundStyle(StudioTheme.quiet).padding(.horizontal, 18).padding(.bottom, 6)
           .fixedSize(horizontal: false, vertical: true)
       }
+      if let unversioned = model.state.unversionedFiles, unversioned > 0 {
+        Text(
+          L(
+            "\(unversioned) fichier(s) trop volumineux non versionnés",
+            "\(unversioned) file(s) too large to version")
+        ).font(StudioFonts.ui(11)).foregroundStyle(StudioTheme.quiet).padding(.horizontal, 18).padding(.bottom, 6)
+          .fixedSize(horizontal: false, vertical: true)
+          .help(AgentProjectStore.unversionedNotice(unversioned))
+      }
     }
   }
 

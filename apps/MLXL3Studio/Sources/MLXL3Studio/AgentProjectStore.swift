@@ -14,6 +14,9 @@ struct AgentProjectState: Codable, Sendable {
   var commandReceipts: [String: AgentCommandSummary]?
   var permissions = AgentPermissions()
   var skippedFiles = 0
+  /// Task files left out of the last checkpoint because they are too large to version.
+  /// Optional: project.json files written before this field still decode.
+  var unversionedFiles: Int?
 }
 
 struct AgentCheckpoint: Identifiable, Sendable, Hashable {
@@ -146,9 +149,12 @@ struct AgentProjectStore: Sendable {
     try save(state)
   }
 
-  func checkpoint(messageID: UUID, startingTurn: Bool = false) throws {
+  /// Returns the number of unversioned files when it grew in a task's copy, so the app
+  /// can say once that they stay out of the history; nil otherwise.
+  @discardableResult func checkpoint(messageID: UUID, startingTurn: Bool = false) throws -> Int? {
     Self.mutation.lock()
     defer { Self.mutation.unlock() }
+    let unversionedBefore = try state().unversionedFiles ?? 0
     let revision = try checkpoint("Conversation boundary", force: false)
     var state = try state()
     var checkpoints = state.messageCheckpoints ?? [:]
@@ -174,6 +180,18 @@ struct AgentProjectStore: Sendable {
     if let previous, previous != state.activeCommandTurn {
       try? FileManager.default.removeItem(at: AgentCommandReceipt.folder(metadata: metadata, turn: previous))
     }
+    let unversioned = state.unversionedFiles ?? 0
+    return !direct && unversioned > unversionedBefore ? unversioned : nil
+  }
+
+  /// What a task's history leaves out, for the alert and the Agent Studio footer.
+  static func unversionedNotice(_ count: Int) -> String {
+    L("\(count) fichier(s) trop volumineux pour l’historique de la tâche (plus de 2 Mio par fichier, "
+      + "ou au-delà de 64 Mio / 4 000 fichiers au total) ne sont pas versionnés. Ils restent dans le dossier, "
+      + "mais ne peuvent être ni comparés, ni restaurés, ni appliqués au dossier d’origine.",
+      "\(count) file(s) too large for the task history (over 2 MiB each, or past 64 MiB / 4,000 files "
+      + "in total) are not versioned. They stay in the folder, but cannot be compared, restored or "
+      + "applied to the original folder.")
   }
 
   /// Immutable boundaries for exactly one exchange. Older histories can lack either one.
@@ -294,7 +312,7 @@ struct AgentProjectStore: Sendable {
   }
 
   func files(in folder: URL? = nil, importing: Bool = false) throws -> (
-    paths: [String], skipped: Int
+    paths: [String], skipped: Int, tooLarge: Int
   ) {
     let root = try AgentSandbox.canonicalRoot(folder ?? workspace)
     guard
@@ -306,17 +324,23 @@ struct AgentProjectStore: Sendable {
     else { throw CocoaError(.fileReadUnknown) }
     var paths: [String] = []
     var skipped = 0
+    var tooLarge = 0
     var bytes = 0
     var visited = 0
-    // A user's folder is taken as it is: what a copy would refuse (a link, a file or a
-    // project too large to version) is left out of the history instead of failing the turn.
+    // A user's folder is taken as it is: what a copy would refuse (a link or an unreadable
+    // file) is left out of the history instead of failing the turn.
     let lenient = direct && folder == nil
+    // The task's own files, copy or user's folder: what is too large to version (a big file,
+    // a project past the limits) is left out of the history and counted, never fails a turn.
+    // An import from elsewhere (`folder`) still refuses a project that is too large.
+    let ownFiles = folder == nil
     let importing = importing || lenient
     for case let url as URL in enumerator {
       visited += 1
       guard visited <= 20_000 else {
-        if lenient {
+        if ownFiles {
           skipped += 1
+          tooLarge += 1
           break
         }
         throw CocoaError(.fileReadTooLarge)
@@ -342,18 +366,26 @@ struct AgentProjectStore: Sendable {
       }
       if values.isDirectory == true { continue }
       let path = String(url.path.dropFirst(root.path.count + 1))
-      guard Self.validPath(path), values.isRegularFile == true,
-        let size = values.fileSize, size <= HTMLPreview.maximumBytes
-      else {
+      guard Self.validPath(path), values.isRegularFile == true, let size = values.fileSize else {
         if importing {
           skipped += 1
           continue
         }
         throw CocoaError(.fileReadTooLarge)
       }
+      guard size <= HTMLPreview.maximumBytes else {
+        if ownFiles {
+          tooLarge += 1
+        } else if !importing {
+          throw CocoaError(.fileReadTooLarge)
+        }
+        skipped += 1
+        continue
+      }
       guard paths.count < Self.maximumFiles, bytes + size <= Self.maximumBytes else {
-        if lenient {
+        if ownFiles {
           skipped += 1
+          tooLarge += 1
           continue
         }
         throw CocoaError(.fileReadTooLarge)
@@ -366,7 +398,7 @@ struct AgentProjectStore: Sendable {
       bytes += size
       paths.append(path)
     }
-    return (paths.sorted(), skipped)
+    return (paths.sorted(), skipped, tooLarge)
   }
 
   func importProject(_ source: URL) throws {
@@ -426,6 +458,8 @@ struct AgentProjectStore: Sendable {
       // remain visible as additions in the review before anything is applied to the source.
       state.baseline = try checkpoint("Project imported", includedPaths: inventory.paths)
       if !existing.isEmpty { _ = try checkpoint("Attached project and existing task files") }
+      // The checkpoint above may have recorded the task's unversioned files.
+      state.unversionedFiles = try self.state().unversionedFiles
       try save(state)
     } catch {
       for path in installed.reversed() {
@@ -562,7 +596,15 @@ struct AgentProjectStore: Sendable {
     try FileManager.default.createDirectory(
       at: metadata, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     var inventory = try files()
-    if let includedPaths { inventory.paths = includedPaths }
+    if let includedPaths {
+      inventory.paths = includedPaths
+    } else {
+      var state = try state()
+      if (state.unversionedFiles ?? 0) != inventory.tooLarge {
+        state.unversionedFiles = inventory.tooLarge
+        try save(state)
+      }
+    }
     if !FileManager.default.fileExists(atPath: repository.path) {
       _ = try git(["init", "--bare", repository.path])
     }
@@ -646,6 +688,14 @@ struct AgentProjectStore: Sendable {
     else { throw Self.changedWorkspace() }
     try Self.write(Data(text.utf8), path: path, root: workspace)
     _ = try checkpoint("Edited \(path)")
+  }
+
+  private static func unversionedConflict(_ path: String) -> NSError {
+    NSError(domain: "MLXL3.Project", code: 8, userInfo: [NSLocalizedDescriptionKey: L(
+      "« \(path) » est trop volumineux pour l’historique de la tâche : il n’est ni restauré ni appliqué. "
+        + "Déplacez-le ou réduisez-le, puis réessayez.",
+      "“\(path)” is too large for the task history: it is neither restored nor applied. "
+        + "Move or shrink it, then try again.")])
   }
 
   private static func changedWorkspace() -> NSError {
@@ -739,6 +789,12 @@ struct AgentProjectStore: Sendable {
       }
       replacements[path] = FileSnapshot(data: reviewed.data, mode: mode)
     }
+    // A file left out of the history for its size reads as deleted: never delete the original.
+    for path in changes where replacements[path] == nil {
+      if FileManager.default.fileExists(atPath: workspace.appendingPathComponent(path).path) {
+        throw Self.unversionedConflict(path)
+      }
+    }
     var applied: [String] = []
     do {
       for path in changes {
@@ -788,6 +844,13 @@ struct AgentProjectStore: Sendable {
     Self.mutation.lock()
     defer { Self.mutation.unlock() }
     try requireRevision(revision)
+    // Restoring would overwrite a file the history does not hold in its current version.
+    let versioned = Set(try files().paths)
+    for path in try paths(at: revision) where !versioned.contains(path) {
+      if FileManager.default.fileExists(atPath: workspace.appendingPathComponent(path).path) {
+        throw Self.unversionedConflict(path)
+      }
+    }
     _ = try checkpoint("Before restore")
     _ = try git(["restore", "--source", revision, "--worktree", "--", "."])
     _ = try checkpoint("Restored \(revision.prefix(8))")
