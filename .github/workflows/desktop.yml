@@ -1,0 +1,137 @@
+name: Desktop checks
+
+# The Swift units of MLXL3 Desktop (scripts/check-desktop.sh) and the SDK 27
+# build. They compile the app sources and drive them against the Python fake
+# engines and fixtures under tests/, so they run when those change; the daily
+# run on main checks everything regardless.
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/MLXL3Studio/**
+      - tests/*.swift
+      - tests/*.zsh
+      - tests/*.plist
+      - tests/fixtures/**
+      - tests/fake-*.py
+      - tests/check-agent-*.py
+      - tests/desktop-transfer-fixture.py
+      - tests/pi-fake-openai.py
+      - tests/slow-model-card-fixture.py
+      - tests/update-archive-fixtures.py
+      - docs/images/**
+      - scripts/check-desktop.sh
+      - scripts/check-studios.sh
+      - scripts/check-studio-workspace.sh
+      - scripts/desktop-swift-toolchain.sh
+      - scripts/build-app-icon.sh
+      - scripts/fetch-pi.sh
+      - .github/workflows/desktop.yml
+  pull_request:
+    paths:
+      - apps/MLXL3Studio/**
+      - tests/*.swift
+      - tests/*.zsh
+      - tests/*.plist
+      - tests/fixtures/**
+      - tests/fake-*.py
+      - tests/check-agent-*.py
+      - tests/desktop-transfer-fixture.py
+      - tests/pi-fake-openai.py
+      - tests/slow-model-card-fixture.py
+      - tests/update-archive-fixtures.py
+      - docs/images/**
+      - scripts/check-desktop.sh
+      - scripts/check-studios.sh
+      - scripts/check-studio-workspace.sh
+      - scripts/desktop-swift-toolchain.sh
+      - scripts/build-app-icon.sh
+      - scripts/fetch-pi.sh
+      - .github/workflows/desktop.yml
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  # Superseded PR pushes are cancelled. Each push to main gets its own group,
+  # so a later push neither cancels nor queues behind (and drops) its verdict.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # Desktop ships with Xcode 27 and the macOS 27 SDK (scripts/desktop-swift-toolchain.sh):
+  # this job builds the app that way and type-checks every source with warnings as errors.
+  desktop-sdk27:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and type-check the Desktop sources with the macOS 27 SDK
+        shell: zsh {0}
+        run: |
+          set -euo pipefail
+          source scripts/desktop-swift-toolchain.sh
+          swift build --package-path apps/MLXL3Studio "${mlxl3_swift_build_args[@]}"
+          bin="$(swift build --package-path apps/MLXL3Studio "${mlxl3_swift_build_args[@]}" --show-bin-path)"
+          swiftc -typecheck -warnings-as-errors -swift-version 6 -parse-as-library "${mlxl3_swiftc_args[@]}" \
+            -I "$bin" -I "$bin/Modules" apps/MLXL3Studio/Sources/MLXL3Studio/*.swift
+
+  # The two halves of scripts/check-desktop.sh, so the suite runs once in all.
+  # The checks read the rendered app with Vision OCR, whose accurate model does
+  # not compile on the xcode-27 image (macOS 27.0.1: e5rt compiler failure,
+  # nilError; OCR probe runs 46655507121 and the one after it), so they run on
+  # macOS 26 with its newest SDK; desktop-sdk27 builds the shipped SDK 27 variant.
+  # The fixtures and fake engines only use the Python standard library.
+  desktop-units:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { half: preferences, args: --preferences-only, timeout: 25 }
+          - { half: app, args: --skip-preferences, timeout: 50 }
+    name: desktop-units (${{ matrix.half }})
+    runs-on: macos-26
+    timeout-minutes: ${{ matrix.timeout }}
+    env:
+      MLXL3_SKIP_METAL_CHECK: '1'
+      # Every frame the Lab OCR check reads, kept for review when it fails.
+      MLXL3_LAB_SNAPSHOT_DIR: ${{ github.workspace }}/build/lab-frames
+    steps:
+      - uses: actions/checkout@v7
+      - name: Use the runner's macOS SDK
+        run: echo "MLXL3_MACOS_SDK=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Check image downloads, installed models, generation and history
+        if: matrix.half == 'preferences'
+        run: |
+          source_dir=apps/MLXL3Studio/Sources/MLXL3Studio
+          export MACOSX_DEPLOYMENT_TARGET=26.0
+          flags=(-swift-version 6 -parse-as-library -warnings-as-errors)
+          model_sources=("$source_dir/Localization.swift" "$source_dir/GeneratedImageHistory.swift" "$source_dir/ImageModelDownload.swift" "$source_dir/ImageModelCatalog.swift")
+          usage_sources=("$source_dir/LabUsagePeriod.swift" "$source_dir/ImageGenerationUsage.swift")
+          swiftc "${flags[@]}" "$source_dir/Localization.swift" "$source_dir/GeneratedImageHistory.swift" "${usage_sources[@]}" tests/image-generation-usage-check.swift -o "$RUNNER_TEMP/image-generation-usage-check"
+          "$RUNNER_TEMP/image-generation-usage-check"
+          swiftc "${flags[@]}" "$source_dir/Localization.swift" "$source_dir/ImageModelDownload.swift" tests/image-model-download-check.swift -o "$RUNNER_TEMP/image-model-download-check"
+          "$RUNNER_TEMP/image-model-download-check"
+          swiftc "${flags[@]}" "${model_sources[@]}" tests/image-model-catalog-check.swift -o "$RUNNER_TEMP/image-model-catalog-check"
+          "$RUNNER_TEMP/image-model-catalog-check" apps/MLXL3Studio/Resources/Image21/image-models.json
+          swiftc "${flags[@]}" "${model_sources[@]}" "${usage_sources[@]}" "$source_dir/ImageGeneration.swift" tests/image-model-fixtures.swift tests/image-generation-check.swift -o "$RUNNER_TEMP/image-generation-check"
+          "$RUNNER_TEMP/image-generation-check"
+      - name: Check the Desktop shell scripts parse
+        if: matrix.half == 'app'
+        run: zsh -n scripts/build-desktop-test.sh scripts/desktop-swift-toolchain.sh
+      - run: MLXL3_TEST_PYTHON="$(command -v python)" scripts/check-desktop.sh ${{ matrix.args }}
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: desktop-${{ matrix.half }}-frames
+          path: build/lab-frames
+          if-no-files-found: ignore
+      # Hosted VMs are not a substitute for physical-Mac Metal validation.

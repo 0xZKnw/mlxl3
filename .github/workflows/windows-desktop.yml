@@ -103,10 +103,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.release-gate.outputs.ref }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: python -m pip install 'jinja2>=3.1,<4' 'pillow>=11,<13'
@@ -144,7 +144,7 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
       - name: UI tests
@@ -162,10 +162,10 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.release-gate.outputs.ref }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: python -m pip install 'jinja2>=3.1,<4' 'pillow>=11,<13'
@@ -180,7 +180,7 @@ jobs:
             apps/MLXL3Windows/src-tauri -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # tauri-cli downloads and hash-checks NSIS and its plugin into this folder.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ~\AppData\Local\tauri
           key: tauri-tools-${{ runner.os }}-${{ hashFiles('apps/MLXL3Windows/package-lock.json') }}
@@ -193,7 +193,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
       - name: Fetch pinned uv binaries and the AMD WSL bridge
@@ -265,7 +265,7 @@ jobs:
           "{0}  {1} bytes  {2}" -f $name, (Get-Item $exe).Length, $hash | Write-Host
           "dir=$out" >> $env:GITHUB_OUTPUT
           "exe=$exe" >> $env:GITHUB_OUTPUT
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mlxl3-windows-installer
           path: ${{ steps.installer.outputs.dir }}
@@ -279,7 +279,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: mlxl3-windows-installer
           path: dist

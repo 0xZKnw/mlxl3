@@ -1,8 +1,18 @@
 #!/bin/zsh
 set -euo pipefail
 cd "${0:A:h:h}"
-# Arguments go to check-desktop.sh (CI passes --skip-preferences: its
-# desktop-preferences job runs those units).
+# Usage: check-e2e.sh [--pytest-only | check-desktop.sh arguments]
+#   --pytest-only  only the Python suite (CI runs the Swift units in desktop.yml).
+# Other arguments go to check-desktop.sh (--preferences-only, --skip-preferences).
+pytest_only=0
+if [[ "${1:-}" == --pytest-only ]]; then
+    if (( $# != 1 )); then
+        print -u2 "Usage: $0 [--pytest-only | --preferences-only | --skip-preferences]"
+        exit 2
+    fi
+    pytest_only=1
+    shift
+fi
 
 python_bin="${MLXL3_TEST_PYTHON:-}"
 if [[ -z "${python_bin}" ]]; then
@@ -22,6 +32,10 @@ if "${python_bin}" -c 'import xdist' 2>/dev/null; then
     pytest_args+=(-n "${MLXL3_PYTEST_JOBS:-auto}")
 fi
 "${python_bin}" -m pytest "${pytest_args[@]}"
+if (( pytest_only )); then
+    print "MLXL3 Python suite passed"
+    exit 0
+fi
 export MLXL3_TEST_PYTHON="${python_bin}"
 scripts/check-desktop.sh "$@"
 print "MLXL3 full E2E suite passed"

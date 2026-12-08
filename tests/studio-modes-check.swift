@@ -1880,9 +1880,19 @@ extension StudioModesCheck {
     func displayedCells() async throws -> [Cell] {
       try await Task.sleep(for: .milliseconds(120))
       host.layoutSubtreeIfNeeded()
-      guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+      // Render at Retina density whatever the display: hosted runners have no
+      // Retina screen, and at 1x Vision misses the 42 pt headline total (CI read
+      // every Lab number but "214"). MLXL3_LAB_OCR_SCALE=1 reproduces that frame.
+      let scale = ProcessInfo.processInfo.environment["MLXL3_LAB_OCR_SCALE"].flatMap(Double.init) ?? 2
+      guard let bitmap = NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: Int((host.bounds.width * scale).rounded()),
+        pixelsHigh: Int((host.bounds.height * scale).rounded()), bitsPerSample: 8,
+        samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+        bytesPerRow: 0, bitsPerPixel: 0)
+      else {
         preconditionFailure("No Lab bitmap")
       }
+      bitmap.size = host.bounds.size
       host.cacheDisplay(in: host.bounds, to: bitmap)
       guard let image = bitmap.cgImage else { preconditionFailure("No Lab pixels") }
       // MLXL3_LAB_SNAPSHOT_DIR keeps every frame the check read, for a visual review.

@@ -5,8 +5,10 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -42,6 +44,11 @@ TARGETS = {
     },
 }
 MAX_PARTS = 64
+# Concurrent proofs per job. Every `cargo kani --harness` recompiles the crate for
+# its harness, so each worker owns a copy of the listed build (its own
+# CARGO_TARGET_DIR); sharing one would let a neighbour overwrite the artifacts a
+# running proof is reading.
+MAX_WORKERS = 8
 # kani-compiler codegen for this crate exceeds 6 GiB of address space on the
 # hosted runners; 12 GiB still bounds CBMC while leaving headroom to compile.
 MEMORY_BYTES = 12 * 1024**3
@@ -61,6 +68,13 @@ def check_obligations(names):
     missing = set(required_names()) - set(names)
     if missing:
         raise ValueError("missing proof obligations: " + ", ".join(sorted(missing)))
+
+
+def worker_count(value):
+    """Parse a worker count in [1, MAX_WORKERS]."""
+    if not re.fullmatch(r"[1-9]\d*", value) or int(value) > MAX_WORKERS:
+        raise argparse.ArgumentTypeError(f"workers must be an integer in [1, {MAX_WORKERS}]")
+    return int(value)
 
 
 def positive_seconds(value):
@@ -230,7 +244,7 @@ def stop_group(child):
     child.wait()
 
 
-def run_process(command, log, timeout):
+def run_process(command, log, timeout, env=None, on_start=None):
     started = time.monotonic()
     result = {"command": command, "status": "process_error", "returncode": None}
     with log.open("w") as output:
@@ -239,7 +253,10 @@ def run_process(command, log, timeout):
             stdout=output,
             stderr=subprocess.STDOUT,
             start_new_session=True,
+            env=env,
         )
+        if on_start is not None:
+            on_start(child)
         try:
             child.wait(timeout=timeout)
             result["status"] = "completed" if child.returncode == 0 else "process_error"
@@ -279,7 +296,7 @@ def parser_loop_bounds(output):
     return ",".join(result)
 
 
-def execute_proof(record, log, timeout, deadline):
+def execute_proof(record, log, timeout, deadline, env=None, on_start=None):
     # Discovery and verification share one harness budget, including compilation.
     proof_deadline = min(deadline, time.monotonic() + timeout)
     if record["name"] == PARSER_HARNESS:
@@ -288,7 +305,11 @@ def execute_proof(record, log, timeout, deadline):
         discovery += ["-Z", "unstable-options", "--cbmc-args", "--show-loops"]
         inventory_log = log.with_suffix(".loops.log")
         preparation = run_process(
-            discovery, inventory_log, max(0, proof_deadline - time.monotonic())
+            discovery,
+            inventory_log,
+            max(0, proof_deadline - time.monotonic()),
+            env=env,
+            on_start=on_start,
         )
         record["loop_inventory"] = dict(preparation, log=inventory_log.name)
         inventory = inventory_log.read_text(errors="replace")
@@ -307,7 +328,7 @@ def execute_proof(record, log, timeout, deadline):
     if remaining <= 0:
         log.write_text("Harness budget exhausted during preparation\n")
         return {"status": "budget_exhausted", "seconds": 0, "returncode": None}
-    return run_process(record["command"], log, remaining)
+    return run_process(record["command"], log, remaining, env=env, on_start=on_start)
 
 
 def failure_diagnostic(status, output):
@@ -340,41 +361,167 @@ def failure_diagnostic(status, output):
     return "unclassified_tool_or_verdict_failure"
 
 
-def run_proofs(records, directory, report, report_path, timeout, deadline):
+def finish_record(record, result, log):
+    record.update(result)
+    output = log.read_text(errors="replace")
+    if record["status"] == "completed":
+        record["status"] = (
+            "success"
+            if check_verdict(output, record["name"], record["expected_instances"])
+            else "invalid_output"
+        )
+    record["diagnostic"] = failure_diagnostic(record["status"], output)
+    # Backend failures are not automatically counterexamples (e.g. allocation failure).
+    print(f"{record['status']}: {record['name']} ({record['seconds']}s)", flush=True)
+    if record["status"] != "success":
+        # Keep the full log artifact, and expose a bounded diagnostic in the
+        # job log even if artifact download is unavailable.
+        print("\n".join(output.splitlines()[-35:]), flush=True)
+
+
+def proof_log(directory, index, record):
+    return directory / f"{index:03d}-{record['name'].replace('::', '-')}.log"
+
+
+def run_proofs(records, directory, report, report_path, timeout, deadline, environments=None):
+    if environments is not None and len(environments) > 1:
+        return run_parallel_proofs(
+            records, directory, report, report_path, timeout, deadline, environments
+        )
     for index, record in enumerate(records):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             for pending in records[index:]:
                 pending["status"] = "budget_exhausted"
             break
-        log = directory / f"{index:03d}-{record['name'].replace('::', '-')}.log"
+        log = proof_log(directory, index, record)
         record["log"] = log.name
         record["status"] = "running"
         save_report(report_path, report)
         result = execute_proof(record, log, min(timeout, remaining), deadline)
-        record.update(result)
-        output = log.read_text(errors="replace")
-        if record["status"] == "completed":
-            record["status"] = (
-                "success"
-                if check_verdict(output, record["name"], record["expected_instances"])
-                else "invalid_output"
-            )
-        record["diagnostic"] = failure_diagnostic(record["status"], output)
-        # Backend failures are not automatically counterexamples (e.g. allocation failure).
-        print(f"{record['status']}: {record['name']} ({record['seconds']}s)", flush=True)
-        if record["status"] != "success":
-            # Keep the full log artifact, and expose a bounded diagnostic in the
-            # job log even if artifact download is unavailable.
-            print("\n".join(output.splitlines()[-35:]), flush=True)
+        finish_record(record, result, log)
         save_report(report_path, report)
         if record["status"] == "interrupted":
             break
+    return conclude(records, report, report_path)
+
+
+def conclude(records, report, report_path):
     report["status"] = (
         "success" if records and all(r["status"] == "success" for r in records) else "failure"
     )
     save_report(report_path, report)
     return report["status"] == "success"
+
+
+def longest_first(records, seconds):
+    """Start order for the workers: longest recorded proof first, then by name.
+
+    An unrecorded proof counts as the median recorded one, as in the part balance.
+    """
+    known = sorted(seconds[r["name"]] for r in records if r["name"] in seconds)
+    default = known[len(known) // 2] if known else 1.0
+    return sorted(
+        range(len(records)),
+        key=lambda i: (-seconds.get(records[i]["name"], default), records[i]["name"]),
+    )
+
+
+def run_parallel_proofs(records, directory, report, report_path, timeout, deadline, environments):
+    """Run the records on len(environments) workers, each in its own build directory.
+
+    Each proof keeps its own log, harness timeout and verdict; the shared deadline
+    still bounds the whole job. On interruption no new proof starts, running
+    proofs are stopped and recorded as interrupted, and the rest stay pending.
+    """
+    lock = threading.Lock()
+    stop = threading.Event()
+    active = set()
+    try:
+        seconds = measured_seconds()
+    except (OSError, ValueError):
+        seconds = {}
+    queue = longest_first(records, seconds)
+
+    def started(child):
+        with lock:
+            active.add(child)
+            if stop.is_set():
+                stop_group(child)
+
+    def work(worker, env):
+        while True:
+            with lock:
+                if stop.is_set() or not queue:
+                    return
+                index = queue.pop(0)
+                record = records[index]
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    record["status"] = "budget_exhausted"
+                    save_report(report_path, report)
+                    continue
+                log = proof_log(directory, index, record)
+                record.update(log=log.name, status="running", worker=worker)
+                save_report(report_path, report)
+            children = []
+            result = execute_proof(
+                record,
+                log,
+                min(timeout, remaining),
+                deadline,
+                env=env,
+                on_start=lambda child, children=children: (children.append(child), started(child)),
+            )
+            with lock:
+                active.difference_update(children)
+                if stop.is_set() and result["status"] in {"signal", "process_error"}:
+                    result["status"] = "interrupted"
+                finish_record(record, result, log)
+                if record["status"] == "interrupted":
+                    stop.set()
+                save_report(report_path, report)
+
+    threads = [
+        threading.Thread(target=work, args=(worker, env), daemon=True)
+        for worker, env in enumerate(environments)
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        for thread in threads:
+            while thread.is_alive():
+                thread.join(0.2)
+    except (KeyboardInterrupt, InterruptedError):
+        with lock:
+            stop.set()
+            running = list(active)
+        for child in running:
+            stop_group(child)
+        for thread in threads:
+            thread.join()
+    return conclude(records, report, report_path)
+
+
+def worker_environments(workers):
+    """One environment per worker; worker 0 reuses the listed build in place.
+
+    The others get a copy of the listed Kani build so that only the harness
+    recompilation remains, never the dependencies.
+    """
+    if workers == 1:
+        return None
+    target = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
+    environments = [None]
+    for worker in range(1, workers):
+        own = target / "kani-workers" / str(worker)
+        if own.exists():
+            shutil.rmtree(own)
+        own.mkdir(parents=True)
+        if (target / "kani").is_dir():
+            shutil.copytree(target / "kani", own / "kani", symlinks=True)
+        environments.append(dict(os.environ, CARGO_TARGET_DIR=str(own)))
+    return environments
 
 
 def main(argv=None):
@@ -390,6 +537,12 @@ def main(argv=None):
         default="names",
         help="split parts round-robin by name, or by recorded proof durations",
     )
+    parser.add_argument(
+        "--workers",
+        type=worker_count,
+        default=1,
+        help="proofs verified at the same time, each worker in its own copy of the build",
+    )
     args = parser.parse_args(argv)
     directory = args.report_dir
     directory.mkdir(parents=True, exist_ok=True)
@@ -404,6 +557,7 @@ def main(argv=None):
         "address_space_limit_bytes": MEMORY_BYTES,
         "per_harness_seconds": args.timeout,
         "total_budget_seconds": args.budget,
+        "workers": args.workers,
         "proofs": [],
     }
     save_report(path, report)
@@ -436,9 +590,15 @@ def main(argv=None):
             selected = select_part(shard_names, args.part)
         report["proofs"] = [proof_record(name) for name in selected]
         save_report(path, report)
+        copying = time.monotonic()
+        environments = worker_environments(args.workers)
+        report["worker_setup_seconds"] = round(time.monotonic() - copying, 3)
+        save_report(path, report)
         return (
             0
-            if run_proofs(report["proofs"], directory, report, path, args.timeout, deadline)
+            if run_proofs(
+                report["proofs"], directory, report, path, args.timeout, deadline, environments
+            )
             else 1
         )
     except (OSError, ValueError, KeyboardInterrupt, InterruptedError) as error:

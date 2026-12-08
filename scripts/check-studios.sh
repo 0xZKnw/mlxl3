@@ -5,7 +5,8 @@ test_dir="$(mktemp -d -t mlxl3-studios)"
 trap 'rm -rf "${test_dir}"' EXIT
 test_python="${MLXL3_TEST_PYTHON:-$(command -v python3)}"
 export PYTHONPATH="$PWD/src:$PWD/scripts:$PWD/benchmarks${PYTHONPATH:+:$PYTHONPATH}"
-"${test_python}" -m pytest -q tests/test_quantization_studio.py
+# tests/test_quantization_studio.py runs in the full pytest suite
+# (scripts/check-e2e.sh) and in quantization.yml.
 # check-desktop.sh compiles both binaries ahead of time with the same flags.
 studios_bin="${MLXL3_STUDIOS_CHECK_BIN:-}"
 agent_bin="${MLXL3_STUDIOS_AGENT_BIN:-}"
