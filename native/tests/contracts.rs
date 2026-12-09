@@ -359,6 +359,194 @@ fn checkpoint_supports_legacy_scales_and_validates_shard_map() {
     assert!(checkpoint::inspect(&model).is_err());
 }
 
+/// A one-tensor F32 safetensors file holding `values`.
+fn write_f32(path: &Path, name: &str, values: &[f32]) {
+    let bytes = (values.len() * 4) as u64;
+    let payload: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+    write_safetensors(
+        path,
+        &json!({name: {"dtype": "F32", "shape": [values.len()], "data_offsets": [0, bytes]}}),
+        &payload,
+    );
+}
+
+#[test]
+fn shards_named_by_the_index_load_whatever_their_file_names() {
+    let root = tempfile::tempdir().unwrap();
+    let model = make_checkpoint(root.path(), "indexed");
+    write_f32(
+        &model.join("experts-k2-00001.safetensors"),
+        "extra.weight",
+        &[1.0],
+    );
+    // without an index only `model*` shards are read
+    assert!(
+        !checkpoint::inspect(&model)
+            .unwrap()
+            .tensors
+            .contains_key("extra.weight")
+    );
+    let mut map = serde_json::Map::new();
+    for name in [".trellis", ".suh", ".svh"] {
+        map.insert(format!("{MODULE}{name}"), json!("model.safetensors"));
+    }
+    map.insert("extra.weight".into(), json!("experts-k2-00001.safetensors"));
+    write_json(
+        &model.join("model.safetensors.index.json"),
+        &json!({ "weight_map": map }),
+    );
+    let checkpoint = checkpoint::inspect(&model).unwrap();
+    assert_eq!(
+        checkpoint.tensors["extra.weight"].file.file_name().unwrap(),
+        "experts-k2-00001.safetensors"
+    );
+}
+
+#[test]
+fn every_tokenizer_file_kind_counts_as_a_tokenizer() {
+    let root = tempfile::tempdir().unwrap();
+    for tokenizer in [
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "spm.model",
+        "vocab.json",
+    ] {
+        let model = make_checkpoint(root.path(), tokenizer);
+        fs::remove_file(model.join("tokenizer.json")).unwrap();
+        fs::write(model.join(tokenizer), "{}").unwrap();
+        assert!(
+            checkpoint::inspect(&model).is_ok(),
+            "{tokenizer} alone was not taken for a tokenizer"
+        );
+    }
+    let model = make_checkpoint(root.path(), "no-tokenizer");
+    fs::remove_file(model.join("tokenizer.json")).unwrap();
+    fs::write(model.join("vocab.txt"), "a").unwrap();
+    assert!(checkpoint::inspect(&model).is_err());
+}
+
+#[test]
+fn qwen4_moe_loads_its_ngram_table_but_not_the_qwen4_exp_mixer_patch() {
+    let root = tempfile::tempdir().unwrap();
+    let model = make_checkpoint(root.path(), "qwen4-moe");
+    write_json(
+        &model.join("config.json"),
+        &json!({"model_type": "qwen4_moe"}),
+    );
+    write_f32(
+        &model.join("ngram_embedding.safetensors"),
+        "ngram.table",
+        &[1.0],
+    );
+    write_f32(
+        &model.join("mtp_hyper_connection_mixer_patch.safetensors"),
+        "mtp.patch",
+        &[1.0],
+    );
+    let tensors = checkpoint::inspect(&model).unwrap().tensors;
+    assert!(tensors.contains_key("ngram.table"));
+    assert!(!tensors.contains_key("mtp.patch"));
+}
+
+#[test]
+fn only_lfm2_moe_feed_forward_router_biases_resolve_under_their_stored_name() {
+    let root = tempfile::tempdir().unwrap();
+    // `stored_name` is declared by the descriptor, `file_name` is what the shard holds
+    let check = |name: &str, model_type: &str, stored_name: &str, file_name: &str| {
+        let model = make_checkpoint(root.path(), name);
+        write_json(
+            &model.join("config.json"),
+            &json!({"model_type": model_type}),
+        );
+        write_f32(&model.join("model-bias.safetensors"), file_name, &[0.0; 4]);
+        write_json(
+            &model.join("quantization_config.json"),
+            &json!({
+                "quant_method": "exl3",
+                "tensor_storage": {
+                    MODULE: {"quant_format": "exl3"},
+                    "bias": {"quant_format": "none", "stored_tensors": {stored_name: {"shape": [4]}}}
+                }
+            }),
+        );
+        checkpoint::inspect(&model)
+    };
+    let stored = "model.layers.0.feed_forward.gate.expert_bias";
+    let file = "model.layers.0.feed_forward.expert_bias";
+    assert!(check("lfm2", "lfm2_moe", stored, file).is_ok());
+    assert!(check("other-family", "qwen3", stored, file).is_err());
+    // the alias covers only `model.layers.*.feed_forward.gate.expert_bias`
+    assert!(
+        check(
+            "outside-layers",
+            "lfm2_moe",
+            "other.gate.expert_bias",
+            "other.expert_bias"
+        )
+        .is_err()
+    );
+    assert!(
+        check(
+            "not-feed-forward",
+            "lfm2_moe",
+            "model.layers.0.mlp.gate.expert_bias",
+            "model.layers.0.mlp.expert_bias"
+        )
+        .is_err()
+    );
+    // an exact name always resolves, and its shape is still checked
+    assert!(check("exact", "qwen3", file, file).is_ok());
+}
+
+#[test]
+fn dense_checkpoints_read_only_model_shards() {
+    let root = tempfile::tempdir().unwrap();
+    let model = root.path();
+    write_json(&model.join("config.json"), &json!({"model_type": "lfm2"}));
+    write_f32(&model.join("model.safetensors"), "layers.0.weight", &[1.0]);
+    write_f32(&model.join("adapter.safetensors"), "adapter.weight", &[1.0]);
+    fs::write(model.join("model-card.md"), "not a safetensors file").unwrap();
+    let checkpoint = checkpoint::inspect_dense(model).unwrap();
+    assert_eq!(
+        checkpoint.tensors.keys().collect::<Vec<_>>(),
+        ["layers.0.weight"]
+    );
+}
+
+#[test]
+fn artifact_key_follows_model_files_and_ignores_the_rest() {
+    let root = tempfile::tempdir().unwrap();
+    let model = make_checkpoint(root.path(), "key");
+    fs::write(model.join("weights.bin"), "b").unwrap();
+    fs::write(model.join("README.md"), "r").unwrap();
+    let key = checkpoint::artifact_key(&model).unwrap();
+    assert_eq!(key.len(), 16);
+    assert!(key.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(checkpoint::artifact_key(&model).unwrap(), key, "not stable");
+    let other = make_checkpoint(root.path(), "key-copy");
+    assert_ne!(
+        checkpoint::artifact_key(&other).unwrap(),
+        key,
+        "two folders share a key"
+    );
+    // a change to a non-model file keeps the key
+    fs::write(model.join("README.md"), "a longer readme").unwrap();
+    assert_eq!(checkpoint::artifact_key(&model).unwrap(), key);
+    // a change to any `.json`, `.safetensors` or `.bin` file changes it
+    let mut last = key;
+    for file in ["config.json", "model.safetensors", "weights.bin"] {
+        let mut handle = fs::OpenOptions::new()
+            .append(true)
+            .open(model.join(file))
+            .unwrap();
+        handle.write_all(b" ").unwrap();
+        drop(handle);
+        let next = checkpoint::artifact_key(&model).unwrap();
+        assert_ne!(next, last, "a change to {file} kept the key");
+        last = next;
+    }
+}
+
 #[test]
 fn checkpoint_validates_trellis_and_scale_layouts() {
     let root = tempfile::tempdir().unwrap();
