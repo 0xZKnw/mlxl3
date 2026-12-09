@@ -2883,10 +2883,6 @@ impl Qwen35Moe {
         .then_some(family)
     }
 
-    pub fn supports_dflash(&self) -> bool {
-        self.dflash_family().is_some()
-    }
-
     pub fn commit_dflash_verification(&mut self, retained: usize, total: usize) -> Result<()> {
         ensure!(
             retained > 0 && retained <= total && total <= 8,
