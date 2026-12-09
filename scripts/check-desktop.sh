@@ -57,11 +57,19 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 timeout = int(sys.argv[1])
+start = time.monotonic()
 process = subprocess.Popen(sys.argv[2:], start_new_session=True)
 try:
     code = process.wait(timeout=timeout)
+    # Logged so a fixture creeping toward its limit shows up before it fails.
+    print(
+        f"Desktop fixture {os.path.basename(sys.argv[2])} exited {code} after "
+        f"{time.monotonic() - start:.1f} s of its {timeout}-second limit",
+        file=sys.stderr,
+    )
 except subprocess.TimeoutExpired:
     print(f"Desktop fixture exceeded its {timeout}-second limit", file=sys.stderr)
     code = 1
@@ -364,7 +372,10 @@ run_early() {
 run_response_ui() {
     await_compile response-ui
     print "Response UI Swift 6 compilation passed"
-    run_fixture_check "${response_app}/Contents/MacOS/response-check" "$PWD/tests/fake-desktop-engine.py"
+    # The default run chains fade, tables, scroll, HTML controls, full-screen code, inline
+    # preview lifetime and math: 74.7 s on a green hosted run, over 90 s on the next one
+    # (b25924f0d), with every check passing. 180 s keeps a hang caught.
+    fixture_timeout=180 run_fixture_check "${response_app}/Contents/MacOS/response-check" "$PWD/tests/fake-desktop-engine.py"
     # A fresh process runs the fixed-size native bitmap/OCR checks.
     run_fixture_check "${response_app}/Contents/MacOS/response-check" "$PWD/tests/fake-desktop-engine.py" --check-long-visibility
     # Long replies streamed below long histories must keep the view pinned (own time budget).
