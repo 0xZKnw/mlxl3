@@ -211,4 +211,49 @@ mod tests {
         writer.flush().await.unwrap();
         assert_eq!(consumer.await.unwrap(), *b"abc");
     }
+
+    #[tokio::test]
+    async fn shutdown_reaches_the_socket_so_the_peer_sees_the_end() {
+        let (writer, mut reader) = tokio::io::duplex(8);
+        let mut writer = DeadlineIo::new(writer, Duration::from_secs(1));
+        writer.write_all(b"ok").await.unwrap();
+        writer.shutdown().await.unwrap();
+        let mut received = Vec::new();
+        timeout(Duration::from_secs(1), reader.read_to_end(&mut received))
+            .await
+            .expect("the peer never saw the end of the stream")
+            .unwrap();
+        assert_eq!(received, b"ok");
+    }
+
+    /// A writer that reports vectored writes as told.
+    struct Vectored(bool);
+
+    impl AsyncWrite for Vectored {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn is_write_vectored(&self) -> bool {
+            self.0
+        }
+    }
+
+    #[test]
+    fn vectored_writes_are_reported_as_the_socket_reports_them() {
+        // Hyper picks its write strategy from this flag: it must be the socket's own.
+        for vectored in [true, false] {
+            let io = DeadlineIo::new(Vectored(vectored), Duration::from_secs(1));
+            assert_eq!(io.is_write_vectored(), vectored);
+        }
+    }
 }
