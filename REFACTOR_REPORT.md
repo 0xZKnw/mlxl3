@@ -193,3 +193,52 @@ Checks after the deletions (same commit as the base plus these deletions):
 | `cargo test --locked --lib --bin mlxl3-rs --features mlx,chat -- --test-threads=1` + `scripts/check_test_counts.py --suites 2 --min-passed 900` | 971 passed, 0 failed, 504 ignored; count check passed |
 | Kani | not run locally (the CI `kani.yml` job covers it); no `#[cfg(kani)]` code referenced a deleted item |
 | Physical GPU / bridge request | not run: no deleted item was reachable from a runtime path |
+
+## Phase 2 — Tests (done for the five measured modules)
+
+### Baseline correction
+
+Two kinds of “missed” mutants in the Phase 0 table could never be killed by a test, because the mutated code is not compiled in the `chat` test build:
+
+- `live_cache.rs`: all 27 missed mutants are inside `#[kani::proof]` harnesses (`cfg(kani)` only). Their oracle is the CI Kani job. The module's real score is **52/52 = 100 %**.
+- `checkpoint.rs`: 2 mutants in `flash_expert_records`, compiled only with `mlx` or `direct-metal`.
+
+`checkpoint.rs` is mostly tested by `native/tests/contracts.rs`, which the module filter excluded. Its baseline was re-measured on the Phase 1 tree (`66f110939` before the rebase onto `59867bca5`, same content as `2723df27f`) with `--lib --test contracts` (slow unrelated tests skipped as in the `stop_sequences` protocol): **64.7 %** (33 caught, 18 missed, 6 unviable), instead of 29.4 %.
+
+### New behavior tests (written before any deletion)
+
+| Module | Test | Behavior locked |
+| --- | --- | --- |
+| `checkpoint` (`native/tests/contracts.rs`) | `shards_named_by_the_index_load_whatever_their_file_names` | a shard is read when the index names it, whatever its file name, and not otherwise |
+| | `every_tokenizer_file_kind_counts_as_a_tokenizer` | `tokenizer*`, `*.model` and `vocab.json` each satisfy the tokenizer check; other files do not |
+| | `qwen4_moe_loads_its_ngram_table_but_not_the_qwen4_exp_mixer_patch` | sidecar selection per model family |
+| | `only_lfm2_moe_feed_forward_router_biases_resolve_under_their_stored_name` | the `gate.expert_bias` alias is limited to `lfm2_moe` and `model.layers.*.feed_forward.*` |
+| | `dense_checkpoints_read_only_model_shards` | `inspect_dense` ignores non-`model*` and non-safetensors files |
+| | `artifact_key_follows_model_files_and_ignores_the_rest` | the revision key used by MTP tuning and the direct bridge changes with `.json`/`.safetensors`/`.bin` files, not with others, and differs per folder |
+| `stop_sequences` | `a_tail_cut_inside_a_character_moves_forward_and_stays_within_the_bound` | the kept tail never exceeds `longest - 1` bytes when the cut falls inside a character |
+| `prefix_store` | `one_eviction_removes_as_many_old_entries_as_the_budget_needs` | one eviction pass frees several entries; plus `DEFAULT_BUDGET` = 4 GiB asserted in `budget_setting_is_strict` |
+| `openai_io` | `shutdown_reaches_the_socket_so_the_peer_sees_the_end`, `vectored_writes_are_reported_as_the_socket_reports_them` | shutdown and the vectored-write flag reach the wrapped socket |
+
+### Mutation score after (same protocol per module as its baseline)
+
+| Module | Before | After | Remaining missed |
+| --- | --- | --- | --- |
+| `checkpoint.rs` (lib + `contracts`) | 64.7 % (33/51) | **96.1 %** (49/51) | 2 in `flash_expert_records` (not compiled in `chat`) |
+| `stop_sequences.rs` | 93.1 % | **96.6 %** (26 caught + 2 timeouts / 29) | `>` → `>=` at line 89: equivalent (`drain(..0)` is a no-op) |
+| `prefix_store.rs` | 96.2 % | **98.7 %** (78/79) | `> 3600` → `>= 3600` s on a wall-clock age: not testable deterministically without a clock seam |
+| `openai_io.rs` | 76.9 % | **100 %** (10 caught + 3 timeouts / 13) | none |
+| `live_cache.rs` | 65.8 % (artifact) / 100 % real | unchanged | Kani harnesses only |
+
+### Classification of the existing tests of these modules and deletions
+
+| Module | Tests | Class | Decision |
+| --- | --- | --- | --- |
+| `checkpoint` | 2 in-module + 8 in `contracts` | (a) behavior on untrusted files (headers, offsets, shards, layouts) | keep: parsing of untrusted input |
+| `stop_sequences` | 5 | (b) stable logic, including an exhaustive property test over all short streams | keep: request input |
+| `prefix_store` | 10 | (a)/(b) persistence, damaged/foreign files, eviction, strict env parsing | keep: cache and untrusted files |
+| `live_cache` | 4 tests + 3 Kani proofs | (b) safety gates of cache reuse | keep: cache safety; tests and proofs check different things (concrete cases vs bounded symbolic) |
+| `openai_io` | 3 | (a) timeouts on real duplex streams | keep: concurrency |
+
+**No test deleted.** Every existing test of these modules falls under a protected category of the brief (untrusted input, cache, concurrency or regression), and none was found duplicated (d) or trivial (e). The test suite grows by 12 tests (`chat`: 909 → 921 passed), and the mutation score rises on every measured module.
+
+Checks: `cargo fmt --check` clean; `cargo clippy --locked --all-targets --no-default-features --features chat -- -D warnings` clean; `cargo test --locked --no-default-features --features chat`: lib 739, bin 80, `contracts` 23, `openai_transport` 78 passed, 0 failed, 25 ignored. Only tests changed, so the other variants are not affected (the touched tests compile in `chat`, which every CI variant includes).
