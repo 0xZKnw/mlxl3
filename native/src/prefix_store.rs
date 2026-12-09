@@ -649,6 +649,28 @@ mod tests {
     }
 
     #[test]
+    fn one_eviction_removes_as_many_old_entries_as_the_budget_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sizes = Vec::new();
+        for (index, count) in [512u32, 1024, 1536].into_iter().enumerate() {
+            let (path, _) = write(dir.path(), "fp", &tokens(count), false, &tensors()).unwrap();
+            File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(
+                    std::time::SystemTime::UNIX_EPOCH
+                        + std::time::Duration::from_secs(1_000_000 + index as u64),
+                )
+                .unwrap();
+            sizes.push(fs::metadata(&path).unwrap().len());
+        }
+        // only the newest fits: the two oldest go in the same call
+        assert_eq!(evict(dir.path(), sizes[2], None), sizes[0] + sizes[1]);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn fingerprint_separates_its_parts() {
         let a = fingerprint(&[("a", b"bc"), ("d", b"")]);
         assert_eq!(a.len(), 64);
@@ -673,6 +695,11 @@ mod tests {
     fn budget_setting_is_strict() {
         assert_eq!(budget_setting("64"), Some(64 << 20));
         assert_eq!(budget_setting("65536"), Some(65536 << 20));
+        assert_eq!(
+            DEFAULT_BUDGET,
+            4 << 30,
+            "the default folder budget is 4 GiB"
+        );
         for bad in ["", "63", "65537", "+64", "64 ", "1e3", "-1"] {
             assert_eq!(budget_setting(bad), None, "{bad}");
         }
