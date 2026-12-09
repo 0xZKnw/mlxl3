@@ -12,10 +12,8 @@ const HEADER_BYTES: u64 = 16;
 
 pub const LAYERS: usize = 6;
 pub const HIDDEN: u64 = 2048;
-pub const DYNAMIC: u64 = 512;
 pub const QKV: u64 = 6144;
 pub const ATTENTION: u64 = 4096;
-pub const INTERMEDIATE: u64 = 6144;
 pub const TARGET_HIDDEN: u64 = 8 * HIDDEN;
 pub const SELECTOR: u64 = 256;
 pub const VOCABULARY: u64 = 248_320;
@@ -1091,48 +1089,6 @@ impl DFlashWeights {
         )?
         .remove(0);
         tokens.to_u32()
-    }
-
-    pub fn row_argmax(logits: &crate::array::Array) -> Result<Vec<u32>> {
-        use crate::array::{self, Dtype};
-
-        let elements = logits
-            .shape()
-            .iter()
-            .try_fold(1i64, |total, &dimension| {
-                total.checked_mul(i64::from(dimension))
-            })
-            .context("DFlash target logits size overflow")?;
-        let rows = i32::try_from(elements / VOCABULARY as i64)?;
-        ensure!(
-            logits.shape().last() == Some(&(VOCABULARY as i32))
-                && elements % VOCABULARY as i64 == 0
-                && rows > 0
-                && rows <= 8,
-            "invalid DFlash target logits"
-        );
-        let logits = logits
-            .reshape(&[rows, VOCABULARY as i32])?
-            .astype(Dtype::Float16)?;
-        let header = format!(
-            "#define DFLASH_STAGE 4\n#define DFLASH_VOCABULARY {}u\n{}",
-            VOCABULARY,
-            include_str!("../shaders/dflash_select.h")
-        );
-        array::metal_kernel(
-            "mlxl3_dflash_target_argmax_v1",
-            &["logits"],
-            &["tokens"],
-            &header,
-            include_str!("../shaders/dflash_select.metal"),
-            &[&logits],
-            &[vec![rows]],
-            &[Dtype::UInt32],
-            [rows * 256, 1, 1],
-            [256, 1, 1],
-        )?
-        .remove(0)
-        .to_u32()
     }
 }
 
