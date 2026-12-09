@@ -613,11 +613,6 @@ impl Inkling2Dflash2 {
         self.caches.borrow().first().map_or(0, |c| c.offset) + pending
     }
 
-    /// S4: whether context features are deferred until the caches are read.
-    pub fn batches_context(&self) -> bool {
-        self.batch_context
-    }
-
     /// S4 test setting: defer the context features (`true`) or add them at once.
     #[cfg(test)]
     pub(crate) fn set_batch_context(&mut self, enabled: bool) -> Result<()> {
