@@ -2145,38 +2145,6 @@ pub fn question_mask(state_len: usize, question: &[i32]) -> Vec<f32> {
     mask
 }
 
-/// The markup of pictures at the head of the user turn, as the checkpoint's processor expands
-/// them: each picture's placeholder once per projected feature, between the vision markers.
-pub fn picture_markup(
-    tokenizer: &Tokenizer,
-    config: &serde_json::Value,
-    counts: &[usize],
-) -> Result<String> {
-    let token = |key: &str, fallback: &str| -> Result<String> {
-        match config.get(key).and_then(serde_json::Value::as_u64) {
-            Some(id) => tokenizer
-                .id_to_token(id as u32)
-                .with_context(|| format!("tokenizer has no {key}")),
-            None => {
-                ensure!(
-                    tokenizer.token_to_id(fallback).is_some(),
-                    "tokenizer has no {fallback}"
-                );
-                Ok(fallback.to_owned())
-            }
-        }
-    };
-    let (start, end) = (
-        token("vision_start_token_id", "<|vision_start|>")?,
-        token("vision_end_token_id", "<|vision_end|>")?,
-    );
-    let image = token("image_token_id", "<|image|>")?;
-    Ok(counts
-        .iter()
-        .map(|count| format!("{start}{}{end}", image.repeat(*count)))
-        .collect())
-}
-
 /// The bos token a checkpoint's tokenizer config names, as text.
 pub fn bos_token(model: &Path) -> Result<String> {
     let config: serde_json::Value = serde_json::from_slice(
