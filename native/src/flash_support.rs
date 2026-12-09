@@ -621,8 +621,6 @@ fn native_prepare_grid_contains_complete_hadamard_groups() {
 
 pub const FLASH_MAX_CONTEXT: u32 = 262144;
 pub const EXPERT_BYTES: u64 = 1_248_012;
-pub const NGRAM_DIM: usize = 160;
-pub const NGRAM_WORDS: usize = 41;
 
 #[cfg(any(
     feature = "mlx",
