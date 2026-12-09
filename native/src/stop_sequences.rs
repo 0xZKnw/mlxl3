@@ -190,4 +190,15 @@ mod tests {
         assert!(watch.feed("P and more"));
         assert!(StopWatch::new(Vec::new()).is_none());
     }
+
+    #[test]
+    fn a_tail_cut_inside_a_character_moves_forward_and_stays_within_the_bound() {
+        // `longest - 1` = 3 bytes kept; the 3-byte window of "aébc" starts inside "é", so the
+        // tail starts at the next boundary rather than the previous one (which would hold 4).
+        let mut watch = StopWatch::new(stops(&["STOP"])).unwrap();
+        assert!(!watch.feed("aébc"));
+        assert_eq!(watch.tail, "bc");
+        assert!(!watch.feed("ST"));
+        assert!(watch.feed("OP"));
+    }
 }
