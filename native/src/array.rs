@@ -1539,10 +1539,6 @@ impl Array {
     pub fn clamp_max(&self, scalar: f32) -> Result<Self> {
         self.unary(43, &[], scalar, 0)
     }
-    /// `max(x, scalar)`
-    pub fn clamp_min(&self, scalar: f32) -> Result<Self> {
-        self.unary(44, &[], scalar, 0)
-    }
     pub fn sub(&self, other: &Self) -> Result<Self> {
         self.binary(other, 40, 0, 0.)
     }
@@ -1712,9 +1708,6 @@ impl Array {
     }
     pub fn astype(&self, dtype: Dtype) -> Result<Self> {
         self.unary(3, &[], 0., dtype as i32)
-    }
-    pub fn astype_f16(&self) -> Result<Self> {
-        self.astype(Dtype::Float16)
     }
     pub fn hadamard_transform(&self, scale: Option<f32>) -> Result<Self> {
         self.unary(4, &[], scale.unwrap_or(0.), i32::from(scale.is_some()))
@@ -2427,14 +2420,6 @@ pub fn prepared_kernel(
         kernels.insert((site, key), built.clone());
     });
     Ok(built)
-}
-
-/// `values` padded to a `KernelKey`.
-pub fn kernel_key(values: &[i64]) -> Result<KernelKey> {
-    ensure!(values.len() <= 16, "kernel key has more than 16 values");
-    let mut key = [0i64; 16];
-    key[..values.len()].copy_from_slice(values);
-    Ok(key)
 }
 
 #[cfg(test)]
