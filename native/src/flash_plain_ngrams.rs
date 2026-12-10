@@ -377,6 +377,46 @@ impl EmbeddingRows {
     }
 }
 
+type Source<'a> = (&'a std::fs::File, u64);
+
+/// Within a batch, remember only successful validations of the inspected tensor handles.
+fn verified_shard<T: Copy, E>(
+    sources: &mut [Option<T>],
+    index: usize,
+    verify: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    let slot = &mut sources[index];
+    match *slot {
+        Some(source) => Ok(source),
+        None => Ok(*slot.insert(verify()?)),
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn batch_shard_validation_preserves_identity_and_errors() {
+    // Two logical shards, each backed by a distinct value; an error must leave its slot empty.
+    let mut sources = [None; 2];
+    let first = usize::from(kani::any::<bool>());
+    let second = usize::from(kani::any::<bool>());
+    let valid: bool = kani::any();
+    let result = verified_shard(&mut sources, first, || valid.then_some(first).ok_or(()));
+    assert_eq!(result, valid.then_some(first).ok_or(()));
+    assert_eq!(sources[first], valid.then_some(first));
+    assert_eq!(sources[1 - first], None);
+    let mut called = false;
+    let result = verified_shard(&mut sources, second, || {
+        called = true;
+        Ok::<_, ()>(second)
+    });
+    assert_eq!(result, Ok(second));
+    assert_eq!(called, !valid || first != second);
+    assert_eq!(sources[second], Some(second));
+    kani::cover!(valid && first == second);
+    kani::cover!(!valid && first == second);
+    kani::cover!(first != second);
+}
+
 pub struct PlainNgrams {
     trellis: Option<Trellis>,
     shards: Vec<TensorInfo>,
@@ -585,8 +625,13 @@ impl PlainNgrams {
     }
 
     /// File and byte offset of the row of every hash head for one n-gram history.
-    fn locate(&self, history: [u32; 3], width_bytes: u64) -> Result<Vec<(&std::fs::File, u64)>> {
-        let mut rows = Vec::with_capacity(self.sizes.len());
+    fn locate<'a>(
+        &'a self,
+        history: [u32; 3],
+        width_bytes: u64,
+        rows: &mut Vec<Source<'a>>,
+        mut source: impl FnMut(usize, &'a TensorInfo) -> Result<Source<'a>>,
+    ) -> Result<()> {
         for (head, (&offset, &size)) in self.offsets.iter().zip(&self.sizes).enumerate() {
             let row = flash_support::ngram_row(
                 history,
@@ -599,13 +644,13 @@ impl PlainNgrams {
             let index = self.ends.partition_point(|&end| end <= row);
             let shard = self.shards.get(index).context("PLE row outside shards")?;
             let base_row = if index == 0 { 0 } else { self.ends[index - 1] };
-            let (file, base) = shard.source()?;
+            let (file, base) = source(index, shard)?;
             let offset =
                 flash_support::row_offset(base, row - base_row, shard.shape[0] as u64, width_bytes)
                     .context("invalid PLE offset")?;
             rows.push((file, offset));
         }
-        Ok(rows)
+        Ok(())
     }
 
     fn read_with(
@@ -617,11 +662,11 @@ impl PlainNgrams {
         let width_bytes = self.row_bytes()?;
         let mut bytes = vec![0; width_bytes];
         let mut output = Vec::with_capacity(self.row_width * self.sizes.len());
-        for (head, (file, offset)) in self
-            .locate(history, width_bytes as u64)?
-            .into_iter()
-            .enumerate()
-        {
+        let mut locations = Vec::with_capacity(self.sizes.len());
+        self.locate(history, width_bytes as u64, &mut locations, |_, shard| {
+            shard.source()
+        })?;
+        for (head, (file, offset)) in locations.into_iter().enumerate() {
             file.read_exact_at(&mut bytes, offset)?;
             if let Some(trellis) = &self.trellis {
                 trellis.decode(head, self.row_width, &bytes, &mut output)?;
@@ -645,9 +690,12 @@ impl PlainNgrams {
         let width_bytes = self.row_bytes()?;
         let mut previous = self.previous;
         let mut jobs = Vec::with_capacity(tokens.len() * self.sizes.len());
+        let mut sources = vec![None; self.shards.len()];
         for &token in tokens {
             let history = flash_support::segment_tokens(token, previous, self.eos);
-            jobs.extend(self.locate(history, width_bytes as u64)?);
+            self.locate(history, width_bytes as u64, &mut jobs, |index, shard| {
+                verified_shard(&mut sources, index, || shard.source())
+            })?;
             previous = [token, previous[0]];
         }
         let mut bytes = vec![0u8; jobs.len() * width_bytes];
@@ -1270,6 +1318,32 @@ mod tests {
         assert_eq!(bank.previous, before);
         bank.shards[1].data_offsets = old;
         assert!(bank.read_many(&[], 4)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn read_many_revalidates_only_touched_shards_on_every_call() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let checkpoint = fixture(dir.path())?;
+        let mut bank = PlainNgrams::load(&checkpoint, "ple.ngram_embedding", 9, 1, 4)?;
+        let words = |values: [u16; 4]| values.map(|v| half::f16::from_f32(v as f32).to_bits());
+        let expected = [words([10, 11, 40, 41]), words([10, 11, 20, 21])].concat();
+        assert_eq!(bank.read_many(&[2, 9], 2)?, expected);
+        bank.reset();
+
+        // Both tensors share one file. Only the unused padding row of the second tensor is cut.
+        let shard = &bank.shards[1];
+        let end = shard.payload_offset + shard.data_offsets[1];
+        let file = std::fs::OpenOptions::new().write(true).open(&shard.file)?;
+        file.set_len(end - 1)?;
+        assert_eq!(bank.read_many(&[9], 2)?, words([0, 1, 20, 21]));
+        let previous = bank.previous;
+        let error = bank.read_many(&[9, 2], 2).unwrap_err();
+        assert!(error.to_string().contains("truncated"), "{error}");
+        assert_eq!(bank.previous, previous);
+
+        file.set_len(end)?;
+        assert_eq!(bank.read_many(&[2, 9], 2)?, expected);
         Ok(())
     }
 
