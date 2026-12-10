@@ -1498,7 +1498,7 @@ struct AgentSandboxCheck {
       ("python3 -c 'import platform, sys; print(sys.version_info[0], platform.system())'", "3 Darwin\n"),
       ("cc seven.c -o seven && ./seven; echo $?", "7\n"),
       ("make", "built\n"),
-      ("git init -q && git commit -q --allow-empty -m first 2>&1; git log --format=%an", "MLXL3 Agent\n"),
+      ("git init -q && git commit -q --allow-empty -m first 2>&1; git log --format=%an", "Trellis Agent\n"),
       ("pip3 --version | cut -c1-4", "pip \n"),
     ] {
       let result = try run(command, 30)

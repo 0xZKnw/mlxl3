@@ -528,7 +528,7 @@ final class StudioModel: ObservableObject {
     /// `mlxl3://models/download?repo=…`: opens that repository in Models → Hugging Face, ready
     /// for the user to click Download. A refused link explains why on the same page.
     func handleOpenURL(_ url: URL) {
-        guard !isPreview, url.scheme?.lowercased() == HubDeepLink.scheme else { return }
+        guard !isPreview, HubDeepLink.accepts(url.scheme) else { return }
         switch HubDeepLink.parse(url) {
         case .success(let link): modelLibrary.openFromLink(link)
         case .failure(let failure): modelLibrary.refuseLink(failure.message)
@@ -776,7 +776,7 @@ final class StudioModel: ObservableObject {
                 completionNotificationsEnabled = allowed
                 preferences.set(allowed, forKey: "studio.completionNotificationsEnabled")
                 if !allowed {
-                    notificationStatus = L("Autorise les notifications de MLXL3 dans les Réglages Système de macOS.", "Allow MLXL3 notifications in macOS System Settings.")
+                    notificationStatus = L("Autorise les notifications de Trellis dans les Réglages Système de macOS.", "Allow Trellis notifications in macOS System Settings.")
                 }
             } catch {
                 guard notificationPermissionID == ticket else { return }
@@ -1540,8 +1540,8 @@ final class StudioModel: ObservableObject {
         guard !isPreview else { return }
         guard !modelInstallState.isWorking, !isGenerating else { return }
         let panel = NSOpenPanel()
-        panel.title = L("Importer un modèle EXL3", "Import an EXL3 model")
-        panel.message = L("Choisis le dossier contenant config.json et les poids EXL3.", "Choose the folder containing config.json and EXL3 weights.")
+        panel.title = L("Importer un modèle", "Import a model")
+        panel.message = L("Choisis le dossier contenant config.json et les poids du modèle.", "Choose the folder containing config.json and the model weights.")
         panel.prompt = L("Importer", "Import")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -2599,7 +2599,7 @@ final class StudioModel: ObservableObject {
 
     func exportConversations() {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "MLXL3-conversations.json"
+        panel.nameFieldStringValue = "Trellis-conversations.json"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let encoder = JSONEncoder()
@@ -3209,11 +3209,12 @@ extension StudioModel {
     var comparisonModels: [LocalModel] {
         if let installedComparisonModels { return installedComparisonModels.filter { !decision.isDecisionModel($0) } }
         // NativeChatModel.from_checkpoint's supported text families; decision models use a separate engine.
-        let families: Set<String> = ["qwen4_exp", "gemma4", "bailing_hybrid", "inkling2_loop",
+        let families: Set<String> = ["llama", "qwen3", "qwen4_exp", "gemma4", "bailing_hybrid", "inkling2_loop",
                                      "lfm3", "lfm3_vl", "lfm2", "lfm2_moe", "qwen3_5", "qwen3_5_moe", "minicpm5_moe"]
+        let formats: Set<String> = ["EXL3", "QTIP", "GLQ", "EXLR8", "FITQ"]
         var seen = Set<String>()
         let candidates = models.filter { model in
-            guard families.contains(model.modelType), model.format.uppercased() == "EXL3", !model.path.isEmpty else { return false }
+            guard families.contains(model.modelType), formats.contains(model.format.uppercased()), !model.path.isEmpty else { return false }
             let folder = URL(fileURLWithPath: model.path).standardizedFileURL.resolvingSymlinksInPath()
             var directory: ObjCBool = false
             return FileManager.default.fileExists(atPath: folder.path, isDirectory: &directory)
@@ -3680,7 +3681,7 @@ extension StudioModel {
     }
 
     func exportLab() {
-        let panel = NSSavePanel(); panel.nameFieldStringValue = "MLXL3-Lab.json"
+        let panel = NSSavePanel(); panel.nameFieldStringValue = "Trellis-Lab.json"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]; encoder.dateEncodingStrategy = .iso8601
@@ -3857,7 +3858,7 @@ extension StudioModel {
     func exportMarkdown() {
         guard let conversation = currentConversation else { return }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "MLXL3-conversation.md"
+        panel.nameFieldStringValue = "Trellis-conversation.md"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do { try Data(MarkdownExport.render(conversation.snapshot).utf8).write(to: url, options: .atomic) }
         catch { featureError = error.localizedDescription }

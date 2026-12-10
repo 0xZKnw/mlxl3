@@ -4,7 +4,7 @@ set -euo pipefail
 script_dir="${0:A:h}"
 repo_dir="${script_dir:h}"
 package_dir="${repo_dir}/apps/MLXL3Studio"
-app_dir="${repo_dir}/dist/MLXL3 Desktop.app"
+app_dir="${repo_dir}/dist/Trellis Desktop.app"
 legacy_app_dir="${repo_dir}/dist/MLXL3 Studio.app"
 runtime_dist_dir="${repo_dir}/build/rust-runtime"
 python_bin="${MLXL3_BUILD_PYTHON:-${repo_dir}/.venv/bin/python}"
@@ -24,7 +24,7 @@ if [[ "${recorded_sdk}" != "${expected_sdk}" ]]; then
 fi
 MLXL3_BUILD_PYTHON="${python_bin}" "${script_dir}/build-quantizer.sh"
 
-if [[ "${app_dir}" != "${repo_dir}/dist/MLXL3 Desktop.app" ]]; then
+if [[ "${app_dir}" != "${repo_dir}/dist/Trellis Desktop.app" ]]; then
     print -u2 "Refus de remplacer un chemin d’application inattendu."
     exit 2
 fi

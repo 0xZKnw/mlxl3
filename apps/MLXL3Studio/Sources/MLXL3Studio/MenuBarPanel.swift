@@ -13,7 +13,7 @@ struct MenuBarPanel: View {
             let total = engine.flatMap { engine in interface.map { engine + $0 } }
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 9) {
-                    MonogramMark(size: 32).accessibilityHidden(false).accessibilityLabel("MLXL3")
+                    MonogramMark(size: 32).accessibilityHidden(false).accessibilityLabel("Trellis")
                     Spacer()
                     StatusDot(state: studio.engineState)
                     Text(studio.engineState.label)
@@ -87,8 +87,8 @@ struct MenuBarPanel: View {
                     Button { NSApplication.shared.terminate(nil) } label: {
                         Image(systemName: "power").frame(width: 28, height: 32)
                     }.buttonStyle(WorkspaceControlStyle())
-                        .help(L("Quitter MLXL3", "Quit MLXL3"))
-                        .accessibilityLabel(L("Quitter MLXL3", "Quit MLXL3"))
+                        .help(L("Quitter Trellis", "Quit Trellis"))
+                        .accessibilityLabel(L("Quitter Trellis", "Quit Trellis"))
                 }.font(StudioFonts.ui(12, weight: .medium))
             }
             .padding(20)

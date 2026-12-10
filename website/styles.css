@@ -94,12 +94,22 @@ section {
   text-align: center;
   transform: translateY(-1svh);
 }
+#title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.33em;
+  margin: 0 auto 20px;
+  font-size: clamp(2rem, 6vw, 3.25rem);
+  font-weight: 600;
+  letter-spacing: -0.045em;
+}
 .mark {
-  width: clamp(76px, 9vw, 110px);
+  width: 1.28em;
   height: auto;
   object-fit: contain;
   display: block;
-  margin: 0 auto 20px;
+  margin: 0;
 }
 .subtitle {
   color: #d3cfd1;

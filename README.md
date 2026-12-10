@@ -1,15 +1,17 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="apps/MLXL3Studio/Resources/AppIcon.png">
-    <img src="apps/MLXL3Studio/Resources/LogoDark.png" alt="MLXL3 logo" width="120">
+    <img src="apps/MLXL3Studio/Resources/LogoDark.png" alt="Trellis logo" width="120">
   </picture>
 </p>
 
-<h1 align="center">MLXL3</h1>
+<h1 align="center">Trellis</h1>
+
+Trellis is the new name for MLXL3. The development CLI is available as `cargo run --release --features mlx,chat --bin trellis -- --help`. Published releases and Homebrew packages below still use the MLXL3 name.
 
 <p align="center">
   <b>Private, local AI on your own machine.</b><br>
-  EXL3 models on Apple Silicon and Windows GPUs: an agent that works in your folders,<br>
+  Native inference on Apple Silicon and EXL3 inference on Windows GPUs, an agent that works in your folders,<br>
   image generation, decision models and an OpenAI-compatible server, with nothing sent to the cloud.
 </p>
 
@@ -32,12 +34,12 @@
 </p>
 
 <p align="center">
-  <img src="docs/desktop/assets/mlxl3-ascii.png" alt="MLXL3 Desktop with its ASCII aurora, sidebar and composer" width="880">
+  <img src="docs/desktop/assets/mlxl3-ascii.png" alt="Trellis Desktop with its ASCII aurora, sidebar and composer" width="880">
 </p>
 
 ---
 
-## Why MLXL3
+## Why Trellis
 
 - **Runs entirely on your machine.** Models, conversations, files and generated images stay local. The network is used only for the things you ask for: downloading a model, checking for updates, or letting the agent browse.
 - **Built for quantized models.** [EXL3](https://github.com/turboderp-org/exllamav3) checkpoints are executed straight from their compressed form, so large models fit in the memory of an ordinary laptop or gaming PC.
@@ -62,7 +64,7 @@ Speeds were measured on the engine release that introduced each change, not re-m
 | | **macOS** | **Windows** |
 | --- | --- | --- |
 | Hardware | Apple Silicon (M-series) | NVIDIA GPU (CUDA) · AMD GPU through WSL2 *(experimental)* |
-| Engine | MLXL3 engine: Rust, [Apple MLX](https://github.com/ml-explore/mlx) and custom Metal kernels | Upstream [ExLlamaV3](https://github.com/turboderp-org/exllamav3) in a private, managed Python runtime |
+| Engine | Trellis engine: Rust, [Apple MLX](https://github.com/ml-explore/mlx) and custom Metal kernels | Upstream [ExLlamaV3](https://github.com/turboderp-org/exllamav3) in a private, managed Python runtime |
 | App | Native SwiftUI | [Tauri](https://tauri.app/) |
 | Install | DMG, one-line installer or Homebrew, with the `mlxl3` CLI | `setup.exe` installer |
 
@@ -85,7 +87,7 @@ brew install 0xzknw/mlxl3/mlxl3                  # command-line engine only
 
 Use these full names: Homebrew only loads a third-party tap's packages once trusted, and installing by full name trusts them. The tap follows each release.
 
-Or download the `.dmg` from the [latest release](https://github.com/0xZKnw/mlxl3/releases/latest) and drag **MLXL3 Desktop** into Applications. Everything the app needs (engine, MLX, Metal assets, conversion environment) is bundled: no Python, Homebrew or MLX install required.
+Or download the `.dmg` from the [latest release](https://github.com/0xZKnw/mlxl3/releases/latest) and drag the app into Applications. Everything the app needs (engine, MLX, Metal assets, conversion environment) is bundled: no Python, Homebrew or MLX install required.
 
 **Windows** — download `MLXL3-Desktop-…-Windows-x64-setup.exe` from the [latest release](https://github.com/0xZKnw/mlxl3/releases/latest) that ships one and run it. On first launch the app detects your GPU and prepares its own isolated engine runtime.
 
@@ -134,9 +136,21 @@ See token usage per model and per day, time to first text and decode speed, comp
 
 ### 📦 Models
 
-Browse Hugging Face from the app, read model cards, and download pinned revisions with resume, size and hash checks. A link such as `mlxl3://models/download?repo=turboderp/Qwen3.8-27B-exl3` opens that repository in Models: you check the variant and its size, and nothing downloads until you click **Download**. Links to repositories without a complete EXL3 checkpoint, or with an architecture MLXL3 does not run, are refused. **Quantization Studio** converts supported Safetensors models (dense LFM2, LFM3 and Qwen 3.5, and the routed experts of Inkling 2 Mini) to EXL3 on your Mac with the engine's native converter — no NVIDIA GPU needed — with a simple mode and an expert mode for calibration and quality checks, then publishes the result to your Hugging Face account in one click with a generated model card. For Inkling, select the original ModelOpt checkpoint with NVFP4/MXFP8 experts; the converter keeps the other weights at source precision, and Inkling conversion is tested on miniature text models. See [EXL3 conversion on a Mac](docs/engine/exl3-conversion.md). **Qwen3.8 Flash Next** routed experts convert too, from the original BF16 Safetensors checkpoint: the Studio defaults to 4-bit MUL1 with 128 calibration rows per expert and keeps the other weights at source precision. On two locally generated Flash Next miniatures, 4 and 6 bits met the fidelity thresholds and 2 bits did not; at official dimensions the 2-, 4- and 6-bit exports are estimated at 145, 176 and 206 GB, and calibration needs about 37 GB of temporary storage. Full-model quality, vision and speculative generation remain unverified.
+Browse Hugging Face from the app, read model cards, and download pinned revisions with resume, size and hash checks. A link such as `trellis://models/download?repo=turboderp/Qwen3.8-27B-exl3` opens that repository in Models: you check the variant and its size, and nothing downloads until you click **Download**. Trellis checks that the repository contains a compatible checkpoint before offering a download. **Quantization Studio** converts supported Safetensors models (dense LFM2, LFM3 and Qwen 3.5, and the routed experts of Inkling 2 Mini) to EXL3 on your Mac with the engine's native converter — no NVIDIA GPU needed — with a simple mode and an expert mode for calibration and quality checks, then publishes the result to your Hugging Face account in one click with a generated model card. For Inkling, select the original ModelOpt checkpoint with NVFP4/MXFP8 experts; the converter keeps the other weights at source precision, and Inkling conversion is tested on miniature text models. See [EXL3 conversion on a Mac](docs/engine/exl3-conversion.md). **Qwen3.8 Flash Next** routed experts convert too, from the original BF16 Safetensors checkpoint: the Studio defaults to 4-bit MUL1 with 128 calibration rows per expert and keeps the other weights at source precision. On two locally generated Flash Next miniatures, 4 and 6 bits met the fidelity thresholds and 2 bits did not; at official dimensions the 2-, 4- and 6-bit exports are estimated at 145, 176 and 206 GB, and calibration needs about 37 GB of temporary storage. Full-model quality, vision and speculative generation remain unverified.
 
 ## Models
+
+The development build reads the following checkpoint layouts on Apple Silicon. Open a model directory in **My library → Import**, or run `trellis inspect /path/to/model --summary` followed by `trellis run /path/to/model --prompt "Hello"`. Quantized projection weights stay packed on disk and in memory during inference.
+
+| Format | Native coverage |
+| --- | --- |
+| EXL3 | The existing EXL3 backbones, codebooks and Metal kernels. |
+| QTIP | Cornell bitshift checkpoints with 16 × 16 tiles, including lookup tables, symmetric HYB, 1mad, 2mad, 3inst and per-shard Hadamard rotations. Checked with Llama 2 7B at 2 bits. |
+| EXLR8 | Dense text layers using mcg, mul1, pmcgx and pmul1x, their FP16 profiles, and fractional widths for pair codebooks. The loader selects the weights named by the manifest. Checked with the 64-layer Qwen3.8 27B bit235 release. Routed experts, row-packed embeddings, native expert stores and qheal overlays are outside this implementation. |
+| GLQ trellis | Block-diagonal HYB and 3inst, natural and kernel tile layouts, and stacked residual rates through 8 bits per weight. Checked with SmolLM2 360M at 6 bits. GLQ E8P uses a different representation. |
+| FITQ | FITQ 1.0 containers and GPTQModel FITQ safetensors. Metal reads all seven code types from 2 to 6 bits, including half-bit rates, row tables and plain8 heads. Checked with [LFM3 1.7B at 4 bits](https://huggingface.co/needmorevramog/LFM3-1.7B-FITQ-4.0bpw/tree/a2b4aa06efc6cc295d91a09062fb2ba54291fbfc). |
+
+The new paths cover dense Llama, Qwen3 and Qwen3.5 text models. FITQ also supports dense LFM2 and LFM3. FITQ MoE checkpoints are outside this implementation. Windows uses its existing EXL3 backend. Trellis preserves the registry, conversations, `mlxl3` CLI and existing model links. The macOS installer also provides the `trellis` command.
 
 EXL3 is a quantization format: a usable checkpoint also needs a supported architecture, its configuration, tokenizer and every weight shard. The in-app catalogue lists tested, pinned checkpoints for each family.
 
@@ -153,19 +167,19 @@ EXL3 is a quantization format: a usable checkpoint also needs a supported archit
 | **Liquid d1** | Decision models (text, image, audio inputs) |
 | **Qwen Image** | Image generation, Turbo and Base |
 
-On Windows, the app runs the architectures supported by the bundled ExLlamaV3 release. Model licenses apply separately from MLXL3's license.
+On Windows, the app runs the architectures supported by the bundled ExLlamaV3 release. Model licenses apply separately from Trellis's license.
 
 **Faster decoding.** Compatible models can use **MTP** heads or **DFlash2** draft models. Proposals are always verified by the target model before tokens are accepted, and a built-in tuner records the best settings for your model, context and Mac. Speedups depend on the model, the prompt and the hardware; see the [engine release notes](docs/releases/engine/README.md) for measured results and their protocols.
 
 ## Command line and API
 
-The macOS installer adds `mlxl3` to your shell, and `brew install 0xzknw/mlxl3/mlxl3` installs it on its own, without the app. With the DMG, use the bundled binary at `/Applications/MLXL3 Desktop.app/Contents/Resources/runtime/mlxl3`.
+The macOS installer adds `trellis` and `mlxl3` to your shell. The existing Homebrew formula is `brew install 0xzknw/mlxl3/mlxl3`. In the Trellis DMG, the bundled CLI is at `Trellis Desktop.app/Contents/Resources/runtime/mlxl3`.
 
 ```sh
-mlxl3 hub search LFM3                         # browse, download and resume EXL3 models
-mlxl3 register lfm3 /path/to/LFM3-1.7B-EXL3-8bpw
-mlxl3 run lfm3 --prompt 'Explain a ring buffer.' --max-tokens 128
-printf %s "$MLXL3_KEY" | mlxl3 serve lfm3 --port 8000 --api-key-stdin
+trellis hub search LFM3                         # browse local inference formats
+trellis register lfm3 /path/to/LFM3-1.7B-EXL3-8bpw
+trellis run lfm3 --prompt 'Explain a ring buffer.' --max-tokens 128
+printf %s "$MLXL3_KEY" | trellis serve lfm3 --port 8000 --api-key-stdin
 ```
 
 ```sh
@@ -189,7 +203,7 @@ A non-loopback host always requires an API key. `mlxl3 --help` lists every comma
 
 `mlxl3 serve --mtp-head` or `--dflash-draft` adds speculative decoding to every request. Requests that arrive while one runs wait their turn.
 
-**Use it from other tools.** Claude Code, OpenCode, Continue, Zed, Ollama clients and the OpenAI or Anthropic SDKs can use the served model, with tool calling. Setup and limits are in [Use MLXL3 with other tools](docs/integrations.md).
+**Use it from other tools.** Claude Code, OpenCode, Continue, Zed, Ollama clients and the OpenAI or Anthropic SDKs can use the served model, with tool calling. Setup and limits are in [Use Trellis with other tools](docs/integrations.md).
 
 ## Privacy and security
 
@@ -204,7 +218,7 @@ A non-loopback host always requires an API key. `mlxl3 --help` lists every comma
 ```mermaid
 flowchart LR
   subgraph mac["macOS"]
-    S["SwiftUI app"] -->|bridge protocol| E["MLXL3 engine<br/>Rust · MLX · Metal"]
+    S["SwiftUI app"] -->|bridge protocol| E["Trellis engine<br/>Rust · MLX · Metal"]
     C["mlxl3 CLI / HTTP server"] --> E
   end
   subgraph win["Windows"]
@@ -290,8 +304,8 @@ CPU tests and Kani proofs do not cover MLX, Metal or physical GPU behavior; GPU 
 
 Created by [0xZKnw](https://github.com/0xZKnw), with major contributions from [Lucas Bauduin / HENK0O](https://github.com/HENK0O) and [everyone in the contributor graph](https://github.com/0xZKnw/mlxl3/graphs/contributors).
 
-MLXL3 builds on [Apple MLX](https://github.com/ml-explore/mlx) (array runtime), [ExLlamaV3](https://github.com/turboderp-org/exllamav3) (the EXL3 format and the Windows engine), [PonyExl3](https://github.com/beamivalice/PonyExl3) (the conversion pipeline our native converter was ported from), [MTPLX](https://github.com/youssofal/mtplx) and [TensorFold](https://github.com/ashhart/TensorFold) (speculative decoding references), [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (agent tool design), [MFLUX](https://github.com/mflux-community/mflux) (image pipeline), [minijinja](https://github.com/mitsuhiko/minijinja) (chat templates), [Tauri](https://tauri.app/) and [SwiftMath](https://github.com/mgriebling/SwiftMath). Thanks to the model authors and quantizers whose checkpoints the app recommends.
+Trellis builds on [Apple MLX](https://github.com/ml-explore/mlx) (array runtime), [ExLlamaV3](https://github.com/turboderp-org/exllamav3) (the EXL3 format and the Windows engine), [PonyExl3](https://github.com/beamivalice/PonyExl3) (the conversion pipeline our native converter was ported from), [MTPLX](https://github.com/youssofal/mtplx) and [TensorFold](https://github.com/ashhart/TensorFold) (speculative decoding references), [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (agent tool design), [MFLUX](https://github.com/mflux-community/mflux) (image pipeline), [minijinja](https://github.com/mitsuhiko/minijinja) (chat templates), [Tauri](https://tauri.app/) and [SwiftMath](https://github.com/mgriebling/SwiftMath). Thanks to the model authors and quantizers whose checkpoints the app recommends.
 
 ## License
 
-MLXL3 is free software released under the [GNU General Public License, version 3 or later](LICENSE) (`GPL-3.0-or-later`). You may redistribute and modify it under those terms; it comes with no warranty. Releases published before 2026-12-01 remain available under the [MIT license](LICENSES/MLXL3-MIT.txt) they shipped with. Upstream components and model weights keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Trellis is free software released under the [GNU General Public License, version 3 or later](LICENSE) (`GPL-3.0-or-later`). You may redistribute and modify it under those terms; it comes with no warranty. Releases published before 2026-12-01 remain available under the [MIT license](LICENSES/MLXL3-MIT.txt) they shipped with. Upstream components and model weights keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

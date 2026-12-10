@@ -5,7 +5,29 @@
 
 use serde::Serialize;
 
-pub const SCHEME: &str = "mlxl3";
+pub const SCHEME: &str = "trellis";
+fn supported_scheme(scheme: &[u8]) -> bool {
+    scheme.eq_ignore_ascii_case(SCHEME.as_bytes()) || scheme.eq_ignore_ascii_case(b"mlxl3")
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(8)]
+fn registered_schemes_match_ascii_case_variants() {
+    let letters: [u8; 7] = kani::any();
+    let len = if kani::any() { 5 } else { 7 };
+    let s = &letters[..len];
+    let expected = if len == 5 {
+        b"mlxl3".as_slice()
+    } else {
+        b"trellis".as_slice()
+    };
+    let matches = (0..len).all(|i| s[i].to_ascii_lowercase() == expected[i]);
+    assert_eq!(supported_scheme(s), matches);
+    kani::cover!(matches && len == 5);
+    kani::cover!(matches && len == 7);
+}
+
 /// Longer links are refused before parsing; a valid one is under 250 bytes.
 pub const MAXIMUM_LENGTH: usize = 512;
 
@@ -45,7 +67,7 @@ pub fn parse(url: &str) -> Result<HubLink, LinkError> {
         return Err(LinkError::TooLong);
     }
     let (scheme, rest) = url.split_once("://").ok_or(LinkError::UnsupportedAction)?;
-    if !scheme.eq_ignore_ascii_case(SCHEME) || rest.contains('#') {
+    if !supported_scheme(scheme.as_bytes()) || rest.contains('#') {
         return Err(LinkError::UnsupportedAction);
     }
     let (location, query) = rest.split_once('?').unwrap_or((rest, ""));
@@ -166,6 +188,14 @@ mod tests {
             repo: repo.into(),
             revision: revision.map(Into::into),
         })
+    }
+
+    #[test]
+    fn current_and_legacy_schemes_select_the_same_model() {
+        assert_eq!(
+            parse("trellis://models/download?repo=a/b"),
+            parse("mlxl3://models/download?repo=a/b")
+        );
     }
 
     #[test]

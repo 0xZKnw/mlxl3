@@ -59,6 +59,17 @@ def test_copies_verified_runtime_without_modifying_installation(installed):
         runtime.copy_runtime(bundle)
 
 
+@pytest.mark.parametrize("name", ["Trellis Desktop", "MLXL3 Desktop"])
+def test_finds_bundled_runtime_under_either_name(installed, name):
+    source, bundle, _ = installed
+    (source.parent / "current.json").unlink()
+    target = Path.home() / "Applications" / (name + ".app") / "Contents/Resources/runtime"
+    target.parent.mkdir(parents=True)
+    source.rename(target)
+    runtime.copy_runtime(bundle)
+    assert (bundle / "Contents/Resources/runtime/mlxl3").read_bytes() == b"fixture-mlxl3"
+
+
 @pytest.mark.parametrize("value", [None, True, 3, "", "1.2", "../2.0.2", "1.2.3/..", "2.0.2-beta"])
 def test_rejects_invalid_versions(value):
     with pytest.raises(ValueError):

@@ -25,7 +25,7 @@ enum PiScreenshot {
   static let executableVariable = "MLXL3_SCREENSHOT_HELPER"
 
   static let source = #"""
-    // MLXL3 Desktop: `screenshot` tool (written by the app; changes are overwritten).
+    // Trellis Desktop: `screenshot` tool (written by the app; changes are overwritten).
     const { execFile } = require("node:child_process");
     const fs = require("node:fs");
     const os = require("node:os");
@@ -72,7 +72,7 @@ enum PiScreenshot {
         async execute(_id, params, signal, _onUpdate, ctx) {
           const fail = (text) => ({ content: [{ type: "text", text }], details: {}, isError: true });
           const helper = process.env.MLXL3_SCREENSHOT_HELPER;
-          if (!helper) return fail("screenshot is not available: the MLXL3 app did not provide its helper.");
+          if (!helper) return fail("screenshot is not available: the Trellis app did not provide its helper.");
           const raw = String(params.path || "").replace(/^@/, "");
           const file = path.resolve(ctx.cwd, raw);
           if (!/\.html?$/i.test(file)) return fail("screenshot opens an .html file");

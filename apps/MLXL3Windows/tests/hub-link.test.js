@@ -38,7 +38,7 @@ test("malformed payloads are refused, never opened", () => {
 
 test("a repository without an EXL3 checkpoint is refused by name", () => {
   assert.equal(linkRefusal("Qwen/Qwen3-0.6B", 0, en),
-    "Qwen/Qwen3-0.6B is not an EXL3 model: no complete EXL3 checkpoint at this revision. MLXL3 only downloads EXL3 models.");
+    "Qwen/Qwen3-0.6B is not an EXL3 model: no complete EXL3 checkpoint at this revision. Trellis only downloads EXL3 models.");
   assert.equal(linkRefusal("a/b", 1, en), null);
 });
 
@@ -62,7 +62,7 @@ test("the link path opens a page and never starts a download", () => {
 });
 
 test("the installer registers the mlxl3 scheme and a second launch hands over its link", () => {
-  assert.deepEqual(config.plugins["deep-link"].desktop.schemes, ["mlxl3"]);
+  assert.deepEqual(config.plugins["deep-link"].desktop.schemes, ["trellis", "mlxl3"]);
   assert.match(main, /tauri_plugin_single_instance::init/);
   assert.ok(main.indexOf("tauri_plugin_single_instance::init") < main.indexOf("tauri_plugin_deep_link::init"),
     "single-instance must be registered first");

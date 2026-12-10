@@ -70,7 +70,7 @@ import SwiftUI
         check([missing.decodeTps, missing.prefillTps, missing.firstTokenSeconds].allSatisfy { $0 == nil }, "Invalid speeds kept")
         check(missing.promptTokens == nil && missing.outputTokens == nil, "Negative token counts kept")
         check(missing.model == BenchmarkCard.missing && sparse.engineVersion == nil && sparse.chip == nil, "Missing identity invented")
-        check(sparse.hardwareText == "— · —" && sparse.engineText == "MLXL3 engine —", "Missing hardware text")
+        check(sparse.hardwareText == "— · —" && sparse.engineText == "Trellis engine —", "Missing hardware text")
         for value in [BenchmarkCard.speed(nil), BenchmarkCard.duration(nil), BenchmarkCard.tokens(nil), BenchmarkCard.memory(nil),
                       BenchmarkCard.speed(-3), BenchmarkCard.duration(.nan)] {
             check(value == BenchmarkCard.missing, "A missing value must render as —, got \(value)")

@@ -14,7 +14,7 @@ struct CompletionNotificationClient {
         deliver: { requestID in
             let content = UNMutableNotificationContent()
             content.title = L("Réponse terminée", "Response complete")
-            content.body = L("MLXL3 a terminé de générer sa réponse.", "MLXL3 has finished generating its response.")
+            content.body = L("Trellis a terminé de générer sa réponse.", "Trellis has finished generating its response.")
             content.sound = .default
             // No prompt, response, model path or conversation title leaves the app.
             try await UNUserNotificationCenter.current().add(

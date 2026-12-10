@@ -113,8 +113,8 @@ struct AppSettingsView: View {
                     SettingToggleRow(
                         title: L("Notification de fin de génération", "Generation completion notification"),
                         detail: L(
-                            "Préviens-moi lorsque la réponse est terminée et que MLXL3 est en arrière-plan. Le contenu de la conversation n’apparaît pas dans la notification.",
-                            "Notify me when the response is complete and MLXL3 is in the background. Conversation content is not included in the notification."
+                            "Préviens-moi lorsque la réponse est terminée et que Trellis est en arrière-plan. Le contenu de la conversation n’apparaît pas dans la notification.",
+                            "Notify me when the response is complete and Trellis is in the background. Conversation content is not included in the notification."
                         ),
                         isOn: Binding(
                             get: { studio.completionNotificationsEnabled },
@@ -470,7 +470,7 @@ private struct UpdateSettingsCard: View {
                     "L’app et le moteur peuvent être mis à jour séparément. Les téléchargements sont vérifiés avant installation.",
                     "The app and engine can update separately. Downloads are verified before installation.")
             ) {
-                SettingRow(title: "MLXL3 Desktop", detail: L("L’interface.", "The interface.")) {
+                SettingRow(title: "Trellis Desktop", detail: L("L’interface.", "The interface.")) {
                     Text(updater.currentVersion).font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
                         .textSelection(.enabled)
                 }
@@ -511,8 +511,8 @@ private struct UpdateSettingsCard: View {
                 SettingRow(
                     title: LegalNotice.copyright,
                     detail: L(
-                        "MLXL3 est un logiciel libre : vous pouvez le redistribuer et le modifier selon les termes de la GNU General Public License, version 3 ou ultérieure. Il est fourni sans aucune garantie.",
-                        "MLXL3 is free software: you can redistribute and modify it under the terms of the GNU General Public License, version 3 or later. It comes with absolutely no warranty.")
+                        "Trellis est un logiciel libre : vous pouvez le redistribuer et le modifier selon les termes de la GNU General Public License, version 3 ou ultérieure. Il est fourni sans aucune garantie.",
+                        "Trellis is free software: you can redistribute and modify it under the terms of the GNU General Public License, version 3 or later. It comes with absolutely no warranty.")
                 ) {
                     HStack(spacing: 8) {
                         Button(L("Licence", "License")) { NSWorkspace.shared.open(LegalNotice.licenseURL()) }
@@ -526,10 +526,10 @@ private struct UpdateSettingsCard: View {
                     }
                 }
                 SettingRow(
-                    title: L("Soutenir MLXL3", "Support MLXL3"),
+                    title: L("Soutenir Trellis", "Support Trellis"),
                     detail: L(
-                        "MLXL3 est gratuit et open source. Une étoile sur GitHub aide d’autres personnes à le découvrir, et chaque nouvelle version est annoncée sur Telegram.",
-                        "MLXL3 is free and open source. A star on GitHub helps other people find it, and every new release is announced on Telegram.")
+                        "Trellis est gratuit et open source. Une étoile sur GitHub aide d’autres personnes à le découvrir, et chaque nouvelle version est annoncée sur Telegram.",
+                        "Trellis is free and open source. A star on GitHub helps other people find it, and every new release is announced on Telegram.")
                 ) {
                     HStack(spacing: 8) {
                         Button { NSWorkspace.shared.open(LegalNotice.repository) } label: {
@@ -615,8 +615,8 @@ private struct UpdateSettingsCard: View {
         case .checking: L("Recherche sur GitHub…", "Checking GitHub…")
         case .upToDate(let date):
             L(
-                "MLXL3 est à jour · \(date.formatted(date: .omitted, time: .shortened))",
-                "MLXL3 is up to date · \(date.formatted(date: .omitted, time: .shortened))")
+                "Trellis est à jour · \(date.formatted(date: .omitted, time: .shortened))",
+                "Trellis is up to date · \(date.formatted(date: .omitted, time: .shortened))")
         case .downloading(let release): L("Téléchargement de \(release.tag)…", "Downloading \(release.tag)…")
         case .ready(let release, _): L("\(release.tag) est prête", "\(release.tag) is ready")
         case .installing(let release): L("Préparation de \(release.tag)…", "Preparing \(release.tag)…")
@@ -647,8 +647,8 @@ private struct UpdateSettingsCard: View {
             L("Le téléchargement et l’empreinte SHA-256 sont validés.", "Download and SHA-256 checksum verified.")
         case .installing:
             L(
-                "MLXL3 va se fermer, remplacer l’app puis se relancer automatiquement.",
-                "MLXL3 will close, replace the app, then restart automatically.")
+                "Trellis va se fermer, remplacer l’app puis se relancer automatiquement.",
+                "Trellis will close, replace the app, then restart automatically.")
         case .failed(let message):
             message
         }
