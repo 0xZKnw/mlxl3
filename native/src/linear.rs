@@ -460,6 +460,124 @@ pub fn checkpoint_arrays(
     Array::from_files(&files, &offsets, &shapes, &dtypes, workers)
 }
 
+/// Per-process ablations for the Mia MCG decode kernels. A comma-separated list
+/// selects components independently, so a full model can be compared on the same binary.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct MiaDecode {
+    pub bank: bool,
+    pub reader: bool,
+    pub prep: bool,
+    gdn: bool,
+    hc: bool,
+    dispatch: bool,
+}
+
+impl MiaDecode {
+    fn from_setting(setting: Option<&str>) -> Self {
+        let setting = setting.unwrap_or("prep");
+        let enabled = |name| setting.split(',').any(|part| part == name || part == "all");
+        Self {
+            bank: enabled("bank"),
+            reader: enabled("reader"),
+            prep: enabled("prep"),
+            gdn: enabled("gdn"),
+            hc: enabled("hc"),
+            dispatch: enabled("dispatch"),
+        }
+    }
+}
+
+pub(crate) fn mia_decode() -> &'static MiaDecode {
+    static CONFIG: std::sync::OnceLock<MiaDecode> = std::sync::OnceLock::new();
+    CONFIG
+        .get_or_init(|| MiaDecode::from_setting(std::env::var("MLXL3_MIA_DECODE").ok().as_deref()))
+}
+
+#[test]
+fn mia_default_and_ablation_settings() {
+    assert_eq!(
+        MiaDecode::from_setting(None),
+        MiaDecode {
+            prep: true,
+            ..Default::default()
+        }
+    );
+    for setting in ["", "none", "unknown"] {
+        assert_eq!(MiaDecode::from_setting(Some(setting)), MiaDecode::default());
+    }
+    assert_eq!(
+        MiaDecode::from_setting(Some("bank,reader")),
+        MiaDecode {
+            bank: true,
+            reader: true,
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        MiaDecode::from_setting(Some("all")),
+        MiaDecode {
+            bank: true,
+            reader: true,
+            prep: true,
+            gdn: true,
+            hc: true,
+            dispatch: true
+        }
+    );
+}
+
+/// H128 with MLX's two FP16 rounding points and a lane-ordered store.
+pub(crate) fn group_input_lane(x: &Array, scales: &Array, rows: i32, groups: i32) -> Result<Array> {
+    ensure!(matches!(groups, 1 | 2), "invalid lane input group count");
+    let source = include_str!("../shaders/q36_group_input_lane.metal");
+    if matches!(rows, 1 | 2)
+        && mia_decode().dispatch
+        && scales.dtype() == Dtype::Float16
+        && matches!(x.dtype(), Dtype::Float16 | Dtype::BFloat16 | Dtype::Float32)
+    {
+        let mut key = [0; 16];
+        key[0] = i64::from(groups);
+        key[1] = x.dtype() as i64;
+        let kernel = array::prepared_kernel("mia_group_input_lane", key, || {
+            array::PreparedKernel::new(
+                &format!("mlxl3_rs_mia_lane_g{groups}_t{}", x.dtype() as i32),
+                &["x", "scales"],
+                &["out"],
+                &format!("#define INPUT_GROUPS {groups}u\n"),
+                source,
+            )
+        })?;
+        return Ok(kernel
+            .run(
+                &[
+                    &x.reshape(&[rows, 2048])?,
+                    &scales.reshape(&[groups, 2048])?,
+                ],
+                &[&[rows, groups, 2048]],
+                &[Dtype::Float16],
+                [512, rows, groups],
+                [32, 1, 1],
+            )?
+            .remove(0));
+    }
+    Ok(array::metal_kernel(
+        &format!("mlxl3_rs_group_input_lane_g{groups}"),
+        &["x", "scales"],
+        &["out"],
+        &format!("#define INPUT_GROUPS {groups}u\n"),
+        source,
+        &[
+            &x.astype(Dtype::Float16)?.reshape(&[rows, 2048])?,
+            &scales.astype(Dtype::Float16)?.reshape(&[groups, 2048])?,
+        ],
+        &[vec![rows, groups, 2048]],
+        &[Dtype::Float16],
+        [512, rows, groups],
+        [32, 1, 1],
+    )?
+    .remove(0))
+}
+
 pub struct Exl3Linear {
     trellis: Array,
     suh: Array,
@@ -710,6 +828,45 @@ impl Exl3Linear {
         } else {
             split_count(input_tiles, output_tiles)
         }
+    }
+
+    fn mia_hc_up(
+        &self,
+        xhat: &Array,
+        words: &Array,
+        rows: i32,
+        splits: i32,
+        lane: bool,
+    ) -> Result<Option<Array>> {
+        if self.rows != 256
+            || self.cols != 8192
+            || self.k != 8
+            || self.cb != Codebook::Mcg
+            || self.simdgroups != 8
+            || splits != 1
+            || self.reference_accumulation
+            || !matches!(rows, 1 | 2)
+            || !mia_decode().hc
+            || !array::is_m5_gpu()?
+        {
+            return Ok(None);
+        }
+        let header = codebook_header(self.cb)
+            + &format!("#define MLXL3_QMV_LANE_ORDER {}\n", u8::from(lane));
+        let raw = array::metal_kernel(
+            &format!("mlxl3_rs_mia_hc_up_lane{}", u8::from(lane)),
+            &["xhat", "trellis"],
+            &["yhat"],
+            &header,
+            include_str!("../shaders/mia_hc_up.metal"),
+            &[xhat, words],
+            &[vec![rows, 1, 8192]],
+            &[Dtype::Float32],
+            [512 * 32, rows, 1],
+            [128, 1, 1],
+        )?
+        .remove(0);
+        Ok(Some(raw))
     }
 
     fn try_dense_epilogue(
@@ -982,28 +1139,34 @@ impl Exl3Linear {
             if let Some(output) = self.try_dec_one(x, &xhat, &words, 1, &header)? {
                 return Ok(output);
             }
-            let partials = array::metal_kernel(
-                &format!(
-                    "mlxl3_rs_tile_{}_{}_{}_{}_{}_{}_{}",
-                    self.rows, self.cols, self.k, self.cb as u32, nt, self.simdgroups, splits
-                ),
-                &["xhat", "trellis", "svh"],
-                &["yhat"],
-                &header,
-                include_str!("../shaders/_qmv_tile_kernel.metal"),
-                &[&xhat, &words, &self.svh],
-                &[vec![splits, self.cols]],
-                &[Dtype::Float32],
-                [
-                    (output_tiles / nt)
-                        .checked_mul(self.simdgroups * 32)
-                        .context("QMV grid overflow")?,
-                    1,
-                    splits,
-                ],
-                [self.simdgroups * 32, 1, 1],
-            )?
-            .remove(0);
+            let partials = if let Some(raw) =
+                self.mia_hc_up(&xhat, &words, 1, splits, lane_order)?
+            {
+                raw.reshape(&[splits, self.cols])?
+            } else {
+                array::metal_kernel(
+                    &format!(
+                        "mlxl3_rs_tile_{}_{}_{}_{}_{}_{}_{}",
+                        self.rows, self.cols, self.k, self.cb as u32, nt, self.simdgroups, splits
+                    ),
+                    &["xhat", "trellis", "svh"],
+                    &["yhat"],
+                    &header,
+                    include_str!("../shaders/_qmv_tile_kernel.metal"),
+                    &[&xhat, &words, &self.svh],
+                    &[vec![splits, self.cols]],
+                    &[Dtype::Float32],
+                    [
+                        (output_tiles / nt)
+                            .checked_mul(self.simdgroups * 32)
+                            .context("QMV grid overflow")?,
+                        1,
+                        splits,
+                    ],
+                    [self.simdgroups * 32, 1, 1],
+                )?
+                .remove(0)
+            };
             if let Some(output) = self.try_dense_epilogue(x, &partials, 1, splits)? {
                 return Ok(output);
             }
@@ -1188,44 +1351,49 @@ impl Exl3Linear {
         if let Some(output) = self.try_dec_one(x, &xhat, &words, matrix_rows, &header)? {
             return Ok(output);
         }
-        let partials = array::metal_kernel(
-            &format!(
-                "mlxl3_rs_tile_batch_{}_{}_{}_{}_{}_{}_{}_{}_{}{}",
-                self.rows,
-                self.cols,
-                self.k,
-                self.cb as u32,
-                matrix_rows,
-                nt,
-                mb,
-                self.simdgroups,
-                splits,
-                // MLX caches libraries by name; the lane header must not reuse a stock one.
-                if head_lane.is_some() {
-                    "_q36lane"
-                } else if shared {
-                    "_shared"
-                } else {
-                    ""
-                }
-            ),
-            &["xhat", "trellis", "svh"],
-            &["yhat"],
-            &header,
-            include_str!("../shaders/_qmv_tile_kernel.metal"),
-            &[&xhat, &words, &self.svh],
-            &[vec![matrix_rows, splits, self.cols]],
-            &[Dtype::Float32],
-            [
-                (output_tiles / nt)
-                    .checked_mul(self.simdgroups * 32)
-                    .context("QMV grid overflow")?,
-                batch_groups,
-                splits,
-            ],
-            [self.simdgroups * 32, 1, 1],
-        )?
-        .remove(0);
+        let partials =
+            if let Some(raw) = self.mia_hc_up(&xhat, &words, matrix_rows, splits, lane_order)? {
+                raw
+            } else {
+                array::metal_kernel(
+                    &format!(
+                        "mlxl3_rs_tile_batch_{}_{}_{}_{}_{}_{}_{}_{}_{}{}",
+                        self.rows,
+                        self.cols,
+                        self.k,
+                        self.cb as u32,
+                        matrix_rows,
+                        nt,
+                        mb,
+                        self.simdgroups,
+                        splits,
+                        // MLX caches libraries by name; the lane header must not reuse a stock one.
+                        if head_lane.is_some() {
+                            "_q36lane"
+                        } else if shared {
+                            "_shared"
+                        } else {
+                            ""
+                        }
+                    ),
+                    &["xhat", "trellis", "svh"],
+                    &["yhat"],
+                    &header,
+                    include_str!("../shaders/_qmv_tile_kernel.metal"),
+                    &[&xhat, &words, &self.svh],
+                    &[vec![matrix_rows, splits, self.cols]],
+                    &[Dtype::Float32],
+                    [
+                        (output_tiles / nt)
+                            .checked_mul(self.simdgroups * 32)
+                            .context("QMV grid overflow")?,
+                        batch_groups,
+                        splits,
+                    ],
+                    [self.simdgroups * 32, 1, 1],
+                )?
+                .remove(0)
+            };
         if let Some(output) = self.try_dense_epilogue(x, &partials, matrix_rows, splits)? {
             return Ok(output);
         }
@@ -2598,22 +2766,7 @@ impl Exl3Group {
         }
         let groups = i32::try_from(self.widths.len())?;
         let fused = qmv_fused_glue(x.dtype()) && groups <= 8;
-        let (xhat, lane_order) = if fused {
-            let lane = lane_order_selected(self.lane_indices.as_ref(), 1);
-            (
-                glue_prologue(x, &self.suh, 1, 1, self.rows, lane, groups)?.reshape(&[-1])?,
-                lane,
-            )
-        } else {
-            let xhat = x
-                .astype(Dtype::Float16)?
-                .reshape(&[1, self.rows])?
-                .mul(&self.suh.astype(Dtype::Float16)?)?
-                .reshape(&[groups, self.rows / 128, 128])?
-                .hadamard_transform(Some(1.0 / 128.0f32.sqrt()))?
-                .reshape(&[-1])?;
-            lane_order_input(xhat, self.lane_indices.as_ref(), 1, groups, self.rows)?
-        };
+        let (xhat, lane_order) = self.small_batch_input(x, 1, groups)?;
         let tiles = self.cols / 16;
         let splits = split_count(self.rows / 16, tiles);
         let nt = if dense_decode_nt4_enabled()
@@ -2715,26 +2868,20 @@ impl Exl3Group {
             self.cb == Codebook::Mcg,
             self.widths.as_slice(),
         );
+        let qualified = qualified
+            || (matches!(matrix_rows, 1 | 2)
+                && self.rows == 2048
+                && self.k == 6
+                && self.cb == Codebook::Mcg
+                && self.widths == [8192, 4096]
+                && mia_decode().gdn);
         #[cfg(test)]
         let qualified = qualified && !q36_reference();
         if qualified && array::is_m5_gpu()? {
-            let out = array::metal_kernel(
-                "mlxl3_rs_q36_group_input_lane",
-                &["x", "scales"],
-                &["out"],
-                "",
-                include_str!("../shaders/q36_group_input_lane.metal"),
-                &[
-                    &x.astype(Dtype::Float16)?.reshape(&[matrix_rows, 2048])?,
-                    &self.suh.astype(Dtype::Float16)?,
-                ],
-                &[vec![matrix_rows * groups * 2048]],
-                &[Dtype::Float16],
-                [512, matrix_rows, 2],
-                [32, 1, 1],
-            )?
-            .remove(0);
-            return Ok((out, true));
+            return Ok((
+                group_input_lane(x, &self.suh, matrix_rows, groups)?.reshape(&[-1])?,
+                true,
+            ));
         }
         if qmv_fused_glue(x.dtype()) && groups <= 8 {
             let lane = lane_order_selected(self.lane_indices.as_ref(), matrix_rows);
@@ -2750,15 +2897,21 @@ impl Exl3Group {
             .reshape(&[-1])?;
             return Ok((xhat, lane));
         }
-        let xhat = x
-            .astype(Dtype::Float16)?
-            .reshape(&[matrix_rows, 1, self.rows])?
-            .mul(
-                &self
-                    .suh
-                    .astype(Dtype::Float16)?
-                    .reshape(&[1, groups, self.rows])?,
-            )?
+        let input = if matrix_rows == 1 {
+            x.astype(Dtype::Float16)?
+                .reshape(&[1, self.rows])?
+                .mul(&self.suh.astype(Dtype::Float16)?)?
+        } else {
+            x.astype(Dtype::Float16)?
+                .reshape(&[matrix_rows, 1, self.rows])?
+                .mul(
+                    &self
+                        .suh
+                        .astype(Dtype::Float16)?
+                        .reshape(&[1, groups, self.rows])?,
+                )?
+        };
+        let xhat = input
             .reshape(&[matrix_rows * groups, self.rows / 128, 128])?
             .hadamard_transform(Some(1.0 / 128.0f32.sqrt()))?
             .reshape(&[-1])?;
@@ -3724,26 +3877,49 @@ fn expert_mapped_layout(
     );
     // u16 words per 256-weight tile
     let width_words = 16 * k + if half { 8 } else { 0 };
-    let [rows, input_dims]: [i32; 2] = x
-        .shape()
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("expert QMV input must have rank 2"))?;
     let shape = trellis.shape();
-    let valid_trellis = if slot_major {
-        shape.len() == 5
-            && shape[0] > 0
-            && shape[1] == projections_per_route
-            && shape[2].checked_mul(16) == Some(input_dims)
-            && shape[3].checked_mul(16) == Some(output_dims)
-            && shape[4] == width_words as i32
-    } else {
-        shape.len() == 3
-            && shape[0].checked_mul(16) == Some(input_dims)
-            && shape[2] == width_words as i32
+    let bank_major = !slot_major && shape.len() == 4;
+    let (rows, input_dims, shared) = match *x.shape() {
+        [rows, input] => (rows, input, false),
+        [tokens @ 1..=2, 1, 2048]
+            if input_pretransformed
+                && return_raw
+                && lane_order
+                && !slot_major
+                && groups.is_none()
+                && plan.is_none()
+                && skip.is_none()
+                && projections_per_route == 2
+                && output_dims == 512
+                && k == 2
+                && cb == Codebook::Mcg =>
+        {
+            (tokens * 16, 2048, true)
+        }
+        _ => anyhow::bail!("invalid prepared expert input dimensions"),
     };
-    ensure!(valid_trellis, "invalid expert trellis");
-    let tiles_k = shape[if slot_major { 2 } else { 0 }];
-    let tiles_n = shape[if slot_major { 3 } else { 1 }];
+    let [tiles_k, tiles_n] = if slot_major {
+        ensure!(
+            shape.len() == 5
+                && shape[0] > 0
+                && shape[1] == projections_per_route
+                && shape[2].checked_mul(16) == Some(input_dims)
+                && shape[3].checked_mul(16) == Some(output_dims)
+                && shape[4] == width_words as i32,
+            "invalid expert trellis"
+        );
+        [shape[2], shape[3]]
+    } else {
+        let [kt, nt, packed] =
+            crate::contracts::resident_bank_shape(shape).context("invalid expert trellis")?;
+        ensure!(
+            kt.checked_mul(16) == Some(input_dims)
+                && packed == width_words as i32
+                && (!bank_major || shape[2].checked_mul(16) == Some(output_dims)),
+            "invalid expert trellis"
+        );
+        [kt, if bank_major { shape[2] } else { nt }]
+    };
     ensure!(
         output_dims > 0 && output_dims % 128 == 0,
         "expert output width must be 128-aligned"
@@ -3882,12 +4058,25 @@ fn expert_mapped_layout(
         if groups.is_some() { "mlxl3_group_output_dims" } else { "mlxl3_route_output_dims" },
         if groups.is_some() { "tile_sub" } else { "tile_map" },
     ));
+    let reader = m5
+        && k == 2
+        && cb == Codebook::Mcg
+        && lane_order
+        && !slot_major
+        && matches!((input_dims, output_dims), (2048, 512) | (512, 2048))
+        && mia_decode().reader;
     let header = codebook_header(cb)
         + if lane_order {
             "\n#define MLXL3_QMV_LANE_ORDER 1\n"
         } else {
             ""
         }
+        + &format!(
+            "\n#define MLXL3_BANK_MAJOR {}\n#define MLXL3_K2_PAIR {}\n#define MLXL3_SHARED_INPUT {}\n",
+            u8::from(bank_major),
+            u8::from(reader),
+            u8::from(shared)
+        )
         + &masked_header
         + if skip.is_some() {
             "\n#define MLXL3_SKIP_SHARED 1\n"
@@ -3935,6 +4124,16 @@ fn expert_mapped_layout(
         // not share a cached kernel
         if lane_order { "_lane" } else { "" },
     ) + if half { "_half" } else { "" };
+    let name = if bank_major || reader || shared {
+        format!(
+            "{name}_b{}_p{}_s{}",
+            u8::from(bank_major),
+            u8::from(reader),
+            u8::from(shared)
+        )
+    } else {
+        name
+    };
     let dispatch = |group: Option<(i32, &Array)>| -> Result<Array> {
         let (route_rows, work_tiles) = group.map_or((rows, local_tiles), |(width, origins)| {
             let grouped_rows = origins.shape()[0] * projections_per_route;
@@ -3955,28 +4154,84 @@ fn expert_mapped_layout(
             grouped_header.as_deref().unwrap_or(&header),
             stable_source.as_deref().unwrap_or(kernel_source),
         );
+        let inputs = [
+            &xhat,
+            &words,
+            selected,
+            group.map_or(skip.unwrap_or(selected), |(_, origins)| origins),
+        ];
+        let grid = [
+            (work_tiles / nt)
+                .checked_mul(simdgroups * 32)
+                .context("expert QMV grid overflow")?,
+            1,
+            splits,
+        ];
+        let shape = [splits, route_rows, output_dims];
+        let tg = [simdgroups * 32, 1, 1];
+        if lane_order
+            && m5
+            && k == 2
+            && cb == Codebook::Mcg
+            && !slot_major
+            && !masked
+            && !stable_shapes
+            && group.is_none()
+            && groups.is_none()
+            && skip.is_none()
+            && plan.is_none()
+            && matches!(
+                (input_dims, output_dims, projections_per_route),
+                (2048, 512, 2) | (512, 2048, 1)
+            )
+            && matches!(rows, 8 | 16 | 32)
+            && mia_decode().dispatch
+        {
+            // Every other source/header selector is fixed by the guards above. In particular
+            // an expert-major bank keeps the stock QMV reduction, unlike an SSD slot bank.
+            let key = [
+                rows,
+                input_dims,
+                output_dims,
+                projections_per_route,
+                projection_stride_tiles,
+                tiles_k,
+                tiles_n,
+                nt,
+                simdgroups,
+                splits,
+                i32::from(bank_major),
+                i32::from(reader),
+                i32::from(shared),
+                0,
+                0,
+                0,
+            ]
+            .map(i64::from);
+            let kernel = array::prepared_kernel("mia_routed_qmv", key, || {
+                array::PreparedKernel::new(
+                    &name,
+                    &["xhat", "trellis", "tile_map", "tile_sub"],
+                    &["yhat"],
+                    &header,
+                    kernel_source,
+                )
+            })?;
+            return Ok(kernel
+                .run(&inputs, &[&shape], &[Dtype::Float32], grid, tg)?
+                .remove(0));
+        }
         Ok(array::metal_kernel(
             &group.map_or_else(|| name.clone(), |(width, _)| format!("{name}_group{width}")),
             &["xhat", "trellis", "tile_map", "tile_sub"],
             &["yhat"],
             grouped_header.as_deref().unwrap_or(&header),
             stable_source.as_deref().unwrap_or(kernel_source),
-            &[
-                &xhat,
-                &words,
-                selected,
-                group.map_or(skip.unwrap_or(selected), |(_, origins)| origins),
-            ],
-            &[vec![splits, route_rows, output_dims]],
+            &inputs,
+            &[shape.to_vec()],
             &[Dtype::Float32],
-            [
-                (work_tiles / nt)
-                    .checked_mul(simdgroups * 32)
-                    .context("expert QMV grid overflow")?,
-                1,
-                splits,
-            ],
-            [simdgroups * 32, 1, 1],
+            grid,
+            tg,
         )?
         .remove(0))
     };

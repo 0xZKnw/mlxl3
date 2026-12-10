@@ -353,6 +353,11 @@ impl Moe {
     }
 
     #[cfg(test)]
+    pub(crate) fn swap_mia_input_for_profile(&mut self, saved: &mut Option<Array>) {
+        self.experts.swap_mia_input_for_profile(saved);
+    }
+
+    #[cfg(test)]
     pub(crate) fn profile_experts(&self) -> &Exl3SwitchGlu {
         &self.experts
     }

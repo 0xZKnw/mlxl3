@@ -35,6 +35,6 @@ for (uint h = 4u; h < 32u; h *= 2u) {
 }
 for (uint r = 0u; r < 4u; ++r) {
     uint column = base + r;
-    out[((token * 2u + projection) * INPUT_DIMS) + ((column & ~15u) | (column & 1u) | ((column & 6u) << 1u) | ((column & 8u) >> 2u))] =
+    out[((token * INPUT_GROUPS + projection) * INPUT_DIMS) + ((column & ~15u) | (column & 1u) | ((column & 6u) << 1u) | ((column & 8u) >> 2u))] =
         half(float(half(v[r])) * 0.08838834764831845f);
 }
