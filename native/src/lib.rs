@@ -243,3 +243,7 @@ mod native_draft_gpu;
 
 #[cfg(feature = "chat")]
 pub mod vision_input;
+
+mod trellis;
+#[cfg(feature = "mlx")]
+pub use trellis::llama::Llama;

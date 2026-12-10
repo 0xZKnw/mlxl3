@@ -387,6 +387,7 @@ pub(crate) fn checkpoint_dtype(dtype: &str, name: &str) -> Result<Dtype> {
         "F16" => Dtype::Float16,
         "BF16" => Dtype::BFloat16,
         "F32" => Dtype::Float32,
+        "U8" => Dtype::UInt8,
         "U16" => Dtype::UInt16,
         "I16" => Dtype::Int16,
         "U32" => Dtype::UInt32,

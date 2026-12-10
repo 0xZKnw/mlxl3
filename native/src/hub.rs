@@ -4,7 +4,7 @@ use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     os::unix::{
@@ -309,7 +309,9 @@ fn model_type_supported(model_type: Option<&str>) -> bool {
     matches!(
         model_type,
         Some(
-            "qwen3_5"
+            "llama"
+                | "qwen3"
+                | "qwen3_5"
                 | "qwen3_5_moe"
                 | "qwen4_moe"
                 | "lfm2"
@@ -331,10 +333,24 @@ fn embedded_exl3(config: &Value) -> bool {
     config["quantization_config"]["quant_method"] == "exl3"
 }
 
+fn embedded_trellis(config: &Value) -> bool {
+    embedded_exl3(config)
+        || config["quantization_config"]["quant_method"] == "fitq"
+        || config["quip_params"]["codebook"] == "bitshift"
+        || (config["quantization_config"]["quant_method"] == "glq"
+            && config["quantization_config"]["codebook"] == "trellis")
+}
+
 fn model_preview(config: &Value) -> ModelPreview {
     let text = config.get("text_config").unwrap_or(config);
     let model_type = config["model_type"].as_str().map(str::to_owned);
-    let architecture_supported = model_type_supported(model_type.as_deref());
+    let architecture_supported = if config["quantization_config"]["quant_method"] == "fitq" {
+        model_type
+            .as_deref()
+            .is_some_and(crate::trellis::fitq::supports_architecture)
+    } else {
+        model_type_supported(model_type.as_deref())
+    };
     let qwen_cache = || -> Option<(u64, u64)> {
         let kinds = text["layer_types"].as_array()?;
         if kinds.len() as u64 != text["num_hidden_layers"].as_u64()?
@@ -1247,28 +1263,40 @@ pub fn search(query: &str, limit: usize) -> Result<Vec<ModelSummary>> {
         .split_whitespace()
         .map(str::to_owned)
         .collect();
+    let families = ["exl3", "qtip", "exlr8", "glq", "fitq"];
+    let requested = limit.clamp(1, 600);
     let needle = terms
         .iter()
-        .filter(|term| term.as_str() != "exl3")
-        .max_by_key(|term| term.len())
         .map(String::as_str)
-        .unwrap_or("exl3");
-    let requested = limit.clamp(1, 600);
-    let url = format!(
-        "{API}/models?search={}&filter=exl3&sort=downloads&direction=-1&limit={}",
-        encode(needle),
-        (requested * 3).min(600)
-    );
-    let mut found: Vec<ModelSummary> = get_json(&url, 8 * 1024 * 1024)?;
-    found.retain(|model| {
-        let id = model.id.to_ascii_lowercase();
-        (id.contains("exl3")
-            || model
-                .tags
-                .iter()
-                .any(|tag| tag.eq_ignore_ascii_case("exl3")))
-            && terms.iter().all(|term| id.contains(term))
-    });
+        .find(|term| families.contains(term))
+        .or_else(|| terms.iter().max_by_key(|t| t.len()).map(String::as_str));
+    let searches = needle.map_or_else(|| families.to_vec(), |text| vec![text]);
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::new();
+    for query in searches {
+        let url = format!(
+            "{API}/models?search={}&sort=downloads&direction=-1&limit={}",
+            encode(query),
+            (requested * 3).min(600)
+        );
+        let matches: Vec<ModelSummary> = get_json(&url, 8 * 1024 * 1024)?;
+        for model in matches {
+            let id = model.id.to_ascii_lowercase();
+            let tagged = |family: &str| {
+                id.contains(family) || model.tags.iter().any(|t| t.eq_ignore_ascii_case(family))
+            };
+            if (tagged("exl3")
+                || tagged("exlr8")
+                || tagged("qtip")
+                || tagged("fitq")
+                || (tagged("glq") && tagged("trellis")))
+                && terms.iter().all(|t| tagged(t))
+                && seen.insert(id)
+            {
+                found.push(model);
+            }
+        }
+    }
     found.sort_by(|left, right| {
         right
             .downloads
@@ -1339,6 +1367,117 @@ const SIDECARS: [&str; 3] = [
     "mtp.safetensors",
 ];
 
+/// Canonical EXLR8 dense releases keep layer files in dense/ and can publish several selectable manifests.
+fn exlr8_variants(files: &BTreeMap<String, u64>) -> Vec<Variant> {
+    let dense = if files.contains_key("dense/exlr8-vocab.safetensors") {
+        "dense/"
+    } else if files.contains_key("exlr8-vocab.safetensors") {
+        ""
+    } else {
+        return vec![];
+    };
+    if !files.contains_key("config.json") || files.keys().any(|n| n.starts_with("experts/")) {
+        return vec![];
+    }
+    let mut shared = BTreeMap::new();
+    for n in files.keys() {
+        let layer = n
+            .strip_prefix(dense)
+            .and_then(|n| n.strip_prefix("exlr8-dense-"))
+            .and_then(|n| n.strip_suffix(".safetensors"));
+        if n == &format!("{dense}exlr8-vocab.safetensors")
+            || layer.is_some_and(|l| l.len() >= 3 && l.bytes().all(|b| b.is_ascii_digit()))
+            || (!n.contains('/')
+                && (matches!(
+                    n.as_str(),
+                    "config.json" | "generation_config.json" | "special_tokens_map.json"
+                ) || n.starts_with("tokenizer")
+                    || n.starts_with("chat_template")))
+        {
+            shared.insert(n.clone(), n.clone());
+        }
+    }
+    if !shared.contains_key(&format!("{dense}exlr8-dense-000.safetensors")) {
+        return vec![];
+    }
+    let mut manifests: Vec<_> = files
+        .keys()
+        .filter(|n| {
+            (parent(n) == "manifests" || parent(n) == ".")
+                && base(n).starts_with("exlr8-manifest-")
+                && (n.ends_with(".json") || n.ends_with(".safetensors"))
+        })
+        .map(Some)
+        .collect();
+    if manifests.is_empty() {
+        manifests.push(None);
+    }
+    manifests
+        .into_iter()
+        .map(|m| {
+            let mut selected = shared.clone();
+            if let Some(m) = m {
+                selected.insert(m.clone(), m.clone());
+            }
+            Variant {
+                id: m.cloned().unwrap_or_default(),
+                label: m
+                    .map_or("EXLR8", |m| {
+                        base(m)
+                            .trim_start_matches("exlr8-manifest-")
+                            .split('.')
+                            .next()
+                            .unwrap_or("EXLR8")
+                    })
+                    .to_owned(),
+                size_bytes: selected.values().map(|n| files[n]).sum(),
+                files: selected,
+                preview: None,
+            }
+        })
+        .collect()
+}
+
+fn fitq_variants(files: &BTreeMap<String, u64>) -> Vec<Variant> {
+    let mut folders: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+    for file in files.keys().filter(|n| n.ends_with(".fitq")) {
+        folders.entry(parent(file)).or_default().push(file);
+    }
+    folders
+        .into_iter()
+        .filter_map(|(folder, weights)| {
+            let [weight] = weights.as_slice() else {
+                return None;
+            };
+            let selected: BTreeMap<_, _> = files
+                .keys()
+                .filter(|name| {
+                    parent(name) == folder
+                        && (*name == *weight || crate::trellis::fitq::data_sidecar(base(name)))
+                })
+                .map(|n| (base(n).to_owned(), n.clone()))
+                .collect();
+            if !["config.json", "tokenizer.json", "tokenizer_config.json"]
+                .iter()
+                .all(|n| selected.contains_key(*n))
+            {
+                return None;
+            }
+            Some(Variant {
+                id: if folder == "." {
+                    String::new()
+                } else {
+                    folder.to_owned()
+                },
+                label: "FITQ".into(),
+                size_bytes: selected.values().map(|n| files[n]).sum(),
+                files: selected,
+                preview: None,
+            })
+        })
+        .collect()
+}
+
 pub fn variants(files: &BTreeMap<String, u64>) -> Vec<Variant> {
     let files: BTreeMap<_, _> = files
         .iter()
@@ -1349,27 +1488,34 @@ pub fn variants(files: &BTreeMap<String, u64>) -> Vec<Variant> {
         .keys()
         .filter_map(|name| descriptor_label(name).map(|label| (name, label)))
         .collect();
-    // ENGINE-2026-12-06-EXL3-NO-DESCRIPTOR: a repository without any descriptor (Mia-AiLab's
-    // Qwen4 builds) is one variant per folder that holds a config and a shard index;
-    // `checkpoint::inspect` then finds the EXL3 modules in the tensors themselves.
+    // Some repositories put a packed checkpoint next to dense weights or other quantizations.
+    // Folders without a separate descriptor must identify their format in their own config.
     let mut anchors: Vec<(&str, Option<&String>, &Option<String>)> = descriptors
         .iter()
         .map(|(descriptor, label)| (parent(descriptor), Some(*descriptor), label))
         .collect();
-    if descriptors.is_empty() {
-        anchors = files
-            .keys()
-            .filter(|name| base(name) == "model.safetensors.index.json")
-            .map(|name| parent(name))
-            .filter(|folder| {
-                files
-                    .keys()
-                    .any(|name| parent(name) == *folder && base(name) == "config.json")
-            })
-            .map(|folder| (folder, None, &None))
-            .collect();
-    }
-    let mut result = Vec::new();
+    let described: BTreeSet<_> = anchors.iter().map(|(folder, _, _)| *folder).collect();
+    let standalone: BTreeSet<_> = files
+        .keys()
+        .filter(|name| {
+            matches!(
+                base(name),
+                "model.safetensors.index.json" | "model.safetensors"
+            )
+        })
+        .map(|name| parent(name))
+        .filter(|folder| {
+            !described.contains(folder)
+                && files.contains_key(&if *folder == "." {
+                    "config.json".into()
+                } else {
+                    format!("{folder}/config.json")
+                })
+        })
+        .collect();
+    anchors.extend(standalone.into_iter().map(|folder| (folder, None, &None)));
+    let mut result = exlr8_variants(&files);
+    result.extend(fitq_variants(&files));
     for (folder, descriptor, quant_label) in anchors {
         let mut weights: Vec<_> = files
             .keys()
@@ -1517,6 +1663,42 @@ fn is_gated(value: &Value) -> bool {
         .unwrap_or_else(|| value.as_str().is_some_and(|value| value != "false"))
 }
 
+fn preview_variants(
+    variants: &mut Vec<Variant>,
+    mut read_config: impl FnMut(&str) -> Option<Value>,
+) {
+    let mut previews = BTreeMap::new();
+    variants.retain_mut(|variant| {
+        let Some(path) = variant.files.get("config.json") else {
+            return false;
+        };
+        let fitq = variant.files.keys().any(|n| n.ends_with(".fitq"));
+        let described = fitq
+            || variant.files.contains_key("quantization_config.json")
+            || variant
+                .files
+                .keys()
+                .any(|n| base(n) == "exlr8-vocab.safetensors");
+        // Only optional previews are capped. Descriptor-free formats require positive identification.
+        if !previews.contains_key(path) && (!described || previews.len() < 8) {
+            let config = read_config(path).map(|c| (model_preview(&c), embedded_trellis(&c)));
+            previews.insert(path.clone(), config);
+        }
+        if let Some(Some((preview, packed))) = previews.get(path) {
+            let mut preview = preview.clone();
+            if fitq {
+                preview.architecture_supported = preview
+                    .model_type
+                    .as_deref()
+                    .is_some_and(crate::trellis::fitq::supports_architecture);
+            }
+            variant.preview = Some(preview);
+            return described || *packed;
+        }
+        described
+    });
+}
+
 pub fn details(repo: &str, revision: Option<&str>) -> Result<Details> {
     ensure!(valid_repo(repo), "invalid Hugging Face repository");
     let refs: References = get_json(&format!("{API}/models/{}/refs", encode(repo)), 1024 * 1024)?;
@@ -1549,36 +1731,18 @@ pub fn details(repo: &str, revision: Option<&str>) -> Result<Details> {
             .collect();
         choices = variants(&files);
     }
-    let mut previews = BTreeMap::new();
-    let mut undescribed_dense = false;
-    for variant in choices.iter_mut().take(8) {
-        if let Some(path) = variant.files.get("config.json") {
-            if !previews.contains_key(path) {
-                let preview = get_json::<Value>(
-                    &format!(
-                        "https://huggingface.co/{}/resolve/{}/{}",
-                        encode(repo),
-                        encode(&model.sha),
-                        encode(path)
-                    ),
-                    1024 * 1024,
-                )
-                .ok();
-                previews.insert(
-                    path.clone(),
-                    preview.map(|config| (model_preview(&config), embedded_exl3(&config))),
-                );
-            }
-            let known = previews.get(path).cloned().flatten();
-            // Without a descriptor only the config can tell an EXL3 release from dense weights.
-            undescribed_dense |= !variant.files.contains_key("quantization_config.json")
-                && !known.as_ref().is_some_and(|(_, exl3)| *exl3);
-            variant.preview = known.map(|(preview, _)| preview);
-        }
-    }
-    if undescribed_dense {
-        choices.clear();
-    }
+    preview_variants(&mut choices, |path| {
+        get_json::<Value>(
+            &format!(
+                "https://huggingface.co/{}/resolve/{}/{}",
+                encode(repo),
+                encode(&model.sha),
+                encode(path)
+            ),
+            1024 * 1024,
+        )
+        .ok()
+    });
     let readme = if files
         .get("README.md")
         .is_some_and(|size| *size > 0 && *size <= 256_000)
@@ -1757,12 +1921,20 @@ type Companions = (String, String, Vec<(&'static str, RepoFile)>);
 /// The companions from the first `base_model` ancestor with
 /// a `tokenizer.json`; `missing` always starts with `tokenizer.json`.
 fn resolve_companions(readme: &str, missing: &[&'static str]) -> Result<Companions> {
-    let mut readme = readme.to_owned();
+    let base = readme_base_models(readme)
+        .into_iter()
+        .next()
+        .context("model card has no base tokenizer repository")?;
+    resolve_base_tokenizer(base, "main", missing)
+}
+
+fn resolve_base_tokenizer(
+    mut base: String,
+    mut revision: &str,
+    missing: &[&'static str],
+) -> Result<Companions> {
     for _ in 0..COMPANION_HOPS {
-        let Some(base) = readme_base_models(&readme).into_iter().next() else {
-            break;
-        };
-        let metadata = info(&base, "main")
+        let metadata = info(&base, revision)
             .with_context(|| format!("reading the tokenizer of base model {base}"))?;
         let mut files: BTreeMap<_, _> = metadata
             .siblings
@@ -1780,7 +1952,7 @@ fn resolve_companions(readme: &str, missing: &[&'static str]) -> Result<Companio
                 .collect();
             return Ok((base, metadata.sha, companions));
         }
-        readme = match files.get("README.md") {
+        let readme = match files.get("README.md") {
             Some(file) if file.size > 0 && file.size <= 256_000 => String::from_utf8_lossy(&get(
                 &format!(
                     "https://huggingface.co/{}/resolve/{}/README.md",
@@ -1792,6 +1964,11 @@ fn resolve_companions(readme: &str, missing: &[&'static str]) -> Result<Companio
             .into_owned(),
             _ => break,
         };
+        let Some(next) = readme_base_models(&readme).into_iter().next() else {
+            break;
+        };
+        base = next;
+        revision = "main";
     }
     bail!(
         "this repository has no tokenizer.json and none of its base models (model card `base_model`) provides one"
@@ -1837,10 +2014,10 @@ fn run_download(
         .variants
         .into_iter()
         .find(|variant| variant.id == request.folder)
-        .context("selected EXL3 variant no longer exists")?;
+        .context("selected checkpoint variant no longer exists")?;
     ensure!(
         selected.size_bytes == request.size_bytes,
-        "selected EXL3 variant changed size"
+        "selected checkpoint variant changed size"
     );
     let metadata = info(&request.repo, &request.commit)?;
     ensure!(
@@ -1863,8 +2040,53 @@ fn run_download(
     let companions = if selected.files.contains_key("tokenizer.json") {
         None
     } else {
-        let (base, commit, files) =
-            resolve_companions(&detail.readme, &["tokenizer.json", "chat_template.jinja"])?;
+        let missing = [
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "chat_template.jinja",
+        ];
+        let (base, commit, files) = if readme_base_models(&detail.readme).is_empty() {
+            let path = selected
+                .files
+                .get("config.json")
+                .context("missing model config")?;
+            let config: Value = get_json(
+                &format!(
+                    "https://huggingface.co/{}/resolve/{}/{}",
+                    encode(&request.repo),
+                    encode(&request.commit),
+                    encode(path)
+                ),
+                1024 * 1024,
+            )?;
+            ensure!(
+                config["quip_params"]["codebook"] == "bitshift",
+                "checkpoint has no tokenizer or base_model"
+            );
+            let base = config["_name_or_path"]
+                .as_str()
+                .filter(|s| valid_repo(s) && s.split('/').all(|p| !p.starts_with('.')))
+                .context("QTIP checkpoint has no source tokenizer")?;
+            // The original Cornell Llama 2 quants omit their tokenizer. This public Llama 2 base
+            // mirror provides the 32k tokenizer and its config at an immutable revision.
+            if matches!(
+                base,
+                "meta-llama/Llama-2-7b-hf"
+                    | "meta-llama/Llama-2-13b-hf"
+                    | "meta-llama/Llama-2-70b-hf"
+            ) && config["vocab_size"] == 32000
+            {
+                resolve_base_tokenizer(
+                    "NousResearch/Llama-2-7b-hf".into(),
+                    "8efe6c9b93655b934e27bd9981e3ec13e55aee9d",
+                    &missing,
+                )?
+            } else {
+                resolve_base_tokenizer(base.to_owned(), "main", &missing)?
+            }
+        } else {
+            resolve_companions(&detail.readme, &missing)?
+        };
         for (_, file) in &files {
             file.content_identity()?;
         }
@@ -1880,7 +2102,7 @@ fn run_download(
     );
     for (local, remote) in &selected.files {
         ensure!(
-            safe_file(remote) && !local.contains('/'),
+            safe_file(remote) && safe_file(local),
             "unsafe checkpoint file path"
         );
         let target = snapshot.join(remote);
@@ -1919,7 +2141,9 @@ fn run_download(
         let directory = snapshot.join(".companions");
         fs::create_dir_all(&directory)?;
         for (local, file) in files {
-            if !missing.contains(&local) {
+            let missing_config =
+                local == "tokenizer_config.json" && !selected.files.contains_key(local);
+            if !missing_config && !missing.contains(&local) {
                 continue;
             }
             let target = directory.join(local);
@@ -1955,6 +2179,7 @@ fn run_download(
     for (local, remote) in &selected.files {
         let source = snapshot.join(remote);
         let target = assembled.join(local);
+        fs::create_dir_all(target.parent().context("missing checkpoint parent")?)?;
         ensure!(
             files
                 .get(remote)
@@ -2030,7 +2255,7 @@ pub fn download_with_phase(
         .variants
         .iter()
         .find(|variant| variant.id == folder)
-        .context("no complete EXL3 checkpoint in the selected folder")?;
+        .context("no complete supported checkpoint in the selected folder")?;
     let id = download_id(repo, commit, folder);
     let root = managed_models_path()?;
     fs::create_dir_all(&root)?;
@@ -2183,6 +2408,116 @@ mod tests {
             }),
             blob_id: (!lfs).then(|| "b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0".into()),
         }
+    }
+
+    #[test]
+    fn mixed_repository_keeps_only_its_identified_checkpoints() {
+        let names = [
+            "config.json",
+            "model.safetensors",
+            "qtip/config.json",
+            "qtip/model.safetensors",
+            "exl3/config.json",
+            "exl3/quantization_config.json",
+            "exl3/model.safetensors",
+            "e8p/config.json",
+            "e8p/model.safetensors",
+            "unreadable/config.json",
+            "unreadable/model.safetensors",
+        ];
+        let mut choices = variants(&names.into_iter().map(|n| (n.to_owned(), 1)).collect());
+        preview_variants(&mut choices, |p| match p {
+            "config.json" => Some(serde_json::json!({"model_type":"llama"})),
+            "qtip/config.json" => Some(
+                serde_json::json!({"model_type":"llama","quip_params":{"codebook":"bitshift"}}),
+            ),
+            "e8p/config.json" => Some(
+                serde_json::json!({"quantization_config":{"quant_method":"glq","codebook":"e8p"}}),
+            ),
+            _ => None,
+        });
+        let ids: Vec<_> = choices.iter().map(|v| v.id.as_str()).collect();
+        assert_eq!(ids, ["exl3", "qtip"]);
+        assert!(choices[1].preview.as_ref().unwrap().architecture_supported);
+    }
+
+    #[test]
+    fn packed_catalogue_recognizes_only_trellis_profiles_and_keeps_manifest_paths() {
+        for (config, expected) in [
+            (
+                serde_json::json!({"quip_params":{"codebook":"bitshift"}}),
+                true,
+            ),
+            (
+                serde_json::json!({"quantization_config":{"quant_method":"glq","codebook":"trellis"}}),
+                true,
+            ),
+            (
+                serde_json::json!({"quantization_config":{"quant_method":"glq","codebook":"e8p"}}),
+                false,
+            ),
+            (
+                serde_json::json!({"quantization_config":{"quant_method":"gptq"}}),
+                false,
+            ),
+        ] {
+            assert_eq!(embedded_trellis(&config), expected);
+        }
+        let files = BTreeMap::from([
+            ("config.json".to_owned(), 2),
+            ("dense/exlr8-vocab.safetensors".into(), 100),
+            ("dense/exlr8-dense-000.safetensors".into(), 200),
+            ("manifests/exlr8-manifest-low.json".into(), 7),
+            ("manifests/exlr8-manifest-high.json".into(), 8),
+            ("dense/exlr8-extra-vision.safetensors".into(), 1200),
+        ]);
+        let choices = variants(&files);
+        assert_eq!(choices.len(), 2);
+        for choice in choices {
+            assert!(choice.files.contains_key(&choice.id));
+            assert_eq!(choice.files.len(), 4);
+            assert!((309..=310).contains(&choice.size_bytes));
+        }
+    }
+
+    #[test]
+    fn fitq_catalogue_selects_one_container_and_its_data_sidecars() {
+        let files: BTreeMap<_, _> = [
+            "config.json",
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "model.fitq",
+            "fitq_stats.json",
+            "chat_template.jinja",
+            "configuration_custom.py",
+            "other/other.fitq",
+        ]
+        .into_iter()
+        .map(|p| (p.to_owned(), 10))
+        .collect();
+        let mut choices = variants(&files);
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].label, "FITQ");
+        assert_eq!(choices[0].files.len(), 6);
+        assert_eq!(choices[0].size_bytes, 60);
+        for (model, supported) in [("lfm3", true), ("qwen4_moe", false)] {
+            preview_variants(&mut choices, |_| {
+                Some(serde_json::json!({"model_type": model}))
+            });
+            assert_eq!(
+                choices[0].preview.as_ref().unwrap().architecture_supported,
+                supported
+            );
+        }
+        let safetensors = serde_json::json!({"model_type":"qwen3_5_moe","quantization_config":{"quant_method":"fitq"}});
+        assert!(embedded_trellis(&safetensors));
+        assert!(!model_preview(&safetensors).architecture_supported);
+        let mut ambiguous = files.clone();
+        ambiguous.insert("second.fitq".into(), 20);
+        assert!(variants(&ambiguous).is_empty());
+        let mut incomplete = files;
+        incomplete.remove("tokenizer_config.json");
+        assert!(variants(&incomplete).is_empty());
     }
 
     #[test]
@@ -2557,12 +2892,15 @@ mod tests {
         let mut empty = mia.clone();
         empty.retain(|name, _| !name.ends_with(".safetensors"));
         assert!(variants(&empty).is_empty());
-        // A descriptor anywhere keeps the descriptor-driven selection.
+        // An unrelated root without a packed declaration must not hide the described variant.
         let mut described = mia;
         described.insert("4bpw/quantization_config.json".into(), 7);
         described.insert("4bpw/config.json".into(), 1);
         described.insert("4bpw/model.safetensors".into(), 70);
-        let choices = variants(&described);
+        let mut choices = variants(&described);
+        preview_variants(&mut choices, |_| {
+            Some(serde_json::json!({"model_type":"qwen3_5"}))
+        });
         assert_eq!(choices.len(), 1);
         assert_eq!(choices[0].id, "4bpw");
     }

@@ -144,8 +144,8 @@ fn register_with_identity(
             .to_str()
             .context("model path must be UTF-8")?
             .to_owned(),
+        format: model.format_name().into(),
         model_type: model.model_type,
-        format: "EXL3".into(),
         bits: model.bits,
         size_bytes: model.size_bytes,
         modules: model.modules.len(),

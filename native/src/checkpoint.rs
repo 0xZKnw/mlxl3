@@ -22,10 +22,14 @@ pub struct TensorInfo {
     #[serde(skip)]
     pub payload_offset: u64,
     #[serde(skip)]
-    handle: Option<Arc<File>>,
+    pub(crate) handle: Option<Arc<File>>,
+    #[serde(skip)]
+    pub(crate) fitq: Option<Arc<crate::trellis::fitq::Spec>>,
+    #[serde(skip)]
+    pub(crate) packed: Option<crate::trellis::Packed>,
 }
 
-fn dtype_size(dtype: &str) -> Result<u64> {
+pub(crate) fn dtype_size(dtype: &str) -> Result<u64> {
     Ok(match dtype {
         "BOOL" | "U8" | "I8" | "F8_E4M3" | "F8_E5M2" => 1,
         "U16" | "I16" | "F16" | "BF16" => 2,
@@ -60,6 +64,12 @@ fn indexed_shard_names(path: &Path) -> Result<BTreeSet<String>> {
 }
 
 pub fn read_header(path: &Path) -> Result<BTreeMap<String, TensorInfo>> {
+    Ok(read_shard(path)?.1)
+}
+
+type Shard = (BTreeMap<String, String>, BTreeMap<String, TensorInfo>);
+
+pub(crate) fn read_shard(path: &Path) -> Result<Shard> {
     let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let file_len = file.metadata()?.len();
     let mut length = [0u8; 8];
@@ -74,10 +84,12 @@ pub fn read_header(path: &Path) -> Result<BTreeMap<String, TensorInfo>> {
     file.read_exact(&mut header)?;
     let mut entries: BTreeMap<String, Value> =
         serde_json::from_slice(&header).context("invalid safetensors header JSON")?;
-    if let Some(metadata) = entries.remove("__metadata__") {
-        let _: BTreeMap<String, String> =
-            serde_json::from_value(metadata).context("invalid safetensors metadata")?;
-    }
+    let metadata = entries
+        .remove("__metadata__")
+        .map(serde_json::from_value)
+        .transpose()
+        .context("invalid safetensors metadata")?
+        .unwrap_or_default();
     let payload_offset = header_len + 8;
     // Keep the inspected inode alive: an atomic download replacement must not
     // pair old offsets with a newly opened shard. read_at avoids shared cursors.
@@ -113,7 +125,7 @@ pub fn read_header(path: &Path) -> Result<BTreeMap<String, TensorInfo>> {
         end == file_len - payload_offset,
         "unclaimed safetensors payload"
     );
-    Ok(tensors)
+    Ok((metadata, tensors))
 }
 
 impl TensorInfo {
@@ -233,6 +245,34 @@ fn derived_storage(tensors: &BTreeMap<String, TensorInfo>) -> serde_json::Map<St
         .collect()
 }
 
+impl Checkpoint {
+    pub(crate) fn packed(&self, prefix: &str) -> Option<&crate::trellis::Packed> {
+        self.tensors
+            .get(&format!("{prefix}.trellis"))
+            .or_else(|| self.tensors.get(&format!("{prefix}.trellis_packed")))?
+            .packed
+            .as_ref()
+    }
+
+    pub(crate) fn fitq(&self, prefix: &str) -> Option<crate::trellis::fitq::Spec> {
+        self.tensors
+            .get(&format!("{prefix}.fitq_streams"))?
+            .fitq
+            .as_deref()
+            .copied()
+    }
+
+    pub fn format_name(&self) -> &'static str {
+        if self.modules.first().and_then(|n| self.fitq(n)).is_some() {
+            return "FITQ";
+        }
+        self.modules
+            .first()
+            .and_then(|name| self.packed(name))
+            .map_or("EXL3", |s| s.family.name())
+    }
+}
+
 pub fn inspect(path: &Path) -> Result<Checkpoint> {
     let path = path
         .canonicalize()
@@ -240,22 +280,67 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
     let config: Value =
         serde_json::from_reader(BufReader::new(File::open(path.join("config.json"))?))?;
     ensure!(config.is_object(), "model config must be an object");
+    let fitq_files = fs::read_dir(&path)?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let mut fitq_files = fitq_files
+        .iter()
+        .filter(|p| p.extension().is_some_and(|s| s == "fitq") && p.is_file());
+    if let Some(file) = fitq_files.next() {
+        ensure!(
+            fitq_files.next().is_none(),
+            "ambiguous model folder: multiple .fitq files"
+        );
+        ensure!(
+            config["model_type"]
+                .as_str()
+                .is_some_and(crate::trellis::fitq::supports_architecture),
+            "unsupported FITQ architecture {}",
+            config["model_type"]
+        );
+        return crate::trellis::fitq::container::inspect(&path, file, &config);
+    }
+    let embedded_fitq = config["quantization_config"]["quant_method"] == "fitq";
+    if path.join("dense/exlr8-vocab.safetensors").is_file()
+        || path.join("exlr8-vocab.safetensors").is_file()
+    {
+        return crate::trellis::exlr8::inspect(path, &config);
+    }
+    let bitshift = config.get("quip_params").is_some()
+        || config["quantization_config"]["quant_method"] == "glq";
     // ENGINE-2026-12-06-EXL3-NO-DESCRIPTOR: a release without `quantization_config.json`
     // (Mia-AiLab's Qwen4 builds) is described by its own tensors, see `derived_storage`.
+    ensure!(
+        !(bitshift && embedded_fitq),
+        "conflicting checkpoint quantization descriptors"
+    );
     let descriptor = path.join("quantization_config.json");
+    let mut fitq = embedded_fitq;
     let quant: Option<Value> = if descriptor.exists() {
+        ensure!(!bitshift, "conflicting checkpoint quantization descriptors");
         let quant: Value = serde_json::from_reader(BufReader::new(File::open(descriptor)?))?;
+        fitq = quant["quant_method"] == "fitq";
         ensure!(
-            quant["quant_method"] == "exl3",
-            "expected quant_method='exl3'"
+            !embedded_fitq || fitq,
+            "conflicting checkpoint quantization descriptors"
         );
+        ensure!(
+            fitq || quant["quant_method"] == "exl3",
+            "expected quant_method='exl3' or 'fitq'"
+        );
+        if fitq && let Some(method) = config["quantization_config"].get("quant_method") {
+            ensure!(
+                method == "fitq",
+                "conflicting checkpoint quantization descriptors"
+            );
+        }
         Some(quant)
     } else {
         // Such releases keep the quantizer's summary inside `config.json`.
         let embedded = config
             .get("quantization_config")
             .filter(|quant| quant.is_object());
-        if let Some(embedded) = embedded {
+        if let Some(embedded) = embedded.filter(|_| !bitshift && !fitq) {
             ensure!(
                 embedded["quant_method"] == "exl3",
                 "expected quant_method='exl3'"
@@ -308,6 +393,57 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
         .as_str()
         .unwrap_or("unknown")
         .to_owned();
+    let index = path.join("model.safetensors.index.json");
+    if index.exists() {
+        let value: Value = serde_json::from_reader(BufReader::new(File::open(index)?))?;
+        for (name, shard) in value["weight_map"]
+            .as_object()
+            .context("invalid shard index")?
+        {
+            let shard = shard.as_str().context("invalid shard name")?;
+            ensure!(
+                Path::new(shard).file_name().and_then(|s| s.to_str()) == Some(shard),
+                "invalid shard path"
+            );
+            let info = tensors
+                .get(name)
+                .with_context(|| format!("missing indexed tensor {name}"))?;
+            ensure!(
+                info.file.file_name().and_then(|s| s.to_str()) == Some(shard),
+                "tensor {name} is in the wrong shard"
+            );
+        }
+    }
+    if fitq {
+        ensure!(
+            crate::trellis::fitq::supports_architecture(&model_type),
+            "unsupported FITQ architecture {model_type}"
+        );
+        let (modules, bits) = crate::trellis::fitq::safetensors(&mut tensors)?;
+        return Ok(Checkpoint {
+            path,
+            model_type,
+            bits,
+            size_bytes,
+            modules,
+            tensors,
+        });
+    }
+    if bitshift {
+        ensure!(
+            matches!(model_type.as_str(), "llama" | "qwen3" | "qwen3_5"),
+            "unsupported bitshift model architecture {model_type}"
+        );
+        let (modules, bits) = crate::trellis::bitshift_modules(&config, &mut tensors)?;
+        return Ok(Checkpoint {
+            path,
+            model_type,
+            bits,
+            size_bytes,
+            modules,
+            tensors,
+        });
+    }
     let derived;
     let storage = match &quant {
         Some(quant) => quant["tensor_storage"]
@@ -382,27 +518,6 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
     }
     ensure!(!modules.is_empty(), "checkpoint contains no EXL3 modules");
     modules.sort();
-    let index = path.join("model.safetensors.index.json");
-    if index.exists() {
-        let value: Value = serde_json::from_reader(BufReader::new(File::open(index)?))?;
-        for (name, shard) in value["weight_map"]
-            .as_object()
-            .context("invalid shard index")?
-        {
-            let shard = shard.as_str().context("invalid shard name")?;
-            ensure!(
-                Path::new(shard).file_name().and_then(|s| s.to_str()) == Some(shard),
-                "invalid shard path"
-            );
-            let info = tensors
-                .get(name)
-                .with_context(|| format!("missing indexed tensor {name}"))?;
-            ensure!(
-                info.file.file_name().and_then(|s| s.to_str()) == Some(shard),
-                "tensor {name} is in the wrong shard"
-            );
-        }
-    }
     Ok(Checkpoint {
         path,
         model_type,
