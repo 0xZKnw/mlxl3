@@ -1,6 +1,6 @@
-# Native MLXL3 runtime
+# Native Trellis runtime
 
-MLXL3 Desktop and the CLI use the native Rust/C++/MLX/Metal runtime. The
+Trellis Desktop and the CLI use the native Rust/C++/MLX/Metal runtime. The
 application does not start or embed Python for inference. This is the current
 runtime, not an unmerged rewrite. Building it creates local artifacts; it does
 not install an app, change model weights, or publish a release.
@@ -17,8 +17,9 @@ and its acceptance conditions; planned features there are not current support.
 
 | Component | Current behavior and limits |
 |---|---|
-| Rust CLI | Registry, EXL3 checkpoint inspection, downloads, authentication, codec oracle, native text chat, resident bridge and HTTP service. Removing a registration retains the model files. |
+| Rust CLI | Registry, EXL3, QTIP, EXLR8, GLQ-trellis and FITQ checkpoint inspection, downloads, authentication, codec oracle, native text chat, resident bridge and HTTP service. Removing a registration retains the model files. |
 | CPU codec | Trellis packing/unpacking, permutations and procedural codebooks for K1–K8; CPU operation does not require MLX. |
+| QTIP, EXLR8, GLQ trellis, FITQ | Native Metal projections on packed weights, with format-specific rotations, scales, and codebooks. Tested checkpoints and supported layouts are listed in the [model table](../README.md#models). |
 | EXL3 execution | Decode QMV, eligible small batches, grouped projections and TensorOps QMM selected by supported shapes/device. CUDA optimizations and unrelated Metal quantized formats are not interchangeable with this representation. |
 | LFM2 / LFM2 MoE | Text inference with attention and short-convolution states, including the LFM2.5-24B-A2B 64-expert router. Dense LFM can use eligible multi-token prefill; MoE remains serial by default. An opt-in V2 K4/MCG microblock path has passed the registered numerical matrix; the two final timing orders did not meet stability criteria, so no speedup is claimed. LFM has no native MTP or DFlash2 support. |
 | Qwen3.5/3.6/3.8 | Supported dense/MoE text layouts, attention/recurrent states, prefill paths, prefix checkpoints and optional matching MTP heads. Exact eligibility depends on the target/head configuration. |

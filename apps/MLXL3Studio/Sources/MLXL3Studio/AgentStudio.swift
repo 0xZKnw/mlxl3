@@ -780,7 +780,7 @@ struct AgentStudioView: View {
   private func exportZIP() {
     let panel = NSSavePanel()
     panel.allowedContentTypes = [.zip]
-    panel.nameFieldStringValue = "MLXL3-project.zip"
+    panel.nameFieldStringValue = "Trellis-project.zip"
     guard panel.runModal() == .OK, let url = panel.url else { return }
     Task { await model.exportZIP(to: url) }
   }

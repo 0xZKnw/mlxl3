@@ -884,6 +884,7 @@
   },
   "native/src/checkpoint.rs": {
     ".finish": 1,
+    ".transpose": 1,
     "mlx": 1
   },
   "native/src/cli.rs": {
@@ -1062,9 +1063,9 @@
   "native/src/embedding.rs": {
     ".dtype": 1,
     ".pack_embedding": 1,
-    ".retained_bytes": 8,
+    ".retained_bytes": 9,
     ".shape": 6,
-    ".take": 4,
+    ".take": 5,
     ".to_f16_bits": 1,
     ".try_clone": 1,
     "Array::from_f16_bits": 2,
@@ -1829,8 +1830,8 @@
     ".add": 1
   },
   "native/src/hub.rs": {
-    ".sum": 3,
-    ".take": 6,
+    ".sum": 5,
+    ".take": 5,
     ".transpose": 1,
     "config MLXL3_MODELS_DIR": 1,
     "mlx": 2
@@ -2186,15 +2187,15 @@
     ".chat_greedy_ids": 2,
     ".conv1d": 2,
     ".div": 2,
-    ".dtype": 32,
+    ".dtype": 33,
     ".eval": 8,
     ".log_probs": 1,
     ".matmul": 4,
     ".mul": 7,
-    ".reshape": 18,
+    ".reshape": 19,
     ".rms_norm": 19,
     ".rope": 2,
-    ".shape": 59,
+    ".shape": 60,
     ".sigmoid": 3,
     ".slice": 28,
     ".sum": 3,
@@ -2399,7 +2400,7 @@
     "Array::sdpa": 1
   },
   "native/src/lib.rs": {
-    "mlx": 45
+    "mlx": 46
   },
   "native/src/linear.rs": {
     ".add": 11,
@@ -3991,6 +3992,85 @@
     "config MLXL3_LFM3_MODEL": 1,
     "config MLXL3_TOPK_READBACK": 1,
     "shader mlxl3_topk_rows_{dtype}_{vocab}_{rank}_v1": 1
+  },
+  "native/src/trellis.rs": {
+    ".transpose": 1,
+    "mlx": 2
+  },
+  "native/src/trellis/exlr8.rs": {
+    ".transpose": 2
+  },
+  "native/src/trellis/fitq.rs": {
+    ".to_f32": 1,
+    "mlx": 1
+  },
+  "native/src/trellis/fitq/container.rs": {
+    ".to_f32": 1,
+    ".try_clone": 1
+  },
+  "native/src/trellis/fitq/gpu.rs": {
+    ".astype": 4,
+    ".dtype": 2,
+    ".hadamard_transform": 2,
+    ".mul": 3,
+    ".reshape": 8,
+    ".scalar_mul": 1,
+    ".shape": 7,
+    ".take": 2,
+    ".to_bytes": 2,
+    ".to_f32": 3,
+    ".view": 3,
+    "Array::from_f32": 2,
+    "Array::from_u32": 2,
+    "shader ../../../shaders/fitq.h": 2
+  },
+  "native/src/trellis/linear.rs": {
+    ".add": 1,
+    ".apply": 2,
+    ".astype": 10,
+    ".dtype": 1,
+    ".hadamard_transform": 5,
+    ".matmul": 1,
+    ".mul": 4,
+    ".reshape": 11,
+    ".scalar_mul": 2,
+    ".shape": 7,
+    ".slice": 1,
+    ".sqrt": 1,
+    ".to_bytes": 1,
+    ".to_f32": 1,
+    ".transpose": 1,
+    ".view": 1,
+    "Array::concatenate": 1,
+    "Array::dtype": 1,
+    "Array::from_bytes": 2,
+    "Array::from_f32": 4,
+    "shader ../../shaders/trellis_packed.h": 1
+  },
+  "native/src/trellis/llama.rs": {
+    ".add": 4,
+    ".astype": 8,
+    ".dtype": 7,
+    ".matmul": 2,
+    ".mul": 6,
+    ".reshape": 6,
+    ".rms_norm_without_weight": 1,
+    ".run": 1,
+    ".scalar_mul": 1,
+    ".shape": 1,
+    ".silu": 1,
+    ".slice": 3,
+    ".softmax_precise": 1,
+    ".sqrt": 1,
+    ".sub": 1,
+    ".take": 1,
+    ".transpose": 3,
+    ".try_clone": 1,
+    "Array::concatenate": 3,
+    "Array::from_f32": 3,
+    "Array::from_u32": 1,
+    "array::Array": 1,
+    "array::Dtype": 1
   },
   "native/src/unlimited_svg.rs": {
     ".add": 3,

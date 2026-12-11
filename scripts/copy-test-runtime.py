@@ -36,7 +36,12 @@ def copy_runtime(bundle):
         if (source / "disabled").exists():
             raise ValueError("The active runtime is disabled; select a working engine first")
     else:
-        source = Path("/Applications/MLXL3 Desktop.app/Contents/Resources/runtime")
+        sources = [
+            apps / (name + ".app") / "Contents/Resources/runtime"
+            for apps in [Path.home() / "Applications", Path("/Applications")]
+            for name in ["Trellis Desktop", "MLXL3 Desktop"]
+        ]
+        source = next((path for path in sources if path.exists()), sources[0])
     if source.is_symlink():
         raise ValueError("Runtime directory must not be a symlink")
     manifest = json.loads((source / "engine.json").read_text())

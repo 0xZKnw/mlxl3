@@ -60,9 +60,9 @@ export function icon(name, size = 16) {
   return `<svg class="ico" width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 }
 
-// The MLXL3 monogram, traced from the Mac app's AppIcon.png (same 1024 grid and margins).
+// Same master shape as the macOS and website marks.
 export function monogram(size = 20) {
-  return `<svg class="monogram" width="${size}" height="${size}" viewBox="0 0 1024 1024" aria-hidden="true"><path fill="currentColor" d="M95 287h70l197 198 176-198h114L368 623 203 460v275H95ZM635 370l65-83h100c63 0 115 48 115 108 0 39-20 76-42 97 32 18 55 58 55 100 0 78-63 143-133 143H457v-78l65-79v67h273c20 0 35-20 35-53 0-32-18-49-35-49H577l71-86h145c19 0 35-17 35-45 0-27-16-42-35-42Z"/></svg>`;
+  return `<svg class="monogram" width="${size}" height="${size}" viewBox="0 0 128 112" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M8 14h112l-17 20H79L63 53v45H42V48l12-14H8zm57 7-9 10h10l9-10z"/></svg>`;
 }
 
 export const ICONS = Object.keys(P);

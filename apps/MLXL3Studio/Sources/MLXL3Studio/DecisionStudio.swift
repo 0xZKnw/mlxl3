@@ -508,8 +508,8 @@ final class DecisionStudio: ObservableObject {
     if server.active { server.stop() }
     await prepareForLoad?()
     guard let executable = executable() else {
-      state = .failed(L("Moteur MLXL3 introuvable.", "MLXL3 engine not found."))
-      throw DecisionDraftError(L("Moteur MLXL3 introuvable.", "MLXL3 engine not found."))
+      state = .failed(L("Moteur Trellis introuvable.", "Trellis engine not found."))
+      throw DecisionDraftError(L("Moteur Trellis introuvable.", "Trellis engine not found."))
     }
     let process = Process()
     let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()

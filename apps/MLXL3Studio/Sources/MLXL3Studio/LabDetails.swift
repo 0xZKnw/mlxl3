@@ -222,7 +222,7 @@ struct LabHardwareView: View {
             }
             SettingSection(title: L("Logiciels", "Software"), icon: "shippingbox") {
                 StudioReading(label: "macOS", value: info.operatingSystemVersionString)
-                StudioReading(label: "MLXL3 Studio",
+                StudioReading(label: "Trellis Studio",
                               value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev")
                 StudioReading(label: L("Moteur", "Runtime"), value: studio.runtimeIdentity ?? "—")
             }
@@ -245,7 +245,7 @@ struct LabHardwareView: View {
         let interfaceShare = min(1 - engineShare, Double(interface ?? 0) / total)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                Text(L("Mémoire utilisée par MLXL3", "Memory used by MLXL3")).font(StudioFonts.ui(12, weight: .medium))
+                Text(L("Mémoire utilisée par Trellis", "Memory used by Trellis")).font(StudioFonts.ui(12, weight: .medium))
                     .foregroundStyle(StudioTheme.secondary)
                 Spacer(minLength: 8)
                 Text(L("sur \(labBytes(physical, locale: locale)) de mémoire unifiée",

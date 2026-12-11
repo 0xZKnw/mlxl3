@@ -648,7 +648,7 @@ extension DesktopExperienceCheck {
 
     @MainActor static func checkWidgetSizing(studio: StudioModel) async throws {
         let icon = AppDelegate.menuBarIcon()
-        precondition(icon?.isTemplate == true && icon?.accessibilityDescription == "MLXL3 Desktop")
+        precondition(icon?.isTemplate == true && icon?.accessibilityDescription == "Trellis Desktop")
         precondition(icon?.tiffRepresentation != nil && StudioBrand.logo?.size != icon?.size)
         var measured = CGSize.zero
         let bounds = NSRect(x: 0, y: 0, width: 340, height: 600)

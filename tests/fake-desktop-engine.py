@@ -75,6 +75,12 @@ if len(sys.argv) > 1 and sys.argv[1] == 'hub':
                          'preview': {'model_type': 'qwen4_moe', 'architecture_supported': True,
                                      'maximum_context': 1048576, 'kv_bytes_per_token': 20480,
                                      'recurrent_bytes': 64389120}}]
+        elif query in ('relaxml/Llama-2-7b-QTIP-2Bit', 'xv0y5ncu/SmolLM2-360M-Instruct-GLQ-trellis-3inst-6bpw',
+                       'kindlingai/qwen3.8-27b-exlr8-bit235', 'needmorevramog/LFM3-1.7B-FITQ-4.0bpw'):
+            exlr8 = query.startswith('kindlingai/')
+            variants = [{'id': 'manifests/exlr8-manifest-bit235.json' if exlr8 else '',
+                         'label': 'bit235' if exlr8 else 'Root', 'size_bytes': 128,
+                         'preview': {'model_type': 'qwen3_5' if exlr8 else ('lfm3' if query.startswith('needmorevramog/') else 'llama'), 'architecture_supported': True}}]
         elif query == 'fixture/multi-exl3':
             variants = [{'id': bits, 'label': bits, 'size_bytes': 128,
                          'preview': {'model_type': 'lfm3_vl' if 'VL' in query else 'lfm3', 'architecture_supported': True,

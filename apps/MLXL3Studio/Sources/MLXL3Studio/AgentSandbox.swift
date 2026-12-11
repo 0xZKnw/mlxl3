@@ -264,7 +264,7 @@ enum AgentSandbox {
     let gitConfig = home.appendingPathComponent(".gitconfig")
     if !FileManager.default.fileExists(atPath: gitConfig.path) {
       try Data(
-        "[user]\n\tname = MLXL3 Agent\n\temail = agent@localhost\n[gc]\n\tautoDetach = false\n[maintenance]\n\tautoDetach = false\n[init]\n\tdefaultBranch = main\n"
+        "[user]\n\tname = Trellis Agent\n\temail = agent@localhost\n[gc]\n\tautoDetach = false\n[maintenance]\n\tautoDetach = false\n[init]\n\tdefaultBranch = main\n"
           .utf8
       ).write(to: gitConfig)
     }

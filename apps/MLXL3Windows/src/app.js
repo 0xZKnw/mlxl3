@@ -1,4 +1,4 @@
-// MLXL3 Desktop for Windows: the Mac 2.0.3 layout on top of the Tauri shell commands.
+// Trellis Desktop for Windows: the Mac 2.0.3 layout on top of the Tauri shell commands.
 import { applyAppearance, DEFAULT_APPEARANCE, idleSeconds, IDLE_DELAYS, normalizeAppearance, normalizeHex } from "./appearance.js";
 import { paint as paintAurora } from "./aurora.js";
 import { linkError, linkRefusal } from "./hub-link.js";
@@ -310,14 +310,14 @@ async function exportCurrentConversation() {
   const markdown = markdownExport({ title: current?.title ?? titleFrom(turns, t("newChat")), turns },
     (content) => splitThinking(content).answer.trim());
   try {
-    if (await invoke("save_text_file", { name: "MLXL3-conversation.md", contents: markdown })) toast(t("exported"));
+    if (await invoke("save_text_file", { name: "Trellis-conversation.md", contents: markdown })) toast(t("exported"));
   } catch (e) { fail(e); }
 }
 
 async function exportHistory() {
   if (!conversations.length) { toast(t("noConversation")); return; }
   try {
-    if (await invoke("save_text_file", { name: "MLXL3-conversations.json", contents: backupJson(conversations) })) toast(t("exported"));
+    if (await invoke("save_text_file", { name: "Trellis-conversations.json", contents: backupJson(conversations) })) toast(t("exported"));
   } catch (e) { fail(e); }
 }
 
@@ -536,7 +536,7 @@ function turnHtml(turn, index, last) {
   }
   const streaming = !turn.complete && !turn.failed && !turn.cancelled;
   const { thinking, answer, open } = splitThinking(turn.content);
-  let html = `<div class="who">${monogram(15)}<span>MLXL3</span>${streaming ? '<span class="streaming"><i></i><i></i><i></i></span>' : ""}</div>`;
+  let html = `<div class="who">${monogram(15)}<span>Trellis</span>${streaming ? '<span class="streaming"><i></i><i></i><i></i></span>' : ""}</div>`;
   if (thinking !== null) {
     const chosen = openThinking.get(thinkingKey(index));
     const isOpen = chosen ?? (streaming && open);
@@ -1043,7 +1043,7 @@ function renderDetail() {
   $("detail-readme").innerHTML = codeCards(renderMarkdown(stripFrontMatter(detail.readme) || t("noReadme")));
 }
 
-// mlxl3://models/download?repo=… (Hugging Face "Use this model → MLXL3"): opens the repository's
+// mlxl3://models/download?repo=… (Hugging Face "Use this model → Trellis"): opens the repository's
 // page in Models. Never downloads: the user still checks the variant and clicks Download.
 async function openHubLink(link) {
   hub.linkedRepo = null;
@@ -2049,7 +2049,7 @@ function renderLab() {
   const rows = [
     ["GPU", gpus.join(" · ") || t("noGpu")], [t("vram"), vram],
     [t("device"), [info?.device, info?.backend].filter(Boolean).join(" · ") || "—"],
-    [t("engineVersions"), versions || "—"], ["MLXL3", system?.app_version ?? "—"],
+    [t("engineVersions"), versions || "—"], ["Trellis", system?.app_version ?? "—"],
   ];
   $("lab-hw").innerHTML = rows.map(([key, value]) => `<div class="kv-row"><span class="quiet">${escapeHtml(key)}</span><span>${escapeHtml(value)}</span></div>`).join("");
   const names = labModels(labSamples).map((name) => [name, name]);
@@ -2100,7 +2100,7 @@ async function exportLab() {
   const scoped = labScope();
   if (!scoped.length) return;
   try {
-    if (await invoke("save_text_file", { name: "MLXL3-Lab.json", contents: exportJson(scoped) })) toast(t("exported"));
+    if (await invoke("save_text_file", { name: "Trellis-Lab.json", contents: exportJson(scoped) })) toast(t("exported"));
   } catch (e) { fail(e); }
 }
 

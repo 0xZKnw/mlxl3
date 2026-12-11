@@ -123,10 +123,11 @@ import SwiftUI
         let history = root.appendingPathComponent("history.json")
         let studio = StudioModel(conversationFileURL: history, isPreview: true, preferences: preferences)
         let recommended = ModelLibrary.recommendedModels
-        check(ModelLibrary.recommendedFamilies.map(\.id) == ["LFM", "Decision", "Qwen", "Inkling", "MiniCPM"], "Recommended families are grouped in a stable order")
-        check(ModelLibrary.recommendedFamilies.map { $0.models.map(\.id) } == [["0xzknw/LFM3-1.7B-Heretic-NX-EXL3-8bpw", "0xzknw/LFM3-1.7B-EXL3-8bpw", "0xzknw/LFM3-VL-2B-EXL3-8bpw", "0xzknw/LFM2.5-24B-A2B-EXL3-4bpw"], ["0xzknw/d1-2B-EXL3-8bpw", "0xzknw/d1-Omni-2B-EXL3-8bpw"], ["Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw", "Mia-AiLab/Cyber-Frost-35B-EXL3-2.0bpw", "UnstableLlama/Qwen3.6-35B-A3B-exl3-2.49bpw", "turboderp/Qwen3.8-27B-exl3", "turboderp/Qwen3.8-Flash-Next-exl3"], ["0xzknw/Inkling-2-Mini-EXL3-3.33bpw"], ["0xzknw/MiniCPM5-15B-A2.5B-EXL3-4.55bpw"]], "Families point at the standalone models")
-        check(Set(recommended.map(\.id)).count == 13 && recommended.allSatisfy { $0.revision.count == 40 && $0.revision.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }, "Unique recommendations with immutable revisions")
+        check(ModelLibrary.recommendedFamilies.map(\.id) == ["LFM", "Decision", "Qwen", "Inkling", "MiniCPM", "QTIP · GLQ · EXLR8 · FITQ"], "Recommended families are grouped in a stable order")
+        check(ModelLibrary.recommendedFamilies.map { $0.models.map(\.id) } == [["0xzknw/LFM3-1.7B-Heretic-NX-EXL3-8bpw", "0xzknw/LFM3-1.7B-EXL3-8bpw", "0xzknw/LFM3-VL-2B-EXL3-8bpw", "0xzknw/LFM2.5-24B-A2B-EXL3-4bpw"], ["0xzknw/d1-2B-EXL3-8bpw", "0xzknw/d1-Omni-2B-EXL3-8bpw"], ["Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw", "Mia-AiLab/Cyber-Frost-35B-EXL3-2.0bpw", "UnstableLlama/Qwen3.6-35B-A3B-exl3-2.49bpw", "turboderp/Qwen3.8-27B-exl3", "turboderp/Qwen3.8-Flash-Next-exl3"], ["0xzknw/Inkling-2-Mini-EXL3-3.33bpw"], ["0xzknw/MiniCPM5-15B-A2.5B-EXL3-4.55bpw"], ["relaxml/Llama-2-7b-QTIP-2Bit", "xv0y5ncu/SmolLM2-360M-Instruct-GLQ-trellis-3inst-6bpw", "kindlingai/qwen3.8-27b-exlr8-bit235", "needmorevramog/LFM3-1.7B-FITQ-4.0bpw"]], "Families point at the standalone models")
+        check(Set(recommended.map(\.id)).count == 17 && recommended.allSatisfy { $0.revision.count == 40 && $0.revision.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }, "Unique recommendations with immutable revisions")
         check(recommended.prefix(3).allSatisfy { $0.preferredVariant == "" }, "LFM3 cards select their standalone root checkpoint")
+        check(recommended.suffix(4).map(\.format) == ["QTIP", "GLQ", "EXLR8","FITQ"], "Packed model cards advertise their format")
         let catalogue = ModelLibrary()
         for model in recommended {
             catalogue.open(model.id, revision: model.revision, preferredVariant: model.preferredVariant)
@@ -135,7 +136,7 @@ import SwiftUI
             check(catalogue.detail?.commit == model.revision, "Recommendation forwards the immutable revision")
             if let preferred = model.preferredVariant {
                 check(catalogue.selectedVariant?.id == preferred, "Recommendation selects its advertised checkpoint")
-                check(catalogue.selectedVariant?.preview?.architectureSupported == true, "LFM3 support metadata is decoded")
+                check(catalogue.selectedVariant?.preview?.architectureSupported == true, "Checkpoint support metadata is decoded")
             }
             check(catalogue.downloading == nil, "Opening a recommendation never starts a download")
             catalogue.back()

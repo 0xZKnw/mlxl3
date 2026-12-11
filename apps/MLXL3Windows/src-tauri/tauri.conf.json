@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "MLXL3 Desktop",
+  "productName": "Trellis Desktop",
   "mainBinaryName": "MLXL3",
   "version": "0.0.0",
   "identifier": "tech.0xzknw.mlxl3.windows",
@@ -12,7 +12,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "MLXL3",
+        "title": "Trellis",
         "width": 1180,
         "height": 780,
         "minWidth": 760,
@@ -25,7 +25,7 @@
   },
   "plugins": {
     "deep-link": {
-      "desktop": { "schemes": ["mlxl3"] }
+      "desktop": { "schemes": ["trellis", "mlxl3"] }
     }
   },
   "bundle": {

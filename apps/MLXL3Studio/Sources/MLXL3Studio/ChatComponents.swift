@@ -254,7 +254,7 @@ private struct AssistantMessageView: View {
                 if !style.isGraphite {
                     HStack(spacing: 7) {
                         MonogramMark(size: 15)
-                        Text("MLXL3")
+                        Text("Trellis")
                             .font(StudioFonts.ui(11, weight: .medium))
                             .foregroundStyle(StudioTheme.secondary)
                         Spacer(minLength: 8)

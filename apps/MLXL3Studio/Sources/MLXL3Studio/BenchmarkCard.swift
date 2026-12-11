@@ -183,11 +183,11 @@ struct BenchmarkCard: Identifiable, Equatable, Sendable {
     }
 
     var hardwareText: String { "\(chip ?? Self.missing) · \(Self.memory(memoryBytes))" }
-    var engineText: String { "MLXL3 engine \(engineVersion ?? Self.missing)" }
+    var engineText: String { "Trellis engine \(engineVersion ?? Self.missing)" }
 
     /// Every string the card draws, for the privacy check.
     var allText: [String] {
-        var text = [hardwareText, engineText, Self.projectURL, "MLXL3"]
+        var text = [hardwareText, engineText, Self.projectURL, "Trellis"]
         for entry in entries {
             text += [entry.model, entry.detail ?? "", Self.bits(entry.bits) ?? "", Self.speed(entry.decodeTps),
                      Self.speed(entry.prefillTps), Self.duration(entry.firstTokenSeconds), Self.tokens(entry.promptTokens),
@@ -215,7 +215,7 @@ struct BenchmarkCard: Identifiable, Equatable, Sendable {
     var fileName: String {
         let model = entries.count == 1 ? entries[0].model : "comparison"
         let safe = model.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0) ? Character($0) : "-" }
-        return "MLXL3-benchmark-\(String(safe).prefix(60)).png"
+        return "Trellis-benchmark-\(String(safe).prefix(60)).png"
     }
 }
 
@@ -261,7 +261,7 @@ struct BenchmarkCardView: View {
                 Image(nsImage: logo).renderingMode(.template).resizable().interpolation(.high)
                     .frame(width: 34, height: 34).foregroundStyle(Self.ink)
             }
-            Text("MLXL3").font(font(26, .semibold)).tracking(-0.5)
+            Text("Trellis").font(font(26, .semibold)).tracking(-0.5)
             Text(card.entries.count == 1 ? "LOCAL BENCHMARK" : "LOCAL COMPARISON")
                 .font(font(13, .semibold)).tracking(2.2).foregroundStyle(Self.quiet).padding(.leading, 8)
             Spacer()
@@ -404,7 +404,7 @@ struct BenchmarkCardSheet: View {
                 Button(action: save) { Label(L("Enregistrer…", "Save…"), systemImage: "square.and.arrow.down") }
                     .buttonStyle(.studio).accessibilityIdentifier("benchmarkCard.save")
                 if let shareURL, let png, let image = NSImage(data: png) {
-                    ShareLink(item: shareURL, preview: SharePreview("MLXL3 benchmark", image: Image(nsImage: image))) {
+                    ShareLink(item: shareURL, preview: SharePreview("Trellis benchmark", image: Image(nsImage: image))) {
                         Label(L("Partager…", "Share…"), systemImage: "square.and.arrow.up")
                     }
                     .buttonStyle(.studio(.primary)).accessibilityIdentifier("benchmarkCard.share")

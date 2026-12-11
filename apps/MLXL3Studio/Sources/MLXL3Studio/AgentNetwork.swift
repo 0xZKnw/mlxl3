@@ -244,7 +244,7 @@ enum AgentNetwork {
       "-q", "--silent", "--show-error", "--globoff", "--proto", "=https", "--max-redirs", "0",
       "--resolve", "\(target.host):443:\(pinned)", "--connect-timeout", "5",
       "--max-time", String(format: "%.1f", max(0.5, seconds)), "--max-filesize", String(limit),
-      "--noproxy", "*", "--user-agent", "MLXL3-Agent/1", "--output", output.path,
+      "--noproxy", "*", "--user-agent", "Trellis-Agent/1", "--output", output.path,
       "--write-out", "%{http_code}\n%{content_type}\n%{redirect_url}\n%{size_download}", "--", target.url,
     ]
     process.environment = ["PATH": "/usr/bin:/bin"]

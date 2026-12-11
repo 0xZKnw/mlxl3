@@ -130,7 +130,7 @@ enum MarkdownExport {
     static func render(_ conversation: ConversationSnapshot) -> String {
         var sections = ["# " + conversation.title.replacingOccurrences(of: "\n", with: " ")]
         for message in conversation.messages {
-            var text = "## " + (message.role == "user" ? "User" : "MLXL3") + "\n\n" + message.content
+            var text = "## " + (message.role == "user" ? "User" : "Trellis") + "\n\n" + message.content
             if let attachments = message.attachments, !attachments.isEmpty {
                 text += "\n\n" + attachments.map { "**Attachment:** " + $0.fileName }.joined(separator: "\n")
             }

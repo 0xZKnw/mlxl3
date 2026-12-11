@@ -1816,6 +1816,7 @@ fn run(cli: Cli) -> Result<()> {
                     "{}",
                     json!({
                         "model_type": checkpoint.model_type,
+                        "format": checkpoint.format_name(),
                         "module_count": checkpoint.modules.len(),
                         "size_bytes": checkpoint.size_bytes,
                     })
@@ -2430,6 +2431,7 @@ fn model_payload(name: &str, entry: &registry::ModelEntry) -> Result<Value> {
 
 #[cfg(all(feature = "mlx", feature = "chat"))]
 enum NativeChatModel {
+    Llama(Box<mlxl3_native::Llama>),
     Gemma4(mlxl3_native::gemma4::Gemma4),
     /// Inkling 2 Mini, its DSpark drafter when loaded, and the checkpoint directory of a drafter that can
     /// be loaded on demand (`mtp.safetensors` present and DSpark not disabled).
@@ -2622,6 +2624,9 @@ impl NativeChatModel {
         }
         let checkpoint = &checkpoint;
         match checkpoint.model_type.as_str() {
+            "llama" | "qwen3" => Ok(Self::Llama(Box::new(mlxl3_native::Llama::from_checkpoint(
+                checkpoint,
+            )?))),
             "qwen4_exp" => Ok(Self::Flash(Box::new(
                 mlxl3_native::qwen4::FlashNext::from_checkpoint(checkpoint)?,
             ))),
@@ -2670,6 +2675,7 @@ impl NativeChatModel {
 
     fn forward(&mut self, token: u32) -> Result<mlxl3_native::array::Array> {
         match self {
+            Self::Llama(model) => model.forward_tokens(&[token]),
             Self::Gemma4(model) => model.forward(token),
             Self::Inkling(model, ..) => model.forward(token),
             Self::Lfm2(model) => model.forward(&[token]),
@@ -2706,6 +2712,7 @@ impl NativeChatModel {
         }
         if tokens.len() >= 24 {
             return match self {
+                Self::Llama(model) => model.forward_tokens(tokens),
                 Self::Gemma4(model) if model.can_batch(tokens.len()) => {
                     model.forward_tokens(tokens)
                 }
@@ -2726,6 +2733,7 @@ impl NativeChatModel {
 
     fn forward_many_serial(&mut self, tokens: &[u32]) -> Result<mlxl3_native::array::Array> {
         match self {
+            Self::Llama(model) => return model.forward_tokens(tokens),
             Self::Qwen(model) => return model.prefill_serial(tokens),
             Self::Flash(model) => return model.forward_tokens(tokens),
             Self::FlashStreaming(model) => return model.forward_tokens(tokens),
@@ -2818,7 +2826,7 @@ impl NativeChatModel {
 
     fn prefill_chunk_size(&self) -> usize {
         match self {
-            Self::Gemma4(_) | Self::Lfm3(_) => 256,
+            Self::Llama(_) | Self::Gemma4(_) | Self::Lfm3(_) => 256,
             Self::Inkling(..) => 128,
             Self::Lfm2(model) if model.supports_batched_prefill() => 256,
             Self::Lfm2(model) if model.uses_moe_exact_prefill() => 8,
@@ -2834,6 +2842,7 @@ impl NativeChatModel {
 
     fn context_limit(&self) -> i32 {
         match self {
+            Self::Llama(model) => model.context_limit(),
             Self::Gemma4(model) => model.context_limit(),
             Self::Inkling(model, ..) => model.context_limit(),
             Self::Lfm2(model) => model.context_limit(),
@@ -2849,6 +2858,7 @@ impl NativeChatModel {
 
     fn reset(&mut self) {
         match self {
+            Self::Llama(model) => model.reset(),
             Self::Gemma4(model) => model.reset(),
             Self::Inkling(model, draft, _) => {
                 model.reset();
@@ -2926,7 +2936,8 @@ impl NativeChatModel {
                 }
             }
             Self::Inkling(model, ..) => model.eval_state()?,
-            Self::Gemma4(_)
+            Self::Llama(_)
+            | Self::Gemma4(_)
             | Self::Ling(_)
             | Self::MiniCpm5(_)
             | Self::Qwen4(_)
@@ -2990,6 +3001,7 @@ impl NativeChatModel {
 
     fn name(&self) -> &'static str {
         match self {
+            Self::Llama(model) => model.name(),
             Self::Gemma4(_) => "Gemma 4",
             Self::Inkling(..) => "Inkling 2 Mini",
             Self::Lfm2(_) => "LFM2",

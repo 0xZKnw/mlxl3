@@ -121,7 +121,7 @@ struct StudioView: View {
                    "The Agent wants to run in your folder a command that cannot be undone:")
                  + "\n\n" + (request.command.count > 600 ? String(request.command.prefix(600)) + "…" : request.command))
         }
-        .alert(L("MLXL3", "MLXL3"), isPresented: Binding(get: { studio.featureError != nil }, set: { if !$0 { studio.featureError = nil } })) {
+        .alert(L("Trellis", "Trellis"), isPresented: Binding(get: { studio.featureError != nil }, set: { if !$0 { studio.featureError = nil } })) {
             Button("OK") { studio.featureError = nil }
         } message: { Text(studio.featureError ?? "") }
         .alert(L("Sauvegarde des conversations", "Conversation storage"), isPresented: Binding(

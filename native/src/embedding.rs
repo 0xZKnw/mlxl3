@@ -4,6 +4,11 @@ use anyhow::{Context, Result, ensure};
 
 pub enum Embedding {
     Dense(Array),
+    Fitq {
+        shape: [i32; 2],
+        matrix: Box<crate::trellis::fitq::gpu::Matrix>,
+        dtype: Dtype,
+    },
     Packed {
         shape: [i32; 2],
         main: Array,
@@ -13,6 +18,29 @@ pub enum Embedding {
 }
 
 impl Embedding {
+    pub(crate) fn fitq(
+        cp: &crate::checkpoint::Checkpoint,
+        prefix: &str,
+        shape: [i32; 2],
+        dtype: Dtype,
+    ) -> Result<Option<Self>> {
+        let Some(s) = cp.fitq(prefix) else {
+            return Ok(None);
+        };
+        ensure!(
+            [s.output as i32, s.input as i32] == shape
+                && matches!(
+                    s.kind,
+                    crate::trellis::fitq::Kind::Int8Row | crate::trellis::fitq::Kind::PackedRow
+                ),
+            "invalid FITQ embedding {prefix}"
+        );
+        Ok(Some(Self::Fitq {
+            shape,
+            matrix: Box::new(crate::trellis::fitq::gpu::Matrix::load(cp, prefix, s)?),
+            dtype,
+        }))
+    }
     pub fn new(weight: Array, packed: bool) -> Result<Self> {
         if !packed {
             return Ok(Self::Dense(weight));
@@ -44,7 +72,7 @@ impl Embedding {
     pub fn shape(&self) -> &[i32] {
         match self {
             Self::Dense(a) => a.shape(),
-            Self::Packed { shape, .. } => shape,
+            Self::Packed { shape, .. } | Self::Fitq { shape, .. } => shape,
         }
     }
 
@@ -52,6 +80,14 @@ impl Embedding {
     pub fn retained_bytes(&self) -> Result<usize> {
         match self {
             Self::Dense(a) => a.retained_bytes(),
+            Self::Fitq { matrix, .. } => {
+                let mut arrays = vec![];
+                matrix.collect(&mut arrays);
+                arrays.iter().try_fold(0usize, |n, a| {
+                    n.checked_add(a.retained_bytes()?)
+                        .context("FITQ embedding size overflow")
+                })
+            }
             Self::Packed {
                 main,
                 offsets,
@@ -71,6 +107,10 @@ impl Embedding {
     pub fn take(&self, ids: &Array, axis: i32) -> Result<Array> {
         match self {
             Self::Dense(a) => a.take(ids, axis),
+            Self::Fitq { matrix, dtype, .. } => {
+                ensure!(axis == 0, "invalid FITQ embedding axis");
+                matrix.take(ids, *dtype)
+            }
             Self::Packed {
                 shape,
                 main,
