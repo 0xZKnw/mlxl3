@@ -182,6 +182,7 @@ pub(crate) mod icon {
     pub const PLAY: char = '\u{EB2C}';
     pub const WARNING: char = '\u{EA6C}';
     pub const DOWNLOAD: char = '\u{F01A}';
+    pub const EJECT: char = '\u{F052}';
     pub const FOLDER: char = '\u{EA83}';
     pub const FOLDER_ADD: char = '\u{EAF7}';
     pub const CLOSE: char = '\u{EA76}';
@@ -572,8 +573,7 @@ fn model_pill(s: &State, p: &Palette) -> El {
         EngineState::Failed(_) => (srgb(0.95, 0.36, 0.33), s.ws.model.clone().unwrap_or_else(|| l("Moteur", "Engine").into())),
         EngineState::Idle => (p.quiet(), s.ws.model.clone().unwrap_or_else(|| l("Choisir un modèle", "Choose a model").into())),
     };
-    // `.disabled(composerBusy || localServer.active)`.
-    let locked = s.composer_busy() || s.serve.server.active();
+    let locked = s.composer_busy() || s.server_holds_model();
     row().key("model").role("button").label("Model").h(30.0).px(10.0).gap(7.0).center_y().radius(8.0).max_w(260.0)
         .hover_fill(p.c(0.075)).press_fill(p.c(0.11)).disabled(locked).opacity(if locked { 0.45 } else { 1.0 })
         .child(el().size(7.0, 7.0).radius(3.5).fill(dot))
@@ -586,11 +586,11 @@ fn model_pill(s: &State, p: &Palette) -> El {
             }
             if s.chat_models().next().is_none() { menu = menu.item(PopupItem::new("none", l("Aucun modèle installé", "No models installed")).enabled(false)) }
             menu = menu.separator()
-                .item(PopupItem::new("eject", l("Décharger le modèle", "Unload model")).enabled(matches!(s.engine, EngineState::Ready { .. } | EngineState::Loading(_))))
+                .item(PopupItem::new("eject", l("Décharger le modèle", "Unload model")).enabled(s.unload_control() == crate::model_controls::Unload::Ready))
                 .item(PopupItem::new("reload", l("Recharger", "Reload")))
                 .item(PopupItem::new("manage", l("Gérer les modèles", "Manage models")));
             tx.popup_menu(menu, "model", |s: &mut State, picked, _| match picked {
-                Some("eject") => s.eject(),
+                Some("eject") if s.unload_control() == crate::model_controls::Unload::Ready => s.eject(),
                 Some("reload") => s.refresh_models(),
                 Some("manage") => s.open_models(),
                 Some(id) if id.starts_with("m:") => s.choose_model(&id[2..]),
@@ -646,7 +646,18 @@ fn toolbar(s: &State, p: &Palette) -> El {
         .child(text(title).font(style(if p.graphite { 13.0 } else { 12.0 }, 500.0)).color(if p.graphite { p.ink } else { p.secondary() }).truncate().shrink());
     if s.page == Page::Agent { bar = bar.child(folder_menu(s, p)) }
     bar = bar.child(el().grow(1.0));
-    if s.page != Page::Decision { bar = bar.child(model_pill(s, p)) }
+    if s.page != Page::Decision {
+        bar = bar.child(model_pill(s, p));
+        let unload = s.unload_control();
+        if unload != crate::model_controls::Unload::Hidden {
+            let busy = unload == crate::model_controls::Unload::Busy;
+            bar = bar.child(control("unload-model", l("Décharger le modèle", "Unload model"), icon::EJECT, 12.0, p)
+                .disabled(busy).opacity(if busy { 0.45 } else { 1.0 })
+                .on_press(|s: &mut State| {
+                    if s.unload_control() == crate::model_controls::Unload::Ready { s.eject() }
+                }));
+        }
+    }
     // `HStack(spacing: 3)`: display, the acceleration badges, then the inspector.
     let mut controls = row().gap(3.0).center_y();
     if s.page != Page::Decision { controls = controls.child(crate::settings::display_control(s, p)) }
@@ -1130,7 +1141,7 @@ fn chat(s: &State, p: &Palette) -> El {
             let live = live_id.as_deref() == Some(m.id.as_str());
             let open = s.expanded.contains(&m.id);
             let last = i + 1 == c.messages.len();
-            let copied = s.copied.as_ref().filter(|(k, until)| k.ends_with(m.id.as_str()) && s.clock < *until).map(|(k, _)| k.clone());
+            let copied = s.copied.as_ref().filter(|(k, until)| k.contains(m.id.as_str()) && s.clock < *until).map(|(k, _)| k.clone());
             let ready = matches!(s.engine, EngineState::Ready { .. });
             let version = (m.content.len(), m.thinking.len(), m.error.is_some(), m.stats.is_some(), live, open, p.dark, p.graphite,
                 s.thought_for.get(&m.id).map(|t| t.round() as u64), (last, copied, s.generating(), ready, crate::i18n::french()),
@@ -1140,7 +1151,9 @@ fn chat(s: &State, p: &Palette) -> El {
             // Math renders on Rune's worker: the row builds again when a formula it drew is ready.
             let key = format!("msg-{}", m.id);
             let math = rune_kit::math::version(&key);
-            memo(key.clone(), (version, math), || rune_kit::math::collect(&key, || message(s, m, live, last, &p)))
+            // A status or a tool result can change while both text lengths stay the same.
+            let activity = live.then(|| (s.revision, s.clock.floor() as u64));
+            memo(key.clone(), (version, math, activity), || rune_kit::math::collect(&key, || message(s, m, live, last, &p)))
         });
     col().key("conversation").w_full().grow(1.0).min_h(0.0)
         .child(col().key("messages").w_full().grow(1.0).min_h(0.0).items_center()

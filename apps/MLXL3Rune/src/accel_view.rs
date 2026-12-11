@@ -53,8 +53,9 @@ pub fn toolbar_controls(s: &State, p: &Palette) -> Vec<El> {
     let a = &s.accel;
     let mut out = Vec::new();
     if s.mtp_visible() {
-        let value = if a.mtp_error.is_some() { "!" } else if !a.mtp_remembered { "Off" } else if a.mtp_enabled && !a.mtp_downloading { "On" } else { "Auto" };
-        let busy = a.mtp_downloading || s.tuning_mtp();
+        let awaiting_server = s.pi.load.is_some() && a.mtp_remembered;
+        let busy = a.mtp_downloading || s.tuning_mtp() || awaiting_server;
+        let value = if a.mtp_error.is_some() { "!" } else if !a.mtp_remembered { "Off" } else if awaiting_server { "…" } else if a.mtp_enabled && !busy { "On" } else { "Auto" };
         let status = if a.mtp_error.is_some() { l("Erreur", "Error") } else if busy { l("En cours", "In progress") }
             else if !a.mtp_remembered { l("Désactivé", "Off") } else if a.mtp_enabled { l("Activé", "On") } else { l("En attente", "Pending") };
         let color = if a.mtp_error.is_some() { orange(p) } else if a.mtp_remembered { p.tint } else { p.quiet() };

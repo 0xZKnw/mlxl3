@@ -466,10 +466,9 @@ impl State {
     /// Tune is not ported: no depth Tune ever runs here.
     pub fn mtp_visible(&self) -> bool { !(self.dspark_visible() && !self.mtp_available() && !self.tuning_mtp()) }
 
-    /// `mtpBuiltIn` (the Agent model server is not ported).
+    /// `mtpBuiltIn` for both the chat bridge and the Agent model server.
     pub fn mtp_builtin(&self) -> bool {
-        let t = self.model_type();
-        t == "qwen4_exp" || self.accel.caps.mtp_builtin || (t == "qwen4_moe" && self.accel.caps.mtp_supported.is_none())
+        crate::model_controls::builtin_mtp(&self.model_type(), self.accel.caps.mtp_builtin, self.pi_agent_active(), self.accel.caps.mtp_supported)
     }
 
     pub fn mtp_effective_head(&self) -> String {
@@ -673,6 +672,11 @@ impl State {
     /// The `ready` event: the engine's capabilities, the saved depths, then what was on.
     pub fn accel_ready(&mut self, caps: Caps) {
         self.accel.caps = caps;
+        // The Agent server already applied the launch arguments and reported its actual state.
+        if self.pi_agent_active() {
+            self.accel.mtp_depth = 1;
+            return;
+        }
         self.accel.dspark_enabled = dspark_switch(self.dspark_preference(), self.accel.caps.dspark_default);
         if self.mtp_builtin() { self.accel.mtp_enabled = false }
         self.restore_mtp_selection();
@@ -748,6 +752,7 @@ impl State {
             self.accel.mtp_head_path = model.clone();
             if let Some(d) = self.defaults.as_ref() { d.set_string(K_MTP_HEAD, &model); d.set_string(&format!("studio.mtpHead.{model}"), &model) }
             self.activate_mtp();
+            if self.pi_agent_active() { self.load_model(); return }
             if !self.accel.caps.mtp_configure_supported { return }
         }
         self.accel.mtp_error = None;
@@ -804,6 +809,7 @@ impl State {
 
     fn mtp_head_ready(&mut self, path: String) {
         self.activate_mtp();
+        if self.pi_agent_active() { self.load_model(); return }
         if self.accel.caps.mtp_configure_supported {
             match self.configure_mtp(true, &path) {
                 Ok(()) => self.accel.mtp_stage = Some(Stage::Configure),
@@ -829,6 +835,7 @@ impl State {
         self.accel.mtp_enabled = false;
         self.remember_mtp(false);
         self.save_mtp_selection();
+        if self.pi_agent_active() { self.load_model(); return }
         if self.accel.caps.mtp_configure_supported && self.bridge.is_some()
             && let Err(e) = self.configure_mtp(false, "") { self.accel.mtp_error = Some(e) }
     }
@@ -1452,6 +1459,7 @@ impl State {
         if a.mtp_downloading { return l("Préparation en cours…", "Preparing…").into() }
         if a.mtp_error.is_some() { return l("Activation à vérifier", "Activation needs attention").into() }
         if self.generating() { return if a.mtp_active == Some(true) { l("Actif", "Active") } else { l("Décodage normal", "Ordinary decoding") }.into() }
+        if self.pi.load.is_some() && a.mtp_remembered { return l("Activation en cours…", "Enabling…").into() }
         if a.mtp_enabled { return l("Prêt", "Ready").into() }
         if a.mtp_remembered { return l("Sera activé au chargement", "Will enable on model load").into() }
         l("Désactivé", "Off").into()

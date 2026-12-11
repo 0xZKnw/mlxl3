@@ -4,6 +4,54 @@ use serde_json::json;
 
 use super::*;
 
+#[test]
+fn the_rendered_chat_updates_during_prefill_and_exposes_tool_details_and_unload() {
+    use crate::{Active, EngineState, engine::Event, store::Conversation};
+    use rune::{Env, Runtime};
+
+    crate::i18n::set_french(false);
+    let mut s = State::default();
+    s.accel.dry_run = true;
+    let mut c = Conversation::new("Test");
+    let reply = Message::new("assistant", "");
+    let active = Active { conversation: c.id.clone(), message: reply.id.clone(), request_id: "test".into(), started: 0.0 };
+    c.messages = vec![Message::new("user", "hello"), reply];
+    s.selected = Some(c.id.clone());
+    s.ws.conversations.push(c);
+    s.active = Some(active.clone());
+    s.engine = EngineState::Ready { model: "Test".into(), context_limit: Some(4096), info: Default::default() };
+    let mut ui = Runtime::new(s, crate::view::view, (1180.0, 780.0), Env::default());
+    let shows = |ui: &Runtime<State>, text: &str| ui.elements().iter().any(|e| e.text.as_deref() == Some(text));
+    ui.frame(0.0);
+    assert!(shows(&ui, "Preparing response"));
+    let _ = ui.try_click("unload-model");
+    assert!(ui.state.active.is_some(), "a busy toolbar must not interrupt a turn");
+    let event = |text: &str| Event::Status { request_id: "test".into(), text: text.into(), phase: Some("prefill".into()) };
+    for (second, label) in [(1.0, "Reading context · 8 / 32"), (2.0, "Reading context · 16 / 32")] {
+        ui.update(|s, _| { s.clock = second; s.apply(event(label)); });
+        ui.frame(second);
+        assert!(shows(&ui, label), "{label}");
+    }
+    ui.update(|s, _| s.clock = 4.0);
+    ui.frame(4.0);
+    assert!(shows(&ui, "3 s"), "elapsed time advances without a token");
+    ui.update(|s, _| {
+        s.apply(Event::ToolStart { request_id: "test".into(), id: "call".into(), server: Some("pi".into()), name: "read".into(), arguments: Some(r#"{"path":"test.txt"}"#.into()) });
+        s.apply(Event::ToolResult { request_id: "test".into(), id: "call".into(), result: Some("verified output".into()), error: false });
+        s.apply(Event::Complete { request_id: "test".into(), stats: None, answer: Some("Done".into()), stop_reason: None, context_full: false });
+    });
+    ui.frame(4.1);
+    assert!(shows(&ui, "Read the context · 16 / 32"));
+    let tool_button = ui.elements().into_iter().filter_map(|e| e.key).find(|k| k.starts_with(&format!("tool-{}-", active.message))).unwrap();
+    ui.click(&tool_button);
+    ui.frame(4.2);
+    assert!(shows(&ui, "verified output"));
+    ui.click("unload-model");
+    ui.frame(4.3);
+    assert!(matches!(ui.state.engine, EngineState::Idle));
+    assert!(!ui.elements().iter().any(|e| e.key.as_deref() == Some("unload-model")));
+}
+
 fn message(extra: serde_json::Value, thinking: &str, content: &str) -> Message {
     let mut m = Message::new("assistant", content);
     m.id = "M".into();
@@ -77,7 +125,7 @@ fn long_sections_offer_show_all() {
 #[test]
 fn the_next_step_is_awaited_after_a_finished_tool() {
     let tool = |state| ToolActivity { id: "t".into(), server_name: None, tool_name: "read".into(), state, result: None, arguments: None };
-    let p = vec![Part { id: "1".into(), kind: PartKind::Tool, text: String::new(), tool_id: Some("t".into()), elapsed: None, interrupted: false, started: None }];
+    let p = vec![Part { id: "1".into(), kind: PartKind::Tool, text: String::new(), phase: None, tool_id: Some("t".into()), elapsed: None, interrupted: false, started: None }];
     assert!(awaiting_next_step(true, &p, &[tool(ToolState::Complete)]));
     assert!(awaiting_next_step(true, &p, &[tool(ToolState::Failed)]));
     assert!(awaiting_next_step(true, &p, &[]), "an unknown tool is not running");

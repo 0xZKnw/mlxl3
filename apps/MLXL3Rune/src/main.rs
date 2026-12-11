@@ -36,6 +36,7 @@ mod image_store;
 mod image_view;
 mod models;
 mod model_format;
+mod model_controls;
 mod models_view;
 mod server;
 mod server_view;
@@ -893,6 +894,10 @@ impl State {
         self.accel_eject();
     }
 
+    pub fn unload_control(&self) -> model_controls::Unload {
+        model_controls::Unload::control(self.can_eject(), self.composer_busy(), self.server_holds_model())
+    }
+
     /// Starts `mlxl3 bridge` for the chosen model; false when there is nothing to load.
     pub fn load_model(&mut self) -> bool {
         if self.server_holds_model() { return false }
@@ -1151,6 +1156,7 @@ impl AuroraState for State {
 
 /// Engine events and history saves.
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let previous_second = s.clock.floor();
     s.clock = now;
     s.stats.frame(now);
     let mut changed = false;
@@ -1160,6 +1166,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         let events = inbox.drain();
         changed |= !events.is_empty();
         for e in events { s.apply(e) }
+    }
+    if s.page == Page::Agent && s.active.as_ref().is_some_and(|a| Some(&a.conversation) == s.selected.as_ref()) {
+        // Prefill and tool calls can be silent for seconds between engine events.
+        tx.wake_after(Duration::from_secs_f64(1.0 - now.fract()));
+        changed |= previous_second != now.floor();
     }
     if s.quit_requested { s.quit_requested = false; tx.quit() }
     s.tray_sync();
@@ -2077,10 +2088,8 @@ fn scene_lab_compare_done(s: &mut State) {
 }
 fn scene_lab_compare_empty(s: &mut State) { scene_lab(s); s.models.clear(); s.lab.page = lab_view::LabPage::Compare }
 
-fn initial() -> State {
+fn open_history(path: PathBuf, import: bool) -> State {
     let mut s = State::default();
-    let path = store::default_path();
-    let import = std::env::var_os("MLXL3_CONVERSATIONS_PATH").is_none() && path != store::app_history_path();
     let (ws, warning) = store::open(&path, import);
     s.system_prompt = TextEdit::new(ws.system_prompt.clone());
     s.ws = ws;
@@ -2088,12 +2097,20 @@ fn initial() -> State {
     s.restore_sampling();
     s.warning = warning;
     s.path = Some(path);
-    s.selected = s.ws.selected.clone().filter(|id| s.ws.conversations.iter().any(|c| &c.id == id));
+    // Launch on the same empty composer as ⌘N. Saved drafts still belong to their conversations.
+    s.ws.selected = None;
     s.restore_drafts();
     // The unified app keeps every conversation as an Agent task (`StudioModel.adopted`).
     for c in &mut s.ws.conversations { c.agent = Some(true) }
     let mut seen = HashSet::new();
     s.recent_folders = s.history().iter().filter_map(|&i| s.ws.conversations[i].agent_folder.clone()).filter(|f| seen.insert(f.clone())).take(6).collect();
+    s
+}
+
+fn initial() -> State {
+    let path = store::default_path();
+    let import = std::env::var_os("MLXL3_CONVERSATIONS_PATH").is_none() && path != store::app_history_path();
+    let mut s = open_history(path, import);
     s.autoload = std::env::var_os("MLXL3_RUNE_NO_AUTOLOAD").is_none();
     if let Some(d) = defaults::Defaults::app() { s.load_preferences(d) }
     s.accel_launch();
