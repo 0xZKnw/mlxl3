@@ -24,11 +24,15 @@ A simulated replay of 31 UTF-8 fragments produced 13 text updates, up from 7 on 
 
 Six focused tests passed on the release source, covering streaming, bridge wakeups and update channels. The [streaming PR](https://github.com/0xZKnw/mlxl3/pull/291) passed 305 local tests with 30 ignored. Kani checked the timing decision in isolation. The mounted DMG passed integrity, signature, architecture, version and runtime manifest checks. The packaged app rendered the streaming scene, the engine listed models and pi started. Two missing object files may limit crash symbolication in psm and blake3.
 
+The [Windows build and checks](https://github.com/0xZKnw/mlxl3/actions/runs/48883195059) passed. The downloaded installer matches its SHA-256 file. Installation on a Windows PC was not tested locally.
+
 ## Source and downloads
 
 - [Desktop source](https://github.com/0xZKnw/mlxl3/commit/2132fe08e0ed99bc9cfea346dea339be3e63a1be) `2132fe08e0ed99bc9cfea346dea339be3e63a1be`.
 - The bundled engine is unchanged from Beta 4. Version 2.0.65 reports `cc7987469daf-dirty`. SHA-256 `ae85fd6de1c0722ec9dc38fcbe288cce4527c0ca41ab5d08092b79d683dc1339`.
 - [MLXL3-Desktop-v3.0.0-beta.5-b124-Apple-Silicon.dmg](https://github.com/0xZKnw/mlxl3/releases/download/v3.0.0-beta.5/MLXL3-Desktop-v3.0.0-beta.5-b124-Apple-Silicon.dmg) · 164,628,516 bytes · SHA-256 `5414d92e6a9616b171b81ac8f9b259e08f9f934b69d66b2feb3c5b28ea139301`.
+- [MLXL3-Desktop-v3.0.0-beta.5-Windows-x64-setup.exe](https://github.com/0xZKnw/mlxl3/releases/download/v3.0.0-beta.5/MLXL3-Desktop-v3.0.0-beta.5-Windows-x64-setup.exe) · 26,014,387 bytes · SHA-256 `6445bf2db72dc054f8afec463ec11c5b1b91f28479a75ae20a50d695848b9bdd`.
+- [MLXL3-Desktop-v3.0.0-beta.5-Windows-x64-setup.exe.sha256](https://github.com/0xZKnw/mlxl3/releases/download/v3.0.0-beta.5/MLXL3-Desktop-v3.0.0-beta.5-Windows-x64-setup.exe.sha256) · 115 bytes · SHA-256 `616f48dba47e6d27108c81f2e60586bca8e71c96bb26fcf2d0207df8b92cb580`.
 
 ## Acknowledgements
 
