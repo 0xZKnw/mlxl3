@@ -247,20 +247,35 @@ impl Matrix {
             crate::trellis::row_batch(rows, enabled && s.input.is_multiple_of(128))
                 .context("empty FITQ activation")?;
         let header = format!("#define BATCH {batch}u\n{}", self.header);
+        let tile = crate::trellis::q4_dense::g32_tile_grid(rows, s.output as i32)
+            .filter(|_| enabled && batch == 4 && crate::trellis::p0_enabled());
+        let (name, body, grid) = if let Some(grid) = tile
+            && crate::array::is_m5_gpu()?
+        {
+            (
+                "trellis_fitq_tile_8x4",
+                include_str!("../../../shaders/q4_fitq_dense_tile.metal"),
+                grid,
+            )
+        } else if batch == 1 {
+            ("trellis_fitq_matmul", DOT, [32, s.output as i32, groups])
+        } else {
+            (
+                "trellis_fitq_q4_rows",
+                DOT_ROWS,
+                [32, s.output as i32, groups],
+            )
+        };
         let mut y = metal_kernel(
-            if batch == 1 {
-                "trellis_fitq_matmul"
-            } else {
-                "trellis_fitq_q4_rows"
-            },
+            name,
             &["x", "packed"],
             &["y"],
             &header,
-            if batch == 1 { DOT } else { DOT_ROWS },
+            body,
             &[v, &self.streams],
             &[vec![rows, s.output as i32]],
             &[Dtype::Float32],
-            [32, s.output as i32, groups],
+            grid,
             [32, 1, 1],
         )?
         .remove(0)

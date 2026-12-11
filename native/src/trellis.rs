@@ -430,3 +430,7 @@ pub(crate) fn q4_fast_path() -> bool {
     static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FAST.get_or_init(|| std::env::var("TRELLIS_Q4_REFERENCE").as_deref() != Ok("1"))
 }
+
+mod q4_prefill;
+#[cfg(feature = "mlx")]
+pub(crate) use q4_prefill::{p0_enabled, route_tiles_16};

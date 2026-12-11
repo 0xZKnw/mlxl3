@@ -1,5 +1,5 @@
-//! Dense Qwen4 projections. One 32-lane SIMD group owns a column of up to
-//! four tokens. Keep the same increasing-K FMA chain and reduction per row.
+//! Dense Qwen4 projections. Preserve the increasing-K FMA chain per SIMD lane
+//! and the final reduction, even on the M5 8-token by 4-channel path.
 #[cfg(feature = "mlx")]
 use crate::{
     array::{Array, Dtype, metal_kernel},
@@ -21,6 +21,35 @@ pub(crate) fn row_batch(rows: i32, enabled: bool) -> Option<(i32, i32)> {
         1
     };
     Some((batch, 1 + (rows - 1) / batch))
+}
+
+/// M5 prefill tile. Four full output columns are required; only the token axis is padded.
+#[cfg(any(feature = "mlx", test, kani))]
+pub(super) fn g32_tile_grid(rows: i32, columns: i32) -> Option<[i32; 3]> {
+    (rows >= 16 && columns >= 4 && columns % 4 == 0).then(|| [32, columns / 4, 1 + (rows - 1) / 8])
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn q4_g32_prefill_tiles_cover_matrix_bounds() {
+    let (rows, cols): (i32, i32) = kani::any();
+    let result = g32_tile_grid(rows, cols);
+    assert_eq!(result.is_some(), rows >= 16 && cols >= 4 && cols % 4 == 0);
+    if let Some([lanes, y, z]) = result {
+        assert_eq!(lanes, 32);
+        assert_eq!(y * 4, cols);
+        assert!(i64::from(z - 1) * 8 < i64::from(rows) && i64::from(z) * 8 >= i64::from(rows));
+        let (r, c): (i32, i32) = kani::any();
+        if (0..rows).contains(&r) && (0..cols).contains(&c) {
+            assert!(r / 8 < z && c / 4 < y);
+            assert_eq!(r / 8 * 8 + r % 8, r);
+            assert_eq!(c / 4 * 4 + c % 4, c);
+        }
+        kani::cover!(rows % 8 == 1);
+        kani::cover!(rows == i32::MAX);
+    }
+    kani::cover!(cols > 4 && cols % 4 != 0 && rows >= 16);
+    kani::cover!(rows < 16 && cols == 4);
 }
 
 #[cfg(kani)]
@@ -111,6 +140,28 @@ impl Q8 {
         *shape.last_mut().unwrap() = self.output;
         let v = x.reshape(&[-1, self.input])?;
         let rows = v.shape()[0];
+        if enabled
+            && super::p0_enabled()
+            && let Some(grid) = g32_tile_grid(rows, self.output)
+            && crate::array::is_m5_gpu()?
+        {
+            let header = format!("#define IN {}u\n#define OUT {}u\n", self.input, self.output);
+            return metal_kernel(
+                "trellis_q4_g32_tile_8x4",
+                &["x", "q", "s"],
+                &["y"],
+                &header,
+                include_str!("../../shaders/q4_dense_g32_tile.metal"),
+                &[&v, &self.weights, &self.scales],
+                &[vec![rows, self.output]],
+                &[Dtype::Float32],
+                grid,
+                [32, 1, 1],
+            )?
+            .remove(0)
+            .reshape(&shape)?
+            .astype(x.dtype());
+        }
         let (batch, groups) = row_batch(rows, enabled).context("empty Q8 activation")?;
         let header = format!(
             "#define IN {}u\n#define OUT {}u\n#define BATCH {batch}u\n",
@@ -166,6 +217,20 @@ fn q4_dense_prefill_grid_includes_each_tail_once() {
     }
 }
 
+#[test]
+fn g32_grid_admits_whole_channel_tiles_and_masks_token_tail() {
+    for (rows, columns, grid) in [
+        (15, 2048, None),
+        (16, 3, None),
+        (17, 7, None),
+        (17, 8, Some([32, 2, 3])),
+        (512, 8192, Some([32, 2048, 64])),
+        (i32::MAX, 4, Some([32, 1, 268435456])),
+    ] {
+        assert_eq!(g32_tile_grid(rows, columns), grid);
+    }
+}
+
 #[cfg(all(test, feature = "mlx"))]
 mod tests {
     use super::*;
@@ -199,7 +264,7 @@ mod tests {
             );
             Ok(())
         };
-        let sizes = [1, 2, 3, 4, 7, 16, 33, 64];
+        let sizes = [1, 2, 3, 4, 7, 15, 16, 17, 33, 64];
         if let Some(s) = cp.fitq(key) {
             let a = Matrix::load(&cp, key, s)?;
             let zkey = "model.language_model.layers.0.linear_attn.in_proj_z";
@@ -212,6 +277,49 @@ mod tests {
                 ensure!(
                     z.project(&t, &v, true)?.to_bytes()?
                         == z.project(&t, &z.prepare(&t)?, false)?.to_bytes()?
+                );
+            }
+            for (name, width, outputs, dtype) in [
+                (
+                    "attn_hyper_connection.input_mix_weight_down",
+                    8192,
+                    256,
+                    Dtype::Float32,
+                ),
+                (
+                    "attn_hyper_connection.input_mix_weight_up",
+                    256,
+                    8192,
+                    Dtype::Float32,
+                ),
+                ("linear_attn.out_proj", 4096, 2048, Dtype::Float16),
+            ] {
+                let key = format!("model.language_model.layers.0.{name}");
+                let a = Matrix::load(
+                    &cp,
+                    &key,
+                    cp.fitq(&key).context("missing FITQ dense matrix")?,
+                )?;
+                let t = Array::from_f32(
+                    &(0..17 * width)
+                        .map(|i| (i % 113) as f32 / 64. - 0.75)
+                        .collect::<Vec<_>>(),
+                    &[17, width],
+                )?
+                .astype(dtype)?;
+                let expected = a.project(&t, &a.prepare(&t)?, false)?;
+                let got = a.forward(&t)?;
+                let v = got.astype(Dtype::Float32)?.to_f32()?;
+                ensure!(
+                    got.shape() == [17, outputs]
+                        && v.len() == 17 * outputs as usize
+                        && v.iter().all(|z| z.is_finite())
+                        && v.iter().any(|z| z.abs() > 0.001),
+                    "invalid {name} output"
+                );
+                ensure!(
+                    got.to_bytes()? == expected.to_bytes()?,
+                    "FITQ {name} tile diverged"
                 );
             }
         } else {

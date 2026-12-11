@@ -1,6 +1,8 @@
 {
   "baseline_sha": "f3f2c1d5e564cacf1b2bf2675bf972c8fc4f3ea6",
   "required_harnesses": [
+    "trellis::q4_prefill::q4_segment_capacity_covers_every_expert",
+    "trellis::q4_dense::q4_g32_prefill_tiles_cover_matrix_bounds",
     "trellis::exlr8::qwen4::proofs::exlr8_grouped_routes_cover_the_tail",
     "convert_qwen_flash::ngrams::packed_rows::nf4_wire_indices_are_lossless_and_in_bounds",
     "convert_qwen_flash::ngrams::packed_rows::fitq_row_offsets_are_bounded_and_aligned",

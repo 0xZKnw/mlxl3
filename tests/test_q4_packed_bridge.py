@@ -103,7 +103,7 @@ class MemoryBridge(driver.Wire):
 
 
 class PackedBridgeTest(unittest.TestCase):
-    def run_fixture(self, directory, fault):
+    def run_fixture(self, directory, fault, *options):
         model = Path(directory)
         (model / "tokenizer.json").write_text("{}")
         output = model / "report"
@@ -114,6 +114,7 @@ class PackedBridgeTest(unittest.TestCase):
             self.assertEqual(kwargs["env"]["MLXL3_QWEN4_PREFIX_STORE"], "0")
             process = Mock(pid=42, returncode=0, stdin=io.BytesIO(), stdout=io.BytesIO())
             process.reference = kwargs["env"]["TRELLIS_Q4_REFERENCE"]
+            process.p0 = kwargs["env"]["TRELLIS_Q4_P0"]
             process.fault = fault
             process.wait.return_value = 0
             binaries.append(process)
@@ -135,8 +136,12 @@ class PackedBridgeTest(unittest.TestCase):
             "128",
             "--tokens",
             "4",
+            *options,
         ]
         with contextlib.ExitStack() as stack:
+            stack.enter_context(
+                patch.dict(driver.os.environ, TRELLIS_Q4_REFERENCE="1", TRELLIS_Q4_P0="1")
+            )
             stack.enter_context(patch.object(sys, "argv", args))
             stack.enter_context(
                 patch.dict(sys.modules, tokenizers=SimpleNamespace(Tokenizer=Tokenizer))
@@ -155,11 +160,27 @@ class PackedBridgeTest(unittest.TestCase):
         self.assertEqual(kill.call_count, int(status != 0))
         return status, json.loads((output / "report.json").read_text()), binaries
 
+    def test_packed_baseline_assigns_p0_by_arm_and_reports_effective_flags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            status, report, binaries = self.run_fixture(
+                directory, None, "--baseline", "packed", "--order", "BA"
+            )
+        self.assertEqual((status, report["baseline"], report["parity"]), (0, "packed", True))
+        self.assertEqual([(p.reference, p.p0) for p in binaries], [("0", "1"), ("0", "0")])
+        self.assertEqual([r["arm"] for r in report["runs"]], ["B", "A"])
+        for run, p0 in zip(report["runs"], ("1", "0"), strict=True):
+            expected = {"TRELLIS_Q4_REFERENCE": "0", "TRELLIS_Q4_P0": p0}
+            self.assertEqual(run["flags"], expected)
+            for name, value in expected.items():
+                self.assertEqual(report["preset"][f"arm_{run['arm']}_{name}"], value)
+
     def test_paired_qualification_uses_reference_and_persists_ids(self):
         with tempfile.TemporaryDirectory() as directory:
             status, report, binaries = self.run_fixture(directory, None)
             self.assertEqual(status, 0)
             self.assertEqual([p.reference for p in binaries], ["1", "0"])
+            self.assertEqual([p.p0 for p in binaries], ["0", "0"])
+            self.assertEqual(report["baseline"], "reference")
             self.assertEqual((report["status"], report["parity"]), ("complete", True))
             self.assertEqual(report["summary"]["128"]["median_prefill_tps_gain_pct"], 0)
             for run in report["runs"]:

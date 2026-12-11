@@ -4008,7 +4008,7 @@
   },
   "native/src/trellis.rs": {
     ".transpose": 1,
-    "mlx": 4
+    "mlx": 5
   },
   "native/src/trellis/exlr8.rs": {
     ".transpose": 2,
@@ -4018,20 +4018,24 @@
     "mlx": 4
   },
   "native/src/trellis/exlr8/experts.rs": {
-    ".argsort": 1,
+    ".argsort": 2,
     ".astype": 1,
     ".dtype": 3,
     ".hadamard_transform": 1,
     ".mul": 1,
-    ".reshape": 3,
-    ".shape": 6,
+    ".reshape": 4,
+    ".shape": 7,
+    ".view": 1,
     "Array::from_bytes": 1,
     "Array::from_f32": 1,
+    "array::is_m5_gpu": 1,
     "shader ../../../shaders/q4_exlr8_down.metal": 1,
     "shader ../../../shaders/q4_exlr8_gate_up.metal": 1,
     "shader ../../../shaders/q4_exlr8_grouped.metal": 1,
     "shader ../../../shaders/q4_exlr8_intermediate.metal": 1,
+    "shader ../../../shaders/q4_exlr8_pair.h": 1,
     "shader ../../../shaders/q4_exlr8_reduce.metal": 1,
+    "shader ../../../shaders/q4_exlr8_segmented.metal": 1,
     "shader ../../../shaders/q4_exlr8_state.h": 1,
     "shader ../../../shaders/trellis_packed.h": 1
   },
@@ -4040,12 +4044,13 @@
     ".exp": 2,
     ".sqrt": 1,
     ".sum": 1,
-    ".to_f16_bits": 6,
-    ".to_f32": 8,
+    ".to_f16_bits": 7,
+    ".to_f32": 10,
     "Array::from_bytes": 1,
-    "Array::from_f32": 3,
-    "Array::from_i32": 1,
-    "Array::from_u32": 1
+    "Array::from_f32": 5,
+    "Array::from_i32": 2,
+    "Array::from_u32": 2,
+    "shader ../../../../shaders/q4_exlr8_pair.h": 1
   },
   "native/src/trellis/exlr8/qwen4.rs": {
     "mlx": 1
@@ -4059,27 +4064,35 @@
     ".try_clone": 1
   },
   "native/src/trellis/fitq/experts.rs": {
-    ".argsort": 1,
-    ".astype": 10,
+    ".argsort": 2,
+    ".astype": 11,
     ".dtype": 3,
     ".hadamard_transform": 2,
     ".item_size": 1,
     ".mul": 2,
+    ".pow": 1,
     ".reshape": 7,
-    ".shape": 9,
+    ".shape": 12,
     ".silu": 1,
     ".slice": 2,
     ".sqrt": 2,
-    ".sum": 2,
-    ".to_f32": 4,
+    ".sum": 3,
+    ".to_f32": 6,
     ".view": 1,
-    "Array::from_bytes": 1,
-    "Array::from_f32": 6,
-    "Array::from_u32": 4,
+    "Array::from_bytes": 2,
+    "Array::from_f32": 8,
+    "Array::from_i32": 1,
+    "Array::from_u32": 7,
+    "Array::zeros_dtype": 2,
+    "array::is_m5_gpu": 1,
+    "array::supports_packed_dflash_q4": 1,
+    "array::with_metal_os_for_test": 1,
     "shader ../../../shaders/fitq.h": 1,
     "shader ../../../shaders/q4_fitq_a8.metal": 1,
     "shader ../../../shaders/q4_fitq_experts.h": 1,
     "shader ../../../shaders/q4_fitq_experts.metal": 1,
+    "shader ../../../shaders/q4_fitq_experts_mpp.h": 1,
+    "shader ../../../shaders/q4_fitq_experts_mpp.metal": 1,
     "shader ../../../shaders/q4_fitq_index.h": 1
   },
   "native/src/trellis/fitq/gpu.rs": {
@@ -4097,7 +4110,9 @@
     ".view": 3,
     "Array::from_f32": 2,
     "Array::from_u32": 2,
-    "shader ../../../shaders/fitq.h": 2
+    "array::is_m5_gpu": 1,
+    "shader ../../../shaders/fitq.h": 2,
+    "shader ../../../shaders/q4_fitq_dense_tile.metal": 1
   },
   "native/src/trellis/linear.rs": {
     ".add": 1,
@@ -4149,15 +4164,25 @@
   },
   "native/src/trellis/q4_dense.rs": {
     ".apply": 2,
-    ".astype": 1,
-    ".dtype": 2,
-    ".reshape": 2,
-    ".shape": 5,
+    ".astype": 4,
+    ".dtype": 3,
+    ".reshape": 3,
+    ".shape": 6,
     ".slice": 3,
-    ".to_bytes": 4,
-    ".to_f32": 3,
+    ".to_bytes": 6,
+    ".to_f32": 4,
     "Array::from_bytes": 2,
-    "Array::from_f32": 1,
+    "Array::from_f32": 2,
+    "array::is_m5_gpu": 1,
+    "mlx": 7,
+    "shader ../../shaders/q4_dense_g32_tile.metal": 1
+  },
+  "native/src/trellis/q4_prefill.rs": {
+    ".argsort": 1,
+    ".dtype": 2,
+    ".shape": 2,
+    ".to_u32": 2,
+    "Array::from_u32": 1,
     "mlx": 6
   },
   "native/src/unlimited_svg.rs": {

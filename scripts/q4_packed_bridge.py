@@ -374,10 +374,18 @@ def conditions():
     return data
 
 
+def arm_flags(baseline, arm):
+    """Use one independent switch per comparison, irrespective of the parent environment."""
+    return {
+        "TRELLIS_Q4_REFERENCE": "1" if baseline == "reference" and arm == "A" else "0",
+        "TRELLIS_Q4_P0": "1" if baseline == "packed" and arm == "B" else "0",
+    }
+
+
 def run_arm(args, tokenizer, arm, serial, pair, run, reference, persist):
     env = {
         **os.environ,
-        "TRELLIS_Q4_REFERENCE": "1" if arm == "A" else "0",
+        **run["flags"],
         "MLXL3_QWEN4_PREFIX_STORE": "0",
     }
     name = f"{serial:02d}-{arm}"
@@ -479,7 +487,13 @@ def main():
         p.add_argument("--" + name, required=True, type=Path)
     p.add_argument("--mode", choices=("smoke", "qualify", "time"), required=True)
     p.add_argument(
-        "--order", help="A=reference, B=optimized; each consecutive pair must be AB or BA"
+        "--baseline",
+        choices=("reference", "packed"),
+        default="reference",
+        help="reference compares the original scalar and packed paths; packed compares packed and P0",
+    )
+    p.add_argument(
+        "--order", help="A=baseline, B=candidate; each consecutive pair must be AB or BA"
     )
     p.add_argument(
         "--lengths",
@@ -518,6 +532,7 @@ def main():
         "status": "running",
         "parity": None if len(a.order) == 1 else False,
         "mode": a.mode,
+        "baseline": a.baseline,
         "order": a.order,
         "target_prompt_lengths": a.lengths,
         "max_tokens": a.tokens,
@@ -536,8 +551,11 @@ def main():
             "top_k": 1,
             "repetition_penalty": 1,
             "seed": 37,
-            "arm_A_TRELLIS_Q4_REFERENCE": "1",
-            "arm_B_TRELLIS_Q4_REFERENCE": "0",
+            **{
+                f"arm_{arm}_{name}": value
+                for arm in "AB"
+                for name, value in arm_flags(a.baseline, arm).items()
+            },
         },
         "environment": {
             key: os.environ[key]
@@ -546,6 +564,7 @@ def main():
                 "MLXL3_QWEN4_PREFIX_STORE",
                 "DYLD_LIBRARY_PATH",
                 "TRELLIS_Q4_REFERENCE",
+                "TRELLIS_Q4_P0",
             )
             if key in os.environ
         },
@@ -582,7 +601,14 @@ def main():
             report["model_manifest_sha256"] = digest_file(sums)
         reference = {}
         for i, arm in enumerate(a.order):
-            run = {"arm": arm, "pair": i // 2, "serial": i + 1, "requests": [], "finished": False}
+            run = {
+                "arm": arm,
+                "flags": arm_flags(a.baseline, arm),
+                "pair": i // 2,
+                "serial": i + 1,
+                "requests": [],
+                "finished": False,
+            }
             report["runs"].append(run)
             persist()
             run_arm(a, tok, arm, i + 1, i // 2, run, reference, persist)

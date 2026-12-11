@@ -77,6 +77,10 @@ jobs:
           cbmc="$HOME/.kani/kani-0.68.0/bin/cbmc"
           "$cbmc" native/tests/trellis_packed_index_proof.cpp --cpp11 --unwind 5 --unwinding-assertions --bounds-check --pointer-check --signed-overflow-check
           "$cbmc" native/tests/fitq_ring_index_proof.cpp --cpp11 --unwind 33 --unwinding-assertions --bounds-check --pointer-check --signed-overflow-check
+          for layout in 2 3; do
+            "$cbmc" native/tests/q4_exlr8_pair_proof.cpp -DTRELLIS_LAYOUT="$layout" --function main --unwind 17 --unwinding-assertions --bounds-check --pointer-check
+          done
+          "$cbmc" native/tests/q4_fitq_mpp_proof.cpp --function main --unwind 1 --unwinding-assertions --bounds-check --pointer-check --signed-overflow-check
       - name: Preserve each proof verdict and log
         if: always()
         uses: actions/upload-artifact@v7
