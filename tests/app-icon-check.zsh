@@ -4,7 +4,7 @@ repo_dir="${0:A:h:h}"
 source_image="${repo_dir}/apps/MLXL3Studio/Resources/AppDockIcon.png"
 work_dir="$(mktemp -d)"
 trap 'rm -rf "${work_dir}"' EXIT
-expected_sha=90b7a44b0f9c53180db920d3e158b4887591bc7e9c3a3c7fdd7d9ca7368c22ac
+expected_sha=f982ddd07735214c8bf9e97a64736cf619297dbdea8900aa804a4799d4d23cf7
 [[ "$(shasum -a 256 "${source_image}" | cut -d ' ' -f 1)" == "${expected_sha}" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "${repo_dir}/apps/MLXL3Studio/Resources/Info.plist")" == MLXL3DockV2.icns ]]
 "${repo_dir}/scripts/build-app-icon.sh" "${source_image}" "${work_dir}/AppIcon.icns"

@@ -660,6 +660,55 @@ impl Projection {
         }
     }
 
+    /// Qwen4 dense HC, down+activation and up+stream mix on a pair of verification rows.
+    pub(crate) fn hc_pair_mix(
+        &self,
+        up: &Projection,
+        normalized: &[Array],
+        hidden: i32,
+    ) -> Result<Option<Vec<Array>>> {
+        let (Some(down_weight), Some(up_weight)) = (self.dense_weight(), up.dense_weight()) else {
+            return Ok(None);
+        };
+        let paired_f32_x_f16 = rows_gemv_enabled()
+            && up_weight.dtype() == Dtype::Float16
+            && (self.logical_input, self.logical_output) == (8192, 256)
+            && (up.logical_input, up.logical_output) == (256, 8192)
+            && normalized.iter().all(|row| {
+                row.shape() == [1, 8192]
+                    && mixed_gemv_geometry(self, row, down_weight) == Some((1, 8))
+            });
+        let Some([grid, group]) = crate::contracts::hc_pair_up_launch(
+            normalized.len(),
+            hidden,
+            down_weight.shape(),
+            up_weight.shape(),
+            paired_f32_x_f16,
+            array::is_m5_gpu()?,
+        ) else {
+            return Ok(None);
+        };
+        let x = Array::concatenate(&[&normalized[0], &normalized[1]], 0)?;
+        crate::calibration_capture::observe(&self.name, &x)?;
+        const SHADER: &str = include_str!("../shaders/flash_hc_gemv_rows.metal");
+        let activated = array::metal_kernel(
+            "mlxl3_qwen4_hc_pair_down_activate",
+            &["x", "weight"], &["out"],
+            "#define ROWS 2\n#define K 8192\n#define N 256\n#define BM 1\n#define BN 8\n#define HC_PAIR_ACTIVATE 1\n",
+            SHADER, &[&x, down_weight], &[vec![2, 256]], &[Dtype::Float32],
+            [64 * 256, 1, 1], [256, 1, 1],
+        )?.remove(0);
+        crate::calibration_capture::observe(&up.name, &activated)?;
+        let mixed = array::metal_kernel(
+            "mlxl3_qwen4_hc_pair_up_mix",
+            &["x", "weight", "normalized"], &["out"],
+            "#define ROWS 2\n#define K 256\n#define N 8192\n#define BM 8\n#define BN 1\n#define HIDDEN 2048\n#define HC_PAIR_MIX 1\n",
+            SHADER, &[&activated, up_weight, &x], &[vec![2, 2048]], &[Dtype::Float32],
+            [grid, 1, 1], [group, 1, 1],
+        )?.remove(0);
+        Ok(Some(vec![mixed.slice(0, 0, 1)?, mixed.slice(0, 1, 2)?]))
+    }
+
     pub(crate) fn forward_flash_hc(&self, x: &Array) -> Result<Array> {
         let ProjectionWeights::Dense(weight) = &self.weights else {
             return self.forward(x);

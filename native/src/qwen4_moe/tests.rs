@@ -1722,6 +1722,70 @@ fn serial_rows(model: &mut Qwen4Moe, rows: &[u32]) -> Result<Vec<SerialRow>> {
         .collect()
 }
 
+/// The enabled production dispatcher must execute both fused projections in every HC.
+/// Compare the verified rows with independent, single-row autoregressive steps.
+#[test]
+#[ignore = "set MLXL3_MIA_V2_HC=1 and MLXL3_QWEN4_TEST_MODEL to Mia v2 12GB on M5"]
+fn mia_hc_pair_matches_serial_decode() -> Result<()> {
+    let mut model = test_model().context("MLXL3_QWEN4_TEST_MODEL must be set")?;
+    assert_eq!(std::env::var("MLXL3_MIA_V2_HC").as_deref(), Ok("1"));
+    crate::lfm2::with_mixed_gemv(|| -> Result<()> {
+        let hc = &model.layers[0].attn_hc;
+        let rows = [4u64, 73].map(|seed| Array::from_f32(&noise(seed, 8192), &[1, 8192]));
+        let [a, b] = rows;
+        let rows = [a?, b?];
+        let before = HC_PAIR_CALLS.with(std::cell::Cell::get);
+        let actual = hc.read_rows(&rows)?;
+        assert_eq!(HC_PAIR_CALLS.with(std::cell::Cell::get) - before, 1);
+        assert_eq!(actual.len(), 2);
+        for (i, (mixed, gate)) in actual.into_iter().enumerate() {
+            let (expected, expected_gate) = hc.read(&rows[i])?;
+            let values = mixed.to_f32()?;
+            assert_eq!(mixed.shape(), [1, 2048]);
+            assert_eq!(values.len(), 2048);
+            assert!(values.iter().all(|v| v.is_finite()) && values.iter().any(|&v| v != 0.0));
+            assert!(mixed.to_bytes()? == expected.to_bytes()?, "HC mix row {i}");
+            assert!(
+                gate.context("gate")?.to_bytes()?
+                    == expected_gate.context("serial gate")?.to_bytes()?
+            );
+        }
+        Ok(())
+    })?;
+    let tokens = prompt_tokens(516);
+    let drafts = &tokens[512..514];
+    model.forward_tokens(&tokens[..512])?.eval()?;
+    let prefix = model.prefix_snapshot()?;
+    let serial = serial_rows(&mut model, drafts)?;
+    assert!(model.resume_prefix(&prefix)?);
+    let before = HC_PAIR_CALLS.with(std::cell::Cell::get);
+    let logits = model.verify_rows(drafts)?;
+    assert_eq!(logits.shape(), [1, 2, 248320]);
+    // Each layer reads the attention and MLP HC. The output mixer reads the final hidden rows.
+    let hc_reads = 2 * model.layers.len() as u64 + 1;
+    assert_eq!(HC_PAIR_CALLS.with(std::cell::Cell::get) - before, hc_reads);
+    for (i, expected) in serial.iter().enumerate() {
+        let got = logits.slice(1, i as i32, i as i32 + 1)?;
+        last_row(&got)?;
+        assert!(
+            got.to_bytes()? == expected.logits,
+            "HC-pair logits at row {i}"
+        );
+    }
+    let kept = model.commit_verified(2)?;
+    assert_eq!(kept.len(), 2);
+    for (i, row) in kept.iter().enumerate() {
+        assert!(
+            row.to_bytes()? == serial[i].hidden,
+            "HC-pair hidden row {i}"
+        );
+    }
+    let state = state_bytes(&model)?;
+    assert!(!state.is_empty() && state.iter().all(|v| !v.is_empty()));
+    assert_eq!(first_difference(&state, &serial[1].state), None);
+    Ok(())
+}
+
 /// ENGINE-2026-12-04-QWEN4-MTP, the exactness contract of the verification: every row of
 /// `verify_rows` has the logit bytes of the same row decoded alone, and after keeping any
 /// prefix of the rows the live state (GDN, QSA rows and blocks, PLE) and the hidden row are
