@@ -6,6 +6,8 @@ use super::*;
 fn links_open_a_repository_and_refuse_the_rest() {
     assert_eq!(parse("mlxl3://models/download?repo=Qwen/Qwen3-8B"), Ok(Link { repo: "Qwen/Qwen3-8B".into(), revision: None }));
     assert_eq!(parse("MLXL3://MODELS/download?revision=4.0bpw&repo=a/b"), Ok(Link { repo: "a/b".into(), revision: Some("4.0bpw".into()) }));
+    assert_eq!(parse("TrElLiS://MODELS/download?repo=a%2Fb"), parse("mlxl3://models/download?repo=a/b"));
+    assert_eq!(parse("trellis2://models/download?repo=a/b"), Err(Failure::UnsupportedAction));
     assert_eq!(parse("mlxl3://models/download?repo=a%2Fb"), Ok(Link { repo: "a/b".into(), revision: None }));
     assert_eq!(parse("mlxl3://models/download?repo=a/b&repo=c/d"), Err(Failure::InvalidParameter("repo".into())));
     assert_eq!(parse("mlxl3://models/download?repo"), Err(Failure::InvalidParameter("repo".into())));
@@ -30,8 +32,8 @@ fn links_open_a_repository_and_refuse_the_rest() {
     assert_eq!(parse(&format!("mlxl3://models/download?repo=a/b&x={}", "é".repeat(200))), Err(Failure::TooLong));
     assert!(valid_revision("0123456789abcdef0123456789ABCDEF01234567") && !valid_revision("-main") && valid_repository(&format!("a/{}", "x".repeat(96))));
     assert_eq!(Failure::InvalidParameter(format!("é{}", "x".repeat(40))).message(), crate::i18n::ls(format!("Paramètre de lien refusé : ?{}.", "x".repeat(31)), format!("Link parameter refused: ?{}.", "x".repeat(31))));
-    assert_eq!((support(&[]), support(&[Some(false), None]), support(&[Some(false)])), (Support::NotExl3, Support::Supported, Support::UnsupportedArchitecture));
-    assert!(refusal(Support::Supported, "a/b").is_none() && refusal(Support::NotExl3, "a/b").unwrap().contains("a/b"));
+    assert_eq!((support(&[]), support(&[Some(false), None]), support(&[Some(false)])), (Support::NoCheckpoint, Support::Supported, Support::UnsupportedArchitecture));
+    assert!(refusal(Support::Supported, "a/b").is_none() && refusal(Support::NoCheckpoint, "a/b").unwrap().contains("a/b"));
 }
 
 /// `MLXL3_LINK_ORACLE`: `cases.jsonl` and the answers of `HubDeepLink.swift` in `swift.jsonl`.

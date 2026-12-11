@@ -89,7 +89,7 @@ impl Configuration {
         }
         if !sampling.is_empty() { model["samplingParams"] = Value::Object(sampling) }
         json!({"providers": {PROVIDER: {
-            "name": "MLXL3", "baseUrl": format!("http://127.0.0.1:{}/v1", self.port), "api": "openai-completions",
+            "name": "Trellis", "baseUrl": format!("http://127.0.0.1:{}/v1", self.port), "api": "openai-completions",
             "apiKey": "$MLXL3_PI_KEY", "authHeader": true, "models": [model],
         }}})
     }

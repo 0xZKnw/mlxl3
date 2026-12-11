@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="apps/MLXL3Studio/Resources/AppIcon.png">
-    <img src="apps/MLXL3Studio/Resources/LogoDark.png" alt="MLXL3 logo" width="120">
+    <source media="(prefers-color-scheme: dark)" srcset="website/assets/mlxl3-mark.png">
+    <img src="https://raw.githubusercontent.com/0xZKnw/mlxl3/v2.5.20/apps/MLXL3Studio/Resources/LogoDark.png" alt="MLXL3 logo" width="120">
   </picture>
 </p>
 

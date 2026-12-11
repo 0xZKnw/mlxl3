@@ -136,20 +136,23 @@ import Foundation
         check(roundTrips > 1000, "Round trips must cover valid names (\(roundTrips))")
 
         // A repository is refused unless it has a complete EXL3 checkpoint MLXL3 can run.
-        check(HubDeepLink.support(variantArchitectures: []) == .notEXL3, "No variant means not EXL3")
+        check(HubDeepLink.support(variantArchitectures: []) == .noCheckpoint, "No variant means not EXL3")
         check(HubDeepLink.support(variantArchitectures: [false]) == .unsupportedArchitecture, "Unsupported architecture accepted")
         check(HubDeepLink.support(variantArchitectures: [false, false]) == .unsupportedArchitecture, "Unsupported variants accepted")
         check(HubDeepLink.support(variantArchitectures: [false, true]) == .supported, "One supported variant is enough")
         check(HubDeepLink.support(variantArchitectures: [nil]) == .supported, "An unknown architecture is shown, not refused")
         check(HubDeepLink.refusal(.supported, repo: "a/b") == nil, "Supported repository refused")
-        check(HubDeepLink.refusal(.notEXL3, repo: "a/b")?.contains("a/b") == true, "The refusal names the repository")
+        check(HubDeepLink.refusal(.noCheckpoint, repo: "a/b")?.contains("a/b") == true, "The refusal names the repository")
 
         // The bundle registers the scheme, and the link path never downloads on its own.
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let plist = try PropertyListSerialization.propertyList(
             from: Data(contentsOf: root.appending(path: "apps/MLXL3Studio/Resources/Info.plist")), format: nil) as? [String: Any]
         let types = plist?["CFBundleURLTypes"] as? [[String: Any]] ?? []
-        check(types.contains { ($0["CFBundleURLSchemes"] as? [String]) == [HubDeepLink.scheme] }, "Info.plist must register mlxl3://")
+        for scheme in HubDeepLink.schemes {
+            check((try? HubDeepLink.parse("\(scheme)://models/download?repo=owner/name").get())?.repo == "owner/name", "Scheme must open the same repository")
+        }
+        check(types.contains { ($0["CFBundleURLSchemes"] as? [String]) == HubDeepLink.schemes }, "Info.plist must register the current and legacy schemes")
         let sources = root.appending(path: "apps/MLXL3Studio/Sources/MLXL3Studio")
         let library = try String(contentsOf: sources.appending(path: "ModelLibrary.swift"), encoding: .utf8)
         let studio = try String(contentsOf: sources.appending(path: "StudioModel.swift"), encoding: .utf8)

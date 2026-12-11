@@ -96,7 +96,7 @@ struct PiModelConfiguration: Equatable {
     }
     if !sampling.isEmpty { model["samplingParams"] = sampling }
     return ["providers": [Self.provider: [
-      "name": "MLXL3", "baseUrl": "http://127.0.0.1:\(port)/v1", "api": "openai-completions",
+      "name": "Trellis", "baseUrl": "http://127.0.0.1:\(port)/v1", "api": "openai-completions",
       "apiKey": "$MLXL3_PI_KEY", "authHeader": true, "models": [model],
     ]]]
   }

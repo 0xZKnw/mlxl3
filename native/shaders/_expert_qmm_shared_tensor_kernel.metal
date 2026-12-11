@@ -21,8 +21,16 @@ uint segment_rows = block_table[2u * MAX_BLOCKS + block];
 if (segment_rows == 0u) return;
 bool second = segment_rows > BM;
 uint row_begin = segment_begin;
+#if defined(MLXL3_BANK_PROJECTIONS)
+// Each expert has one or two contiguous matrices, each with its own K/N tile grid.
+const device uint* bank = trellis + ulong(expert * MLXL3_BANK_PROJECTIONS + MLXL3_BANK_PROJECTION)
+    * (INPUT_DIMS / 16u) * TILES_PER_EXPERT * PACKED_U32;
+uint output_tile = column_block * (BN / 16u);
+#else
+const device uint* bank = trellis;
 uint output_tile = WEIGHT_TILE_OFFSET + expert * TILES_PER_EXPERT
     + column_block * (BN / 16u);
+#endif
 device half* activation = const_cast<device half*>(xhat);
 
 constexpr auto descriptor = tensor_ops::matmul2d_descriptor(
@@ -94,7 +102,7 @@ for (uint depth = 0u; depth < INPUT_DIMS; depth += BK) {
         uint word0, word1, shift;
         const device uint* words;
         if (right.get_capacity() <= ADDRESS_CAPACITY) {
-            words = trellis + ulong(depth / 16u) * TILES_N * PACKED_U32;
+            words = bank + ulong(depth / 16u) * TILES_N * PACKED_U32;
             word0 = offset0[index];
             word1 = offset1[index];
             shift = shifts[index];
@@ -120,7 +128,7 @@ for (uint depth = 0u; depth < INPUT_DIMS; depth += BK) {
             word1 = uint((end - 1) / 32) % PACKED_U32;
             shift = uint(((end - 1) / 32 + 1) * 32 - end)
                 + ((source & 1u) ? 0u : MLXL3_EVEN_SHIFT);
-            words = trellis + ulong(tile_k * TILES_N + tile_n) * PACKED_U32;
+            words = bank + ulong(tile_k * TILES_N + tile_n) * PACKED_U32;
         }
         ulong merged = (ulong(words[word0]) << 32) | ulong(words[word1]);
         uint codeword = uint(merged >> shift) & 0xffffu;

@@ -1,5 +1,10 @@
 # MLXL3 Desktop on Rune: porting plan and parity ledger
 
+Trellis 3.0.0-beta.1 ships the Rune interface on macOS. The production bundle is
+`Trellis Desktop.app`. Its public DMG keeps the `MLXL3-Desktop-` prefix for existing
+updaters. The packaging names in the development log below describe earlier builds.
+
+
 Started 2026-12-09 from `origin/main` 254859969 (Desktop 2.5.20 build 119, SwiftUI app in
 `apps/MLXL3Studio`, 101 Swift files, about 39,700 lines). The Rune app lives in `apps/MLXL3Rune`
 (Rust, its own Cargo workspace because of Rune's `[patch.crates-io]`). It started as the

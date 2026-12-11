@@ -3,8 +3,9 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
+    name = "trellis",
     version,
-    about = "Native MLXL3 Rust/Metal runtime",
+    about = "Native Trellis Rust/Metal runtime",
     after_help = "Powered by MTPLX https://github.com/youssofal/mtplx"
 )]
 pub(crate) struct Cli {
@@ -227,7 +228,7 @@ pub(crate) enum Command {
         #[arg(long = "image", requires = "prompt")]
         images: Vec<PathBuf>,
     },
-    /// Resident JSON-lines bridge consumed by MLXL3 Desktop.
+    /// Resident JSON-lines bridge consumed by Trellis Desktop.
     Bridge {
         model: String,
         #[arg(long, default_value_t = 0)]
@@ -243,7 +244,7 @@ pub(crate) enum Command {
         #[arg(long)]
         trace: Option<PathBuf>,
     },
-    /// Resident JSON-lines decision bridge consumed by MLXL3 Desktop.
+    /// Resident JSON-lines decision bridge consumed by Trellis Desktop.
     DecideBridge { model: String },
     /// Serve a d1 decision model over HTTP: `POST /v1/decide`.
     DecideServe {
@@ -258,7 +259,7 @@ pub(crate) enum Command {
         #[arg(long, conflicts_with = "api_key")]
         api_key_stdin: bool,
     },
-    /// Serve an EXL3 model over HTTP: the OpenAI Chat Completions, Anthropic Messages and Ollama
+    /// Serve a local model over HTTP: the OpenAI Chat Completions, Anthropic Messages and Ollama
     /// APIs. An embedding model (LFM2.5-Embedding) is served behind `/v1/embeddings` and
     /// `/api/embed` instead.
     Serve {
@@ -289,7 +290,7 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=3))]
         dflash_mode: u8,
     },
-    /// Browse EXL3 repositories on Hugging Face.
+    /// Browse trellis-quantized models on Hugging Face.
     Hub {
         #[arg(value_enum)]
         action: HubAction,

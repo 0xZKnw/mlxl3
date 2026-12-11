@@ -37,7 +37,7 @@ fn an_export_is_the_workspace_with_its_drafts() {
     let id = s.ws.conversations[0].id.clone();
     s.select(id.clone());
     s.draft = TextEdit::new("unsent");
-    let file = t.0.join("MLXL3-conversations.json");
+    let file = t.0.join("Trellis-conversations.json");
     s.export_conversations(&file);
     assert!(s.warning.is_none());
     let back = store::load(&file).unwrap().unwrap();

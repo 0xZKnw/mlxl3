@@ -187,6 +187,8 @@ pub mod qwen35;
 mod qwen35_config;
 #[cfg(feature = "mlx")]
 pub mod qwen4;
+#[cfg(any(feature = "mlx", test, kani))]
+mod qwen4_mask;
 #[cfg(feature = "mlx")]
 pub mod qwen4_moe;
 pub mod qwen4_vision;
@@ -243,3 +245,7 @@ mod native_draft_gpu;
 
 #[cfg(feature = "chat")]
 pub mod vision_input;
+
+mod trellis;
+#[cfg(feature = "mlx")]
+pub use trellis::llama::Llama;

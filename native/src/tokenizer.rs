@@ -428,11 +428,20 @@ impl ChatTokenizer {
         let template_path = path.join("chat_template.jinja");
         let template = match fs::read_to_string(&template_path) {
             Ok(template) => template,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => config
-                .get("chat_template")
-                .and_then(Value::as_str)
-                .context("missing chat_template.jinja or string chat_template")?
-                .to_owned(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(template) = config["chat_template"].as_str() {
+                    template.to_owned()
+                } else {
+                    let model = json_object(&path.join("config.json"))?;
+                    ensure!(
+                        model["model_type"] == "llama"
+                            && model["quip_params"]["codebook"] == "bitshift",
+                        "missing chat_template.jinja or string chat_template"
+                    );
+                    // Original QTIP base Llamas ship no instruction template. Feed the transcript as plain text.
+                    "{{ bos_token }}{% for m in messages %}{{ m.content }}{% if not loop.last %}{{ '\n' }}{% endif %}{% endfor %}".to_owned()
+                }
+            }
             Err(error) => return Err(error).context("reading chat_template.jinja"),
         };
         ensure!(!template.trim().is_empty(), "chat template is empty");

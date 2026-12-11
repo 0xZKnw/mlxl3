@@ -159,7 +159,7 @@ struct ModelManagerView: View {
 
     private var installed: some View {
         VStack(alignment: .leading, spacing: 18) {
-            StudioPageHeader(title: L("Ma bibliothèque", "My library"), detail: L("Modèles EXL3 sur ce Mac.", "EXL3 models on this Mac.")) {
+            StudioPageHeader(title: L("Ma bibliothèque", "My library"), detail: L("Modèles locaux sur ce Mac.", "Local models on this Mac.")) {
                 Button(action: studio.importModelFolder) {
                     Label(L("Importer un dossier", "Import folder"), systemImage: "folder.badge.plus")
                 }
@@ -183,8 +183,8 @@ struct ModelManagerView: View {
                             icon: "square.stack",
                             title: L("Aucun modèle installé", "No models installed"),
                             detail: L(
-                                "Aucun modèle installé. Téléchargez un modèle EXL3 ou importez un dossier.",
-                                "No models installed. Download an EXL3 model or import a folder.")
+                                "Aucun modèle installé. Téléchargez un modèle ou importez un dossier.",
+                                "No models installed. Download a model or import a folder.")
                         ) {
                             Button(L("Parcourir Hugging Face", "Browse Hugging Face")) { page = .hub }
                             .buttonStyle(.studio(.primary))
@@ -222,7 +222,7 @@ struct ModelManagerView: View {
                 // In parts: as one expression it exceeds the type checker's time on CI.
                 let kind: String = decision ? L("DÉCISION · ", "DECISION · ") : ""
                 let bits: String = model.bits.map { String(format: "%.2f BPW", $0) } ?? "—"
-                Text("\(kind)\(model.architectureLabel) · EXL3 · \(bits) · \(model.size)")
+                Text("\(kind)\(model.architectureLabel) · \(model.format.uppercased()) · \(bits) · \(model.size)")
                 .font(StudioFonts.ui(12)).monospacedDigit().foregroundStyle(StudioTheme.quiet).lineLimit(1)
             }
             Spacer(minLength: 8)
@@ -279,7 +279,7 @@ private struct HubBrowserView: View {
             if let detail = library.detail {
                 details(detail)
             } else {
-                StudioPageHeader(title: "Hugging Face", detail: L("Modèles EXL3 et téléchargements.", "EXL3 models and downloads.")) {
+                StudioPageHeader(title: "Hugging Face", detail: L("Modèles à treillis et téléchargements.", "Trellis-quantized models and downloads.")) {
                     StudioIconButton(icon: "arrow.clockwise", label: L("Actualiser", "Refresh"), action: library.refresh)
                 }
                 HStack(spacing: 9) {
@@ -287,20 +287,20 @@ private struct HubBrowserView: View {
                     TextField(L("Rechercher sur Hugging Face…", "Search Hugging Face…"), text: $library.query)
                         .textFieldStyle(.plain).onSubmit { library.search() }
                     if library.searching { ProgressView().controlSize(.small) }
-                    Text("EXL3").font(StudioFonts.ui(11, weight: .semibold)).foregroundStyle(StudioTheme.quiet)
+                    Text("EXL3 · QTIP · EXLR8 · GLQ · FITQ").font(StudioFonts.ui(11, weight: .semibold)).foregroundStyle(StudioTheme.quiet)
                         .padding(.horizontal, 6).frame(height: 20)
                         .background(StudioTheme.contrast.opacity(0.07), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
                 .studioField()
                 .help(L(
-                    "Recherche EXL3 · affinez par nom ou auteur/dépôt.",
-                    "EXL3 search · refine by name or owner/repository."))
+                    "Cherchez un format, un modèle ou un auteur.",
+                    "Search by format, model name or owner."))
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if library.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             recommendedCards.padding(.bottom, 24)
                             if !library.results.isEmpty {
-                                StudioSectionTitle(title: L("Tous les modèles EXL3", "All EXL3 models"))
+                                StudioSectionTitle(title: L("Modèles à treillis", "Trellis-quantized models"))
                                     .padding(.bottom, 9)
                             }
                         }
@@ -385,7 +385,7 @@ private struct HubBrowserView: View {
                                 Image(systemName: model.symbol).font(StudioFonts.ui(21, weight: .light)).foregroundStyle(
                                     StudioTheme.accent)
                                 Spacer()
-                                Text("EXL3").font(StudioFonts.ui(11, weight: .semibold)).foregroundStyle(
+                                Text(model.format).font(StudioFonts.ui(11, weight: .semibold)).foregroundStyle(
                                     StudioTheme.quiet)
                             }
                             Spacer(minLength: 6)
@@ -480,14 +480,14 @@ private struct HubBrowserView: View {
             }
             if let linked = library.linkedRepo, linked == detail.id {
                 StudioNotice(text: L(
-                    "Ouvert depuis un lien MLXL3 (Hugging Face). Vérifiez la variante et sa taille : rien n’est téléchargé avant votre clic sur Télécharger.",
-                    "Opened from an MLXL3 link (Hugging Face). Check the variant and its size: nothing downloads until you click Download."))
+                    "Ouvert depuis un lien Trellis (Hugging Face). Vérifiez la variante et sa taille : rien n’est téléchargé avant votre clic sur Télécharger.",
+                    "Opened from a Trellis link (Hugging Face). Check the variant and its size: nothing downloads until you click Download."))
                     .accessibilityIdentifier("hub.linkNotice")
             }
             if detail.variants.isEmpty {
                 StudioNotice(kind: .warning, text: L(
-                    "Pas de checkpoint EXL3 complet identifié ici. Essayez une branche BPW. Les poids ambigus partageant un même descripteur ne sont pas mélangés.",
-                    "No complete EXL3 checkpoint identified here. Try a BPW branch. Ambiguous weights sharing one descriptor are not mixed."
+                    "Aucun checkpoint compatible identifié sur cette révision.",
+                    "No supported checkpoint found on this revision."
                 ))
             }
             if detail.gated {
@@ -502,8 +502,8 @@ private struct HubBrowserView: View {
             ).frame(maxWidth: .infinity, maxHeight: .infinity).layoutPriority(1)
             Text(
                 L(
-                    "EXL3 indique le format, pas une garantie de compatibilité de l’architecture.",
-                    "EXL3 describes the format, not a guarantee of architecture compatibility.")
+                    "La compatibilité dépend du format et de l’architecture.",
+                    "Compatibility depends on the format and model architecture.")
             )
             .font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.quiet)
         }

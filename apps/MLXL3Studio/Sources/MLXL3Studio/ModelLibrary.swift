@@ -86,6 +86,7 @@ struct RecommendedHubModel: Identifiable, Sendable {
     let revision: String
     let preferredVariant: String?
     var choices: [RecommendedHubChoice] = []
+    var format = "EXL3"
 }
 
 struct RecommendedModelFamily: Identifiable, Sendable {
@@ -150,6 +151,12 @@ final class ModelLibrary: ObservableObject {
       // OpenBMB MiniCPM5: 160-expert MoE, experts EXL3 4/5 bits, attention, shared expert and head 8 bits.
       .init(id: "MiniCPM", models: [
         .init(id: "0xzknw/MiniCPM5-15B-A2.5B-EXL3-4.55bpw", title: "MiniCPM5", parameters: "15B · A2.5B", quantization: "4.55 bpw", symbol: "cpu", revision: "abdd8e725185ac63e04c74388adab657aa088679", preferredVariant: ""),
+      ]),
+      .init(id: "QTIP · GLQ · EXLR8 · FITQ", models: [
+        .init(id: "relaxml/Llama-2-7b-QTIP-2Bit", title: "Llama 2", parameters: "7B · Base", quantization: "2 bpw", symbol: "square.stack.3d.up", revision: "392a351a81d19c2af0ab0da9203e641cd8e441f9", preferredVariant: "", format: "QTIP"),
+        .init(id: "xv0y5ncu/SmolLM2-360M-Instruct-GLQ-trellis-3inst-6bpw", title: "SmolLM2", parameters: "360M · Instruct", quantization: "6 bpw · 3inst", symbol: "square.stack.3d.up", revision: "533a7d32edc76fb99ea6dcad6beeca08c1c863b4", preferredVariant: "", format: "GLQ"),
+        .init(id: "kindlingai/qwen3.8-27b-exlr8-bit235", title: "Qwen3.8", parameters: "27B", quantization: "bit235", symbol: "square.stack.3d.up", revision: "f107b46b49451e785425f5bc4eee62289b5d5a1e", preferredVariant: "manifests/exlr8-manifest-bit235.json", format: "EXLR8"),
+        .init(id: "needmorevramog/LFM3-1.7B-FITQ-4.0bpw", title: "LFM3", parameters: "1.7B", quantization: "4 bpw", symbol: "waveform.path", revision: "a2b4aa06efc6cc295d91a09062fb2ba54291fbfc", preferredVariant: "", format: "FITQ"),
       ]),
     ]
     /// Liquid d1 decision models: they load in the Decision mode, not in Chat.
@@ -221,7 +228,7 @@ final class ModelLibrary: ObservableObject {
     }
 
     /// Opens the repository a `mlxl3://models/download` link names. A repository without a
-    /// supported EXL3 checkpoint is refused on the search page; nothing is ever downloaded here.
+    /// supported checkpoint is refused on the search page; nothing is ever downloaded here.
     func openFromLink(_ link: HubDeepLink) {
         query = ""
         open(link.repo, revision: link.revision, fromLink: true)

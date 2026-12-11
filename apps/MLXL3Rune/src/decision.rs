@@ -1044,7 +1044,7 @@ impl State {
     fn decision_spawn(&mut self, path: String, waiter: Waiter) {
         let d = &mut self.decision;
         let (Some(exe), Some(inbox)) = (d.engine_path(), self.inbox.clone()) else {
-            let m = l("Moteur MLXL3 introuvable.", "MLXL3 engine not found.").to_string();
+            let m = l("Moteur Trellis introuvable.", "Trellis engine not found.").to_string();
             d.engine = Engine::Failed(m.clone());
             d.resolve(waiter, Err(m));
             return;

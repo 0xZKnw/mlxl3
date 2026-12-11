@@ -33,7 +33,7 @@ fn a_generation_card_keeps_no_prompt_answer_or_path_and_round_trips() {
     let e = &card.entries[0];
     assert_eq!((e.model.as_str(), e.drafter, drafter_text(e).as_str(), e.first_token_seconds), ("Qwen-exl3", Some(Drafter::Mtp), "MTP · 72%", Some(0.24)));
     assert!(card.all_text().iter().all(|t| !t.contains("/Users")), "{:?}", card.all_text());
-    assert_eq!(card.file_name(), "MLXL3-benchmark-Qwen-exl3.png");
+    assert_eq!(card.file_name(), "Trellis-benchmark-Qwen-exl3.png");
     assert_eq!(Card::from_json(&card.to_json()), Some(card.clone()));
     // Drafter order: DSpark, then DFlash2, then MTP; switched on without proposals: no rate.
     assert_eq!(drafter(&json!({"dspark_blocks": 1, "mtp_blocks": 3, "dspark_proposed_tokens": 4, "dspark_accepted_tokens": 5}), true, true), (Drafter::DSpark, None));

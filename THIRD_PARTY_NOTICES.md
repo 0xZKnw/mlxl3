@@ -362,6 +362,10 @@ Apache License 2.0). Model weights remain subject to the separate LFM Open
 License v1.0 distributed with each checkpoint. The EXL3 loading conventions also
 follow [ExLlamaV3](https://github.com/turboderp-org/exllamav3) (MIT).
 
+## Rune
+
+The macOS desktop interface uses [Rune](https://github.com/anomalyco/rune/tree/6365b8198c58fc295ca0a532d671b5c98f9c8cb3), including Rune Kit and Rune Notify, under the MIT License. The distributed application includes Anomaly's copyright and the [license text](LICENSES/Rune-MIT.txt).
+
 ## pi coding agent
 
 Desktop's Agent mode runs [pi](https://github.com/earendil-works/pi) 1.8.0, the
@@ -414,3 +418,20 @@ sets, their code points, copyright lines and sources, and the folder holds each
 license text as published by OpenMono. MLXL3 uses Seti-UI icons (MIT, Copyright
 (c) 2014 Jesse Weed), Nerd Fonts custom icons (MIT, Copyright (c) 2014 Ryan L
 McIntyre) and Codicons (CC-BY-4.0, Copyright (c) Microsoft Corporation).
+
+### QTIP Hadamard matrices
+
+The sign matrices in `native/data/qtip_hadamards.bin` come from
+[Cornell RelaxML QTIP, matmul_had.py](https://github.com/Cornell-RelaxML/qtip/blob/e90c6688c8dfae326a3a81b5eb032db7c6680ec0/lib/utils/matmul_had.py).
+Their rows are packed least significant bit first, with a set bit for −1. See the
+[upstream license](https://github.com/Cornell-RelaxML/qtip/blob/e90c6688c8dfae326a3a81b5eb032db7c6680ec0/LICENSE).
+
+### FITQ decode format and test vectors
+
+Includes or derived from FITQ by Morrowmake (https://github.com/Morrowmake/fitq), Apache-2.0 / CC-BY-4.0. Trellis implements FITQ 1.0. The decoder constants and conformance vectors come from
+[FORMAT.md](https://github.com/Morrowmake/fitq/blob/06529180b5362799fbd9252a6b619152e55c26aa/FORMAT.md),
+Copyright 2026 Morrowmake, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The Rust reader and Metal code adapt the specified formulas for native execution. The JSON transcription
+of the normative vectors is from [GPTQModel](https://github.com/ModelCloud/GPTQModel/blob/bb6cb7af82942165a9d513ac9e4370bb2e172866/tests/fixtures/fitq_spec_vectors.json).
+
+The [ends conformance file](https://github.com/Morrowmake/fitq/blob/06529180b5362799fbd9252a6b619152e55c26aa/vectors/ends.fitq) is reproduced unchanged under CC BY 4.0. The projection and lookup expectations were generated with the upstream independent NumPy reader.

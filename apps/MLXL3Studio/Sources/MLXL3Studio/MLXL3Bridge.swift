@@ -10,7 +10,7 @@ enum MLXL3BridgeError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .executableNotFound:
-            L("Runtime MLXL3 introuvable. Réinstalle MLXL3 Desktop depuis le DMG.", "MLXL3 runtime not found. Reinstall MLXL3 Desktop from the DMG.")
+            L("Runtime Trellis introuvable. Réinstalle Trellis Desktop depuis le DMG.", "Trellis runtime not found. Reinstall Trellis Desktop from the DMG.")
         case let .commandFailed(message):
             message
         case .invalidResponse:
@@ -231,7 +231,7 @@ final class MLXL3Bridge: @unchecked Sendable {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 let message = details?.isEmpty == false
                     ? details
-                    : L("Le moteur MLXL3 s’est arrêté de façon inattendue.", "The MLXL3 engine stopped unexpectedly.")
+                    : L("Le moteur Trellis s’est arrêté de façon inattendue.", "The Trellis engine stopped unexpectedly.")
                 self.process = nil
                 self.inputPipe = nil
                 let recovered = EngineRuntimeStore.shouldQuarantine(receivedReady: self.receivedReady, protocolMismatch: self.protocolMismatch) && terminatedProcess.executableURL.map {
@@ -262,7 +262,7 @@ final class MLXL3Bridge: @unchecked Sendable {
 
     func generate(_ request: GenerationRequest, onWriteFailure: (@Sendable (String) -> Void)? = nil) throws {
         guard let process, process.isRunning, let inputPipe else {
-            throw MLXL3BridgeError.commandFailed(L("Le moteur MLXL3 n’est pas prêt.", "The MLXL3 engine is not ready."))
+            throw MLXL3BridgeError.commandFailed(L("Le moteur Trellis n’est pas prêt.", "The Trellis engine is not ready."))
         }
         var data = try JSONEncoder().encode(request)
         data.append(0x0A)
@@ -283,7 +283,7 @@ final class MLXL3Bridge: @unchecked Sendable {
 
     func setMCPEnabled(_ enabled: Bool, requestID: String? = nil) throws {
         guard let process, process.isRunning, let inputPipe else {
-            throw MLXL3BridgeError.commandFailed(L("Le moteur MLXL3 n’est pas prêt.", "The MLXL3 engine is not ready."))
+            throw MLXL3BridgeError.commandFailed(L("Le moteur Trellis n’est pas prêt.", "The Trellis engine is not ready."))
         }
         var request: [String: Any] = ["type": "set_mcp", "enabled": enabled]
         if let requestID { request["request_id"] = requestID }

@@ -453,7 +453,7 @@ fn image_model_path(s: &State) -> Option<String> { s.defaults.as_ref().and_then(
 
 /// `CLICommand().output` on the calling worker thread.
 fn output(args: &[&str]) -> Result<Vec<u8>, String> {
-    let exe = engine::executable().ok_or_else(|| l("Runtime MLXL3 introuvable. Réinstalle MLXL3 Desktop depuis le DMG.", "MLXL3 runtime not found. Reinstall MLXL3 Desktop from the DMG.").to_string())?;
+    let exe = engine::executable().ok_or_else(|| l("Runtime Trellis introuvable. Réinstalle Trellis Desktop depuis le DMG.", "Trellis runtime not found. Reinstall Trellis Desktop from the DMG.").to_string())?;
     let out = std::process::Command::new(exe).args(args).stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
     if !out.status.success() {
         let tail = if out.stderr.is_empty() { &out.stdout } else { &out.stderr };

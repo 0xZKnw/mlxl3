@@ -151,7 +151,7 @@ struct UpdateInstallFailure: Equatable, Sendable {
                    "the installed app could not be moved (permissions on its folder, or macOS blocked changing the app)")
         case 21: L("la nouvelle app n’a pas pu être copiée (espace disque ou droits sur le dossier)",
                    "the new app could not be copied (disk space or permissions on the folder)")
-        case 22: L("MLXL3 ne s’est pas fermé à temps", "MLXL3 did not quit in time")
+        case 22: L("Trellis ne s’est pas fermé à temps", "Trellis did not quit in time")
         case 23: L("l’installation a été interrompue", "the installation was interrupted")
         case 24: L("la nouvelle app n’a pas passé les vérifications (signature, version ou moteur)",
                    "the new app did not pass verification (signature, version or engine)")
@@ -747,7 +747,7 @@ final class UpdateManager: ObservableObject {
             options: [.skipsHiddenFiles]
         )
         guard let sourceApp = entries.first(where: {
-            $0.pathExtension == "app" && $0.lastPathComponent == "MLXL3 Desktop.app"
+            $0.pathExtension == "app" && ["Trellis Desktop.app", "MLXL3 Desktop.app"].contains($0.lastPathComponent)
         }) ?? entries.first(where: { $0.pathExtension == "app" }) else {
             throw UpdateError.invalidDiskImage
         }
@@ -1079,11 +1079,11 @@ enum UpdateError: LocalizedError {
         case .integrityCheckFailed:
             L("L’empreinte SHA-256 du DMG ne correspond pas à la release GitHub.", "The DMG checksum does not match the GitHub release.")
         case .notRunningFromApp:
-            L("L’installation automatique fonctionne depuis MLXL3 Desktop.app.", "Automatic installation requires MLXL3 Desktop.app.")
+            L("L’installation automatique fonctionne depuis Trellis Desktop.app.", "Automatic installation requires Trellis Desktop.app.")
         case .applicationNotWritable:
-            L("MLXL3 Desktop doit être placé dans un dossier modifiable, par exemple Applications.", "MLXL3 Desktop must be in a writable folder, such as Applications.")
+            L("Trellis Desktop doit être placé dans un dossier modifiable, par exemple Applications.", "Trellis Desktop must be in a writable folder, such as Applications.")
         case .invalidDiskImage:
-            L("Le DMG téléchargé ne contient pas une application MLXL3 valide.", "The downloaded DMG does not contain a valid MLXL3 app.")
+            L("Le DMG téléchargé ne contient pas une application Trellis valide.", "The downloaded DMG does not contain a valid Trellis app.")
         case .invalidApplication:
             L("La nouvelle application a une identité ou une version invalide.", "The new app has an invalid identity or version.")
         case let .commandFailed(message):

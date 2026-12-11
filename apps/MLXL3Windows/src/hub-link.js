@@ -1,5 +1,5 @@
 // mlxl3://models/download?repo=<owner>/<name>[&revision=<sha|branch>], the link behind
-// Hugging Face's "Use this model → MLXL3" button. The Rust side parses it (core/src/deeplink.rs)
+// Hugging Face's "Use this model → Trellis" button. The Rust side parses it (core/src/deeplink.rs)
 // and hands over { repo, revision } or { error, name }; Models then opens the repository's page.
 // Nothing here downloads: the user still picks a variant and clicks Download.
 

@@ -234,7 +234,7 @@ fn library(s: &State, p: &Palette) -> El {
     for job in &s.lib.pending { list = list.child(pending_row(s, job, p)) }
     if s.models.is_empty() {
         list = list.child(card(p, 0.0).child(empty_state(icon::STACK, l("Aucun modèle installé", "No models installed"),
-            Some(l("Aucun modèle installé. Téléchargez un modèle EXL3 ou importez un dossier.", "No models installed. Download an EXL3 model or import a folder.")),
+            Some(l("Aucun modèle installé. Téléchargez un modèle ou importez un dossier.", "No models installed. Download a model or import a folder.")),
             vec![
                 button("browse-hub", l("Parcourir Hugging Face", "Browse Hugging Face"), None, Look::Primary, 30.0, false, p).on_press(|s: &mut State| s.models_tab(Tab::Hub)),
                 button("import-empty", l("Importer un dossier", "Import folder"), None, Look::Secondary, 30.0, working, p).on_press(|s: &mut State| s.import_model_folder(None)),
@@ -242,7 +242,7 @@ fn library(s: &State, p: &Palette) -> El {
     }
     for (i, m) in s.models.iter().enumerate() { list = list.child(model_row(s, i, m, working, p)) }
     let mut page = col().w_full().h_full().min_h(0.0).px(32.0).pt(40.0).pb(24.0).gap(18.0)
-        .child(header(l("Ma bibliothèque", "My library"), l("Modèles EXL3 sur ce Mac.", "EXL3 models on this Mac."), vec![
+        .child(header(l("Ma bibliothèque", "My library"), l("Modèles sur ce Mac.", "Models on this Mac."), vec![
             button("import-folder", l("Importer un dossier", "Import folder"), Some(icon::FOLDER_ADD), Look::Secondary, 30.0, working, p)
                 .on_press(|s: &mut State| s.import_model_folder(None)),
             icon_button("refresh-library", icon::REFRESH, l("Actualiser", "Refresh"), false, p).on_press(|s: &mut State| s.refresh_models_with(false)),
@@ -264,7 +264,8 @@ fn model_row(s: &State, i: usize, m: &crate::engine::LocalModel, working: bool, 
     let decision = s.is_decision_model(m);
     let kind = if decision { l("DÉCISION · ", "DECISION · ") } else { "" };
     let bits = m.bits.map_or("—".to_string(), |b| format!("{b:.2} BPW"));
-    let line = format!("{kind}{} · EXL3 · {bits} · {}", m.model_type.replace('_', " ").to_uppercase(), m.size);
+    let format = if m.format.is_empty() { "EXL3" } else { crate::model_format::canonical(&m.format).unwrap_or(&m.format) };
+    let line = format!("{kind}{} · {format} · {bits} · {}", m.model_type.replace('_', " ").to_uppercase(), m.size);
     let mut name_row = row().gap(8.0).center_y().child(text(m.name.clone()).font(style(14.0, 500.0)).color(p.ink).truncate_middle().selectable(true).shrink());
     if loaded {
         name_row = name_row.child(row().h(24.0).px(10.0).gap(7.0).center_y().radius(12.0).fill(p.c(0.05))
@@ -341,23 +342,23 @@ fn hub(s: &State, p: &Palette, width: f32) -> El {
     if let Some(detail) = &lib.detail {
         page = page.child(col().key("hub-detail").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(details(s, detail, p)));
     } else {
-        page = page.child(header("Hugging Face", l("Modèles EXL3 et téléchargements.", "EXL3 models and downloads."), vec![
+        page = page.child(header("Hugging Face", l("Modèles à treillis et téléchargements.", "Trellis-quantized models and downloads."), vec![
             icon_button("hub-refresh", icon::REFRESH, l("Actualiser", "Refresh"), false, p).on_press(|s: &mut State| s.hub_refresh()),
         ], p));
         let (k, _) = kit(p);
         let mut field = row().w_full().gap(9.0).center_y().h(30.0).px(10.0).radius(8.0).fill(p.c(0.045)).border(0.5, p.edge())
-            .help(l("Recherche EXL3 · affinez par nom ou auteur/dépôt.", "EXL3 search · refine by name or owner/repository."))
+            .help(l("Rechercher par nom ou auteur/dépôt.", "Search by name or owner/repository."))
             .child(glyph(icon::SEARCH, 13.0, p.quiet()))
             .child(text_input(&lib.query, style(13.0, 400.0)).key("hub-search").label(l("Rechercher sur Hugging Face…", "Search Hugging Face…"))
                 .single_line().placeholder(l("Rechercher sur Hugging Face…", "Search Hugging Face…"), p.quiet()).color(p.ink).grow(1.0)
                 .on_edit(|s: &mut State| &mut s.lib.query).on_submit(|s: &mut State, _: &mut Tx| s.hub_search()));
         if lib.searching { field = field.child(Spinner::new().size(12.0).color(p.secondary()).build(&k)) }
-        field = field.child(el().h(20.0).px(6.0).center().radius(5.0).fill(p.c(0.07)).child(text("EXL3").font(style(11.0, 600.0)).color(p.quiet())));
+        field = field.child(el().h(20.0).px(6.0).center().radius(5.0).fill(p.c(0.07)).child(text("EXL3 · QTIP · GLQ · EXLR8 · FITQ").font(style(11.0, 600.0)).color(p.quiet())));
         page = page.child(field);
         let mut list = col().w_full();
         if lib.query.text.trim().is_empty() {
             list = list.child(recommended(p, width).pb(24.0));
-            if !lib.results.is_empty() { list = list.child(section_title(l("Tous les modèles EXL3", "All EXL3 models"), None, p).pb(9.0)) }
+            if !lib.results.is_empty() { list = list.child(section_title(l("Tous les modèles", "All models"), None, p).pb(9.0)) }
         }
         if !lib.results.is_empty() {
             let mut rows = card(p, 0.0).clip_rounded(12.0);
@@ -423,7 +424,7 @@ fn recommended_card(m: &'static Recommended, side: f32, p: &Palette) -> El {
     col().key(format!("rec-{}", m.id)).role("button").focusable(true).label(format!("{} {}", m.title, m.parameters)).help(m.id.to_string())
         .size(side, side).padding(16.0).gap(9.0).radius(12.0).fill(p.panel()).border(0.5, p.c(0.085 * 0.7)).hover_fill(p.c(0.075)).press_fill(p.c(0.11))
         .child(row().w_full().center_y().child(glyph(symbol(m.symbol), 21.0, p.accent())).child(el().grow(1.0))
-            .child(text("EXL3").font(style(11.0, 600.0)).color(p.quiet())))
+            .child(text(m.format).font(style(11.0, 600.0)).color(p.quiet())))
         .child(el().grow(1.0).min_h(6.0))
         .child(text(m.title.to_string()).font(style(17.0, 600.0)).color(p.ink).truncate())
         .child(text(m.parameters.to_string()).font(style(13.0, 500.0)).color(p.ink).wrap())
@@ -484,13 +485,13 @@ fn details(s: &State, detail: &models::HubDetails, p: &Palette) -> El {
     }
     if s.lib.linked_repo.as_deref() == Some(detail.id.as_str()) {
         out = out.child(notice(Notice::Info, l(
-            "Ouvert depuis un lien MLXL3 (Hugging Face). Vérifiez la variante et sa taille : rien n’est téléchargé avant votre clic sur Télécharger.",
-            "Opened from an MLXL3 link (Hugging Face). Check the variant and its size: nothing downloads until you click Download."), p).key("hub-link-notice"));
+            "Ouvert depuis un lien Trellis (Hugging Face). Vérifiez la variante et sa taille : rien n’est téléchargé avant votre clic sur Télécharger.",
+            "Opened from a Trellis link (Hugging Face). Check the variant and its size: nothing downloads until you click Download."), p).key("hub-link-notice"));
     }
     if detail.variants.is_empty() {
         out = out.child(notice(Notice::Warning, l(
-            "Pas de checkpoint EXL3 complet identifié ici. Essayez une branche BPW. Les poids ambigus partageant un même descripteur ne sont pas mélangés.",
-            "No complete EXL3 checkpoint identified here. Try a BPW branch. Ambiguous weights sharing one descriptor are not mixed."), p));
+            "Aucun checkpoint à treillis complet sur cette révision. Essayez une branche BPW. Les poids ambigus partageant un même descripteur ne sont pas mélangés.",
+            "No complete trellis-quantized checkpoint at this revision. Try a BPW branch. Ambiguous weights sharing one descriptor are not mixed."), p));
     }
     if detail.gated {
         out = out.child(notice(Notice::Warning, l(
@@ -499,7 +500,7 @@ fn details(s: &State, detail: &models::HubDetails, p: &Palette) -> El {
     }
     out.child(section_title(l("Fiche du modèle", "Model card"), Some(icon::DOC), p))
         .child(model_card(detail, p))
-        .child(text(l("EXL3 indique le format, pas une garantie de compatibilité de l’architecture.", "EXL3 describes the format, not a guarantee of architecture compatibility."))
+        .child(text(l("La compatibilité dépend du format et de l’architecture du modèle.", "Compatibility depends on the checkpoint format and model architecture."))
             .font(style(12.0, 400.0)).color(p.quiet()).wrap())
 }
 

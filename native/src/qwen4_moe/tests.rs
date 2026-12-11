@@ -2414,6 +2414,80 @@ fn the_indexer_takes_the_attention_rope_width() {
     assert!(parse(&config).is_err());
 }
 
+/// The same resident checkpoint, routes and positions for both input preparations.
+#[test]
+#[ignore = "profiling; needs Mia 2.0bpw on M5, MLXL3_MIA_DECODE=prep; run alone"]
+fn mia_common_input_paired_steps() -> Result<()> {
+    fn step(model: &mut Qwen4Moe, tokens: &[u32]) -> Result<Array> {
+        if let [token] = *tokens {
+            let logits = model.forward(token)?;
+            logits.eval()?;
+            return Ok(logits);
+        }
+        let logits = model.verify_rows(tokens)?;
+        logits.eval()?;
+        let hidden = model.commit_verified(tokens.len())?;
+        Array::eval_many(&hidden.iter().collect::<Vec<_>>())?;
+        Ok(logits)
+    }
+
+    let mut model = test_model().context("missing Mia checkpoint")?;
+    assert_eq!(model.layers.len(), 40);
+    let mut saved: Vec<Option<Array>> = model.layers.iter().map(|_| None).collect();
+    let mut active = true;
+    let mut select = |model: &mut Qwen4Moe, common| {
+        if active != common {
+            for (layer, slot) in model.layers.iter_mut().zip(&mut saved) {
+                layer.moe.swap_mia_input_for_profile(slot);
+                assert_eq!(slot.is_none(), common, "missing common scales in a layer");
+            }
+            active = common;
+        }
+    };
+    let tokens = prompt_tokens(120);
+    for rows in [1, 2] {
+        // Check all logits and the live states at this prefix before timing either mode.
+        let mut reference = Vec::new();
+        for common in [false, true] {
+            select(&mut model, common);
+            model.reset();
+            model.forward_tokens(&tokens[..64])?.eval()?;
+            let mut bytes = Vec::new();
+            for ids in tokens[64..64 + rows * 4].chunks_exact(rows) {
+                let logits = step(&mut model, ids)?;
+                assert_eq!(logits.shape(), [1, rows as i32, model.dims.vocab]);
+                let vals = logits.astype(Dtype::Float32)?.to_f32()?;
+                assert!(!vals.is_empty() && vals.iter().all(|v| v.is_finite()));
+                bytes.push(logits.to_bytes()?);
+            }
+            bytes.extend(state_bytes(&model)?);
+            if common {
+                assert_eq!(first_difference(&bytes, &reference), None);
+            } else {
+                reference = bytes;
+            }
+        }
+        for (block, common) in [false, true, true, false, true, false, false, true]
+            .into_iter()
+            .enumerate()
+        {
+            select(&mut model, common);
+            model.reset();
+            model.forward_tokens(&tokens[..64])?.eval()?;
+            for ids in tokens[64..64 + rows * 4].chunks_exact(rows) {
+                step(&mut model, ids)?;
+            }
+            let start = std::time::Instant::now();
+            for ids in tokens[64 + rows * 4..64 + rows * 24].chunks_exact(rows) {
+                step(&mut model, ids)?;
+            }
+            let ms = start.elapsed().as_secs_f64() * 1000.0 / 20.0;
+            eprintln!("MIA-PAIRED rows={rows} block={block} common={common} ms={ms:.4}");
+        }
+    }
+    Ok(())
+}
+
 /// MEASURE-2026-12-05-QWEN4-MOE-PARTS: GPU time of each part of the decode MoE over the 40
 /// real layers, one graph per part (independent layers, each with its own `[1, hidden]` F32
 /// row), inside the decode GEMV scope. Checks first that `full` = `routed + shared` bit for
@@ -5052,5 +5126,108 @@ fn profile_direct_glue() -> Result<()> {
         (group_new / group_old - 1.) * 100.,
         wins[1]
     );
+    Ok(())
+}
+
+/// Compare every F16 bit with the former inverse permutation, including ties at the cutoff.
+/// Independently check the allowed block count and the score threshold on the host. A tie
+/// can straddle the threshold; the inverse-permutation oracle fixes the exact same winners.
+#[test]
+#[ignore = "physical Apple GPU"]
+fn qsa_sparse_mask_matches_inverse_permutation_at_budget_and_tail() -> Result<()> {
+    for (ratio, keep, end) in [
+        (4, 512, 2047),
+        (4, 512, 2048),
+        (4, 512, 2051),
+        (4, 512, 2052),
+        (4, 512, 2053),
+        (4, 512, 2054),
+        (4, 512, 8195),
+        (1, 3, 17),
+        (3, 4, 21),
+        (3, 4, 23),
+    ] {
+        let d = Dims {
+            ratio,
+            ..test_dims(keep)
+        };
+        let rows = 9;
+        let start = end - rows;
+        let blocks = end / ratio;
+        let qsa = bare_qsa(d, &Array::zeros(&[blocks, d.index_dim])?, end);
+        let mut scores = Vec::new();
+        for row in 0..rows {
+            let visible = (start + row + 1) / ratio;
+            for block in 0..blocks {
+                scores.push(if block >= visible {
+                    f32::NEG_INFINITY
+                } else {
+                    match row % 3 {
+                        0 => 0.,
+                        1 if block % 7 == 0 => f32::INFINITY,
+                        1 => (block % 5) as f32,
+                        _ => (blocks - block) as f32,
+                    }
+                });
+            }
+        }
+        let reduced = Array::from_f32(&scores, &[rows, blocks])?;
+        let ranks = reduced.argsort()?.argsort()?.to_u32()?;
+        let mask = qsa.sparse_mask(&reduced, rows, start, end)?;
+        assert_eq!(mask.shape(), [1, 1, rows, end]);
+        assert_eq!(mask.dtype(), Dtype::Float16);
+        let bits = mask.to_f16_bits()?;
+        assert_eq!(bits.len(), (rows * end) as usize);
+        assert_eq!(ranks.len(), (rows * blocks) as usize);
+        for row in 0..rows {
+            let position = start + row;
+            let visible = (position + 1) / ratio;
+            let first = (row * blocks) as usize;
+            let row_scores = &scores[first..first + visible as usize];
+            let mut sorted = row_scores.to_vec();
+            sorted.sort_by(f32::total_cmp);
+            let cutoff = sorted[(visible - keep).max(0) as usize];
+            let mut selected = 0;
+            for key in 0..end {
+                let block = key / ratio;
+                let visible_block = block < visible;
+                let allowed = key <= position
+                    && (visible <= keep
+                        || !visible_block
+                        || ranks[first + block as usize] as i32 >= blocks - keep);
+                let actual = bits[(row * end + key) as usize];
+                let expected = if allowed {
+                    0
+                } else {
+                    half::f16::NEG_INFINITY.to_bits()
+                };
+                assert_eq!(
+                    actual, expected,
+                    "ratio {ratio} end {end} row {row} key {key}"
+                );
+                if visible_block && key % ratio == 0 {
+                    let chosen = actual == 0;
+                    selected += i32::from(chosen);
+                    if chosen {
+                        assert!(row_scores[block as usize] >= cutoff);
+                    } else {
+                        assert!(row_scores[block as usize] <= cutoff);
+                    }
+                }
+            }
+            assert_eq!(selected, visible.min(keep));
+        }
+    }
+
+    let d = test_dims(3);
+    let qsa = bare_qsa(d, &Array::zeros(&[5, d.index_dim])?, 20);
+    for invalid in [
+        Array::zeros(&[25])?,
+        Array::zeros(&[5, 4])?,
+        Array::zeros(&[4, 5])?,
+        Array::zeros_dtype(&[5, 5], Dtype::Float16)?,
+    ] {
+        assert!(qsa.sparse_mask(&invalid, 5, 15, 20).is_err());
+    }
     Ok(())
 }

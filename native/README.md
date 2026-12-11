@@ -1,6 +1,6 @@
-# Native MLXL3 runtime
+# Native Trellis runtime
 
-MLXL3 Desktop and the CLI use the native Rust/C++/MLX/Metal runtime. The
+Trellis Desktop and the CLI use the native Rust/C++/MLX/Metal runtime. The
 application does not start or embed Python for inference. This is the current
 runtime, not an unmerged rewrite. Building it creates local artifacts; it does
 not install an app, change model weights, or publish a release.
@@ -17,8 +17,9 @@ and its acceptance conditions; planned features there are not current support.
 
 | Component | Current behavior and limits |
 |---|---|
-| Rust CLI | Registry, EXL3 checkpoint inspection, downloads, authentication, codec oracle, native text chat, resident bridge and HTTP service. Removing a registration retains the model files. |
+| Rust CLI | Registry, EXL3, QTIP, EXLR8, GLQ-trellis and FITQ checkpoint inspection, downloads, authentication, codec oracle, native text chat, resident bridge and HTTP service. Removing a registration retains the model files. |
 | CPU codec | Trellis packing/unpacking, permutations and procedural codebooks for K1–K8; CPU operation does not require MLX. |
+| QTIP, EXLR8, GLQ trellis, FITQ | Native Metal projections on packed weights, with format-specific rotations, scales, and codebooks. Tested checkpoints and supported layouts are listed in the [native format table](#native-checkpoint-formats). |
 | EXL3 execution | Decode QMV, eligible small batches, grouped projections and TensorOps QMM selected by supported shapes/device. CUDA optimizations and unrelated Metal quantized formats are not interchangeable with this representation. |
 | LFM2 / LFM2 MoE | Text inference with attention and short-convolution states, including the LFM2.5-24B-A2B 64-expert router. Dense LFM can use eligible multi-token prefill; MoE remains serial by default. An opt-in V2 K4/MCG microblock path has passed the registered numerical matrix; the two final timing orders did not meet stability criteria, so no speedup is claimed. LFM has no native MTP or DFlash2 support. |
 | Qwen3.5/3.6/3.8 | Supported dense/MoE text layouts, attention/recurrent states, prefill paths, prefix checkpoints and optional matching MTP heads. Exact eligibility depends on the target/head configuration. |
@@ -39,6 +40,18 @@ accessible. For an eligible greedy acceleration mode, the request uses 0/1/1
 while preserving the user's ordinary temperature/Top K/repetition settings.
 This correction is locally validated; its publication/install state is recorded
 in the [LFM UI report](../docs/measurements/lfm-mtp-ui-20261016/README.md).
+
+## Native checkpoint formats
+
+| Format | Native coverage |
+| --- | --- |
+| EXL3 | The existing EXL3 backbones, codebooks and Metal kernels. |
+| QTIP | Cornell bitshift checkpoints with 16 × 16 tiles, including lookup tables, symmetric HYB, 1mad, 2mad, 3inst and per-shard Hadamard rotations. Checked with Llama 2 7B at 2 bits. |
+| EXLR8 | Dense text layers using mcg, mul1, pmcgx and pmul1x, their FP16 profiles, and fractional widths for pair codebooks. The loader selects the weights named by the manifest. Checked with the 64-layer Qwen3.8 27B bit235 release. Routed experts, row-packed embeddings, native expert stores and qheal overlays are outside this implementation. |
+| GLQ trellis | Block-diagonal HYB and 3inst, natural and kernel tile layouts, and stacked residual rates through 8 bits per weight. Checked with SmolLM2 360M at 6 bits. GLQ E8P uses a different representation. |
+| FITQ | FITQ 1.0 containers and GPTQModel FITQ safetensors. Metal reads all seven code types from 2 to 6 bits, including half-bit rates, row tables and plain8 heads. Checked with [LFM3 1.7B at 4 bits](https://huggingface.co/needmorevramog/LFM3-1.7B-FITQ-4.0bpw/tree/a2b4aa06efc6cc295d91a09062fb2ba54291fbfc). |
+
+The new paths cover dense Llama, Qwen3 and Qwen3.5 text models. FITQ also supports dense LFM2 and LFM3. FITQ MoE checkpoints are outside this implementation. Windows uses its existing EXL3 backend.
 
 ## Build and run
 

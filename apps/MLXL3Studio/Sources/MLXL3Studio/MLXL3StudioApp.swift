@@ -73,7 +73,7 @@ struct MLXL3StudioApp: App {
     }
 
     var body: some Scene {
-        WindowGroup(isPreview ? "MLXL3 — Aperçu" : "MLXL3 Desktop", id: "studio") {
+        WindowGroup(isPreview ? "Trellis — Aperçu" : "Trellis Desktop", id: "studio") {
             Group {
                 if isPreview && ProcessInfo.processInfo.arguments.contains("--ui-preview-menu") {
                     MenuBarPanel()
@@ -90,10 +90,10 @@ struct MLXL3StudioApp: App {
                     }
                 }
                 // `mlxl3://` links (Hugging Face "Use this model") go to the open window instead of a new one.
-                .handlesExternalEvents(preferring: [HubDeepLink.scheme], allowing: ["*"])
+                .handlesExternalEvents(preferring: Set(HubDeepLink.schemes), allowing: ["*"])
                 .onOpenURL { url in studio.handleOpenURL(url) }
         }
-        .handlesExternalEvents(matching: [HubDeepLink.scheme])
+        .handlesExternalEvents(matching: Set(HubDeepLink.schemes))
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact(showsTitle: false))
         .defaultSize(width: 1280, height: 820)

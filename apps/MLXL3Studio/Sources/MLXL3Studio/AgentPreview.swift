@@ -402,7 +402,7 @@ enum AgentPreview {
     if !errors.isEmpty { lines.append("Uncaught errors:\n" + errors.map { "- " + $0 }.joined(separator: "\n")) }
     if !storage.isEmpty {
       lines.append(
-        "Storage is unavailable in the MLXL3 preview (the page is sandboxed): each access throws SecurityError"
+        "Storage is unavailable in the Trellis preview (the page is sandboxed): each access throws SecurityError"
           + (uncaughtStorage == 0
             ? ", and every access was caught"
             : uncaughtStorage == 1

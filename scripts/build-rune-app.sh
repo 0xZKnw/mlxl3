@@ -1,11 +1,10 @@
 #!/bin/zsh
-# MLXL3 Desktop with the Rune interface (apps/MLXL3Rune), packaged as the SwiftUI app is
+# Trellis Desktop with the Rune interface (apps/MLXL3Rune), packaged as the SwiftUI app is
 # (scripts/build-macos-app.sh): same Info.plist, bundle identifier, executable name
 # (`MLXL3Studio`), engine, quantizer, Image21 worker, pi and licenses, so the updater, the
 # `mlxl3://` links and the preferences keep working when one replaces the other.
 #
-# The bundle goes to dist/rune/ and never replaces dist/MLXL3 Desktop.app: Rune ships only
-# once the port reaches full parity (docs/rune-desktop-port.md).
+# The shipping Rune bundle is staged under dist/rune/.
 #
 # MLXL3_RUNE_REUSE_RUNTIME=1 reuses build/rust-runtime, build/quantizer and build/pi when
 # they exist instead of rebuilding them (a local check of the interface only).
@@ -16,12 +15,12 @@ repo_dir="${script_dir:h}"
 rune_dir="${repo_dir}/apps/MLXL3Rune"
 swift_resources="${repo_dir}/apps/MLXL3Studio/Resources"
 dist_dir="${repo_dir}/dist/rune"
-app_dir="${dist_dir}/MLXL3 Desktop.app"
+app_dir="${dist_dir}/Trellis Desktop.app"
 runtime_dist_dir="${repo_dir}/build/rust-runtime"
 python_bin="${MLXL3_BUILD_PYTHON:-${repo_dir}/.venv/bin/python}"
 reuse="${MLXL3_RUNE_REUSE_RUNTIME:-0}"
 
-if [[ "${app_dir}" != "${repo_dir}/dist/rune/MLXL3 Desktop.app" ]]; then
+if [[ "${app_dir}" != "${repo_dir}/dist/rune/Trellis Desktop.app" ]]; then
     print -u2 "Refus de remplacer un chemin d’application inattendu."
     exit 2
 fi

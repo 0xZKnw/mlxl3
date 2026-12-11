@@ -132,7 +132,7 @@ impl State {
         items.push(rune::TrayItem::action("open", l("Ouvrir", "Open")));
         items.push(rune::TrayItem::action("unload", l("Décharger", "Unload")).enabled(self.can_eject()));
         items.push(rune::TrayItem::Separator);
-        items.push(rune::TrayItem::action("quit", l("Quitter MLXL3", "Quit MLXL3")));
+        items.push(rune::TrayItem::action("quit", l("Quitter Trellis", "Quit Trellis")));
         items
     }
 
@@ -154,7 +154,7 @@ impl State {
             let icon = rune::TrayIcon::from_png_resized(include_bytes!("../../../apps/MLXL3Studio/Resources/LogoDark.png"), 44)
                 .map(|i| i.point_size(22.0, 22.0).template(true));
             let Ok(icon) = icon else { return };
-            let spec = rune::TraySpec::new("io.mlxl3.desktop.status", "MLXL3 Desktop", icon).tooltip("MLXL3 Desktop")
+            let spec = rune::TraySpec::new("io.mlxl3.desktop.status", "Trellis Desktop", icon).tooltip("Trellis Desktop")
                 .menu(self.tray_menu()).menu_on_primary_click(true);
             match rune::Tray::new(spec, move |event| if let rune::TrayEvent::Menu(id) = event { inbox.push(crate::engine::Event::Tray(id)) }) {
                 Ok(tray) => { self.tray = Some(tray); self.tray_rows = self.menu_bar_rows(); }

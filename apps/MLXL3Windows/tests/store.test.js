@@ -218,7 +218,7 @@ test("Markdown export matches the Mac layout", () => {
     { role: "assistant", content: "par", complete: false },
     { role: "assistant", content: "", complete: false, failed: "boom" },
   ] }, (text) => text.replace(/<think>[\s\S]*?<\/think>/, ""));
-  assert.equal(md, "# Two lines\n\n## User\n\nQuestion\n\n## MLXL3\n\nAnswer\n\n## MLXL3\n\npar\n\n**Generation in progress — partial answer.**\n\n## MLXL3\n\n\n\n**Error:** boom\n");
+  assert.equal(md, "# Two lines\n\n## User\n\nQuestion\n\n## Trellis\n\nAnswer\n\n## Trellis\n\npar\n\n**Generation in progress — partial answer.**\n\n## Trellis\n\n\n\n**Error:** boom\n");
 });
 
 test("branching keeps completed turns up to the message and moves a user message to the draft", () => {

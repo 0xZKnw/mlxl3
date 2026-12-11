@@ -1,0 +1,213 @@
+//! FITQ 1.0 and the GPTQModel safetensors representation of the same tile streams.
+use crate::checkpoint::TensorInfo;
+use anyhow::{Context, Result, ensure};
+use std::collections::BTreeMap;
+
+pub(crate) mod container;
+#[cfg(feature = "mlx")]
+pub(crate) mod gpu;
+
+pub(crate) const CODES: [&str; 7] = ["t2", "t2p5", "t3", "t3p5", "t4", "t5", "t6"];
+pub(crate) const RATES: [usize; 7] = [4, 5, 6, 7, 8, 10, 12]; // twice the encoded bits/weight
+pub(crate) const CENTRES: [u32; 7] = [32347, 32347, 32347, 5376, 7296, 29312, 28800];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Kind {
+    Packed,
+    Plain8,
+    Int8Row,
+    PackedRow,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Spec {
+    pub kind: Kind,
+    pub code: usize,
+    pub input: usize,
+    pub output: usize,
+    pub rot_in: usize,
+    pub rot_out: usize,
+    pub unit: f32,
+    pub a8: bool,
+}
+
+impl Spec {
+    pub fn words(self) -> usize {
+        4 * RATES[self.code]
+    }
+    pub fn row_words(self) -> Option<usize> {
+        self.input
+            .checked_mul(RATES[self.code])
+            .map(|v| v.div_ceil(64))
+    }
+    /// Word offset within a packed row and the mask of unused low coarse bits in its last ring.
+    fn padding_word(self) -> Option<(usize, u32)> {
+        let tail = self.input % 256;
+        let stride = match self.code {
+            0..=2 => 2 * RATES[self.code],
+            3 => 6,
+            _ => 8,
+        };
+        let bits = (tail / 4) * stride;
+        let padding = (32 - bits % 32) % 32;
+        if self.kind != Kind::PackedRow || padding == 0 {
+            return None;
+        }
+        let word = self.input / 256 * self.words() + bits.div_ceil(32) - 1;
+        Some((word, (1 << padding) - 1))
+    }
+    pub fn valid(self) -> bool {
+        self.input > 0
+            && self.output > 0
+            && self.input <= i32::MAX as usize
+            && self.output <= i32::MAX as usize
+            && self.code < CODES.len()
+            && self.unit.is_finite()
+            && self.unit > 0.
+            && self.rot_in.is_power_of_two()
+            && self.rot_out.is_power_of_two()
+            && (!self.a8 || (matches!(self.kind, Kind::Packed | Kind::Plain8) && self.rot_in > 1))
+            && self.input.is_multiple_of(self.rot_in)
+            && self.output.is_multiple_of(self.rot_out)
+            && match self.kind {
+                Kind::Packed | Kind::Plain8 => {
+                    self.input.is_multiple_of(16) && self.output.is_multiple_of(16)
+                }
+                Kind::PackedRow => {
+                    self.input.is_multiple_of(32) && self.rot_in == 1 && self.rot_out == 1
+                }
+                Kind::Int8Row => self.rot_in == 1 && self.rot_out == 1,
+            }
+    }
+}
+
+pub(crate) fn data_sidecar(name: &str) -> bool {
+    name == "LICENSE"
+        || [".json", ".jinja", ".txt", ".model"]
+            .iter()
+            .any(|ext| name.ends_with(ext))
+}
+
+pub(crate) fn supports_architecture(model_type: &str) -> bool {
+    matches!(model_type, "llama" | "qwen3" | "qwen3_5" | "lfm2" | "lfm3")
+}
+
+pub(crate) fn safetensors(
+    tensors: &mut BTreeMap<String, TensorInfo>,
+) -> Result<(Vec<String>, Option<f64>)> {
+    let modules: Vec<_> = tensors
+        .keys()
+        .filter_map(|k| k.strip_suffix(".fitq_streams").map(str::to_owned))
+        .collect();
+    ensure!(!modules.is_empty(), "FITQ checkpoint has no tile streams");
+    let mut bits = 0f64;
+    let mut weights = 0f64;
+    for p in &modules {
+        let tensor = |key: &str| {
+            tensors
+                .get(&format!("{p}.fitq_{key}"))
+                .with_context(|| format!("missing {p}.fitq_{key}"))
+        };
+        let meta = tensor("meta")?;
+        ensure!(
+            meta.dtype == "I32" && meta.shape == [4],
+            "invalid {p}.fitq_meta"
+        );
+        let bytes = meta.read_bytes()?;
+        let fields: Vec<_> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b))
+            .collect();
+        let scale = tensor("s_row")?;
+        ensure!(
+            matches!(scale.dtype.as_str(), "I16" | "F16") && scale.shape.len() == 1,
+            "invalid {p}.fitq_s_row"
+        );
+        let output = scale.shape[0];
+        let streams = tensor("streams")?;
+        ensure!(
+            output > 0
+                && output.is_multiple_of(16)
+                && streams.dtype == "I32"
+                && streams.shape.len() == 2,
+            "invalid {p}.fitq_streams"
+        );
+        let input = streams.shape[0]
+            .checked_mul(256)
+            .filter(|n| n.is_multiple_of(output))
+            .context("FITQ tile shape overflow")?
+            / output;
+        let spec = Spec {
+            kind: Kind::Packed,
+            code: fields[0] as usize,
+            input,
+            output,
+            rot_in: fields[1] as usize,
+            rot_out: fields[2] as usize,
+            unit: f32::from_bits(fields[3]),
+            a8: false,
+        };
+        ensure!(
+            spec.valid() && streams.shape[1] == spec.words(),
+            "invalid FITQ dimensions, rotation, unit or code for {p}"
+        );
+        for (name, n) in [("sign_in", input), ("sign_out", output)] {
+            let t = tensor(name)?;
+            ensure!(
+                t.dtype == "I32" && t.shape == [n.div_ceil(32)],
+                "invalid {p}.fitq_{name}"
+            );
+        }
+        ensure!(
+            scale.read_bytes()?.as_chunks::<2>().0.iter().all(|p| {
+                let v = half::f16::from_le_bytes([p[0], p[1]]);
+                v.is_finite() && v.to_f32() >= 0.
+            }),
+            "invalid {p}.fitq_s_row value"
+        );
+        tensors.get_mut(&format!("{p}.fitq_streams")).unwrap().fitq = Some(spec.into());
+        let count = input as f64 * output as f64;
+        weights += count;
+        bits += count * RATES[spec.code] as f64 / 2.;
+    }
+    Ok((modules, Some(bits / weights)))
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn fitq_packed_row_tail_stays_in_stride() {
+        let input = usize::from(kani::any::<u16>()) * 32;
+        let code = usize::from(kani::any::<u8>());
+        let spec = Spec {
+            kind: Kind::PackedRow,
+            input,
+            output: 1,
+            code,
+            rot_in: 1,
+            rot_out: 1,
+            unit: 1.,
+            a8: false,
+        };
+        assert_eq!(spec.valid(), input > 0 && code < CODES.len());
+        if !spec.valid() {
+            return;
+        }
+        let stride = spec.row_words().unwrap();
+        assert_eq!(stride, (input * RATES[code]).div_ceil(64));
+        if let Some((word, mask)) = spec.padding_word() {
+            assert!(word >= input / 256 * spec.words() && word < stride);
+            assert_eq!(mask, 0xffff);
+            assert!(matches!(code, 1 | 3));
+            kani::cover!(code == 1, "monolithic partial word");
+            kani::cover!(code == 3, "coarse partial word before the fine stream");
+        } else {
+            kani::cover!(input % 256 == 0, "complete rings");
+            kani::cover!(input % 256 != 0, "aligned partial ring");
+        }
+    }
+}

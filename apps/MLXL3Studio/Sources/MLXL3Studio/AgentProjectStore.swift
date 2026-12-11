@@ -97,8 +97,8 @@ struct AgentProjectStore: Sendable {
       // A reserved folder may not exist yet: its existing part is resolved like the root.
       let path = AgentSandbox.canonicalLocation(folder).path
       guard root.path != path, !root.path.hasPrefix(path + "/"), !path.hasPrefix(root.path + "/") else {
-        throw refusal(L("Ce dossier contient les données de MLXL3 : choisissez-en un autre.",
-                        "This folder holds MLXL3’s own data: choose another one."))
+        throw refusal(L("Ce dossier contient les données de Trellis : choisissez-en un autre.",
+                        "This folder holds Trellis’s own data: choose another one."))
       }
     }
     return root
@@ -546,7 +546,7 @@ struct AgentProjectStore: Sendable {
     process.arguments =
       [
         "-c", "core.hooksPath=/dev/null", "-c", "core.attributesFile=/dev/null", "-c",
-        "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "user.name=MLXL3", "-c",
+        "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "user.name=Trellis", "-c",
         "user.email=local@mlxl3.invalid",
       ]
       + (arguments.first == "init"

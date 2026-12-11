@@ -232,9 +232,9 @@ impl Error {
             Error::InvalidRelease => l("La dernière release GitHub n’est pas valide.", "The latest GitHub release is invalid.").into(),
             Error::MissingDigest => l("GitHub n’a pas fourni l’empreinte SHA-256 de la release.", "GitHub did not provide a SHA-256 checksum for the release.").into(),
             Error::IntegrityCheckFailed => l("L’empreinte SHA-256 du DMG ne correspond pas à la release GitHub.", "The DMG checksum does not match the GitHub release.").into(),
-            Error::NotRunningFromApp => l("L’installation automatique fonctionne depuis MLXL3 Desktop.app.", "Automatic installation requires MLXL3 Desktop.app.").into(),
-            Error::ApplicationNotWritable => l("MLXL3 Desktop doit être placé dans un dossier modifiable, par exemple Applications.", "MLXL3 Desktop must be in a writable folder, such as Applications.").into(),
-            Error::InvalidDiskImage => l("Le DMG téléchargé ne contient pas une application MLXL3 valide.", "The downloaded DMG does not contain a valid MLXL3 app.").into(),
+            Error::NotRunningFromApp => l("L’installation automatique fonctionne depuis Trellis Desktop.app.", "Automatic installation requires Trellis Desktop.app.").into(),
+            Error::ApplicationNotWritable => l("Trellis Desktop doit être placé dans un dossier modifiable, par exemple Applications.", "Trellis Desktop must be in a writable folder, such as Applications.").into(),
+            Error::InvalidDiskImage => l("Le DMG téléchargé ne contient pas une application Trellis valide.", "The downloaded DMG does not contain a valid Trellis app.").into(),
             Error::InvalidApplication => l("La nouvelle application a une identité ou une version invalide.", "The new app has an invalid identity or version.").into(),
             Error::CommandFailed(m) => ls(format!("La préparation de la mise à jour a échoué : {m}"), format!("Update preparation failed: {m}")),
             // `DecodingError.localizedDescription`.
@@ -262,7 +262,7 @@ impl InstallFailure {
             20 => l("l’app installée n’a pas pu être déplacée (droits sur son dossier, ou macOS a bloqué la modification de l’app)",
                 "the installed app could not be moved (permissions on its folder, or macOS blocked changing the app)"),
             21 => l("la nouvelle app n’a pas pu être copiée (espace disque ou droits sur le dossier)", "the new app could not be copied (disk space or permissions on the folder)"),
-            22 => l("MLXL3 ne s’est pas fermé à temps", "MLXL3 did not quit in time"),
+            22 => l("Trellis ne s’est pas fermé à temps", "Trellis did not quit in time"),
             23 => l("l’installation a été interrompue", "the installation was interrupted"),
             24 => l("la nouvelle app n’a pas passé les vérifications (signature, version ou moteur)", "the new app did not pass verification (signature, version or engine)"),
             25 => l("la nouvelle app n’a pas pu être lancée", "the new app could not be opened"),
@@ -567,7 +567,7 @@ pub fn stage_installer(image: &Path, current_app: &Path, current_version: &str, 
         let mut entries: Vec<PathBuf> = std::fs::read_dir(&mount).map_err(|e| Error::Other(e.to_string()))?.flatten()
             .map(|e| e.path()).filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect();
         entries.sort();
-        let source = entries.iter().find(|p| p.file_name().is_some_and(|n| n == "MLXL3 Desktop.app"))
+        let source = entries.iter().find(|p| p.file_name().is_some_and(|n| n == "Trellis Desktop.app"))
             .or_else(|| entries.iter().find(|p| p.extension().is_some_and(|e| e == "app"))).cloned().ok_or(Error::InvalidDiskImage)?;
         validate_application(&source, current_version, current_build, release)?;
         run_process(&source.join("Contents/Resources/runtime/mlxl3").to_string_lossy(), &["list", "--json"], 256 * 1_024 * 1_024, 60.0).map_err(Error::CommandFailed)?;

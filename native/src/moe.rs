@@ -513,6 +513,9 @@ fn expert_segmented_qmm_rate(
     half: bool,
     cb: Codebook,
 ) -> Result<Array> {
+    let [tiles_k, logical_tiles_n, packed] = crate::contracts::resident_bank_shape(trellis.shape())
+        .context("invalid segmented expert trellis")?;
+    let bank_major = trellis.shape().len() == 4;
     let width_words = 16 * k + if half { 8 } else { 0 };
     ensure!(
         array::supports_exl3_tensor_ops()?
@@ -521,21 +524,47 @@ fn expert_segmented_qmm_rate(
             && input % 16 == 0
             && output % 32 == 0
             && xhat.shape() == [plan.padded, input]
-            && trellis.shape()[0] * 16 == input
-            && trellis.shape()[2] == width_words as i32,
+            && tiles_k.checked_mul(16) == Some(input)
+            && packed == width_words as i32,
         "invalid segmented expert QMM"
     );
     let tiles_per_expert = output / 16;
-    let tiles_n = trellis.shape()[1];
+    let tiles_per_projection = experts
+        .checked_mul(tiles_per_expert)
+        .filter(|&width| width > 0 && experts > 0)
+        .context("invalid expert projection width")?;
     ensure!(
-        tile_offset >= 0 && tile_offset + experts * tiles_per_expert <= tiles_n,
+        tile_offset >= 0
+            && tile_offset
+                .checked_add(tiles_per_projection)
+                .is_some_and(|end| end <= logical_tiles_n),
         "segmented expert QMM weight view exceeds trellis"
     );
+    let tiles_n = if bank_major {
+        tiles_per_expert
+    } else {
+        logical_tiles_n
+    };
+    let bank_header = if bank_major {
+        ensure!(
+            trellis.shape()[2] == tiles_per_expert
+                && logical_tiles_n % tiles_per_projection == 0
+                && tile_offset % tiles_per_projection == 0,
+            "invalid expert projection"
+        );
+        format!(
+            "#define MLXL3_BANK_PROJECTIONS {}u\n#define MLXL3_BANK_PROJECTION {}u\n",
+            logical_tiles_n / tiles_per_projection,
+            tile_offset / tiles_per_projection
+        )
+    } else {
+        String::new()
+    };
     let inverse = codec::permutation_inverse()
         .map(|value| value.to_string())
         .join(",");
     let header = format!(
-        "#include <metal_tensor>\n#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\nusing namespace metal;\nusing namespace mpp;\n{}constant ushort mlxl3_perm_inv[256] = {{{inverse}}};\n#define BM 32u\n#define BN 32u\n#define BK 16u\n#define K_BITS {k}u\n#define PACKED_U32 {}u\n#define INPUT_DIMS {input}u\n#define OUTPUT_DIMS {output}u\n#define TILES_PER_EXPERT {tiles_per_expert}u\n#define TILES_N {tiles_n}u\n#define WEIGHT_TILE_OFFSET {tile_offset}u\n#define MAX_BLOCKS {}u\n",
+        "#include <metal_tensor>\n#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\nusing namespace metal;\nusing namespace mpp;\n{}constant ushort mlxl3_perm_inv[256] = {{{inverse}}};\n#define BM 32u\n#define BN 32u\n#define BK 16u\n#define K_BITS {k}u\n#define PACKED_U32 {}u\n#define INPUT_DIMS {input}u\n#define OUTPUT_DIMS {output}u\n#define TILES_PER_EXPERT {tiles_per_expert}u\n{bank_header}#define TILES_N {tiles_n}u\n#define WEIGHT_TILE_OFFSET {tile_offset}u\n#define MAX_BLOCKS {}u\n",
         codebook_header(cb),
         width_words / 2,
         plan.max_blocks,
@@ -563,9 +592,9 @@ fn expert_segmented_qmm_rate(
     };
     Ok(array::metal_kernel(
         &format!(
-            "mlxl3_rs_expert_qmm_{variant}_{input}_{output}_{experts}_{k}{}_{}_o{tile_offset}_v1",
+            "mlxl3_rs_expert_qmm_{variant}_{input}_{output}_{experts}_{k}{}_{}_o{tile_offset}_b{}_v1",
             if half { "h" } else { "" },
-            cb as u32
+            cb as u32, u8::from(bank_major)
         ),
         &["xhat", "trellis", "block_table", "block_count"],
         &["yhat"],
@@ -1068,6 +1097,7 @@ pub(crate) fn set_expert_fused_reduce(value: Option<bool>) {
 }
 
 pub struct Exl3SwitchGlu {
+    common_suh: Option<Array>,
     gu_trellis: Array,
     gu_suh: Array,
     gu_svh: Array,
@@ -1267,9 +1297,42 @@ impl Exl3SwitchGlu {
         };
         let mut gu_trellises = trellises(&gates)?;
         gu_trellises.extend(trellises(&ups)?);
-        let gu_trellis = Array::concatenate(&gu_trellises.iter().collect::<Vec<_>>(), 1)?;
         let down_trellises = trellises(&downs)?;
-        let down_trellis = Array::concatenate(&down_trellises.iter().collect::<Vec<_>>(), 1)?;
+        let options = crate::linear::mia_decode();
+        let mia = (options.prep || options.bank)
+            && checkpoint.model_type == "qwen4_moe"
+            && experts == 256
+            && top_k == 8
+            && k == Some((2, false))
+            && down_k == k
+            && cb == Some(Codebook::Mcg)
+            && matches!(activation, GluActivation::Silu)
+            && gu_trellises.iter().all(|t| t.shape() == [128, 32, 32])
+            && down_trellises.iter().all(|t| t.shape() == [32, 128, 32])
+            && array::is_m5_gpu()?;
+        let bank_major = mia && options.bank;
+        let join = |matrices: &[Array], paired: bool| -> Result<Array> {
+            if bank_major {
+                let shape = matrices[0].shape();
+                let refs: Vec<_> = if paired {
+                    let (gates, ups) = matrices.split_at(experts as usize);
+                    gates.iter().zip(ups).flat_map(|(g, u)| [g, u]).collect()
+                } else {
+                    matrices.iter().collect()
+                };
+                // Adjacent slabs contain an expert's gate and up, each in checkpoint tile order.
+                Array::concatenate(&refs, 0)?.reshape(&[
+                    i32::try_from(refs.len())?,
+                    shape[0],
+                    shape[1],
+                    shape[2],
+                ])
+            } else {
+                Array::concatenate(&matrices.iter().collect::<Vec<_>>(), 1)
+            }
+        };
+        let gu_trellis = join(&gu_trellises, true)?;
+        let down_trellis = join(&down_trellises, false)?;
         let paired = |left: &[String], right: &[String], primary, legacy| -> Result<Array> {
             let keys = left
                 .iter()
@@ -1309,7 +1372,7 @@ impl Exl3SwitchGlu {
             !(half || down_half) || cb == Codebook::Mul1,
             "half-integer expert bitrates require the mul1 codebook"
         );
-        Self::new_with_rates(
+        let mut bank = Self::new_with_rates(
             gu_trellis,
             paired(&gates, &ups, "suh", "su")?,
             paired(&gates, &ups, "svh", "sv")?,
@@ -1322,7 +1385,15 @@ impl Exl3SwitchGlu {
             cb,
             activation,
             logical_hidden,
-        )
+        )?;
+        if mia
+            && options.prep
+            && bank.gu_suh.dtype() == Dtype::Float16
+            && crate::contracts::same_scale_rows(&bank.gu_suh.to_bytes()?, 2048 * 2)
+        {
+            bank.common_suh = Some(bank.gu_suh.slice(0, 0, 1)?.slice(1, 0, 1)?);
+        }
+        Ok(bank)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1368,6 +1439,10 @@ impl Exl3SwitchGlu {
         activation: GluActivation,
         logical_hidden: Option<i32>,
     ) -> Result<Self> {
+        ensure!(
+            gu_trellis.shape().len() == 3 && down_trellis.shape().len() == 3,
+            "SwitchGLU trellis/scales disagree"
+        );
         Self::new_with_rates(
             gu_trellis,
             gu_suh,
@@ -1428,8 +1503,10 @@ impl Exl3SwitchGlu {
         ensure!(
             down_suh.shape() == [experts, hidden]
                 && down_svh.shape() == [experts, input]
-                && gu_trellis.shape() == [input / 16, gu_tiles, packed]
-                && down_trellis.shape() == [hidden / 16, down_tiles, down_packed],
+                && (gu_trellis.shape() == [input / 16, gu_tiles, packed]
+                    || gu_trellis.shape() == [experts * 2, input / 16, hidden / 16, packed])
+                && (down_trellis.shape() == [hidden / 16, down_tiles, down_packed]
+                    || down_trellis.shape() == [experts, hidden / 16, input / 16, down_packed]),
             "SwitchGLU trellis/scales disagree"
         );
         ensure!(
@@ -1449,6 +1526,7 @@ impl Exl3SwitchGlu {
             value.eval()?;
         }
         Ok(Self {
+            common_suh: None,
             gu_trellis,
             gu_suh,
             gu_svh,
@@ -1562,15 +1640,20 @@ impl Exl3SwitchGlu {
         {
             return self.forward_tensor_hybrid(x, &selected, scores, rows);
         }
-        let x_gu = routed_inputs_small(
-            x,
-            &self.gu_suh,
-            &selected,
-            rows,
-            self.top_k,
-            self.input,
-            lane_order,
-        )?;
+        let x_gu =
+            if let Some(scales) = self.common_suh.as_ref().filter(|_| rows <= 2 && lane_order) {
+                crate::linear::group_input_lane(x, scales, rows, 1)?
+            } else {
+                routed_inputs_small(
+                    x,
+                    &self.gu_suh,
+                    &selected,
+                    rows,
+                    self.top_k,
+                    self.input,
+                    lane_order,
+                )?
+            };
         let gate_up = crate::linear::prepared_expert_raw(
             &x_gu,
             &self.gu_trellis,
@@ -2363,6 +2446,10 @@ pub(crate) struct SegmentedLabRun {
 
 #[cfg(test)]
 impl Exl3SwitchGlu {
+    pub(crate) fn swap_mia_input_for_profile(&mut self, saved: &mut Option<Array>) {
+        std::mem::swap(&mut self.common_suh, saved);
+    }
+
     /// (input, hidden, experts, top_k, gate/up bits, down bits)
     pub(crate) fn lab_shape(&self) -> (i32, i32, i32, i32, usize, usize) {
         (
@@ -5570,6 +5657,202 @@ mod tests {
             }
         }
         ensure!(cases == 12, "cases run: {cases}");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an Apple GPU"]
+    fn mia_shared_and_gdn_hadamards_match_mlx() -> Result<()> {
+        for rows in [1, 2] {
+            let input: Vec<_> = (0..rows * 2048)
+                .map(|i| ((i * 71 % 307) as f32 - 149.0) / 91.0)
+                .collect();
+            let x = Array::from_f32(&input, &[rows, 2048])?;
+            for groups in [1, 2] {
+                let signs: Vec<_> = (0..groups * 2048)
+                    .map(|i| f16::from_f32(0.625 - (i * 31 % 89) as f32 / 73.0).to_bits())
+                    .collect();
+                let scales = Array::from_f16_bits(&signs, &[groups, 2048])?;
+                let expected = x
+                    .astype(Dtype::Float16)?
+                    .reshape(&[rows, 1, 2048])?
+                    .mul(&scales)?
+                    .reshape(&[-1, 128])?
+                    .hadamard_transform(Some(1.0 / 128.0f32.sqrt()))?
+                    .to_f16_bits()?;
+                let actual = crate::linear::group_input_lane(&x, &scales, rows, groups)?;
+                assert_eq!(actual.shape(), [rows, groups, 2048]);
+                let values = actual.to_f16_bits()?;
+                assert_eq!(values.len(), (rows * groups * 2048) as usize);
+                for (i, &v) in values.iter().enumerate() {
+                    assert!(f16::from_bits(v).is_finite());
+                    assert_eq!(
+                        v,
+                        expected[crate::contracts::exl3_lane_source_index(i as u32) as usize]
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires MLXL3_QWEN4_TEST_MODEL=Mia 2.0bpw, MLXL3_MIA_DECODE=all and M5"]
+    fn mia_checkpoint_mapped_and_segmented_match_canonical_bank() -> Result<()> {
+        let path = std::env::var_os("MLXL3_QWEN4_TEST_MODEL").context("missing Mia checkpoint")?;
+        let checkpoint = crate::checkpoint::inspect(std::path::Path::new(&path))?;
+        let bank = Exl3SwitchGlu::from_checkpoint(
+            &checkpoint,
+            "model.language_model.layers.0.mlp.experts",
+            256,
+            8,
+        )?;
+        assert_eq!(bank.gu_trellis.shape(), [512, 128, 32, 32]);
+        assert_eq!(bank.down_trellis.shape(), [256, 32, 128, 32]);
+        assert_eq!(
+            bank.common_suh
+                .as_ref()
+                .context("Mia shared input was bypassed")?
+                .shape(),
+            [1, 1, 2048]
+        );
+        // Build the reference exactly as the original loader does, from independent checkpoint
+        // matrices. Never derive the reference addresses from the candidate's packed bank.
+        let read = |projections: &[&str]| -> Result<Array> {
+            let mut names = Vec::new();
+            for projection in projections {
+                for expert in 0..256 {
+                    names.push(format!(
+                        "model.language_model.layers.0.mlp.experts.{expert}.{projection}.trellis"
+                    ));
+                }
+            }
+            let arrays = checkpoint_arrays(&checkpoint, &names, load_workers()?)?
+                .iter()
+                .map(|a| a.view(Dtype::UInt16))
+                .collect::<Result<Vec<_>>>()?;
+            Array::concatenate(&arrays.iter().collect::<Vec<_>>(), 1)
+        };
+        let reference = Exl3SwitchGlu::new(
+            read(&["gate_proj", "up_proj"])?,
+            bank.gu_suh.clone(),
+            bank.gu_svh.clone(),
+            read(&["down_proj"])?,
+            bank.down_suh.clone(),
+            bank.down_svh.clone(),
+            8,
+            2,
+            Codebook::Mcg,
+        )?;
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                set_expert_qmm_shared(None);
+            }
+        }
+        let _restore = Restore;
+        for (rows, shared_qmm) in [(1, true), (2, true), (5, true), (65, true), (65, false)] {
+            set_expert_qmm_shared(Some(shared_qmm));
+            let vals = (0..rows * 2048)
+                .map(|i| ((i * 7 % 173) as f32 - 84.0) / 93.0)
+                .collect::<Vec<_>>();
+            let ids = (0..rows * 8)
+                .map(|i| ((i / 8 * 53 + i % 8 * 27) % 256) as u32)
+                .collect::<Vec<_>>();
+            let x = Array::from_f32(&vals, &[rows, 2048])?;
+            let selected = Array::from_u32(&ids, &[rows, 8])?;
+            let scores = Array::from_f32(&vec![0.125; (rows * 8) as usize], &[rows, 8])?;
+            let expected = reference.forward(&x, &selected, &scores)?;
+            let actual = bank.forward(&x, &selected, &scores)?;
+            ensure!(
+                actual.shape() == [rows, 2048]
+                    && actual.dtype() == expected.dtype()
+                    && actual
+                        .astype(Dtype::Float32)?
+                        .to_f32()?
+                        .iter()
+                        .all(|v| v.is_finite())
+                    && actual.to_bytes()? == expected.to_bytes()?,
+                "expert output differs at {rows} rows, shared QMM {shared_qmm}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Read a complete K2 tile from each projection/expert through one-hot activations.
+    /// Cover all SIMD lanes and the circular bit window, at both ends of the K dimension.
+    #[test]
+    #[ignore = "requires a physical M5 GPU"]
+    fn mia_k2_bank_and_shared_rows_match_cpu_weights() -> Result<()> {
+        ensure!(array::is_m5_gpu()?, "M5 required");
+        const EXPERTS: usize = 3;
+        const K_TILES: usize = 128;
+        const N_TILES: usize = 32;
+        let mut seed = 701u32;
+        let packed: Vec<u16> = (0..2 * EXPERTS * K_TILES * N_TILES * 32)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 16) as u16
+            })
+            .collect();
+        let bank = Array::from_u16(&packed, &[6, 128, 32, 32])?;
+        let ids: Vec<u32> = (0..16).map(|i| ((i + i / 8) % EXPERTS) as u32).collect();
+        let routes = Array::from_u32(&ids, &[16])?;
+        let inv = codec::permutation_inverse();
+        let mut checked = 0;
+        for local in 0..16 {
+            let source_rows = [local, 2047 - local];
+            let mut lanes = vec![0u16; 2 * 2048];
+            for (token, &source) in source_rows.iter().enumerate() {
+                let pos = (0..16)
+                    .find(|&p| {
+                        crate::contracts::exl3_lane_source_index(p as u32) as usize == source % 16
+                    })
+                    .unwrap();
+                lanes[token * 2048 + (source & !15) + pos] = f16::ONE.to_bits();
+            }
+            let x = Array::from_f16_bits(&lanes, &[2, 1, 2048])?;
+            let out = crate::linear::prepared_expert_raw(
+                &x,
+                &bank,
+                &routes,
+                512,
+                2,
+                96,
+                2,
+                Codebook::Mcg,
+                true,
+            )?;
+            ensure!(out.shape() == [32, 512], "unexpected mapped output");
+            let values = out.astype(Dtype::Float32)?.to_f32()?;
+            for (route, &expert) in ids.iter().enumerate() {
+                let row = source_rows[route / 8];
+                for projection in 0..2 {
+                    for tile in 0..N_TILES {
+                        let offset = (((expert as usize * 2 + projection) * K_TILES + row / 16)
+                            * N_TILES
+                            + tile)
+                            * 32;
+                        let words = codec::unpack(&packed[offset..offset + 32], 2)?;
+                        for column in 0..16 {
+                            let expected = codec::decode_codeword(
+                                words[inv[row % 16 * 16 + column]],
+                                Codebook::Mcg,
+                            )
+                            .to_f32();
+                            let actual =
+                                values[(route * 2 + projection) * 512 + tile * 16 + column];
+                            ensure!(
+                                actual.is_finite() && actual == expected,
+                                "route {route} projection {projection} row {row} tile {tile} column {column}: {actual} vs {expected}"
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 262144);
         Ok(())
     }
 

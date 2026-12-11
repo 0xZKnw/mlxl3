@@ -36,13 +36,13 @@ impl Client {
             request: Arc::new(|done| {
                 if !rune_notify::available() {
                     // Outside the app bundle macOS has no permission to give.
-                    return done(Answer::Failed(l("Les notifications ne sont disponibles que dans MLXL3 Desktop.app.", "Notifications are only available in MLXL3 Desktop.app.").into()));
+                    return done(Answer::Failed(l("Les notifications ne sont disponibles que dans Trellis Desktop.app.", "Notifications are only available in Trellis Desktop.app.").into()));
                 }
                 rune_notify::request_permission(move |p| done(Answer::Allowed(matches!(p, rune_notify::Permission::Allowed | rune_notify::Permission::Provisional))));
             }),
             deliver: Arc::new(|request_id| {
                 let n = rune_notify::Notification::new(format!("generation-{request_id}"), l("Réponse terminée", "Response complete"))
-                    .body(l("MLXL3 a terminé de générer sa réponse.", "MLXL3 has finished generating its response."))
+                    .body(l("Trellis a terminé de générer sa réponse.", "Trellis has finished generating its response."))
                     .sound(true);
                 if rune_notify::post(&n) { Ok(()) } else { Err(l("La notification n’a pas pu être envoyée.", "The notification could not be sent.").into()) }
             }),
@@ -101,7 +101,7 @@ impl State {
                     Answer::Allowed(allowed) => {
                         self.prefs.notify = allowed;
                         if !allowed {
-                            self.notifications.status = Some(l("Autorise les notifications de MLXL3 dans les Réglages Système de macOS.", "Allow MLXL3 notifications in macOS System Settings.").into());
+                            self.notifications.status = Some(l("Autorise les notifications de Trellis dans les Réglages Système de macOS.", "Allow Trellis notifications in macOS System Settings.").into());
                         }
                     }
                     Answer::Failed(e) => {
@@ -158,7 +158,7 @@ pub(crate) mod tests {
         assert!(!s.prefs.notify, "nothing is on before macOS answers");
         pump(&mut s, |s| s.notifications.status.is_some());
         assert!(!s.prefs.notify);
-        assert_eq!(s.notifications.status.as_deref(), Some(l("Autorise les notifications de MLXL3 dans les Réglages Système de macOS.", "Allow MLXL3 notifications in macOS System Settings.")));
+        assert_eq!(s.notifications.status.as_deref(), Some(l("Autorise les notifications de Trellis dans les Réglages Système de macOS.", "Allow Trellis notifications in macOS System Settings.")));
         // Allowed: on. A late answer to an older request is ignored.
         s.notifications.client = Some(fake(Answer::Allowed(true), false, posted.clone()));
         s.set_completion_notifications(true);

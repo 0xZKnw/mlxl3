@@ -4,7 +4,9 @@
 
 use crate::i18n::{l, ls};
 
-pub const SCHEME: &str = "mlxl3";
+fn accepts_scheme(scheme: &str) -> bool {
+    scheme.eq_ignore_ascii_case("mlxl3") || scheme.eq_ignore_ascii_case("trellis")
+}
 /// Longer links are refused before parsing; a valid one is under 250 bytes.
 pub const MAXIMUM_LENGTH: usize = 512;
 
@@ -17,7 +19,7 @@ pub enum Failure { UnsupportedAction, TooLong, InvalidParameter(String), Missing
 impl Failure {
     pub fn message(&self) -> String {
         match self {
-            Failure::UnsupportedAction | Failure::TooLong => l("Ce lien MLXL3 n’est pas pris en charge.", "This MLXL3 link is not supported.").into(),
+            Failure::UnsupportedAction | Failure::TooLong => l("Ce lien Trellis n’est pas pris en charge.", "This Trellis link is not supported.").into(),
             Failure::InvalidParameter(name) => {
                 let name = printable(name);
                 ls(format!("Paramètre de lien refusé : {name}."), format!("Link parameter refused: {name}."))
@@ -142,7 +144,7 @@ pub fn parse(text: &str) -> Result<Link, Failure> {
     if text.len() > MAXIMUM_LENGTH { return Err(Failure::TooLong) }
     let (parts, length) = split(text).ok_or(Failure::UnsupportedAction)?;
     if length > MAXIMUM_LENGTH { return Err(Failure::TooLong) }
-    if !parts.scheme.eq_ignore_ascii_case(SCHEME) || !parts.host.is_some_and(|h| h.to_lowercase() == "models") || parts.path != "/download"
+    if !accepts_scheme(&parts.scheme) || !parts.host.is_some_and(|h| h.to_lowercase() == "models") || parts.path != "/download"
         || parts.user || parts.port || parts.fragment.is_some() {
         return Err(Failure::UnsupportedAction);
     }
@@ -184,21 +186,21 @@ fn valid_name(name: &str, limit: usize) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Support { Supported, NotExl3, UnsupportedArchitecture }
+pub enum Support { Supported, NoCheckpoint, UnsupportedArchitecture }
 
-/// One entry per complete EXL3 variant: whether the engine runs its architecture (`None` unknown).
+/// One entry per complete checkpoint variant: whether the engine runs its architecture (`None` unknown).
 pub fn support(variants: &[Option<bool>]) -> Support {
-    if variants.is_empty() { return Support::NotExl3 }
+    if variants.is_empty() { return Support::NoCheckpoint }
     if variants.iter().any(|v| *v != Some(false)) { Support::Supported } else { Support::UnsupportedArchitecture }
 }
 
 pub fn refusal(support: Support, repo: &str) -> Option<String> {
     match support {
         Support::Supported => None,
-        Support::NotExl3 => Some(ls(format!("{repo} n’est pas un modèle EXL3 : aucun checkpoint EXL3 complet sur cette révision. MLXL3 ne télécharge que des modèles EXL3."),
-            format!("{repo} is not an EXL3 model: no complete EXL3 checkpoint at this revision. MLXL3 only downloads EXL3 models."))),
-        Support::UnsupportedArchitecture => Some(ls(format!("{repo} est un modèle EXL3, mais son architecture n’est pas encore prise en charge par MLXL3."),
-            format!("{repo} is an EXL3 model, but MLXL3 does not support its architecture yet."))),
+        Support::NoCheckpoint => Some(ls(format!("Aucun checkpoint à treillis complet sur cette révision de {repo}."),
+            format!("No complete trellis-quantized checkpoint at this revision of {repo}."))),
+        Support::UnsupportedArchitecture => Some(ls(format!("Trellis ne prend pas encore en charge l’architecture de {repo}."),
+            format!("Trellis does not yet support the architecture of {repo}."))),
     }
 }
 
@@ -210,7 +212,7 @@ impl crate::State {
     /// `handleOpenURL`: a `mlxl3://` link opens its repository in Models, or says why it cannot.
     pub fn handle_open_url(&mut self, url: &str) {
         if self.accel.dry_run && !cfg!(test) { return }
-        if !split(url).is_some_and(|(p, _)| p.scheme.to_lowercase() == SCHEME) { return }
+        if !split(url).is_some_and(|(p, _)| accepts_scheme(&p.scheme)) { return }
         match parse(url) {
             Ok(link) => self.hub_open_link(&link),
             Err(failure) => self.hub_refuse_link(failure.message()),

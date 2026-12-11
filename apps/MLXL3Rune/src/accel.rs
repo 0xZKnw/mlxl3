@@ -699,7 +699,7 @@ impl State {
         };
         match self.bridge.as_mut() {
             Some(b) => b.send(&request),
-            None => Err(l("Le moteur MLXL3 n’est pas prêt.", "The MLXL3 engine is not ready.").into()),
+            None => Err(l("Le moteur Trellis n’est pas prêt.", "The Trellis engine is not ready.").into()),
         }
     }
 
@@ -1091,7 +1091,7 @@ impl State {
     fn send_tune(&mut self, request: &Value) -> Result<(), String> {
         match self.bridge.as_mut() {
             Some(b) => b.send(request),
-            None => Err(l("Le moteur MLXL3 n’est pas prêt.", "The MLXL3 engine is not ready.").into()),
+            None => Err(l("Le moteur Trellis n’est pas prêt.", "The Trellis engine is not ready.").into()),
         }
     }
 

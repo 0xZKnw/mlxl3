@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.image = Self.menuBarIcon()
             button.imagePosition = .imageOnly
             button.imageScaling = .scaleProportionallyDown
-            button.toolTip = "MLXL3 Desktop"
+            button.toolTip = "Trellis Desktop"
             button.target = self
             button.action = #selector(togglePopover(_:))
             button.sendAction(on: [.leftMouseUp])
@@ -68,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let icon = StudioBrand.logo?.copy() as? NSImage else { return nil }
         icon.size = NSSize(width: 22, height: 22)
         icon.isTemplate = true
-        icon.accessibilityDescription = "MLXL3 Desktop"
+        icon.accessibilityDescription = "Trellis Desktop"
         return icon
     }
 }

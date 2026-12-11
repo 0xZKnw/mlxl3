@@ -460,7 +460,7 @@ impl Store {
         for folder in reserved {
             let p = canonical_location(folder).to_string_lossy().into_owned();
             if r == p || r.starts_with(&format!("{p}/")) || p.starts_with(&format!("{r}/")) {
-                return Err(l("Ce dossier contient les données de MLXL3 : choisissez-en un autre.", "This folder holds MLXL3’s own data: choose another one.").into())
+                return Err(l("Ce dossier contient les données de Trellis : choisissez-en un autre.", "This folder holds Trellis’s own data: choose another one.").into())
             }
         }
         Ok(root)

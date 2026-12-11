@@ -62,6 +62,9 @@
             uint k3_word1 = uint(k3_word_end) % uint(PACKED_U32);
             uint k3_word0 = uint((k3_bit_end - 21 - 16) / 32) % uint(PACKED_U32);
             uint k3_shift = uint((k3_word_end + 1) * 32 - k3_bit_end);
+#elif MLXL3_K2_PAIR
+            uint k2_word = lane >> 1u;
+            uint k2_shift = (lane & 1u) == 0u ? 16u : 0u;
 #else
             uint word0[2];
             uint word1[2];
@@ -134,7 +137,7 @@
                 grouped_tile0 = group_in_row * MLXL3_QMV_NT;
 #endif
                 uint source_base =
-#if MLXL3_SLOT_MAJOR
+#if MLXL3_SLOT_MAJOR || MLXL3_BANK_MAJOR
                     group_in_row * MLXL3_QMV_NT;
 #else
                     tile_map[sub / uint(ROUTING_REPEAT)] * uint(OUTPUT_TILES)
@@ -201,7 +204,11 @@
 #if MLXL3_GROUPED_ROUTES
                         + original_rows[batch_row] * uint(INPUT_DIMS) + tile_k * 16u
 #else
+#if MLXL3_SHARED_INPUT
+                        + (sub / 16u) * uint(INPUT_DIMS) + tile_k * 16u
+#else
                         + sub * uint(INPUT_DIMS) + tile_k * 16u
+#endif
 #endif
                     );
                     x_quad = x_quads[lane & 3u];
@@ -247,7 +254,7 @@
                     ++output_tile
                 ) {
                     const device uint* words = trellis +
-#if MLXL3_SLOT_MAJOR
+#if MLXL3_SLOT_MAJOR || MLXL3_BANK_MAJOR
                         ((tile_map[sub / uint(ROUTING_REPEAT)] * uint(ROUTING_REPEAT)
                             + sub % uint(ROUTING_REPEAT)) * uint(TILES_K) * uint(TILES_N)
                             + tile_k * uint(TILES_N) + tile_ns[output_tile])
@@ -290,10 +297,19 @@
                         }
                     }
 #else
+#if MLXL3_K2_PAIR
+                    // The eight transitions of a lane occupy exactly half a word.
+                    ulong pair = (ulong(words[(k2_word + 15u) & 15u]) << 32u) | words[k2_word];
+#endif
                     for (uint group = 0u; group < 2u; ++group) {
+#if MLXL3_K2_PAIR
+                        ulong merged = pair;
+                        uint shift = k2_shift + (1u - group) * 8u;
+#else
                         ulong merged = (ulong(words[word0[group]]) << 32) |
                                        ulong(words[word1[group]]);
                         uint shift = shifts[group];
+#endif
                         uint window = uint(merged >> shift);
 #if MLXL3_K_HALF
                         // positions 3, 2, 1, 0 of the group carry K + 1, K, K + 1 bits after window 0's end

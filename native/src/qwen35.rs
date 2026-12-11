@@ -70,10 +70,11 @@ impl ProjectionBundle {
         input: i32,
         outputs: Vec<(String, i32)>,
     ) -> Result<Self> {
-        if outputs
-            .iter()
-            .all(|(prefix, _)| checkpoint.modules.contains(prefix))
-        {
+        if outputs.iter().all(|(prefix, _)| {
+            checkpoint.modules.contains(prefix)
+                && checkpoint.packed(prefix).is_none()
+                && checkpoint.fitq(prefix).is_none()
+        }) {
             let linears = outputs
                 .iter()
                 .map(|(prefix, _)| Exl3Linear::from_checkpoint(checkpoint, prefix))
@@ -350,6 +351,11 @@ impl Moe {
     #[cfg(test)]
     pub(crate) fn profile_routes(&self, x: &Array) -> Result<(Array, Array)> {
         self.routes(x)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn swap_mia_input_for_profile(&mut self, saved: &mut Option<Array>) {
+        self.experts.swap_mia_input_for_profile(saved);
     }
 
     #[cfg(test)]
@@ -1825,23 +1831,37 @@ impl Qwen35Moe {
                 .context("missing dense Qwen intermediate size")?
         };
         let hidden = config.hidden_size;
-        let embeddings = half_weight(
-            checkpoint,
-            "model.language_model.embed_tokens.weight",
-            Some(&[config.vocab_size, hidden]),
-        )?;
-        // Small Qwen3.5 models tie the head to the embeddings. Their source checkpoints
-        // have no `lm_head`; EXL3 conversions quantize a copy as `lm_head` and keep the flag.
         let stored_head = checkpoint.tensors.contains_key("lm_head.weight")
             || checkpoint.tensors.contains_key("lm_head.trellis")
             || checkpoint.modules.iter().any(|name| name == "lm_head");
-        let tied_head = (config.tie_word_embeddings && !stored_head)
-            .then(|| embeddings.try_clone())
-            .transpose()?;
-        let embeddings = crate::embedding::Embedding::new(
-            embeddings,
-            std::env::var("MLXL3_EMBEDDINGS_PACKED").as_deref() == Ok("1"),
-        )?;
+        let (embeddings, tied_head) = if let Some(table) = crate::embedding::Embedding::fitq(
+            checkpoint,
+            "model.language_model.embed_tokens",
+            [config.vocab_size, hidden],
+            Dtype::Float16,
+        )? {
+            ensure!(
+                stored_head,
+                "FITQ table embeddings require an explicit output head"
+            );
+            (table, None)
+        } else {
+            let weights = half_weight(
+                checkpoint,
+                "model.language_model.embed_tokens.weight",
+                Some(&[config.vocab_size, hidden]),
+            )?;
+            let tied = (config.tie_word_embeddings && !stored_head)
+                .then(|| weights.try_clone())
+                .transpose()?;
+            (
+                crate::embedding::Embedding::new(
+                    weights,
+                    std::env::var("MLXL3_EMBEDDINGS_PACKED").as_deref() == Ok("1"),
+                )?,
+                tied,
+            )
+        };
         let norm = sanitized_norm(checkpoint, "model.language_model.norm.weight", &[hidden])?;
         let head = match tied_head {
             Some(weight) => Projection::tied("lm_head", weight)?,

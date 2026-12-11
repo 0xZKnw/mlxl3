@@ -1,10 +1,12 @@
 import Foundation
 
 /// `mlxl3://models/download?repo=<owner>/<name>[&revision=<sha|branch>]`, the link behind
-/// Hugging Face's "Use this model → MLXL3" button. It only names a public repository: the app
+/// Hugging Face's "Use this model → Trellis" button. It only names a public repository: the app
 /// opens that repository's page in Models and waits for the user to click Download.
 struct HubDeepLink: Equatable, Sendable {
-    static let scheme = "mlxl3"
+    static let schemes = ["trellis", "mlxl3"]
+
+    static func accepts(_ scheme: String?) -> Bool { schemes.contains(scheme?.lowercased() ?? "") }
     /// Longer links are refused before parsing; a valid one is under 250 bytes.
     static let maximumLength = 512
 
@@ -24,7 +26,7 @@ struct HubDeepLink: Equatable, Sendable {
         var message: String {
             switch self {
             case .unsupportedAction, .tooLong:
-                L("Ce lien MLXL3 n’est pas pris en charge.", "This MLXL3 link is not supported.")
+                L("Ce lien Trellis n’est pas pris en charge.", "This Trellis link is not supported.")
             case .invalidParameter(let name):
                 L("Paramètre de lien refusé : \(Self.printable(name)).", "Link parameter refused: \(Self.printable(name)).")
             case .missingRepository:
@@ -56,7 +58,7 @@ struct HubDeepLink: Equatable, Sendable {
     static func parse(_ url: URL) -> Result<HubDeepLink, Failure> {
         guard url.absoluteString.utf8.count <= maximumLength else { return .failure(.tooLong) }
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              components.scheme?.lowercased() == scheme,
+              accepts(components.scheme),
               components.host?.lowercased() == "models",
               components.percentEncodedPath == "/download",
               components.user == nil, components.password == nil, components.port == nil,
@@ -115,19 +117,19 @@ struct HubDeepLink: Equatable, Sendable {
             || (UInt8(ascii: "A")...UInt8(ascii: "F")).contains(byte)
     }
 
-    /// What the opened repository offers, from `mlxl3 hub details`: one entry per complete EXL3
+    /// What the opened repository offers, from `trellis hub details`: one entry per complete
     /// variant, holding whether the engine supports its architecture (nil when its config.json
     /// could not be read).
     enum Support: Equatable, Sendable {
         case supported
-        /// No complete EXL3 checkpoint (no `quantization_config.json` with its weights).
-        case notEXL3
-        /// EXL3, but every variant whose architecture is known is one MLXL3 does not run.
+        /// No complete supported checkpoint.
+        case noCheckpoint
+        /// Every variant with a known architecture requires a different backend.
         case unsupportedArchitecture
     }
 
     static func support(variantArchitectures: [Bool?]) -> Support {
-        if variantArchitectures.isEmpty { return .notEXL3 }
+        if variantArchitectures.isEmpty { return .noCheckpoint }
         // Unknown architectures are not refused: the page still shows the compatibility advice.
         return variantArchitectures.contains { $0 != false } ? .supported : .unsupportedArchitecture
     }
@@ -135,12 +137,12 @@ struct HubDeepLink: Equatable, Sendable {
     static func refusal(_ support: Support, repo: String) -> String? {
         switch support {
         case .supported: nil
-        case .notEXL3:
-            L("\(repo) n’est pas un modèle EXL3 : aucun checkpoint EXL3 complet sur cette révision. MLXL3 ne télécharge que des modèles EXL3.",
-              "\(repo) is not an EXL3 model: no complete EXL3 checkpoint at this revision. MLXL3 only downloads EXL3 models.")
+        case .noCheckpoint:
+            L("Aucun checkpoint compatible trouvé pour \(repo) sur cette révision.",
+              "No supported checkpoint found for \(repo) at this revision.")
         case .unsupportedArchitecture:
-            L("\(repo) est un modèle EXL3, mais son architecture n’est pas encore prise en charge par MLXL3.",
-              "\(repo) is an EXL3 model, but MLXL3 does not support its architecture yet.")
+            L("Trellis ne prend pas encore en charge l’architecture de \(repo).",
+              "Trellis does not yet support the architecture of \(repo).")
         }
     }
 }

@@ -188,7 +188,7 @@ pub fn open(path: &Path, import_app_history: bool) -> (Workspace, Option<String>
         match load(&app_history_path()) {
             Ok(Some(w)) => return (w, None),
             Ok(None) => {}
-            Err(e) => return (Workspace::default(), Some(format!("MLXL3 Desktop history not imported: {e}"))),
+            Err(e) => return (Workspace::default(), Some(format!("Trellis Desktop history not imported: {e}"))),
         }
     }
     (Workspace::default(), None)

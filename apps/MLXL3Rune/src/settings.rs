@@ -275,8 +275,8 @@ fn general(s: &State, p: &Palette) -> El {
         ], p))
         .child(section(l("Notifications", "Notifications"), icon::BELL, None, vec![
             setting(l("Notification de fin de génération", "Generation completion notification"),
-                Some(l("Préviens-moi lorsque la réponse est terminée et que MLXL3 est en arrière-plan. Le contenu de la conversation n’apparaît pas dans la notification.",
-                    "Notify me when the response is complete and MLXL3 is in the background. Conversation content is not included in the notification.")),
+                Some(l("Préviens-moi lorsque la réponse est terminée et que Trellis est en arrière-plan. Le contenu de la conversation n’apparaît pas dans la notification.",
+                    "Notify me when the response is complete and Trellis is in the background. Conversation content is not included in the notification.")),
                 None, switch(s.prefs.notify, "notify", l("Notification de fin de génération", "Generation completion notification"),
                     |s| s.set_completion_notifications(!s.prefs.notify), p), p),
         ], p))
@@ -516,7 +516,7 @@ fn conversations(s: &State, p: &Palette) -> El {
             setting(l("Exporter les conversations", "Export conversations"), Some(l("Enregistre tout l’historique dans un fichier.", "Saves the whole history to a file.")),
                 None, button("export", l("Exporter…", "Export…"), Some(icon::EXPORT), p).focusable(true)
                     .label(l("Exporter les conversations…", "Export conversations…").to_string())
-                    .on_press(|s: &mut State| if let Some(path) = crate::macos::save_file("MLXL3-conversations.json") { s.export_conversations(std::path::Path::new(&path)) }), p),
+                    .on_press(|s: &mut State| if let Some(path) = crate::macos::save_file("Trellis-conversations.json") { s.export_conversations(std::path::Path::new(&path)) }), p),
             setting(l("Importer une sauvegarde", "Import a backup"), Some(l("Ajoute les conversations d’un fichier exporté.", "Adds the conversations of an exported file.")),
                 None, button("import", l("Importer…", "Import…"), Some(icon::IMPORT), p).focusable(true)
                     .label(l("Importer une sauvegarde…", "Import a backup…").to_string())
@@ -672,7 +672,7 @@ fn updates(s: &State, p: &Palette) -> El {
     let title = match &u.state {
         Phase::Idle => l("Prêt à vérifier", "Ready to check").to_string(),
         Phase::Checking => l("Recherche sur GitHub…", "Checking GitHub…").to_string(),
-        Phase::UpToDate { checked_at } => crate::i18n::ls(format!("MLXL3 est à jour · {checked_at}"), format!("MLXL3 is up to date · {checked_at}")),
+        Phase::UpToDate { checked_at } => crate::i18n::ls(format!("Trellis est à jour · {checked_at}"), format!("Trellis is up to date · {checked_at}")),
         Phase::Downloading(r) => crate::i18n::ls(format!("Téléchargement de {}…", r.tag), format!("Downloading {}…", r.tag)),
         Phase::Ready(r, _) => crate::i18n::ls(format!("{} est prête", r.tag), format!("{} is ready", r.tag)),
         Phase::Installing(r) => crate::i18n::ls(format!("Préparation de {}…", r.tag), format!("Preparing {}…", r.tag)),
@@ -685,7 +685,7 @@ fn updates(s: &State, p: &Palette) -> El {
         Phase::Downloading(r) => { let size = crate::models::byte_count(r.asset.size);
             crate::i18n::ls(format!("Le DMG de {size} est téléchargé en arrière-plan."), format!("The {size} DMG is downloading in the background.")) }
         Phase::Ready(..) => l("Le téléchargement et l’empreinte SHA-256 sont validés.", "Download and SHA-256 checksum verified.").to_string(),
-        Phase::Installing(_) => l("MLXL3 va se fermer, remplacer l’app puis se relancer automatiquement.", "MLXL3 will close, replace the app, then restart automatically.").to_string(),
+        Phase::Installing(_) => l("Trellis va se fermer, remplacer l’app puis se relancer automatiquement.", "Trellis will close, replace the app, then restart automatically.").to_string(),
         Phase::Failed(m) => m.clone(),
     };
     let action: El = if u.has_ready_update() && !u.busy() {
@@ -747,7 +747,7 @@ fn updates(s: &State, p: &Palette) -> El {
         .child(section(l("Versions", "Versions"), icon::PACKAGE,
             Some(l("L’app et le moteur peuvent être mis à jour séparément. Les téléchargements sont vérifiés avant installation.",
                 "The app and engine can update separately. Downloads are verified before installation.")), vec![
-            setting("MLXL3 Desktop", Some(l("L’interface.", "The interface.")), None, text(u.current_version.clone()).font(mono.clone()).color(p.secondary()).selectable(true), p),
+            setting("Trellis Desktop", Some(l("L’interface.", "The interface.")), None, text(crate::macos::bundle_info("MLXL3ReleaseVersion").unwrap_or_else(|| u.current_version.clone())).font(mono.clone()).color(p.secondary()).selectable(true), p),
             engine_row,
             setting(l("Canal des mises à jour", "Update channel"), Some(l("Utilise Rechercher pour vérifier les versions du canal choisi.", "Use Search to check versions from the selected channel.")),
                 None, segmented("channel", s.prefs.channel, 150.0, |s, v: Channel| s.set_update_channel(v), p), p),
@@ -755,14 +755,14 @@ fn updates(s: &State, p: &Palette) -> El {
         .child(section(l("Licence", "License"), icon::DOC, Some(&format!("{} Powered by MTPLX · github.com/youssofal/mtplx",
             l("Les composants tiers et les modèles gardent leurs propres licences.", "Third-party components and models keep their own licenses."))), vec![
             setting("Copyright © 2026 MLXL3 contributors", Some(l(
-                "MLXL3 est un logiciel libre : vous pouvez le redistribuer et le modifier selon les termes de la GNU General Public License, version 3 ou ultérieure. Il est fourni sans aucune garantie.",
-                "MLXL3 is free software: you can redistribute and modify it under the terms of the GNU General Public License, version 3 or later. It comes with absolutely no warranty.")), None,
+                "Trellis est un logiciel libre : vous pouvez le redistribuer et le modifier selon les termes de la GNU General Public License, version 3 ou ultérieure. Il est fourni sans aucune garantie.",
+                "Trellis is free software: you can redistribute and modify it under the terms of the GNU General Public License, version 3 or later. It comes with absolutely no warranty.")), None,
                 row().gap(8.0)
                     .child(quiet_button("license", l("Licence", "License"), None, p).on_press(|_: &mut State| crate::macos::open_url(&format!("{REPOSITORY}/blob/main/LICENSE"))))
                     .child(quiet_button("source", l("Code source", "Source code"), None, p).on_press(|_: &mut State| crate::macos::open_url(REPOSITORY))), p),
-            setting(l("Soutenir MLXL3", "Support MLXL3"), Some(l(
-                "MLXL3 est gratuit et open source. Une étoile sur GitHub aide d’autres personnes à le découvrir, et chaque nouvelle version est annoncée sur Telegram.",
-                "MLXL3 is free and open source. A star on GitHub helps other people find it, and every new release is announced on Telegram.")), None,
+            setting(l("Soutenir Trellis", "Support Trellis"), Some(l(
+                "Trellis est gratuit et open source. Une étoile sur GitHub aide d’autres personnes à le découvrir, et chaque nouvelle version est annoncée sur Telegram.",
+                "Trellis is free and open source. A star on GitHub helps other people find it, and every new release is announced on Telegram.")), None,
                 row().gap(8.0)
                     .child(quiet_button("star", l("Étoile sur GitHub", "Star on GitHub"), Some(icon::STAR), p).on_press(|_: &mut State| crate::macos::open_url(REPOSITORY)))
                     .child(quiet_button("telegram", "Telegram", Some(icon::SEND), p).on_press(|_: &mut State| crate::macos::open_url("https://t.me/mlxl3"))), p),

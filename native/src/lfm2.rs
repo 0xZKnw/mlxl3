@@ -184,6 +184,19 @@ fn load_embeddings(
     dim: i32,
     lazy: bool,
 ) -> Result<Embeddings> {
+    if let Some(s) = info.fitq.as_deref().copied() {
+        ensure!(
+            s.input == dim as usize && s.output == vocab as usize,
+            "invalid FITQ embedding dimensions"
+        );
+        let p = name
+            .strip_suffix(".weight")
+            .context("invalid FITQ embedding name")?;
+        return Ok(Embeddings::Fitq(
+            Box::new(crate::trellis::fitq::gpu::Matrix::load(checkpoint, p, s)?),
+            dim,
+        ));
+    }
     if !lazy {
         return Ok(Embeddings::Resident(half_weight(
             checkpoint,
@@ -217,6 +230,8 @@ fn load_embeddings(
 }
 
 enum ProjectionWeights {
+    Trellis(Box<crate::trellis::linear::PackedLinear>),
+    Fitq(Box<crate::trellis::fitq::gpu::Matrix>),
     Exl3(Exl3Linear),
     Affine(crate::affine::AffineLinear),
     Dense(Array),
@@ -404,6 +419,8 @@ pub(crate) struct Projection {
 impl Projection {
     pub(crate) fn collect_weights<'a>(&'a self, out: &mut Vec<&'a Array>) {
         match &self.weights {
+            ProjectionWeights::Trellis(w) => w.collect(out),
+            ProjectionWeights::Fitq(w) => w.collect(out),
             ProjectionWeights::Exl3(w) => out.extend(w.weight_arrays()),
             ProjectionWeights::Affine(w) => out.extend(w.weight_arrays()),
             ProjectionWeights::Dense(w) => out.push(w),
@@ -447,8 +464,11 @@ impl Projection {
             "{name}: tied weight must be a non-empty matrix"
         );
         ensure!(
-            weight.dtype() == Dtype::Float16,
-            "{name}: tied weight must be F16"
+            matches!(
+                weight.dtype(),
+                Dtype::Float16 | Dtype::BFloat16 | Dtype::Float32
+            ),
+            "{name}: tied weight must be floating point"
         );
         Ok(Self {
             weights: ProjectionWeights::Dense(weight),
@@ -466,17 +486,33 @@ impl Projection {
         output: i32,
         bias: bool,
     ) -> Result<Self> {
-        let is_exl3 = checkpoint.modules.iter().any(|name| name == prefix)
-            || checkpoint
-                .tensors
-                .contains_key(&format!("{prefix}.trellis"));
+        let packed = checkpoint.packed(prefix).copied();
+        let fitq = checkpoint.fitq(prefix);
+        let is_exl3 = fitq.is_none()
+            && packed.is_none()
+            && (checkpoint.modules.iter().any(|name| name == prefix)
+                || checkpoint
+                    .tensors
+                    .contains_key(&format!("{prefix}.trellis")));
         if bias {
             ensure!(
                 checkpoint.tensors.contains_key(&format!("{prefix}.bias")),
                 "{prefix}: missing projection bias"
             );
         }
-        let weights = if is_exl3 {
+        let weights = if let Some(s) = fitq {
+            ensure!(
+                s.input == usize::try_from(input)? && s.output == usize::try_from(output)?,
+                "{prefix}: FITQ dimensions disagree with model"
+            );
+            ProjectionWeights::Fitq(Box::new(crate::trellis::fitq::gpu::Matrix::load(
+                checkpoint, prefix, s,
+            )?))
+        } else if let Some(spec) = packed {
+            ProjectionWeights::Trellis(Box::new(crate::trellis::linear::PackedLinear::load(
+                checkpoint, prefix, spec, input, output,
+            )?))
+        } else if is_exl3 {
             let quantized = Exl3Linear::from_checkpoint(checkpoint, prefix)?;
             ensure!(
                 quantized.input_dims() >= input
@@ -493,11 +529,24 @@ impl Projection {
                 checkpoint, prefix, input, output, None,
             )?)
         } else {
-            ProjectionWeights::Dense(half_weight(
-                checkpoint,
-                &format!("{prefix}.weight"),
-                Some(&[output, input]),
-            )?)
+            if matches!(checkpoint.model_type.as_str(), "llama" | "qwen3") {
+                let weight = checkpoint_array(checkpoint, &format!("{prefix}.weight"))?;
+                ensure!(
+                    weight.shape() == [output, input]
+                        && matches!(
+                            weight.dtype(),
+                            Dtype::BFloat16 | Dtype::Float16 | Dtype::Float32
+                        ),
+                    "{prefix}: invalid dense weight"
+                );
+                ProjectionWeights::Dense(weight)
+            } else {
+                ProjectionWeights::Dense(half_weight(
+                    checkpoint,
+                    &format!("{prefix}.weight"),
+                    Some(&[output, input]),
+                )?)
+            }
         };
         // Exl3Linear applies its checkpoint bias itself.
         let bias = if bias && !is_exl3 {
@@ -526,6 +575,8 @@ impl Projection {
         );
         crate::calibration_capture::observe(&self.name, x)?;
         let value = match &self.weights {
+            ProjectionWeights::Trellis(linear) => linear.forward(x)?,
+            ProjectionWeights::Fitq(linear) => linear.forward(x)?,
             ProjectionWeights::Affine(linear) => linear.forward(x)?,
             ProjectionWeights::Exl3(linear) => {
                 let padded = if linear.input_dims() == self.logical_input {
@@ -1710,6 +1761,7 @@ pub struct SampledStep {
 /// row by row from the checkpoint (dense separate head only).
 enum Embeddings {
     Resident(Array),
+    Fitq(Box<crate::trellis::fitq::gpu::Matrix>, i32),
     Lazy {
         info: Box<checkpoint::TensorInfo>,
         dtype: Dtype,
@@ -1730,6 +1782,7 @@ impl Embeddings {
     fn dim(&self) -> i32 {
         match self {
             Self::Resident(table) => table.shape()[1],
+            Self::Fitq(_, dim) => *dim,
             Self::Lazy { dim, .. } => *dim,
         }
     }
@@ -1738,7 +1791,9 @@ impl Embeddings {
     fn table(&self) -> Result<&Array> {
         match self {
             Self::Resident(table) => Ok(table),
-            Self::Lazy { .. } => anyhow::bail!("LFM lazy embeddings have no resident table"),
+            Self::Lazy { .. } | Self::Fitq(..) => {
+                anyhow::bail!("LFM packed or lazy embeddings have no dense table")
+            }
         }
     }
 
@@ -1746,6 +1801,7 @@ impl Embeddings {
     fn take(&self, tokens: &[u32]) -> Result<Array> {
         let time = i32::try_from(tokens.len())?;
         match self {
+            Self::Fitq(m, dim) => m.gather(tokens, Dtype::Float16)?.reshape(&[1, time, *dim]),
             Self::Resident(table) => {
                 let ids = Array::from_i32(
                     &tokens.iter().map(|&t| t as i32).collect::<Vec<_>>(),

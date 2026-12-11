@@ -522,8 +522,8 @@ struct QuantizationStudioView: View {
       StudioSectionTitle(title: L("Publier sur Hugging Face", "Publish to Hugging Face"), icon: "arrow.up.circle")
       Text(
         L(
-          "Crée le dépôt, envoie les shards et une carte de modèle (format EXL3, bpw, modèle source, licence, mesures de qualité réellement faites, « Converted with MLXL3 »).",
-          "Creates the repository and uploads the shards with a model card (EXL3 format, bpw, source model, license, quality measured here, “Converted with MLXL3”).")
+          "Crée le dépôt, envoie les shards et une carte de modèle (format EXL3, bpw, modèle source, licence, mesures de qualité effectuées).",
+          "Creates the repository and uploads the shards with a model card (EXL3 format, bpw, source model, license, quality measurements).")
       ).font(StudioFonts.ui(12)).foregroundStyle(StudioTheme.secondary).fixedSize(horizontal: false, vertical: true)
       HStack(spacing: 8) {
         TextField(L("compte/nom-du-modele", "owner/model-name"), text: $quantizer.publishRepo)

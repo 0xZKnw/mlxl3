@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDisplayName</key>
-    <string>MLXL3 Desktop</string>
+    <string>Trellis Desktop</string>
     <key>CFBundleExecutable</key>
     <string>MLXL3Studio</string>
     <key>CFBundleIdentifier</key>
@@ -11,13 +11,15 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>MLXL3 Desktop</string>
+    <string>Trellis Desktop</string>
     <key>CFBundleIconFile</key>
     <string>MLXL3DockV2.icns</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.5.20</string>
+    <string>3.0.0</string>
+    <key>MLXL3ReleaseVersion</key>
+    <string>3.0.0-beta.1</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
@@ -25,6 +27,7 @@
             <string>io.mlxl3.desktop.model-link</string>
             <key>CFBundleURLSchemes</key>
             <array>
+                <string>trellis</string>
                 <string>mlxl3</string>
             </array>
             <key>CFBundleTypeRole</key>
@@ -32,7 +35,7 @@
         </dict>
     </array>
     <key>CFBundleVersion</key>
-    <string>119</string>
+    <string>120</string>
     <key>LSMinimumSystemVersion</key>
     <string>26.2</string>
     <key>NSHighResolutionCapable</key>

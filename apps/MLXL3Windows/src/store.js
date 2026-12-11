@@ -111,14 +111,14 @@ export function backupJson(list, now = new Date()) {
 /**
  * Merge a backup into `list` like the Mac `importWorkspace`: only conversations whose id is
  * unknown are added (an import never overwrites a local conversation). Throws on a file that
- * is not an MLXL3 backup.
+ * is not a Trellis backup.
  */
 export function mergeBackup(list, raw) {
   let parsed;
   try { parsed = JSON.parse(raw); } catch { throw new Error("not a JSON file"); }
   const items = Array.isArray(parsed) ? parsed
     : parsed && parsed.format === BACKUP_FORMAT && Array.isArray(parsed.conversations) ? parsed.conversations : null;
-  if (!items) throw new Error("not an MLXL3 conversation backup");
+  if (!items) throw new Error("not a Trellis conversation backup");
   const known = new Set(list.map((c) => c.id));
   const incoming = sortedConversations(items).filter((c) => !known.has(c.id) && c.turns.length);
   const admitted = incoming.slice(0, Math.max(0, MAX_CONVERSATIONS - list.length));
@@ -139,12 +139,12 @@ export function branchOf(turns, index) {
   return { turns: kept, draft };
 }
 
-/** Mac `MarkdownExport.render`: title, then "## User" / "## MLXL3" sections. */
+/** Mac `MarkdownExport.render`: title, then "## User" / "## Trellis" sections. */
 export function markdownExport(conversation, answerOf = (text) => text) {
   const sections = [`# ${String(conversation.title).replace(/\n/g, " ")}`];
   for (const turn of conversation.turns) {
     const user = turn.role === "user";
-    let text = `## ${user ? "User" : "MLXL3"}\n\n${user ? turn.content : answerOf(turn.content)}`;
+    let text = `## ${user ? "User" : "Trellis"}\n\n${user ? turn.content : answerOf(turn.content)}`;
     for (const file of turn.attachments ?? []) text += `\n\n**Attachment:** ${file.name}`;
     if (turn.sources?.length) {
       text += `\n\n### Sources\n\n${turn.sources.map((s) => `- [${s.id}] ${s.label}\n${s.text.split("\n").map((line) => `> ${line}`).join("\n")}`).join("\n\n")}`;

@@ -16,6 +16,7 @@ use crate::{
     convert_qwen_flash::{EmbeddingRows, PlainNgrams, TrellisEmbedding},
     lfm2::{Projection, half_weight},
     linear::checkpoint_array,
+    qwen4_mask::qsa_mask_grid,
     qwen35::{GatedDelta, Moe},
 };
 use anyhow::{Context, Result, ensure};
@@ -1616,26 +1617,32 @@ out[i] = value * SCALE;",
     /// selected blocks plus the tail on rows that see more than `index_blocks` blocks.
     fn sparse_mask(&self, reduced: &Array, rows: i32, start: i32, end: i32) -> Result<Array> {
         let d = self.d;
-        let count = reduced.shape()[1];
-        let rank = reduced.argsort()?.argsort()?;
+        let grid = qsa_mask_grid(rows, start, end, d.ratio).context("invalid QSA mask grid")?;
+        let blocks = end / d.ratio;
+        ensure!(
+            d.index_blocks > 0
+                && blocks > 0
+                && reduced.shape() == [rows, blocks]
+                && reduced.dtype() == Dtype::Float32,
+            "invalid QSA mask scores or budget"
+        );
+        let order = reduced.argsort()?;
         array::metal_kernel(
-            &format!("mlxl3_qwen4_qsa_mask_k{}_r{}", d.index_blocks, d.ratio),
-            &["rank", "params"],
+            &format!(
+                "mlxl3_qwen4_qsa_mask_by_rank_k{}_r{}",
+                d.index_blocks, d.ratio
+            ),
+            &["order", "params"],
             &["out"],
-            &format!("#define KEEP {}\n#define RATIO {}\n", d.index_blocks, d.ratio),
-            "uint i = thread_position_in_grid.x;
-int rows = params[0]; int blocks = params[1]; int start = params[2]; int length = params[3];
-if (i >= uint(rows * length)) return;
-int r = int(i) / length; int j = int(i) % length;
-int position = start + r;
-int visible = (position + 1) / RATIO;
-bool allowed = j <= position
-    && (visible <= KEEP || j >= visible * RATIO || int(rank[r * blocks + j / RATIO]) >= blocks - KEEP);
-out[i] = allowed ? half(0.0h) : half(-INFINITY);",
-            &[&rank, &Array::from_i32(&[rows, count, start, end], &[4])?],
+            &format!(
+                "#define KEEP {}\n#define RATIO {}\n",
+                d.index_blocks, d.ratio
+            ),
+            include_str!("../shaders/qwen4_qsa_mask.metal"),
+            &[&order, &Array::from_i32(&[rows, blocks, start, end], &[4])?],
             &[vec![1, 1, rows, end]],
             &[Dtype::Float16],
-            [rows * end, 1, 1],
+            grid,
             [256, 1, 1],
         )?
         .pop()

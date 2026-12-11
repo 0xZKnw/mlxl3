@@ -44,7 +44,7 @@ fn asset(tag: &str, name: &str, digest: Option<&str>) -> serde_json::Value {
     json!({"name": name, "browser_download_url": format!("https://github.com/0xZKnw/mlxl3/releases/download/{tag}/{name}"), "size": 1000, "digest": digest})
 }
 fn release(tag: &str, prerelease: bool, assets: Vec<serde_json::Value>) -> serde_json::Value {
-    json!({"tag_name": tag, "name": format!("MLXL3 {tag}"), "body": "notes", "html_url": format!("https://github.com/0xZKnw/mlxl3/releases/tag/{tag}"),
+    json!({"tag_name": tag, "name": format!("Trellis {tag}"), "body": "notes", "html_url": format!("https://github.com/0xZKnw/mlxl3/releases/tag/{tag}"),
         "draft": false, "prerelease": prerelease, "assets": assets})
 }
 fn app(tag: &str, build: i64, prerelease: bool) -> serde_json::Value {
@@ -60,7 +60,7 @@ fn the_newest_trusted_release_of_each_channel_is_chosen() {
     ]);
     let data = serde_json::to_vec(&list).unwrap();
     let stable = select_release(&data, Channel::App, false).unwrap().unwrap();
-    assert_eq!((stable.version.as_str(), stable.build(), stable.title.as_str()), ("2.5.20", 3, "MLXL3 v2.5.20"));
+    assert_eq!((stable.version.as_str(), stable.build(), stable.title.as_str()), ("2.5.20", 3, "Trellis v2.5.20"));
     assert_eq!(select_release(&data, Channel::App, true).unwrap().unwrap().tag, "v2.5.21-beta.1", "a prerelease without -beta. is never offered");
     assert_eq!(select_release(&data, Channel::Engine, false).unwrap().unwrap().tag, "engine-v1.4.0");
     assert_eq!(select_release(&data, Channel::Engine, true).unwrap().unwrap().tag, "engine-v1.5.0-beta.2");
@@ -123,7 +123,7 @@ fn a_failure_record_is_read_once_and_only_for_a_newer_release() {
         assert_eq!(InstallFailure::from_record(bad), None, "{bad}");
     }
     let f = InstallFailure::from_record("2.5.20 12 22").unwrap();
-    assert_eq!(f.reason(), crate::i18n::l("MLXL3 ne s’est pas fermé à temps", "MLXL3 did not quit in time"));
+    assert_eq!(f.reason(), crate::i18n::l("Trellis ne s’est pas fermé à temps", "Trellis did not quit in time"));
     assert!(f.message().contains("2.5.20") && f.message().contains("(code 22)"));
     assert_eq!(InstallFailure::from_record("1.0.0 1 99").unwrap().reason(), crate::i18n::l("erreur inattendue", "unexpected error"));
     let d = temp("failure");
