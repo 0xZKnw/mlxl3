@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 
 pub(crate) mod exlr8;
 pub(crate) mod fitq;
+mod q4_dense;
+#[cfg(feature = "mlx")]
+pub(crate) use q4_dense::{Q8, row_batch};
 #[cfg(feature = "mlx")]
 pub(crate) mod linear;
 #[cfg(feature = "mlx")]
@@ -421,3 +424,9 @@ mod proof {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "mlx")]
+pub(crate) fn q4_fast_path() -> bool {
+    static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FAST.get_or_init(|| std::env::var("TRELLIS_Q4_REFERENCE").as_deref() != Ok("1"))
+}

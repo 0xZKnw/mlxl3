@@ -8,6 +8,9 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use std::os::unix::fs::FileExt;
 
+#[path = "flash_plain_ngrams/packed_rows.rs"]
+mod packed_rows;
+
 /// EXL3 n-gram trellis rows (`exl3_ngram_trellis`, ExLlamaV3 `ngram_codec.py`): word 0 holds the
 /// row's f16 scale, then a ring of `width * k` bits where bits `[i k, (i + 1) k)` are the low `k`
 /// bits of position `i`'s 16-bit state. A value is `f16(mul1(state) * scale + head_bias)`.
@@ -259,12 +262,19 @@ const EMBEDDING_PARALLEL_ROWS: usize = 64;
 /// floats, returned as stored, or a trellis row decoded to f16 by [`TrellisEmbedding`]: the
 /// values a whole-table load gives for that row.
 #[cfg_attr(not(feature = "mlx"), allow(dead_code))]
+enum EmbeddingCodec {
+    Stored,
+    Trellis(TrellisEmbedding),
+    Int8Row(TensorInfo),
+}
+
+#[cfg_attr(not(feature = "mlx"), allow(dead_code))]
 pub(crate) struct EmbeddingRows {
     table: TensorInfo,
     vocab: usize,
     hidden: usize,
     row_bytes: usize,
-    codec: Option<TrellisEmbedding>,
+    codec: EmbeddingCodec,
 }
 
 #[cfg_attr(not(feature = "mlx"), allow(dead_code))]
@@ -276,7 +286,7 @@ impl EmbeddingRows {
             "unsupported stored token embedding"
         );
         let row_bytes = hidden.checked_mul(2).context("embedding row size")?;
-        Self::new(table, vocab, hidden, row_bytes, None)
+        Self::new(table, vocab, hidden, row_bytes, EmbeddingCodec::Stored)
     }
 
     /// Rows of a trellis table with its `signs`.
@@ -288,7 +298,30 @@ impl EmbeddingRows {
     ) -> Result<Self> {
         let codec = TrellisEmbedding::from_tensors(table, signs, vocab, hidden)?;
         let row_bytes = 2 * codec.row_words();
-        Self::new(table, vocab, hidden, row_bytes, Some(codec))
+        Self::new(
+            table,
+            vocab,
+            hidden,
+            row_bytes,
+            EmbeddingCodec::Trellis(codec),
+        )
+    }
+
+    pub(crate) fn int8row(
+        table: &TensorInfo,
+        scale: &TensorInfo,
+        vocab: usize,
+        hidden: usize,
+    ) -> Result<Self> {
+        packed_rows::validate_int8(table, scale, vocab, hidden)?;
+        scale.source()?;
+        Self::new(
+            table,
+            vocab,
+            hidden,
+            hidden,
+            EmbeddingCodec::Int8Row(scale.clone()),
+        )
     }
 
     fn new(
@@ -296,7 +329,7 @@ impl EmbeddingRows {
         vocab: usize,
         hidden: usize,
         row_bytes: usize,
-        codec: Option<TrellisEmbedding>,
+        codec: EmbeddingCodec,
     ) -> Result<Self> {
         let [start, end] = table.data_offsets;
         ensure!(
@@ -340,14 +373,24 @@ impl EmbeddingRows {
             return Ok(output);
         }
         let (file, base) = self.table.source()?;
+        let scale = match &self.codec {
+            EmbeddingCodec::Int8Row(t) => Some(t.source()?),
+            _ => None,
+        };
         let fill = |tokens: &[u32], output: &mut [u16]| -> Result<()> {
             let mut bytes = vec![0u8; self.row_bytes];
             for (&token, row) in tokens.iter().zip(output.chunks_exact_mut(self.hidden)) {
                 // token < vocab and vocab * row_bytes is the table's size: within the tensor
                 file.read_exact_at(&mut bytes, base + u64::from(token) * self.row_bytes as u64)?;
                 match &self.codec {
-                    Some(codec) => codec.decode_row(&bytes, row)?,
-                    None => {
+                    EmbeddingCodec::Trellis(codec) => codec.decode_row(&bytes, row)?,
+                    EmbeddingCodec::Int8Row(_) => {
+                        let (file, base) = scale.context("missing FITQ token scale")?;
+                        let mut raw = [0; 2];
+                        file.read_exact_at(&mut raw, base + 2 * u64::from(token))?;
+                        packed_rows::int8(&bytes, raw, row)?;
+                    }
+                    EmbeddingCodec::Stored => {
                         for (value, pair) in row.iter_mut().zip(bytes.as_chunks::<2>().0) {
                             *value = u16::from_le_bytes(*pair);
                         }
@@ -417,8 +460,33 @@ fn batch_shard_validation_preserves_identity_and_errors() {
     kani::cover!(first != second);
 }
 
+enum PleEncoding {
+    Bf16,
+    Trellis(Trellis),
+    Nf4(usize),
+    Int8Row(Vec<TensorInfo>),
+}
+
+#[derive(Clone, Copy)]
+struct RowSource<'a> {
+    data: Source<'a>,
+    scale: Option<Source<'a>>,
+}
+
+impl RowSource<'_> {
+    fn read(self, buf: &mut [u8]) -> std::io::Result<()> {
+        if let Some((file, offset)) = self.scale {
+            let (row, scale) = buf.split_at_mut(buf.len() - 2);
+            file.read_exact_at(scale, offset)?;
+            self.data.0.read_exact_at(row, self.data.1)
+        } else {
+            self.data.0.read_exact_at(buf, self.data.1)
+        }
+    }
+}
+
 pub struct PlainNgrams {
-    trellis: Option<Trellis>,
+    encoding: PleEncoding,
     shards: Vec<TensorInfo>,
     ends: Vec<u64>,
     offsets: Vec<u64>,
@@ -438,15 +506,41 @@ impl PlainNgrams {
         heads_per_ngram: usize,
         embedding_dim: usize,
     ) -> Result<Self> {
-        Self::from_tensors(&c.tensors, prefix, eos, heads_per_ngram, embedding_dim)
+        let heads = heads_per_ngram
+            .checked_mul(2)
+            .context("too many PLE hash heads")?;
+        let width = embedding_dim
+            .checked_div(heads)
+            .context("invalid PLE head count")?;
+        let external = packed_rows::sidecar(c, prefix, width)?;
+        Self::from_sources(
+            &c.tensors,
+            prefix,
+            eos,
+            heads_per_ngram,
+            embedding_dim,
+            external,
+        )
     }
 
+    #[cfg(all(target_os = "macos", feature = "direct-metal"))]
     pub(crate) fn from_tensors(
         tensors: &std::collections::BTreeMap<String, TensorInfo>,
         prefix: &str,
         eos: u32,
         heads_per_ngram: usize,
         embedding_dim: usize,
+    ) -> Result<Self> {
+        Self::from_sources(tensors, prefix, eos, heads_per_ngram, embedding_dim, None)
+    }
+
+    fn from_sources(
+        tensors: &std::collections::BTreeMap<String, TensorInfo>,
+        prefix: &str,
+        eos: u32,
+        heads_per_ngram: usize,
+        embedding_dim: usize,
+        external: Option<(TensorInfo, Option<usize>)>,
     ) -> Result<Self> {
         let heads = heads_per_ngram
             .checked_mul(2)
@@ -515,18 +609,48 @@ impl PlainNgrams {
         } else {
             None
         };
-        let shard_suffix = if trellis.is_some() {
+        let is_fitq = tensors.contains_key(&format!("{prefix}.shard_0.fitq_streams"));
+        ensure!(!(is_fitq && trellis.is_some()), "mixed FITQ and EXL3 PLE");
+        let shard_suffix = if is_fitq {
+            ".fitq_streams"
+        } else if trellis.is_some() {
             ".trellis"
         } else {
             ".weight"
         };
         let mut words = None;
+        let mut scales = std::collections::BTreeMap::new();
         let shard_prefix = format!("{prefix}.shard_");
         let mut sorted = std::collections::BTreeMap::new();
         for (name, t) in tensors.range(shard_prefix.clone()..) {
             let Some(suffix) = name.strip_prefix(&shard_prefix) else {
                 break;
             };
+            ensure!(external.is_none(), "multiple PLE storage formats");
+            // The FITQ container also exposes the byte stream under its original HF weight name.
+            if is_fitq && let Some(number) = suffix.strip_suffix(".weight") {
+                let key = format!("{shard_prefix}{number}.fitq_streams");
+                let stream = tensors
+                    .get(&key)
+                    .context("missing FITQ PLE stream for weight alias")?;
+                ensure!(
+                    t.dtype == stream.dtype
+                        && t.shape == stream.shape
+                        && t.file == stream.file
+                        && t.payload_offset == stream.payload_offset
+                        && t.data_offsets == stream.data_offsets,
+                    "mismatched FITQ PLE weight alias"
+                );
+                continue;
+            }
+            if is_fitq && let Some(number) = suffix.strip_suffix(".fitq_s_row") {
+                let index: usize = number.parse()?;
+                ensure!(
+                    scales.insert(index, t.clone()).is_none(),
+                    "duplicate FITQ PLE scale index"
+                );
+                continue;
+            }
             let index: usize = suffix
                 .strip_suffix(shard_suffix)
                 .context("mixed or invalid PLE shard format")?
@@ -535,7 +659,15 @@ impl PlainNgrams {
                 t.shape.len() == 2 && t.shape[0] > 0,
                 "invalid PLE shard {name}"
             );
-            if trellis.is_some() {
+            if is_fitq {
+                let scale_name = name
+                    .strip_suffix(".fitq_streams")
+                    .context("invalid FITQ PLE stream")?;
+                let scale = tensors
+                    .get(&format!("{scale_name}.fitq_s_row"))
+                    .context("missing FITQ PLE row scales")?;
+                packed_rows::validate_int8(t, scale, t.shape[0], row_width)?;
+            } else if trellis.is_some() {
                 ensure!(
                     matches!(t.dtype.as_str(), "I16" | "U16")
                         && t.shape[1] > 1
@@ -553,6 +685,18 @@ impl PlainNgrams {
                 "duplicate PLE shard index"
             );
         }
+        let nf4_stride = match external {
+            Some((table, stride)) => {
+                ensure!(trellis.is_none(), "multiple PLE storage formats");
+                sorted.insert(0, table);
+                stride
+            }
+            None => None,
+        };
+        ensure!(
+            !is_fitq || scales.len() == sorted.len(),
+            "unmatched FITQ PLE scale"
+        );
         let mut shards = Vec::new();
         let mut ends = Vec::new();
         let mut allocated = 0u64;
@@ -565,7 +709,7 @@ impl PlainNgrams {
             shards.push(t);
         }
         ensure!(allocated >= logical_rows, "incomplete PLE table");
-        let trellis = match trellis {
+        let encoding = match trellis {
             Some(bias) => {
                 let words = words.context("PLE trellis without shards")?;
                 let bits = (words - 1) * 16;
@@ -573,16 +717,17 @@ impl PlainNgrams {
                     bits.is_multiple_of(row_width) && (1..=8).contains(&(bits / row_width)),
                     "unsupported PLE trellis rows of {words} words"
                 );
-                Some(Trellis {
+                PleEncoding::Trellis(Trellis {
                     k: bits / row_width,
                     words,
                     bias,
                 })
             }
-            None => None,
+            None if is_fitq => PleEncoding::Int8Row(scales.into_values().collect()),
+            None => nf4_stride.map_or(PleEncoding::Bf16, PleEncoding::Nf4),
         };
         Ok(Self {
-            trellis,
+            encoding,
             shards,
             ends,
             offsets,
@@ -609,19 +754,72 @@ impl PlainNgrams {
     /// Return the original BF16 words so a source teacher can expand directly to FP32.
     pub fn read_bf16(&mut self, token: u32) -> Result<Vec<u16>> {
         ensure!(
-            self.trellis.is_none(),
-            "a trellis PLE table has no BF16 rows"
+            matches!(self.encoding, PleEncoding::Bf16),
+            "packed PLE data has no original BF16 rows"
         );
         self.read_with(token, |value| value.is_finite().then_some(value.to_bits()))
     }
 
     /// Bytes of one stored row: BF16 values, or the packed trellis words.
     fn row_bytes(&self) -> Result<usize> {
-        self.trellis
-            .as_ref()
-            .map_or(self.row_width, |trellis| trellis.words)
-            .checked_mul(2)
-            .context("PLE row size overflow")
+        match &self.encoding {
+            PleEncoding::Bf16 => self.row_width.checked_mul(2),
+            PleEncoding::Trellis(codec) => codec.words.checked_mul(2),
+            PleEncoding::Nf4(stride) => Some(*stride),
+            PleEncoding::Int8Row(_) => self.row_width.checked_add(2),
+        }
+        .context("PLE row size overflow")
+    }
+
+    fn source<'a>(&'a self, index: usize, shard: &'a TensorInfo) -> Result<RowSource<'a>> {
+        let scale = match &self.encoding {
+            PleEncoding::Int8Row(scales) => Some(
+                scales
+                    .get(index)
+                    .context("missing FITQ PLE scale shard")?
+                    .source()?,
+            ),
+            _ => None,
+        };
+        Ok(RowSource {
+            data: shard.source()?,
+            scale,
+        })
+    }
+
+    fn decode(
+        &self,
+        head: usize,
+        bytes: &[u8],
+        output: &mut Vec<u16>,
+        encode: &impl Fn(half::bf16) -> Option<u16>,
+    ) -> Result<()> {
+        match &self.encoding {
+            PleEncoding::Bf16 => {
+                for &word in bytes.as_chunks::<2>().0 {
+                    output.push(
+                        encode(half::bf16::from_le_bytes(word))
+                            .context("nonfinite Flash PLE embedding")?,
+                    );
+                }
+                Ok(())
+            }
+            PleEncoding::Trellis(codec) => codec.decode(head, self.row_width, bytes, output),
+            PleEncoding::Nf4(_) => packed_rows::nf4(bytes, self.row_width, output),
+            PleEncoding::Int8Row(_) => {
+                let (data, scale) = bytes
+                    .split_at_checked(self.row_width)
+                    .context("short FITQ PLE embedding row")?;
+                let start = output.len();
+                output.resize(
+                    start
+                        .checked_add(self.row_width)
+                        .context("PLE output size overflow")?,
+                    0,
+                );
+                packed_rows::int8(data, scale.try_into()?, &mut output[start..])
+            }
+        }
     }
 
     /// File and byte offset of the row of every hash head for one n-gram history.
@@ -629,8 +827,8 @@ impl PlainNgrams {
         &'a self,
         history: [u32; 3],
         width_bytes: u64,
-        rows: &mut Vec<Source<'a>>,
-        mut source: impl FnMut(usize, &'a TensorInfo) -> Result<Source<'a>>,
+        rows: &mut Vec<RowSource<'a>>,
+        mut source: impl FnMut(usize, &'a TensorInfo) -> Result<RowSource<'a>>,
     ) -> Result<()> {
         for (head, (&offset, &size)) in self.offsets.iter().zip(&self.sizes).enumerate() {
             let row = flash_support::ngram_row(
@@ -644,11 +842,24 @@ impl PlainNgrams {
             let index = self.ends.partition_point(|&end| end <= row);
             let shard = self.shards.get(index).context("PLE row outside shards")?;
             let base_row = if index == 0 { 0 } else { self.ends[index - 1] };
-            let (file, base) = source(index, shard)?;
-            let offset =
-                flash_support::row_offset(base, row - base_row, shard.shape[0] as u64, width_bytes)
-                    .context("invalid PLE offset")?;
-            rows.push((file, offset));
+            let mut location = source(index, shard)?;
+            let local_row = row - base_row;
+            let n = shard.shape[0] as u64;
+            if let Some((_, scale)) = &mut location.scale {
+                (location.data.1, *scale) = packed_rows::int8_offsets(
+                    location.data.1,
+                    *scale,
+                    local_row,
+                    n,
+                    self.row_width as u64,
+                )
+                .context("invalid FITQ PLE row offset")?;
+            } else {
+                location.data.1 =
+                    flash_support::row_offset(location.data.1, local_row, n, width_bytes)
+                        .context("invalid PLE offset")?;
+            }
+            rows.push(location);
         }
         Ok(())
     }
@@ -663,21 +874,15 @@ impl PlainNgrams {
         let mut bytes = vec![0; width_bytes];
         let mut output = Vec::with_capacity(self.row_width * self.sizes.len());
         let mut locations = Vec::with_capacity(self.sizes.len());
-        self.locate(history, width_bytes as u64, &mut locations, |_, shard| {
-            shard.source()
-        })?;
-        for (head, (file, offset)) in locations.into_iter().enumerate() {
-            file.read_exact_at(&mut bytes, offset)?;
-            if let Some(trellis) = &self.trellis {
-                trellis.decode(head, self.row_width, &bytes, &mut output)?;
-                continue;
-            }
-            for word in bytes.as_chunks::<2>().0 {
-                output.push(
-                    encode(half::bf16::from_le_bytes(*word))
-                        .context("nonfinite Flash PLE embedding")?,
-                );
-            }
+        self.locate(
+            history,
+            width_bytes as u64,
+            &mut locations,
+            |index, shard| self.source(index, shard),
+        )?;
+        for (head, location) in locations.into_iter().enumerate() {
+            location.read(&mut bytes)?;
+            self.decode(head, &bytes, &mut output, &encode)?;
         }
         self.previous = [token, self.previous[0]];
         Ok(output)
@@ -689,16 +894,25 @@ impl PlainNgrams {
     pub fn read_many(&mut self, tokens: &[u32], threads: usize) -> Result<Vec<u16>> {
         let width_bytes = self.row_bytes()?;
         let mut previous = self.previous;
-        let mut jobs = Vec::with_capacity(tokens.len() * self.sizes.len());
+        let job_count = tokens
+            .len()
+            .checked_mul(self.sizes.len())
+            .context("PLE job count overflow")?;
+        let mut jobs = Vec::with_capacity(job_count);
         let mut sources = vec![None; self.shards.len()];
         for &token in tokens {
             let history = flash_support::segment_tokens(token, previous, self.eos);
             self.locate(history, width_bytes as u64, &mut jobs, |index, shard| {
-                verified_shard(&mut sources, index, || shard.source())
+                verified_shard(&mut sources, index, || self.source(index, shard))
             })?;
             previous = [token, previous[0]];
         }
-        let mut bytes = vec![0u8; jobs.len() * width_bytes];
+        let mut bytes = vec![
+            0u8;
+            jobs.len()
+                .checked_mul(width_bytes)
+                .context("PLE batch size overflow")?
+        ];
         let per_thread = jobs.len().div_ceil(threads.max(1)).max(1);
         std::thread::scope(|scope| -> Result<()> {
             let readers = bytes
@@ -706,9 +920,8 @@ impl PlainNgrams {
                 .zip(jobs.chunks(per_thread))
                 .map(|(buffer, part)| {
                     scope.spawn(move || -> std::io::Result<()> {
-                        for ((file, offset), row) in part.iter().zip(buffer.chunks_mut(width_bytes))
-                        {
-                            file.read_exact_at(row, *offset)?;
+                        for (location, row) in part.iter().zip(buffer.chunks_mut(width_bytes)) {
+                            location.read(row)?;
                         }
                         Ok(())
                     })
@@ -721,26 +934,17 @@ impl PlainNgrams {
             }
             Ok(())
         })?;
-        let output = if let Some(trellis) = &self.trellis {
-            let heads = self.sizes.len();
-            let mut output = Vec::with_capacity(jobs.len() * self.row_width);
-            for (job, row) in bytes.chunks_exact(width_bytes).enumerate() {
-                trellis.decode(job % heads, self.row_width, row, &mut output)?;
-            }
-            output
-        } else {
-            bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|word| {
-                    let half = half::f16::from_f32(half::bf16::from_le_bytes(*word).to_f32());
-                    half.is_finite()
-                        .then_some(half.to_bits())
-                        .context("nonfinite Flash PLE embedding")
-                })
-                .collect::<Result<Vec<_>>>()?
-        };
+        let mut output = Vec::with_capacity(
+            job_count
+                .checked_mul(self.row_width)
+                .context("PLE output size overflow")?,
+        );
+        for (index, row) in bytes.chunks_exact(width_bytes).enumerate() {
+            self.decode(index % self.sizes.len(), row, &mut output, &|v| {
+                let half = half::f16::from_f32(v.to_f32());
+                half.is_finite().then_some(half.to_bits())
+            })?;
+        }
         drop(jobs);
         self.previous = previous;
         Ok(output)
@@ -961,7 +1165,9 @@ mod tests {
         let c = crate::checkpoint::inspect(std::path::Path::new(&model))?;
         let prefix = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding";
         let bank = PlainNgrams::load(&c, prefix, 248044, 8, 2048)?;
-        let trellis = bank.trellis.as_ref().context("expected a trellis table")?;
+        let PleEncoding::Trellis(trellis) = &bank.encoding else {
+            anyhow::bail!("expected a trellis table")
+        };
         let oracle: serde_json::Value = serde_json::from_slice(&std::fs::read(oracle)?)?;
         ensure!(oracle["K"] == trellis.k && oracle["width"] == bank.row_width);
         let cases = oracle["cases"].as_array().context("cases")?;
@@ -1260,6 +1466,162 @@ mod tests {
             size_bytes: 0,
             tensors,
         })
+    }
+
+    #[test]
+    fn fitq_token_and_ple_rows_use_signed_scales_and_local_shard_positions() -> Result<()> {
+        use crate::trellis::fitq::{Kind, Spec};
+        let dir = tempfile::tempdir()?;
+        let mut c = fixture(dir.path())?;
+        let prefix = "ple.ngram_embedding";
+        let part =
+            |name: &str, data: &[u8], dtype: &str, shape: Vec<usize>| -> Result<TensorInfo> {
+                let path = dir.path().join(name);
+                std::fs::write(&path, data)?;
+                Ok(TensorInfo {
+                    dtype: dtype.into(),
+                    shape,
+                    data_offsets: [0, data.len() as u64],
+                    handle: Some(std::fs::File::open(&path)?.into()),
+                    file: path,
+                    payload_offset: 0,
+                    packed: None,
+                    fitq: None,
+                })
+            };
+        let scales = [[1., -2., 0.25], [2., -0.5, 1.]];
+        for (index, values) in scales.into_iter().enumerate() {
+            let p = format!("{prefix}.shard_{index}");
+            let key = format!("{p}.weight");
+            let mut table = part(
+                &format!("stream{index}"),
+                &[0, 255, 129, 130, 128, 127],
+                "U8",
+                vec![3, 2],
+            )?;
+            table.fitq = Some(
+                Spec {
+                    kind: Kind::Int8Row,
+                    input: 2,
+                    output: 3,
+                    unit: 1.,
+                    code: 0,
+                    rot_in: 1,
+                    rot_out: 1,
+                    a8: false,
+                }
+                .into(),
+            );
+            let bytes: Vec<u8> = values
+                .into_iter()
+                .flat_map(|x| half::f16::from_f32(x).to_le_bytes())
+                .collect();
+            let scale = part(&format!("scale{index}"), &bytes, "F16", vec![3])?;
+            if index == 0 {
+                let rows = EmbeddingRows::int8row(&table, &scale, 3, 2)?;
+                let expected =
+                    [-2., -4., -128., 127., 0., -0.25].map(|v| half::f16::from_f32(v).to_bits());
+                assert_eq!(rows.read(&[1, 0, 2], 1)?, expected);
+                let repeated: Vec<_> = (0..32).flat_map(|_| [1, 0, 2]).collect();
+                assert_eq!(rows.read(&repeated, 4)?, expected.repeat(32));
+                assert!(rows.read(&[3], 1).is_err());
+            }
+            c.tensors.insert(key, table.clone());
+            c.tensors.insert(format!("{p}.fitq_streams"), table);
+            c.tensors.insert(format!("{p}.fitq_s_row"), scale);
+        }
+        let mut bank = PlainNgrams::load(&c, prefix, 9, 1, 4)?;
+        // First token addresses global rows 1 and 4 (local row 1 in two different shards).
+        let row_2 = [-2., -4., -0.5, -1.].map(|v| half::f16::from_f32(v).to_bits());
+        let row_9 = [-2., -4., 0., -0.25].map(|v| half::f16::from_f32(v).to_bits());
+        assert_eq!(bank.read(2)?, row_2);
+        assert_eq!(bank.read(9)?, row_9);
+        bank.reset();
+        assert_eq!(bank.read_many(&[2, 9], 3)?, [row_2, row_9].concat());
+        bank.reset();
+        assert!(bank.read_bf16(2).is_err());
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.path().join("scale1"))?;
+        f.write_all_at(&half::f16::NAN.to_le_bytes(), 2)?;
+        assert!(bank.read_many(&[9, 2, 2], 2).is_err());
+        assert_eq!(bank.previous, [9, 9]);
+        f.set_len(3)?;
+        assert!(bank.read(2).is_err());
+        assert_eq!(bank.previous, [9, 9]);
+        c.tensors.remove(&format!("{prefix}.shard_1.fitq_s_row"));
+        assert!(PlainNgrams::load(&c, prefix, 9, 1, 4).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn exlr8_ple_sidecar_preserves_global_rows_and_validates_geometry() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut c = fixture(dir.path())?;
+        c.model_type = "qwen4_moe".into();
+        let name = "model.language_model.layers.1.ple.ple_embedding";
+        let prefix = format!("{name}.ngram_embedding");
+        c.tensors = c
+            .tensors
+            .into_iter()
+            .filter(|(k, _)| !k.contains("shard_"))
+            .map(|(k, v)| (k.replacen("ple", name, 1), v))
+            .collect();
+        // A Q8 head identifies the archive as EXLR8 to Checkpoint::format_name.
+        let mut marker = c.tensors[&format!("{name}.layer_multipliers")].clone();
+        marker.dtype = "I8".into();
+        marker.shape = vec![3, 8];
+        c.tensors.insert("lm_head.q8".into(), marker);
+        let ple = dir.path().join("ple");
+        std::fs::create_dir(&ple)?;
+        let manifest = ple.join("exlr8-ple-L001.json");
+        let binary = ple.join("exlr8-ple-L001.bin");
+        let mut metadata = serde_json::json!({"format":"g6ple-v1","layer":1,"dtype":"nf4_row","dim":2,"rows":6,"row_bytes":3,"file":"exlr8-ple-L001.bin","file_bytes":18,"shards":2,"shard_rows":[3,3]});
+        std::fs::write(&manifest, serde_json::to_vec(&metadata)?)?;
+        let mut blob = Vec::new();
+        // Width two, low nibble = -1, high nibble = +1. Use distinct BF16 scales by global row.
+        for r in 1..=6 {
+            blob.push(0xf0);
+            blob.extend(half::bf16::from_f32(r as f32).to_le_bytes());
+        }
+        std::fs::write(&binary, &blob)?;
+        let mut bank = PlainNgrams::load(&c, &prefix, 9, 1, 4)?;
+        let first = [-2., 2., -5., 5.].map(|v| half::f16::from_f32(v).to_bits());
+        let second = [-2., 2., -3., 3.].map(|v| half::f16::from_f32(v).to_bits());
+        assert_eq!(bank.read(2)?, first);
+        bank.reset();
+        assert_eq!(bank.read_many(&[2, 9], 2)?, [first, second].concat());
+        bank.reset();
+        assert!(bank.read_bf16(2).is_err());
+        let f = std::fs::OpenOptions::new().write(true).open(&binary)?;
+        f.write_all_at(&half::bf16::from_f32(-1.).to_le_bytes(), 4 * 3 + 1)?;
+        assert!(bank.read(2).is_err(), "negative absmax");
+        assert_eq!(bank.previous, [9, 9]);
+        f.write_all_at(&half::bf16::ZERO.to_le_bytes(), 4 * 3 + 1)?;
+        let zero = bank.read(2)?;
+        assert!(
+            zero.len() == 4
+                && zero[2..]
+                    .iter()
+                    .all(|&b| half::f16::from_bits(b).to_f32() == 0.)
+        );
+        bank.reset();
+        f.write_all_at(&half::bf16::INFINITY.to_le_bytes(), 4 * 3 + 1)?;
+        assert!(bank.read(2).is_err());
+        assert_eq!(bank.previous, [9, 9]);
+        f.set_len(17)?;
+        assert!(bank.read_many(&[9, 2], 2).is_err());
+        assert_eq!(bank.previous, [9, 9]);
+        assert!(PlainNgrams::load(&c, &prefix, 9, 1, 4).is_err());
+        std::fs::write(&binary, &blob)?;
+        metadata["shard_rows"] = serde_json::json!([3, 1]);
+        std::fs::write(&manifest, serde_json::to_vec(&metadata)?)?;
+        assert!(PlainNgrams::load(&c, &prefix, 9, 1, 4).is_err());
+        metadata["shard_rows"] = serde_json::json!([3, 3]);
+        metadata["file"] = serde_json::json!("../exlr8-ple-L001.bin");
+        std::fs::write(&manifest, serde_json::to_vec(&metadata)?)?;
+        assert!(PlainNgrams::load(&c, &prefix, 9, 1, 4).is_err());
+        Ok(())
     }
 
     #[test]

@@ -1,0 +1,247 @@
+"""Standard-library tests for the Qwen4 packed-format bridge benchmark."""
+
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from scripts import q4_packed_bridge as driver
+
+# Fixed ordered-token fingerprints from little-endian uint32 test vectors.
+OUTPUTS = {
+    "Paris": ([7], "6d3572669b2cde42"),
+    "word": ([1, 2, 3, 4], "84c39a079fc08121"),
+    "city": ([5, 6, 7, 8], "21ae45a89d6cb129"),
+}
+
+
+class Tokenizer:
+    @staticmethod
+    def from_file(path):
+        return Tokenizer()
+
+    def encode(self, text, *, add_special_tokens):
+        assert not add_special_tokens
+        ids = OUTPUTS[text][0] if text in OUTPUTS else [0] * len(text.split())
+        return SimpleNamespace(ids=ids)
+
+    def token_to_id(self, text):
+        return {"Ġ": 9, "a": 10, "b": 11, "ab": 12}.get(text)
+
+
+def completion(text, target):
+    ids, fingerprint = OUTPUTS[text]
+    return {
+        "type": "complete",
+        "token_hash": fingerprint,
+        "context_full": False,
+        "stop_reason": "eos" if text == "Paris" else "max_tokens",
+        "stats": {
+            "prompt_tokens": target,
+            "evaluated_prompt_tokens": target,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": len(ids),
+            "decode_tokens": len(ids) - 1,
+            **dict.fromkeys(
+                ("prefill_seconds", "ttft_seconds", "prefill_tps", "decode_seconds", "decode_tps"),
+                1,
+            ),
+        },
+    }
+
+
+class MemoryBridge(driver.Wire):
+    """Replace pipe I/O while exercising the driver's requests, pairing and report writer."""
+
+    def __init__(self, process, raw):
+        self.p, self.raw, self.buffer = process, raw, bytearray()
+        self.events = [{"type": "ready", "model": "fixture"}]
+
+    def read(self, deadline):
+        if not self.events:
+            if self.p.fault == "crash":
+                raise EOFError("fixture ended mid-request")
+            raise TimeoutError("fixture sent no completion")
+        event = self.events.pop(0)
+        self.record("response", event)
+        return event
+
+    def send(self, payload, deadline):
+        self.record("request", payload)
+        rid = payload["request_id"]
+        _, _, kind, target, _ = rid.split("-")
+        count = int(target)
+        text = "Paris" if kind == "smoke" else "word"
+        if kind == "smoke" and self.p.fault == "wrong-city":
+            text = "city"
+        if kind == "timed" and self.p.fault == "diverge" and self.p.reference == "0":
+            text = "city"
+        mode = dict.fromkeys(
+            ("mtp_requested", "mtp_active", "dflash_requested", "dflash_active"), False
+        )
+        self.events = [
+            {"type": "generation_mode", **mode},
+            {"type": "context_usage", "used_tokens": count},
+            {"type": "delta", "text": text, "phase": "answer"},
+            completion(text, count),
+        ]
+        for event in self.events:
+            event["request_id"] = rid
+        if self.p.fault in ("silent", "crash"):
+            self.events.pop()
+        elif self.p.fault == "trailing":
+            self.buffer.extend(b"unsolicited event\n")
+        elif self.p.fault == "wrong-id":
+            self.events[-1]["request_id"] = "stale"
+        elif self.p.fault == "bad-hash":
+            self.events[-1]["token_hash"] = "0" * 16
+
+
+class PackedBridgeTest(unittest.TestCase):
+    def run_fixture(self, directory, fault):
+        model = Path(directory)
+        (model / "tokenizer.json").write_text("{}")
+        output = model / "report"
+        binaries = []
+
+        def start(command, **kwargs):
+            self.assertEqual(command[1:], ["bridge", str(model.resolve())])
+            self.assertEqual(kwargs["env"]["MLXL3_QWEN4_PREFIX_STORE"], "0")
+            process = Mock(pid=42, returncode=0, stdin=io.BytesIO(), stdout=io.BytesIO())
+            process.reference = kwargs["env"]["TRELLIS_Q4_REFERENCE"]
+            process.fault = fault
+            process.wait.return_value = 0
+            binaries.append(process)
+            return process
+
+        args = [
+            "driver",
+            "--binary",
+            sys.executable,
+            "--model",
+            str(model),
+            "--out",
+            str(output),
+            "--mode",
+            "qualify",
+            "--order",
+            "AB",
+            "--lengths",
+            "128",
+            "--tokens",
+            "4",
+        ]
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(sys, "argv", args))
+            stack.enter_context(
+                patch.dict(sys.modules, tokenizers=SimpleNamespace(Tokenizer=Tokenizer))
+            )
+            stack.enter_context(patch.object(driver.subprocess, "Popen", side_effect=start))
+            stack.enter_context(patch.object(driver, "conditions", return_value={}))
+            stack.enter_context(patch.object(driver, "Wire", MemoryBridge))
+            stack.enter_context(patch.object(driver.signal, "signal"))
+            stack.enter_context(patch.object(driver.signal, "SIGKILL", 9, create=True))
+            kill = stack.enter_context(patch.object(driver.os, "killpg", create=True))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            status = driver.main()
+        for process in binaries:
+            process.wait.assert_any_call(timeout=10)
+            self.assertTrue(process.stdin.closed and process.stdout.closed)
+        self.assertEqual(kill.call_count, int(status != 0))
+        return status, json.loads((output / "report.json").read_text()), binaries
+
+    def test_paired_qualification_uses_reference_and_persists_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            status, report, binaries = self.run_fixture(directory, None)
+            self.assertEqual(status, 0)
+            self.assertEqual([p.reference for p in binaries], ["1", "0"])
+            self.assertEqual((report["status"], report["parity"]), ("complete", True))
+            self.assertEqual(report["summary"]["128"]["median_prefill_tps_gain_pct"], 0)
+            for run in report["runs"]:
+                self.assertTrue(run["finished"])
+                warm, smoke, timed = run["requests"]
+                self.assertEqual(
+                    [r["kind"] for r in (warm, smoke, timed)], ["warmup", "smoke", "timed"]
+                )
+                self.assertEqual(smoke["answer"], "Paris")
+                self.assertEqual(timed["generated_ids"], [1, 2, 3, 4])
+                raw = Path(directory, "report", f"{run['serial']:02}-{run['arm']}.jsonl")
+                requests = [
+                    r["data"]
+                    for line in raw.read_text().splitlines()
+                    if (r := json.loads(line))["direction"] == "request"
+                ]
+                self.assertEqual(len({r["conversation_id"] for r in requests}), 3)
+                for request in requests:
+                    for key in (
+                        "mtp",
+                        "dspark",
+                        "dflash2",
+                        "lookup",
+                        "reuse_prompt_cache",
+                        "live_prompt_cache",
+                    ):
+                        self.assertIs(request[key], False)
+
+    def test_failures_persist_without_parity_or_partial_summary(self):
+        for fault, message in (
+            ("silent", "TimeoutError"),
+            ("crash", "EOFError"),
+            ("trailing", "unexpected trailing"),
+            ("wrong-city", "not Paris"),
+            ("wrong-id", "wrong request ID"),
+            ("bad-hash", "cannot reconstruct"),
+            ("diverge", "paired A/B disagreement"),
+        ):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
+                status, report, _ = self.run_fixture(directory, fault)
+                self.assertEqual(status, 1)
+                self.assertEqual((report["status"], report["parity"]), ("failed", False))
+                self.assertNotIn("summary", report)
+                self.assertIn(message, report["error"])
+                self.assertFalse(report["runs"][-1]["finished"])
+
+    def test_invalid_or_incomplete_counters_are_rejected(self):
+        for field, value in (
+            ("cached_prompt_tokens", 1),
+            ("evaluated_prompt_tokens", 100),
+            ("generated_tokens", 0),
+            ("decode_tokens", 0),
+            ("mtp_accepted_tokens", 1),
+            ("prefill_tps", float("nan")),
+        ):
+            with self.subTest(field=field):
+                event = completion("word", 128)
+                event["stats"][field] = value
+                with self.assertRaises(ValueError):
+                    driver.check(event, 128, 4, False)
+
+    def test_byte_piece_reconstruction_requires_ordered_hash(self):
+        event = {"stats": {"generated_tokens": 2}, "token_hash": "fece5a30e12404d4"}
+        self.assertEqual(driver.ids_for(Tokenizer(), event, [("answer", "ab")]), [10, 11])
+        with self.assertRaisesRegex(ValueError, "cannot reconstruct"):
+            driver.ids_for(Tokenizer(), event, [("answer", "ba")])
+
+    def test_wire_rejects_malformed_error_and_non_object_events(self):
+        for line, error in (
+            (b"{", ValueError),
+            (b"[]", ValueError),
+            (b"NaN", ValueError),
+            (b'{"type":"error"}', RuntimeError),
+            (b'{"type":"cancelled"}', RuntimeError),
+        ):
+            with self.subTest(line=line):
+                wire = object.__new__(driver.Wire)
+                wire.raw = io.StringIO()
+                wire.buffer = bytearray(line + b"\n")
+                with self.assertRaises(error):
+                    wire.read(float("inf"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,6 +1,12 @@
 {
   "baseline_sha": "f3f2c1d5e564cacf1b2bf2675bf972c8fc4f3ea6",
   "required_harnesses": [
+    "trellis::exlr8::qwen4::proofs::exlr8_grouped_routes_cover_the_tail",
+    "convert_qwen_flash::ngrams::packed_rows::nf4_wire_indices_are_lossless_and_in_bounds",
+    "convert_qwen_flash::ngrams::packed_rows::fitq_row_offsets_are_bounded_and_aligned",
+    "trellis::exlr8::qwen4::proofs::exlr8_k2_unit_offset_is_bounded_and_injective",
+    "trellis::fitq::proofs::fitq_qwen4_route_grid_covers_every_slot_once",
+    "trellis::q4_dense::q4_dense_prefill_rows_cover_each_token_once",
     "convert_inkling::inkling_expert_byte_range_cannot_cross_the_tensor",
     "inkling_calibration::proofs::inkling_capture_slots_use_the_correct_byte_range",
     "contracts::inkling_warmup_ids_fit_all_nonempty_vocabularies",

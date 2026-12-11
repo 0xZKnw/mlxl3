@@ -230,6 +230,7 @@ fn load_embeddings(
 }
 
 enum ProjectionWeights {
+    Q8(Box<crate::trellis::Q8>),
     Trellis(Box<crate::trellis::linear::PackedLinear>),
     Fitq(Box<crate::trellis::fitq::gpu::Matrix>),
     Exl3(Exl3Linear),
@@ -419,6 +420,7 @@ pub(crate) struct Projection {
 impl Projection {
     pub(crate) fn collect_weights<'a>(&'a self, out: &mut Vec<&'a Array>) {
         match &self.weights {
+            ProjectionWeights::Q8(w) => w.collect(out),
             ProjectionWeights::Trellis(w) => w.collect(out),
             ProjectionWeights::Fitq(w) => w.collect(out),
             ProjectionWeights::Exl3(w) => out.extend(w.weight_arrays()),
@@ -426,6 +428,25 @@ impl Projection {
             ProjectionWeights::Dense(w) => out.push(w),
         }
         out.extend(&self.bias);
+    }
+
+    /// Qwen4 GDN qkv and z share the same activation, signs and input rotation.
+    pub(crate) fn fitq_pair(&self, other: &Self, x: &Array) -> Result<Option<Vec<Array>>> {
+        if let (ProjectionWeights::Fitq(a), ProjectionWeights::Fitq(b)) =
+            (&self.weights, &other.weights)
+            && self.bias.is_none()
+            && other.bias.is_none()
+            && a.shares_input(b)
+        {
+            crate::calibration_capture::observe(&self.name, x)?;
+            crate::calibration_capture::observe(&other.name, x)?;
+            let prepared = a.prepare(x)?;
+            return Ok(Some(vec![
+                a.project(x, &prepared, true)?,
+                b.project(x, &prepared, true)?,
+            ]));
+        }
+        Ok(None)
     }
 
     pub(crate) fn is_exl3(&self) -> bool {
@@ -488,7 +509,10 @@ impl Projection {
     ) -> Result<Self> {
         let packed = checkpoint.packed(prefix).copied();
         let fitq = checkpoint.fitq(prefix);
-        let is_exl3 = fitq.is_none()
+        let q8 = checkpoint.model_type == "qwen4_moe"
+            && checkpoint.tensors.contains_key(&format!("{prefix}.q8"));
+        let is_exl3 = !q8
+            && fitq.is_none()
             && packed.is_none()
             && (checkpoint.modules.iter().any(|name| name == prefix)
                 || checkpoint
@@ -500,7 +524,15 @@ impl Projection {
                 "{prefix}: missing projection bias"
             );
         }
-        let weights = if let Some(s) = fitq {
+        let weights = if q8 {
+            ensure!(
+                fitq.is_none() && packed.is_none() && checkpoint.format_name() == "EXLR8",
+                "conflicting Q8 projection format"
+            );
+            ProjectionWeights::Q8(Box::new(crate::trellis::Q8::load(
+                checkpoint, prefix, input, output,
+            )?))
+        } else if let Some(s) = fitq {
             ensure!(
                 s.input == usize::try_from(input)? && s.output == usize::try_from(output)?,
                 "{prefix}: FITQ dimensions disagree with model"
@@ -575,6 +607,7 @@ impl Projection {
         );
         crate::calibration_capture::observe(&self.name, x)?;
         let value = match &self.weights {
+            ProjectionWeights::Q8(linear) => linear.forward(x)?,
             ProjectionWeights::Trellis(linear) => linear.forward(x)?,
             ProjectionWeights::Fitq(linear) => linear.forward(x)?,
             ProjectionWeights::Affine(linear) => linear.forward(x)?,

@@ -263,7 +263,12 @@ impl Checkpoint {
     }
 
     pub fn format_name(&self) -> &'static str {
-        if self.modules.first().and_then(|n| self.fitq(n)).is_some() {
+        if self.model_type == "qwen4_moe" && self.tensors.contains_key("lm_head.q8") {
+            return "EXLR8";
+        }
+        if self.modules.first().and_then(|n| self.fitq(n)).is_some()
+            || self.fitq("lm_head").is_some()
+        {
             return "FITQ";
         }
         self.modules
@@ -291,10 +296,13 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
             fitq_files.next().is_none(),
             "ambiguous model folder: multiple .fitq files"
         );
+        // Qwen4 requires the routed banks of the native container. Leave the
+        // standalone safetensors and Hub allow-list unchanged.
         ensure!(
-            config["model_type"]
-                .as_str()
-                .is_some_and(crate::trellis::fitq::supports_architecture),
+            config["model_type"] == "qwen4_moe"
+                || config["model_type"]
+                    .as_str()
+                    .is_some_and(crate::trellis::fitq::supports_architecture),
             "unsupported FITQ architecture {}",
             config["model_type"]
         );

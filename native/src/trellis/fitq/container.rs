@@ -158,7 +158,18 @@ fn check_header(text: &str, root: &Path) -> Result<(Value, Records, Hashes)> {
         "invalid FITQ meta.sizes/stats"
     );
     if let Some(files) = m.source_files {
-        for required in ["config.json", "tokenizer.json", "tokenizer_config.json"] {
+        // Qwen4 publishes its native mergeable-ranks tokenizer as a tiktoken model.
+        let tokenizer = if meta
+            .pointer("/model/config/model_type")
+            .and_then(Value::as_str)
+            == Some("qwen4_moe")
+            && !files.contains_key("tokenizer.json")
+        {
+            "tiktoken.model"
+        } else {
+            "tokenizer.json"
+        };
+        for required in ["config.json", tokenizer, "tokenizer_config.json"] {
             ensure!(
                 files.contains_key(required),
                 "FITQ missing source_files.{required}"

@@ -74,6 +74,7 @@ impl ProjectionBundle {
             checkpoint.modules.contains(prefix)
                 && checkpoint.packed(prefix).is_none()
                 && checkpoint.fitq(prefix).is_none()
+                && !checkpoint.tensors.contains_key(&format!("{prefix}.q8"))
         }) {
             let linears = outputs
                 .iter()
@@ -94,7 +95,14 @@ impl ProjectionBundle {
     pub(crate) fn forward(&self, x: &Array) -> Result<Vec<Array>> {
         match self {
             Self::Grouped(group) => group.forward(x),
-            Self::Separate(projections) => projections.iter().map(|p| p.forward(x)).collect(),
+            Self::Separate(projections) => {
+                if let [a, b] = projections.as_slice()
+                    && let Some(outputs) = a.fitq_pair(b, x)?
+                {
+                    return Ok(outputs);
+                }
+                projections.iter().map(|p| p.forward(x)).collect()
+            }
         }
     }
 
@@ -137,9 +145,82 @@ fn sanitized_norm(checkpoint: &Checkpoint, name: &str, expected: &[i32]) -> Resu
     Ok(weight)
 }
 
+enum RoutedExperts {
+    Exl3(Box<Exl3SwitchGlu>),
+    Fitq(Box<crate::trellis::fitq::Experts>),
+    Exlr8(Box<crate::trellis::exlr8::Experts>),
+}
+
+impl RoutedExperts {
+    fn load(
+        c: &Checkpoint,
+        prefix: &str,
+        hidden: i32,
+        inner: i32,
+        count: i32,
+        k: usize,
+    ) -> Result<Self> {
+        let fitq = c.fitq(&format!("{prefix}.0.gate_up")).is_some();
+        let exlr8 = c
+            .tensors
+            .contains_key(&format!("{prefix}.trellis.gate.mul1"));
+        if fitq || exlr8 {
+            ensure!(
+                fitq != exlr8
+                    && c.model_type == "qwen4_moe"
+                    && (hidden, inner, count, k) == (2048, 512, 256, 8),
+                "unsupported Qwen4 expert bank"
+            );
+            if fitq {
+                return Ok(Self::Fitq(Box::new(crate::trellis::fitq::Experts::load(
+                    c, prefix,
+                )?)));
+            }
+            return Ok(Self::Exlr8(Box::new(crate::trellis::exlr8::Experts::load(
+                c, prefix,
+            )?)));
+        }
+        Ok(Self::Exl3(Box::new(Exl3SwitchGlu::from_checkpoint(
+            c, prefix, count, k as i32,
+        )?)))
+    }
+
+    fn forward(&self, x: &Array, ids: &Array, scores: &Array) -> Result<Array> {
+        match self {
+            Self::Exl3(bank) => bank.forward(x, ids, scores),
+            Self::Fitq(bank) => bank.forward(x, ids, scores),
+            Self::Exlr8(bank) => bank.forward(x, ids, scores),
+        }
+    }
+
+    fn forward_plus(
+        &self,
+        x: &Array,
+        ids: &Array,
+        scores: &Array,
+        shared: &Array,
+    ) -> Result<Array> {
+        match self {
+            Self::Exl3(bank) => bank.forward_plus(x, ids, scores, shared),
+            _ => self.forward(x, ids, scores)?.add(shared),
+        }
+    }
+
+    fn q36_final_row_bank(&self) -> bool {
+        matches!(self, Self::Exl3(bank) if bank.q36_final_row_bank())
+    }
+
+    fn forward_segmented_last(&self, x: &Array, ids: &Array, scores: &Array) -> Result<Array> {
+        let Self::Exl3(bank) = self else {
+            anyhow::bail!("segmented last row requires an EXL3 bank")
+        };
+        bank.forward_segmented_last(x, ids, scores)
+    }
+}
+
 pub struct Moe {
     gate: Projection,
-    experts: Exl3SwitchGlu,
+    experts: RoutedExperts,
     shared_inputs: ProjectionBundle,
     shared_down: Projection,
     shared_multiplier: Projection,
@@ -168,11 +249,13 @@ impl Moe {
                 num_experts,
                 false,
             )?,
-            experts: Exl3SwitchGlu::from_checkpoint(
+            experts: RoutedExperts::load(
                 checkpoint,
                 &format!("{prefix}.experts"),
+                hidden,
+                expert_hidden,
                 num_experts,
-                top_k as i32,
+                top_k,
             )?,
             shared_inputs: ProjectionBundle::load(
                 checkpoint,
@@ -355,12 +438,18 @@ impl Moe {
 
     #[cfg(test)]
     pub(crate) fn swap_mia_input_for_profile(&mut self, saved: &mut Option<Array>) {
-        self.experts.swap_mia_input_for_profile(saved);
+        let RoutedExperts::Exl3(bank) = &mut self.experts else {
+            panic!("EXL3 profiling requires EXL3")
+        };
+        bank.swap_mia_input_for_profile(saved);
     }
 
     #[cfg(test)]
     pub(crate) fn profile_experts(&self) -> &Exl3SwitchGlu {
-        &self.experts
+        let RoutedExperts::Exl3(bank) = &self.experts else {
+            panic!("EXL3 profiling requires EXL3")
+        };
+        bank
     }
 }
 

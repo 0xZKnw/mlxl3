@@ -254,6 +254,12 @@ def test_required_obligations_preserve_baseline_and_complete_partitions():
         ]
     )
     added = {
+        "trellis::exlr8::qwen4::proofs::exlr8_grouped_routes_cover_the_tail",
+        "convert_qwen_flash::ngrams::packed_rows::nf4_wire_indices_are_lossless_and_in_bounds",
+        "convert_qwen_flash::ngrams::packed_rows::fitq_row_offsets_are_bounded_and_aligned",
+        "trellis::exlr8::qwen4::proofs::exlr8_k2_unit_offset_is_bounded_and_injective",
+        "trellis::fitq::proofs::fitq_qwen4_route_grid_covers_every_slot_once",
+        "trellis::q4_dense::q4_dense_prefill_rows_cover_each_token_once",
         "convert_qwen_flash::flash_uniform_budgets_are_exact_and_match_packed_tiles",
         "convert_qwen_flash::flash_mtp_declarations_agree_on_supported_depth",
         "convert_qwen_flash::flash_source_expert_slice_is_a_complete_projection",
