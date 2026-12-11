@@ -37,7 +37,7 @@ private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate
             try Task.checkCancellation()
             try await withCheckedThrowingContinuation { continuation in
                 completion.withLock { $0 = continuation }
-                task.resume()
+                if Task.isCancelled { finish(.failure(CancellationError())) } else { task.resume() }
             }
         } onCancel: { task.cancel() }
         try Task.checkCancellation()
@@ -53,7 +53,16 @@ private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
                     totalBytesExpectedToWrite: Int64) {
-        guard totalBytesWritten <= expectedSize else { downloadTask.cancel(); return }
+        if let response = downloadTask.response as? HTTPURLResponse, response.statusCode != 200 {
+            finish(.failure(UpdateError.http(response)))
+            downloadTask.cancel()
+            return
+        }
+        guard totalBytesWritten <= expectedSize else {
+            finish(.failure(UpdateError.integrityCheckFailed))
+            downloadTask.cancel()
+            return
+        }
         let now = ProcessInfo.processInfo.systemUptime
         let progress = samples.withLock { state -> UpdateDownloadProgress? in
             state.0.update(completed: Double(totalBytesWritten), total: Double(expectedSize), at: now)
@@ -67,8 +76,9 @@ private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didFinishDownloadingTo temporaryURL: URL) {
         do {
-            guard let response = downloadTask.response as? HTTPURLResponse,
-                  (200..<300).contains(response.statusCode) else { throw URLError(.badServerResponse) }
+            guard let response = downloadTask.response as? HTTPURLResponse else { throw UpdateError.downloadFailed }
+            guard response.statusCode == 200 else { throw UpdateError.http(response) }
+            guard downloadTask.countOfBytesReceived <= expectedSize else { throw UpdateError.integrityCheckFailed }
             // URLSession removes its temporary file as soon as this callback returns.
             try FileManager.default.moveItem(at: temporaryURL, to: location)
             finish(.success(()))
@@ -152,17 +162,35 @@ struct UpdateInstallFailure: Equatable, Sendable {
         case 21: L("la nouvelle app n’a pas pu être copiée (espace disque ou droits sur le dossier)",
                    "the new app could not be copied (disk space or permissions on the folder)")
         case 22: L("Trellis ne s’est pas fermé à temps", "Trellis did not quit in time")
-        case 23: L("l’installation a été interrompue", "the installation was interrupted")
+        case 23:
+            L(
+                "l’installateur a été interrompu pendant le redémarrage",
+                "the installer was interrupted during restart")
         case 24: L("la nouvelle app n’a pas passé les vérifications (signature, version ou moteur)",
                    "the new app did not pass verification (signature, version or engine)")
         case 25: L("la nouvelle app n’a pas pu être lancée", "the new app could not be opened")
+        case 26: L("une ancienne version a démarré", "an older version started")
         default: L("erreur inattendue", "unexpected error")
         }
     }
 
     var message: String {
-        L("La version \(version) n’a pas pu être installée : \(reason) (code \(code)). L’app précédente a été conservée. Tu peux réessayer, ou installer le DMG à la main depuis la page de la release.",
-          "Version \(version) could not be installed: \(reason) (code \(code)). The previous app was kept. You can retry, or install the DMG by hand from the release page.")
+        if code == 23 {
+            return L(
+                "L’installation de \(version) a été interrompue (code 23). L’app précédente a été conservée. Pour installer la mise à jour manuellement, ouvre le DMG vérifié et quitte l’app avant de la remplacer.",
+                "Installation of \(version) was interrupted (code 23). The previous app was kept. To install manually, open the verified DMG and quit the app before replacing it."
+            )
+        }
+        if code == 26 {
+            return L(
+                "Une ancienne version a démarré après l’installation de \(version) (build \(build)). Vérifie quelle copie de l’app tu ouvres dans le Finder.",
+                "An older version opened after installing \(version) (build \(build)). Check which copy you open in Finder."
+            )
+        }
+        return L(
+            "La version \(version) n’a pas pu être installée : \(reason) (code \(code)). L’app précédente a été conservée. Tu peux réessayer, ou installer le DMG à la main depuis la page de la release.",
+            "Version \(version) could not be installed: \(reason) (code \(code)). The previous app was kept. You can retry, or install the DMG by hand from the release page."
+        )
     }
 }
 
@@ -259,6 +287,15 @@ final class UpdateManager: ObservableObject {
 
     let currentVersion: String
     let currentBuild: Int
+    var installedVersionLabel: String {
+        if let release = Bundle.main.object(forInfoDictionaryKey: "MLXL3ReleaseVersion") as? String,
+            release.hasPrefix(currentVersion + "-beta.")
+        {
+            return "\(release) (\(currentBuild))"
+        }
+        return "\(currentVersion) (\(currentBuild))"
+    }
+
     private let releasesURL: URL
     private var updateTask: Task<Void, Never>?
     private var didRunAutomaticCheck = false
@@ -345,7 +382,7 @@ final class UpdateManager: ObservableObject {
             .appending(path: "Logs/MLXL3", directoryHint: .isDirectory)
     }
     nonisolated static var installerLog: URL { logDirectory.appending(path: "updater.log") }
-    /// Where the installer of the installed app records a failed installation.
+    /// The installer records a failure or the build expected at next launch.
     nonisolated static var defaultInstallFailureRecord: URL { logDirectory.appending(path: "update-failure") }
 
     /// Reads and removes the installer's failure record. A record for a release this app
@@ -423,7 +460,24 @@ final class UpdateManager: ObservableObject {
                 let data = try await Self.fetchReleases(from: releasesURL, currentVersion: currentVersion, session: session)
                 try Task.checkCancellation()
                 guard operation == updateOperationID else { return }
-                let release = try Self.selectRelease(data, channel: .app, updateChannel: selectedChannel)
+                var release = try Self.selectRelease(data, channel: .app, updateChannel: selectedChannel)
+                // Engine tags can push Desktop off the first page. Only then do we
+                // need GitHub's latest stable release. Keep the engine list on failure.
+                if release == nil, releasesURL.host == "api.github.com",
+                    releasesURL.path == "/repos/\(Self.repository)/releases"
+                {
+                    do {
+                        let latest = try await Self.fetchReleases(
+                            from: URL(string: "https://api.github.com/repos/\(Self.repository)/releases/latest")!,
+                            currentVersion: currentVersion, session: session)
+                        release = try Self.selectRelease(latest, channel: .app, updateChannel: .stable)
+                        guard release != nil else { throw UpdateError.missingDiskImage }
+                    } catch {
+                        guard !Task.isCancelled, operation == updateOperationID else { return }
+                        state = .failed(error.localizedDescription)
+                    }
+                    guard !Task.isCancelled, operation == updateOperationID else { return }
+                }
                 latestRelease = release
                 if let release, let current = SemanticVersion(currentVersion),
                    let latest = SemanticVersion(release.version),
@@ -443,7 +497,7 @@ final class UpdateManager: ObservableObject {
                         guard !Task.isCancelled, operation == updateOperationID else { return }
                         state = .failed(error.localizedDescription)
                     }
-                } else {
+                } else if state == .checking {
                     state = .upToDate(checkedAt: Date())
                 }
                 let engine = try Self.selectRelease(data, channel: .engine, updateChannel: selectedChannel)
@@ -520,9 +574,37 @@ final class UpdateManager: ObservableObject {
         }
     }
 
+    var releasePageURL: URL {
+        if let page = latestRelease?.pageURL { return page }
+        let suffix = updateChannel == .stable ? "/latest" : ""
+        return URL(string: "https://github.com/\(Self.repository)/releases\(suffix)")!
+    }
+
     func openReleasePage() {
-        guard let pageURL = latestRelease?.pageURL else { return }
-        NSWorkspace.shared.open(pageURL)
+        NSWorkspace.shared.open(releasePageURL)
+    }
+
+    private static func retryTransfer<T>(_ transfer: () async throws -> T) async throws -> T {
+        for delay in [1, 2] {
+            try Task.checkCancellation()
+            do { return try await transfer() } catch {
+                if let failure = error as? URLError {
+                    guard
+                        [.timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed]
+                            .contains(failure.code)
+                    else { throw failure }
+                } else if case UpdateError.http(let response) = error {
+                    guard [408, 500, 502, 503, 504].contains(response.statusCode),
+                        response.value(forHTTPHeaderField: "Retry-After") == nil
+                    else { throw error }
+                } else {
+                    throw error
+                }
+                try await Task.sleep(for: .seconds(delay))
+            }
+        }
+        try Task.checkCancellation()
+        return try await transfer()
     }
 
     private static func fetchReleases(
@@ -530,32 +612,19 @@ final class UpdateManager: ObservableObject {
         currentVersion: String,
         session: URLSession
     ) async throws -> Data {
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.timeoutInterval = 20
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         request.setValue("MLXL3-Desktop/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw UpdateError.releaseLookupFailed
+        return try await retryTransfer {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw UpdateError.releaseLookupFailed }
+            guard http.statusCode == 200 else { throw UpdateError.http(http) }
+            guard data.count <= 16 * 1_024 * 1_024 else { throw UpdateError.invalidRelease }
+            return data
         }
-        guard data.count <= 16 * 1_024 * 1_024 else { throw UpdateError.invalidRelease }
-        // Frequent engine releases must never push the latest app out of the
-        // first GitHub page. Engine tags are published with latest=false.
-        if url.host == "api.github.com", url.path == "/repos/\(repository)/releases" {
-            request.url = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
-            let (latestData, latestResponse) = try await session.data(for: request)
-            guard let latestHTTP = latestResponse as? HTTPURLResponse, latestHTTP.statusCode == 200,
-                  latestData.count <= 16 * 1_024 * 1_024,
-                  var releases = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-                  let latest = try JSONSerialization.jsonObject(with: latestData) as? [String: Any] else {
-                throw UpdateError.releaseLookupFailed
-            }
-            releases.append(latest)
-            return try JSONSerialization.data(withJSONObject: releases)
-        }
-        return data
     }
 
     enum ReleaseChannel {
@@ -646,33 +715,33 @@ final class UpdateManager: ObservableObject {
                 return destination
             }
         }
-        initial.isVerifying = false
-        progress(initial)
-        let staged = cacheRoot.appending(path: UUID().uuidString + ".download")
-        let delegate = UpdateDownloadDelegate(size: release.asset.size, location: staged) { value in
-            Task { @MainActor in progress(value) }
-        }
-        var request = URLRequest(url: release.asset.downloadURL)
+        var request = URLRequest(url: release.asset.downloadURL, cachePolicy: .reloadIgnoringLocalCacheData)
         request.timeoutInterval = 30
-        do {
+        request.setValue("MLXL3-Desktop", forHTTPHeaderField: "User-Agent")
+        let staged = cacheRoot.appending(path: UUID().uuidString + ".download")
+        defer { try? FileManager.default.removeItem(at: staged) }
+        let delegate = try await retryTransfer {
+            initial.isVerifying = false
+            progress(initial)
+            let delegate = UpdateDownloadDelegate(size: release.asset.size, location: staged) { value in
+                Task { @MainActor in progress(value) }
+            }
             try await delegate.download(request, configuration: session.configuration)
-            var final = delegate.snapshot
-            final.isVerifying = true
-            progress(final)
-            guard try await verifyAsset(at: staged, asset: release.asset) else {
-                throw UpdateError.integrityCheckFailed
-            }
-            try Task.checkCancellation()
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
-            }
-            try FileManager.default.moveItem(at: staged, to: destination)
-            pruneCache(cacheRoot, keeping: destination)
-            return destination
-        } catch {
-            try? FileManager.default.removeItem(at: staged)
-            throw error
+            return delegate
         }
+        var final = delegate.snapshot
+        final.isVerifying = true
+        progress(final)
+        guard try await verifyAsset(at: staged, asset: release.asset) else {
+            throw UpdateError.integrityCheckFailed
+        }
+        try Task.checkCancellation()
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+        }
+        try FileManager.default.moveItem(at: staged, to: destination)
+        pruneCache(cacheRoot, keeping: destination)
+        return destination
     }
 
     /// Drops older downloads of the same family (Desktop DMG or engine archive)
@@ -772,16 +841,16 @@ final class UpdateManager: ObservableObject {
         try spawnDetached(
             "/bin/zsh",
             arguments: [
-            "/bin/zsh",
-            helper.path,
-            String(ProcessInfo.processInfo.processIdentifier),
-            sourceApp.path,
-            currentApp.path,
-            mount.path,
-            logURL.path,
-            release.version,
-            String(release.build),
-            defaultInstallFailureRecord.path,
+                "/bin/zsh", "-f",
+                helper.path,
+                String(ProcessInfo.processInfo.processIdentifier),
+                sourceApp.path,
+                currentApp.path,
+                mount.path,
+                logURL.path,
+                release.version,
+                String(release.build),
+                defaultInstallFailureRecord.path,
             ]
         )
         shouldDetach = false
@@ -791,6 +860,22 @@ final class UpdateManager: ObservableObject {
         _ executable: String,
         arguments: [String]
     ) throws {
+        // The installer must survive termination of the GUI's process group.
+        // Don't keep the app's pipes, open files or controlling terminal alive.
+        func check(_ result: Int32) throws {
+            guard result == 0 else { throw UpdateError.commandFailed(String(cString: strerror(result))) }
+        }
+        var attributes: posix_spawnattr_t?
+        try check(posix_spawnattr_init(&attributes))
+        defer { posix_spawnattr_destroy(&attributes) }
+        try check(posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT)))
+        var actions: posix_spawn_file_actions_t?
+        try check(posix_spawn_file_actions_init(&actions))
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        for descriptor in [STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO] {
+            try check(posix_spawn_file_actions_addopen(&actions, descriptor, "/dev/null", O_RDWR, 0))
+        }
+
         var processID: pid_t = 0
         var argv = arguments.map { strdup($0) }
         argv.append(nil)
@@ -802,16 +887,14 @@ final class UpdateManager: ObservableObject {
                 posix_spawn(
                     &processID,
                     executablePath,
-                    nil,
-                    nil,
+                    &actions,
+                    &attributes,
                     buffer.baseAddress!,
                     environ
                 )
             }
         }
-        guard result == 0 else {
-            throw UpdateError.commandFailed(String(cString: strerror(result)))
-        }
+        try check(result)
     }
 
     nonisolated private static func validateApplication(
@@ -929,28 +1012,35 @@ destination_app="$3"
 mount_path="$4"
 log_path="$5"
 backup_app="${destination_app}.mlxl3-backup"
-staged_app="${destination_app}.mlxl3-stage-${$}"
+stage_dir=""
 expected_version="$6"
 expected_build="$7"
 failure_path="${8:-}"
 replacing=0
+record_result() {
+    [[ -n "$failure_path" ]] || return 0
+    print -r -- "$expected_version $expected_build $1" > "${failure_path}.$$" \
+        && /bin/mv -f "${failure_path}.$$" "$failure_path"
+}
 cleanup() {
     # `status` is read-only in zsh: assigning it aborted cleanup and leaked mounts.
     local exit_code="$?"
-    if (( replacing )); then
-        /bin/rm -rf "$destination_app"
-        [[ ! -e "$backup_app" ]] || /bin/mv "$backup_app" "$destination_app"
+    trap '' HUP INT TERM
+    if (( replacing )) && [[ -d "$backup_app" ]]; then
+        if [[ -e "$destination_app" ]]; then
+            /bin/mv "$destination_app" "$stage_dir/rejected.app" || echo "could not move failed replacement"
+        fi
+        if [[ ! -e "$destination_app" && ! -L "$destination_app" ]]; then
+            /bin/mv "$backup_app" "$destination_app" || echo "restore failed; previous app at $backup_app"
+        fi
     fi
-    /bin/rm -rf "$staged_app"
+    [[ -z "$stage_dir" ]] || /bin/rm -rf "$stage_dir"
     /usr/bin/hdiutil detach "$mount_path" -quiet >/dev/null 2>&1 || true
     if (( exit_code != 0 )); then
         # The app has quit by now. A failure used to leave nothing running and no
         # message: the previous app is reopened and told why (it reads this record).
         echo "update failed with exit code $exit_code; previous application kept"
-        if [[ -n "$failure_path" ]]; then
-            print -r -- "$expected_version $expected_build $exit_code" > "${failure_path}.$$" \
-                && /bin/mv -f "${failure_path}.$$" "$failure_path"
-        fi
+        record_result "$exit_code" || echo "could not record installer failure"
         # Without -n: a previous app that is still running is only brought forward.
         [[ ! -d "$destination_app" ]] || /usr/bin/open "$destination_app" \
             || echo "previous application could not be reopened"
@@ -958,12 +1048,15 @@ cleanup() {
     return "$exit_code"
 }
 trap cleanup EXIT
-trap 'exit 23' HUP INT TERM
+trap 'echo "installer interrupted by SIGHUP"; exit 23' HUP
+trap 'echo "installer interrupted by SIGINT"; exit 23' INT
+trap 'echo "installer interrupted by SIGTERM"; exit 23' TERM
 
 exec >> "$log_path" 2>&1
 echo "[$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ)] update start"
 echo "source=$source_app"
 echo "destination=$destination_app"
+echo "target=$expected_version build=$expected_build"
 
 parent_is_alive() {
     local state
@@ -985,6 +1078,8 @@ fi
 
 # Copy and verify before moving the working application. A failed copy or
 # signature/version check leaves both the installed app and its backup intact.
+stage_dir="$(/usr/bin/mktemp -d "${destination_app}.mlxl3-stage-XXXXXXXX")" || exit 21
+staged_app="$stage_dir/new.app"
 /usr/bin/ditto "$source_app" "$staged_app" || exit 21
 /usr/bin/codesign --verify --deep --strict "$staged_app" || exit 24
 /usr/bin/lipo "$staged_app/Contents/MacOS/MLXL3Studio" -verify_arch arm64 || exit 24
@@ -992,22 +1087,29 @@ fi
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$staged_app/Contents/Info.plist")" == "$expected_build" ]] || exit 24
 "$staged_app/Contents/Resources/runtime/mlxl3" runtime-info || exit 24
 
-if [[ -e "$backup_app" ]]; then
-    /bin/mv "$backup_app" "${backup_app}.previous-${$}" || exit 20
+# A locked backup from an earlier installation must not block this one.
+# Never move a bundle *into* an existing directory or follow a dangling link.
+old_backup="${backup_app}.previous-$$"
+[[ ! -e "$old_backup" && ! -L "$old_backup" ]] || exit 20
+if [[ -e "$backup_app" || -L "$backup_app" ]]; then
+    if ! /bin/mv "$backup_app" "$old_backup"; then
+        backup_app="$old_backup"
+        echo "older backup retained; using $backup_app"
+    fi
 fi
-if [[ -e "$destination_app" ]]; then
-    /bin/mv "$destination_app" "$backup_app" || exit 20
-    replacing=1
-fi
+[[ -d "$destination_app" && ! -L "$destination_app" ]] || exit 20
+# Arm rollback before mv: zsh may deliver a pending signal immediately after it.
+replacing=1
+/bin/mv "$destination_app" "$backup_app" || exit 20
 /bin/mv "$staged_app" "$destination_app" || exit 21
+# open returning zero only acknowledges the request. The next app consumes
+# this record silently if its actual version/build meets the target.
+record_result 26 || echo "could not record expected launch"
 /usr/bin/open -n "$destination_app" || exit 25
 replacing=0
-[[ -z "$failure_path" ]] || /bin/rm -f "$failure_path"
-echo "new application installed; previous application retained"
-# Keep a single backup: older ones, including any left by an interrupted
-# update, are no longer needed (each one is a full copy of the app).
-for stale in "${backup_app}".previous-*(N); do
-    /bin/rm -rf "$stale"
+echo "new application installed; launch requested; previous application at $backup_app"
+for stale in "${destination_app}.mlxl3-backup".previous-<->(N); do
+    [[ "$stale" == "$backup_app" ]] || /bin/rm -rf "$stale"
 done
 
 /bin/rm -f "$0"
@@ -1049,6 +1151,7 @@ private struct GitHubAsset: Decodable, Sendable {
 }
 
 enum UpdateError: LocalizedError {
+    case http(HTTPURLResponse)
     case releaseLookupFailed
     case invalidRelease
     case invalidVersion(String)
@@ -1064,6 +1167,16 @@ enum UpdateError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .http(let response):
+            if response.statusCode == 429 || response.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0" {
+                L(
+                    "Limite de requêtes GitHub atteinte (HTTP \(response.statusCode)). Réessaie plus tard.",
+                    "GitHub request limit reached (HTTP \(response.statusCode)). Try again later.")
+            } else {
+                L(
+                    "GitHub a renvoyé une erreur HTTP \(response.statusCode). Réessaie dans quelques instants.",
+                    "GitHub returned HTTP \(response.statusCode). Try again shortly.")
+            }
         case .releaseLookupFailed:
             L("GitHub ne répond pas correctement. Réessaie dans quelques instants.", "GitHub is not responding correctly. Try again shortly.")
         case .invalidRelease:

@@ -2,6 +2,27 @@ import Foundation
 
 // Compiled with UpdateManager.swift so the real private preflight is exercised.
 extension UpdateManager {
+    // This runs in a disposable parent process. Never signal the test runner's group.
+    nonisolated static func simulateQuit(_ args: [String]) throws {
+        let parent = getpid()
+        guard getpgrp() == parent || setpgid(0, 0) == 0, getpgrp() == parent,
+            getpgid(getppid()) != parent
+        else { throw POSIXError(.EPERM) }
+        let command = ["/bin/zsh", "-f", args[0], String(parent)] + args.dropFirst()
+        try spawnDetached("/bin/zsh", arguments: command)
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if let log = try? String(contentsOfFile: args[4], encoding: .utf8), log.contains("destination=") {
+                // Only the parent ignores TERM. The spawned installer already has its traps.
+                signal(SIGTERM, SIG_IGN)
+                guard kill(-parent, SIGTERM) == 0 else { throw POSIXError(.ESRCH) }
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        throw UpdateError.commandFailed("Installer never started")
+    }
+
     nonisolated static func checkApplicationPreflight(
         _ app: URL, release: AppUpdateRelease, currentVersion: String = "1.4.3",
         currentBuild: Int = 25
@@ -34,6 +55,10 @@ extension UpdateManager {
     static func main() throws {
         // Signed Mach-O doubles exercise the real installer, without MLX or a user app.
         let executable = URL(fileURLWithPath: CommandLine.arguments[0])
+        if CommandLine.arguments.count == 10, CommandLine.arguments[1] == "--simulate-quit" {
+            try UpdateManager.simulateQuit(Array(CommandLine.arguments.dropFirst(2)))
+            return
+        }
         if executable.lastPathComponent == "mlxl3" {
             precondition(CommandLine.arguments.dropFirst() == ["runtime-info"]
                 || CommandLine.arguments.dropFirst() == ["list", "--json"])
@@ -224,9 +249,85 @@ extension UpdateManager {
         precondition(remaining.allSatisfy { !$0.contains(".mlxl3-stage-") })
         precondition(remaining.allSatisfy { !$0.contains(".mlxl3-backup.previous-") }, "stale app backups remain")
         precondition(files.fileExists(atPath: unrelated.path))
-        precondition(!files.fileExists(atPath: failureRecord.path), "stale failure record kept after success")
+        let pending = try String(contentsOf: failureRecord, encoding: .utf8)
+        precondition(pending == "1.4.5 27 26\n", "Expected launch must replace an earlier failure")
+        let result = UpdateManager.takeInstallFailure(at: failureRecord, currentVersion: "1.4.5", currentBuild: 27)
+        precondition(result == nil && !files.fileExists(atPath: failureRecord.path))
+        try checkQuitSignal(
+            root: root, executable: executable, source: source, script: script,
+            failureRecord: failureRecord)
+        try checkLockedBackup(root: root, source: source, script: script, failureRecord: failureRecord)
         try checkInstallerFailure(root: root, source: source, script: script, failureRecord: failureRecord)
         print("Installer boundaries passed: signed Mach-O engine activation and disposable app replacement/backup")
+    }
+
+    static func checkQuitSignal(root: URL, executable: URL, source: URL, script: URL, failureRecord: URL) throws {
+        let files = FileManager.default
+        let installed = root.appendingPathComponent("QuitFixture.app")
+        let log = root.appendingPathComponent("quit.log")
+        try files.copyItem(at: source, to: installed)
+        let marker = root.appendingPathComponent("relaunched-after-quit")
+        try Data(marker.path.utf8).write(to: source.appendingPathComponent("Contents/Resources/launch-marker"))
+        _ = try UpdateManager.runProcess("/usr/bin/codesign", arguments: ["--force", "--sign", "-", source.path])
+        try UpdateManager.installerScript.write(to: script, atomically: true, encoding: .utf8)
+        _ = try UpdateManager.runProcess(
+            executable.path,
+            arguments: [
+                "--simulate-quit", script.path, source.path,
+                installed.path, root.path, log.path, "1.4.5", "27", failureRecord.path,
+            ], timeout: 10)
+        let deadline = Date().addingTimeInterval(15)
+        while files.fileExists(atPath: script.path) || !files.fileExists(atPath: marker.path) {
+            if Date() >= deadline || (try? String(contentsOf: failureRecord, encoding: .utf8)) == "1.4.5 27 23\n" {
+                throw UpdateError.commandFailed(try String(contentsOf: log, encoding: .utf8))
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        let failure = UpdateManager.takeInstallFailure(at: failureRecord, currentVersion: "1.4.5", currentBuild: 27)
+        precondition(failure == nil)
+        try files.removeItem(at: source.appendingPathComponent("Contents/Resources/launch-marker"))
+        _ = try UpdateManager.runProcess("/usr/bin/codesign", arguments: ["--force", "--sign", "-", source.path])
+        print("Installer survived the parent group's SIGTERM and launched the new copy")
+    }
+
+    static func checkLockedBackup(root: URL, source: URL, script: URL, failureRecord: URL) throws {
+        let files = FileManager.default
+        let installed = root.appendingPathComponent("Locked Backup.app")
+        let backup = root.appendingPathComponent("Locked Backup.app.mlxl3-backup")
+        try files.copyItem(at: source, to: installed)
+        try files.createDirectory(at: backup, withIntermediateDirectories: false)
+        try Data("old backup".utf8).write(to: backup.appendingPathComponent("sentinel"))
+        _ = try UpdateManager.runProcess("/usr/bin/chflags", arguments: ["uchg", backup.path])
+        defer { _ = try? UpdateManager.runProcess("/usr/bin/chflags", arguments: ["nouchg", backup.path]) }
+        let marker = root.appendingPathComponent("new-launched")
+        try Data(marker.path.utf8).write(to: source.appendingPathComponent("Contents/Resources/launch-marker"))
+        _ = try UpdateManager.runProcess("/usr/bin/codesign", arguments: ["--force", "--sign", "-", source.path])
+        let log = root.appendingPathComponent("locked-backup.log")
+        try UpdateManager.installerScript.write(to: script, atomically: true, encoding: .utf8)
+        do {
+            _ = try UpdateManager.runProcess(
+                "/bin/zsh",
+                arguments: [
+                    "-f", script.path, "99999999", source.path,
+                    installed.path, root.path, log.path, "1.4.5", "27", failureRecord.path,
+                ])
+        } catch {
+            throw UpdateError.commandFailed(try String(contentsOf: log, encoding: .utf8))
+        }
+        let deadline = Date().addingTimeInterval(15)
+        while !files.fileExists(atPath: marker.path), Date() < deadline { Thread.sleep(forTimeInterval: 0.1) }
+        precondition(files.fileExists(atPath: marker.path), "New app did not launch")
+        let stale = UpdateManager.takeInstallFailure(at: failureRecord, currentVersion: "1.4.5", currentBuild: 26)
+        precondition(stale?.code == 26 && stale?.message.contains("27") == true)
+        let sentinel = try String(contentsOf: backup.appendingPathComponent("sentinel"), encoding: .utf8)
+        precondition(sentinel == "old backup")
+        let backups = try files.contentsOfDirectory(atPath: root.path).filter {
+            $0.hasPrefix("Locked Backup.app.mlxl3-backup.previous-")
+        }
+        precondition(backups.count == 1, "Keep the working copy if an older backup is locked")
+        try files.removeItem(at: source.appendingPathComponent("Contents/Resources/launch-marker"))
+        _ = try UpdateManager.runProcess("/usr/bin/codesign", arguments: ["--force", "--sign", "-", source.path])
+        print("Locked backup preserved and new app launched")
     }
 
     /// The installer runs after the app has quit. When it fails, the previous app must be left
@@ -265,6 +366,31 @@ extension UpdateManager {
         let failure = UpdateManager.takeInstallFailure(at: failureRecord, currentVersion: "1.4.5", currentBuild: 27)
         precondition(failure?.version == "9.9.9" && failure?.build == 27 && failure?.code == 24)
         precondition(!files.fileExists(atPath: failureRecord.path))
-        print("Installer failure passed: previous app intact and reopened, failure recorded and read once")
+        // Inject TERM immediately after moving the old app aside, before publishing the new one.
+        let move = #"/bin/mv "$destination_app" "$backup_app" || exit 20"#
+        let interrupted = UpdateManager.installerScript.replacingOccurrences(
+            of: move, with: move + "\n/bin/kill -TERM $$")
+        precondition(interrupted != UpdateManager.installerScript)
+        try interrupted.write(to: script, atomically: true, encoding: .utf8)
+        try files.removeItem(at: marker)
+        do {
+            _ = try UpdateManager.runProcess(
+                "/bin/zsh",
+                arguments: [
+                    "-f", script.path, "99999999", source.path,
+                    previous.path, root.path, log.path, "1.4.5", "27", failureRecord.path,
+                ])
+            preconditionFailure("Direct interruption was ignored")
+        } catch UpdateError.commandFailed {}
+        let interruptedLog = try String(contentsOf: log, encoding: .utf8)
+        precondition(interruptedLog.contains("installer interrupted by SIGTERM"))
+        let recovered = UpdateManager.takeInstallFailure(at: failureRecord, currentVersion: "1.4.5", currentBuild: 26)
+        precondition(recovered?.code == 23)
+        let restored = try UpdateManager.sha256(at: previous.appendingPathComponent("Contents/MacOS/MLXL3Studio"))
+        precondition(restored == before)
+        let retryDeadline = Date().addingTimeInterval(15)
+        while !files.fileExists(atPath: marker.path), Date() < retryDeadline { Thread.sleep(forTimeInterval: 0.1) }
+        precondition(files.fileExists(atPath: marker.path), "Interrupted swap failed to restore and reopen old app")
+        print("Installer failure passed: invalid version and direct TERM restored the previous app, codes 24 and 23")
     }
 }

@@ -75,7 +75,12 @@ extension UpdateManager {
       }
       check(snapshots.allSatisfy(\.isVerifying), "Cache hit verifies without inventing a transfer")
     }
-    for path in ["/short", "/oversize", "/error", "/asset"] {
+    let recovered = try await UpdateManager.transferForCheck(
+      release("/retry"), cache: root.appendingPathComponent("recovered")
+    ) { _ in }
+    let recoveredData = try Data(contentsOf: recovered)
+    check(recoveredData.count == Int(size), "A single HTTP 503 should recover")
+    for path in ["/short", "/oversize", "/error", "/missing", "/asset"] {
       let cache = root.appendingPathComponent(UUID().uuidString)
       do {
         _ = try await UpdateManager.transferForCheck(
@@ -88,6 +93,11 @@ extension UpdateManager {
           $0.hasSuffix(".download") || $0 == "asset.dmg"
         }.isEmpty) == true,
         "Failed transfer leaves no staged or installable file")
+    }
+    let (history, _) = try await URLSession.shared.data(from: URL(string: base + "/requests")!)
+    let requests = try JSONDecoder().decode([String].self, from: history)
+    for (path, attempts) in [("/retry", 2), ("/error", 3), ("/missing", 1), ("/asset", 2)] {
+      check(requests.filter { $0 == path }.count == attempts, "Wrong attempt count for \(path)")
     }
     let cache = root.appendingPathComponent("cancelled")
     let task = Task {
