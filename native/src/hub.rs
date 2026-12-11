@@ -1681,6 +1681,15 @@ fn cleanup_download_stage(stage: &Path, remove: impl FnOnce(&Path) -> std::io::R
 const COMPANION_HOPS: usize = 3;
 const COMPANION_FOLDERS: [&str; 2] = ["", "tokenizer-compat/"];
 
+// The Qwen4 and Cyber-Frost v2 checkpoints ship their own tokenizer.json and this
+// exact upstream tokenizer_config.json, which has no inline chat template.
+const QWEN4_TOKENIZER_CONFIG_BLOB: &str = "2b41c8b4e2d42db09607c728785cb5e2bb47b60a";
+
+fn needs_qwen4_chat_template(config_identity: Option<(&str, bool)>, has_template: bool) -> bool {
+    !has_template
+        && matches!(config_identity, Some((oid, false)) if oid.eq_ignore_ascii_case(QWEN4_TOKENIZER_CONFIG_BLOB))
+}
+
 /// The `base_model` entries of a model card's YAML front matter, as a scalar or a list.
 fn readme_base_models(readme: &str) -> Vec<String> {
     let mut lines = readme.lines();
@@ -1971,6 +1980,29 @@ fn run_download(
         );
         let target = assembled.join(local);
         fs::hard_link(source, &target).or_else(|_| fs::copy(source, &target).map(|_| ()))?;
+    }
+    let template = assembled.join("chat_template.jinja");
+    let tokenizer_config = selected
+        .files
+        .get("tokenizer_config.json")
+        .and_then(|remote| files.get(remote));
+    let identity = tokenizer_config
+        .map(RepoFile::content_identity)
+        .transpose()?;
+    if needs_qwen4_chat_template(identity, template.try_exists()?) {
+        let file = RepoFile {
+            rfilename: "tokenizer-compat/chat_template.jinja".into(),
+            size: 11_897,
+            lfs: None,
+            blob_id: Some("b197b4ac286fe3d94b5958305738eb4467f7fd0c".into()),
+        };
+        let url = format!(
+            "https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/c93e56b88723044caa5fb44d752795e41f7a0cc8/{}",
+            file.rfilename
+        );
+        ensure_checkpoint_file(&url, &file, &template, &cancelled, |phase| {
+            progress(request.size_bytes, request.size_bytes, phase);
+        })?;
     }
     crate::checkpoint::inspect(&assembled)?;
     let destination = PathBuf::from(&request.destination);
@@ -2407,6 +2439,24 @@ mod tests {
                 true
             )
         );
+    }
+
+    #[test]
+    fn only_the_reference_qwen4_config_without_a_template_gets_the_fallback() {
+        let reference = "2b41c8b4e2d42db09607c728785cb5e2bb47b60a";
+        assert!(needs_qwen4_chat_template(Some((reference, false)), false));
+        assert!(needs_qwen4_chat_template(
+            Some((&reference.to_ascii_uppercase(), false)),
+            false,
+        ));
+        assert!(!needs_qwen4_chat_template(Some((reference, false)), true));
+        assert!(!needs_qwen4_chat_template(Some((reference, true)), false));
+        assert!(!needs_qwen4_chat_template(None, false));
+        // A reconfigured tokenizer, including one that embeds its own template.
+        assert!(!needs_qwen4_chat_template(
+            Some(("3d4cff7c4b6ccdd4b1eecebdd23568b6508997ca", false)),
+            false,
+        ));
     }
 
     #[test]
@@ -3056,6 +3106,27 @@ mod tests {
 #[cfg(kani)]
 mod verification {
     use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(45)]
+    fn qwen4_template_requires_its_verified_config_and_an_empty_slot() {
+        let mut id = *b"2b41c8b4e2d42db09607c728785cb5e2bb47b60a";
+        let position = usize::from(kani::any_where(|p: &u8| *p < 40));
+        let byte = kani::any::<u8>() & 0x7f;
+        let same_digest = id[position].eq_ignore_ascii_case(&byte);
+        id[position] = byte;
+        // Every byte is ASCII, including the replacement.
+        let digest = unsafe { std::str::from_utf8_unchecked(&id) };
+        let present: bool = kani::any();
+        let lfs: bool = kani::any();
+        let own: bool = kani::any();
+        let use_reference = needs_qwen4_chat_template(present.then_some((digest, lfs)), own);
+        assert_eq!(use_reference, present && same_digest && !lfs && !own);
+        kani::cover!(use_reference);
+        kani::cover!(present && same_digest && !lfs && own && !use_reference);
+        kani::cover!(present && !same_digest && !lfs && !own && !use_reference);
+        kani::cover!(!present && !use_reference);
+    }
 
     // Bounded metadata admission only: not a proof of hashing or filesystem I/O.
     // Proves the allocation-free core that `RepoFile::content_identity` wraps.

@@ -1,0 +1,164 @@
+//! `ConversationStore`: where the history lives, what is refused, how it is replaced.
+
+use super::*;
+use serde_json::json;
+use std::os::unix::fs::MetadataExt;
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Temp {
+        let p = std::env::temp_dir().join(format!("mlxl3-rune-store-{}", uuid()));
+        std::fs::create_dir_all(&p).unwrap();
+        Temp(p)
+    }
+    fn file(&self) -> PathBuf { self.0.join("conversations.json") }
+}
+impl Drop for Temp { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+
+fn conversation(id: &str, messages: &[(&str, &str)]) -> Conversation {
+    let mut c = Conversation::new("t");
+    c.id = id.into();
+    c.messages = messages.iter().map(|(id, role)| { let mut m = Message::new(role, "x"); m.id = (*id).into(); m }).collect();
+    c
+}
+
+fn workspace() -> Workspace {
+    let mut w = Workspace::default();
+    w.conversations = vec![conversation("A0000000-0000-4000-8000-000000000001", &[("M1", "user"), ("M2", "assistant")])];
+    w
+}
+
+fn with(mut w: Workspace, key: &str, v: Value) -> Workspace { w.extra.insert(key.into(), v); w }
+
+#[test]
+fn the_packaged_app_uses_the_apps_history_and_builds_their_own() {
+    assert!(is_app_executable(Path::new("/Applications/MLXL3 Desktop.app/Contents/MacOS/MLXL3Studio")));
+    assert!(is_app_executable(Path::new("/x/dist/rune/MLXL3 Desktop.app/Contents/MacOS/MLXL3Studio")));
+    for other in ["/x/target/release/mlxl3-rune-prototype", "/x/target/debug/deps/mlxl3_rune_prototype-1", "/x/MLXL3Studio",
+                  "/x/Other/Contents/MacOS/MLXL3Studio", "/x/A.app/Contents/MacOS/Other", "/x/A.app/MacOS/MLXL3Studio", "MacOS/MLXL3Studio"] {
+        assert!(!is_app_executable(Path::new(other)), "{other}");
+    }
+    // Tests run outside a bundle: never the app's own file.
+    if std::env::var_os("MLXL3_CONVERSATIONS_PATH").is_none() { assert_ne!(default_path(), app_history_path()) }
+}
+
+#[test]
+fn unchanged_history_is_not_rewritten_and_the_previous_file_is_the_backup() {
+    let t = Temp::new();
+    let path = t.file();
+    let backup = t.0.join("conversations.json.backup");
+    let mut written = None;
+    let mut w = workspace();
+    assert_eq!(save(&path, &w, &mut written), Ok(true));
+    assert!(!backup.exists(), "nothing to keep the first time");
+    let first = std::fs::metadata(&path).unwrap().ino();
+    assert_eq!(save(&path, &w, &mut written), Ok(false), "same content, our file: no write");
+    assert_eq!(std::fs::metadata(&path).unwrap().ino(), first);
+    w.system_prompt = "changed".into();
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(save(&path, &w, &mut written), Ok(true));
+    assert_eq!(std::fs::read(&backup).unwrap(), before);
+    assert_eq!(std::fs::metadata(&backup).unwrap().ino(), first, "the backup is the previous file, linked, not copied");
+    assert_eq!(load(&path).unwrap(), Some(w.clone()));
+    assert!(std::fs::read_dir(&t.0).unwrap().all(|e| { let n = e.unwrap().file_name(); let n = n.to_string_lossy(); !n.contains(".tmp-") && !n.contains(".backup-") }));
+    // Another process replaced the file: the same content is written again (it is not ours).
+    std::fs::write(&path, serde_json::to_vec(&workspace()).unwrap()).unwrap();
+    assert_eq!(save(&path, &w, &mut written), Ok(true));
+    assert_eq!(load(&path).unwrap(), Some(w));
+}
+
+#[test]
+fn a_history_that_cannot_be_read_is_never_overwritten() {
+    let t = Temp::new();
+    let path = t.file();
+    for foreign in [&br#"{"version":3,"conversations":[],"temperature":0,"topK":0,"repetitionPenalty":1,"systemPrompt":""}"#[..], b"{", b""] {
+        std::fs::write(&path, foreign).unwrap();
+        let mut written = None;
+        assert!(save(&path, &workspace(), &mut written).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), foreign);
+        assert!(written.is_none() && !t.0.join("conversations.json.backup").exists());
+    }
+    // A file this store wrote and that changed under it is read again before being replaced.
+    let mut written = None;
+    std::fs::remove_file(&path).unwrap();
+    save(&path, &workspace(), &mut written).unwrap();
+    std::fs::write(&path, b"{").unwrap();
+    assert!(save(&path, &workspace(), &mut written).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"{");
+}
+
+#[test]
+fn what_the_app_refuses_to_read_or_save() {
+    let ok = workspace();
+    assert_eq!(validate(&ok), Ok(()));
+    let mut dup = workspace();
+    dup.conversations.push(conversation("a0000000-0000-4000-8000-000000000001", &[]));
+    let mut msg = workspace();
+    msg.conversations[0].messages[1].id = "m1".into();
+    let mut role = workspace();
+    role.conversations[0].messages[0].role = "system".into();
+    let c = "A0000000-0000-4000-8000-000000000001";
+    let draft = |text: &str| json!({"conversationID": c, "text": text, "attachments": []});
+    let project = |id: &str, name: &str| json!({"id": id, "name": name});
+    let p = "B0000000-0000-4000-8000-000000000002";
+    let mut in_unknown = workspace();
+    in_unknown.conversations[0].project_id = Some(p.into());
+    let mut in_known = with(workspace(), "projects", json!([project(p, "Site")]));
+    in_known.conversations[0].project_id = Some(p.to_lowercase());
+    assert_eq!(validate(&in_known), Ok(()), "ids compare as UUIDs");
+    let doc = |project: &str, text: &str| json!({"id": uuid(), "projectID": project, "text": text});
+    let many_drafts: Vec<Workspace> = vec![{
+        let mut w = workspace();
+        w.conversations = (0..129).map(|i| conversation(&format!("C{i}"), &[])).collect();
+        w.extra.insert("drafts".into(), Value::Array((0..129).map(|i| json!({"conversationID": format!("C{i}"), "text": "x", "attachments": []})).collect()));
+        w
+    }];
+    let ok_cases = [
+        with(workspace(), "drafts", json!([draft(&"x".repeat(64 * 1024))])),
+        with(workspace(), "projects", json!([project(p, &"e\u{301}".repeat(100))])),
+        with(workspace(), "labUsage", json!({"days": {}})),
+        with(with(workspace(), "projects", json!([project(p, "Site")])), "documents", json!([doc(p, &"x".repeat(crate::attachment::MAX_TEXT_BYTES))])),
+    ];
+    for (i, w) in ok_cases.iter().enumerate() { assert_eq!(validate(w), Ok(()), "accepted case {i}") }
+    let bad = [
+        dup, msg, role, in_unknown,
+        with(workspace(), "drafts", json!([draft(&"x".repeat(64 * 1024 + 1))])),
+        with(workspace(), "drafts", json!([draft("a"), draft("b")])),
+        with(workspace(), "drafts", json!([{"conversationID": "C9", "text": "x", "attachments": []}])),
+        with(workspace(), "drafts", json!([{"conversationID": c, "text": "x"}])),
+        with(workspace(), "drafts", json!({})),
+        with(workspace(), "projects", json!([project(p, " \n\u{200B}")])),
+        with(workspace(), "projects", json!([project(p, &"e\u{301}".repeat(101))])),
+        with(workspace(), "projects", json!([project(p, "a"), project(&p.to_lowercase(), "b")])),
+        with(workspace(), "projects", json!([{"id": p}])),
+        with(workspace(), "profiles", json!([{"id": p}, {"id": p}])),
+        with(workspace(), "documents", json!([doc(p, "x")])),
+        with(with(workspace(), "projects", json!([project(p, "Site")])), "documents", json!([doc(p, &"x".repeat(crate::attachment::MAX_TEXT_BYTES + 1))])),
+        with(workspace(), "labUsage", json!({"days": [1, 2]})),
+        many_drafts[0].clone(),
+    ];
+    for (i, w) in bad.iter().enumerate() { assert!(validate(w).is_err(), "refused case {i}") }
+    // A refused workspace is neither saved nor read.
+    let t = Temp::new();
+    assert!(save(&t.file(), &bad[0], &mut None).is_err() && !t.file().exists());
+    std::fs::write(t.file(), serde_json::to_vec(&bad[4]).unwrap()).unwrap();
+    assert!(load(&t.file()).is_err());
+}
+
+#[test]
+fn drafts_keep_their_text_and_attachments() {
+    use crate::attachment::{ChatAttachment, ChatImage};
+    let d = Draft { conversation: "C".into(), text: "hé".into(), attachments: vec![
+        ChatAttachment::new("a.txt", "abc", 3, None),
+        ChatAttachment::new("p.png", "", 4, Some(ChatImage { mime_type: "image/png".into(), data: vec![1, 2, 3, 4] })),
+    ] };
+    assert_eq!(Draft::from_json(&d.to_json()), Some(d.clone()));
+    assert_eq!(d.byte_count(), 3 + 3 + 4);
+    assert!(d.valid());
+    let mut nine = d.clone();
+    nine.attachments = (0..9).map(|i| ChatAttachment::new(format!("{i}.txt"), "x", 1, None)).collect();
+    assert!(!nine.valid());
+    let mut gif = d.clone();
+    gif.attachments[1].image.as_mut().unwrap().mime_type = "image/gif".into();
+    assert!(!gif.valid());
+}

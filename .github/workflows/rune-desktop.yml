@@ -1,0 +1,67 @@
+name: Rune Desktop checks
+
+# The Rune port of MLXL3 Desktop (apps/MLXL3Rune, docs/rune-desktop-port.md): its unit and
+# integration tests (fake engines, fake pi, temporary folders and a throwaway preferences
+# domain), on the Xcode 27 runner because build.rs compiles the app's own Swift (speech, code
+# editor, HTML preview and the `--agent-screenshot` helper) from apps/MLXL3Studio. The Swift
+# oracles and GPU runs stay local (ignored tests); no credential is used.
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/MLXL3Rune/**
+      - apps/MLXL3Studio/Sources/MLXL3Studio/**
+      - apps/MLXL3Studio/Resources/**
+      - docs/images/**
+      - scripts/build-rune-app.sh
+      - scripts/build-rune-dmg.sh
+      - .github/workflows/rune-desktop.yml
+  pull_request:
+    paths:
+      - apps/MLXL3Rune/**
+      - apps/MLXL3Studio/Sources/MLXL3Studio/**
+      - apps/MLXL3Studio/Resources/**
+      - docs/images/**
+      - scripts/build-rune-app.sh
+      - scripts/build-rune-dmg.sh
+      - .github/workflows/rune-desktop.yml
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  rune-tests:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned Rust toolchain (apps/MLXL3Rune/rust-toolchain.toml)
+        working-directory: apps/MLXL3Rune
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          # Installs the channel the toolchain file pins (rustup 1.28+).
+          rustup toolchain install
+          rustc --version
+      - name: Build
+        working-directory: apps/MLXL3Rune
+        run: cargo build --locked --bin mlxl3-rune-prototype
+      - name: Tests
+        working-directory: apps/MLXL3Rune
+        run: cargo test --locked --bin mlxl3-rune-prototype
+      - name: Packaging script syntax
+        # One file per call: `zsh -n a b` would check `a` only.
+        run: for f in scripts/build-rune-app.sh scripts/build-rune-dmg.sh; do zsh -n "$f"; done
