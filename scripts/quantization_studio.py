@@ -1037,7 +1037,7 @@ def convert(request: dict) -> dict:
         raise ValueError("Flash Next preserves the original BF16 head")
     native = Path(request.get("engine", ""))
     if options["validation"] and (not native.is_file() or not os.access(native, os.X_OK)):
-        raise ValueError("Native MLXL3 engine is required for KL/perplexity validation")
+        raise ValueError("The native Trellis engine is required for KL/perplexity validation")
     if expected.get("model_type") not in CONVERSION:
         raise ValueError("This architecture has no EXL3 converter in Desktop")
     tool = converter()

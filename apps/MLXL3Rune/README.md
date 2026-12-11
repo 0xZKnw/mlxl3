@@ -1,8 +1,6 @@
-# MLXL3 Desktop on Rune: throwaway prototype
+# Trellis Desktop on Rune
 
-Goal: judge [Rune](https://github.com/anomalyco/rune) (native GPU Rust UI framework, MIT) on
-MLXL3's real UI, and measure it against the shipped SwiftUI app, before any decision to replace
-SwiftUI (Mac) or the Tauri webview (Windows). Nothing here ships.
+The macOS app for Trellis 3.0 uses [Rune](https://github.com/anomalyco/rune). Windows uses Tauri. Build the macOS release with `scripts/build-rune-dmg.sh`.
 
 - Design reference: the Mac app at `main` 62754f63a (Desktop 2.5.20), **Graphite** style. The 2.0
   Aurora ASCII style is a setting (and the `aurora-ascii` scene).

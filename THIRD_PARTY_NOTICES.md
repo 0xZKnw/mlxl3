@@ -362,6 +362,10 @@ Apache License 2.0). Model weights remain subject to the separate LFM Open
 License v1.0 distributed with each checkpoint. The EXL3 loading conventions also
 follow [ExLlamaV3](https://github.com/turboderp-org/exllamav3) (MIT).
 
+## Rune
+
+The macOS desktop interface uses [Rune](https://github.com/anomalyco/rune/tree/6365b8198c58fc295ca0a532d671b5c98f9c8cb3), including Rune Kit and Rune Notify, under the MIT License. The distributed application includes Anomaly's copyright and the [license text](LICENSES/Rune-MIT.txt).
+
 ## pi coding agent
 
 Desktop's Agent mode runs [pi](https://github.com/earendil-works/pi) 1.8.0, the

@@ -888,8 +888,8 @@ fn publish_card(s: &State, output: &str, p: &Palette) -> El {
         .on_press(|s: &mut State| s.quant.confirm_publish = true));
     let mut c = card(p, 15.0).key("quantize-publish-card").gap(10.0)
         .child(section_title(l("Publier sur Hugging Face", "Publish to Hugging Face"), Some(icon::UPLOAD), p))
-        .child(text(l("Crée le dépôt, envoie les shards et une carte de modèle (format EXL3, bpw, modèle source, licence, mesures de qualité réellement faites, « Converted with Trellis »).",
-            "Creates the repository and uploads the shards with a model card (EXL3 format, bpw, source model, license, quality measured here, “Converted with Trellis”).")).font(style(12.0, 400.0)).color(p.secondary()).wrap())
+        .child(text(l("Crée le dépôt, envoie les shards et une carte de modèle (format EXL3, bpw, modèle source, licence, mesures de qualité effectuées).",
+            "Creates the repository and uploads the shards with a model card (EXL3 format, bpw, source model, license, quality measurements).")).font(style(12.0, 400.0)).color(p.secondary()).wrap())
         .child(row().w_full().gap(8.0).center_y().child(field(&q.publish_repo, "quantize-repo", l("compte/nom-du-modele", "owner/model-name"), |s| &mut s.quant.publish_repo, None, false, p).grow(1.0))
             .child(checkbox("quantize-private", l("Privé", "Private"), q.publish_private, |s| s.quant.publish_private = !s.quant.publish_private, p)))
         .child(token);
