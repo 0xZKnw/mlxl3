@@ -131,11 +131,9 @@ fn sorted(v: &Value) -> Value {
 }
 
 /// `PiDeltaBuffer`: consecutive `delta`s of one request and phase become one, as the bridge's
-/// 50 ms flush does; anything else first releases the text held before it.
+/// frame batching does; anything else first releases the text held before it.
 #[derive(Default, Debug)]
 pub struct DeltaBuffer { pub pending: Option<Value> }
-
-pub const DELTA_INTERVAL: f64 = 0.05;
 
 impl DeltaBuffer {
     pub fn add(&mut self, event: Value) -> Vec<Value> {
@@ -552,7 +550,7 @@ pub struct Pi {
     signature: Option<String>,
     pub translator: Option<Translator>,
     deltas: DeltaBuffer,
-    delta_due: Option<f64>,
+    last_delta: Option<f64>,
     /// `cancellationFallback`: when a Stop that pi did not answer ends pi itself.
     cancel_due: Option<(f64, String)>,
     pub load: Option<Load>,
@@ -868,6 +866,7 @@ impl State {
 
     /// `stopPiTurn`: Stop asks pi to abort; a second Stop, or no answer within 5 s, ends pi.
     pub fn stop_pi_turn(&mut self, request: &str) {
+        self.pi_flush();
         let asked = self.pi.cancel_due.is_none() && self.pi.process.as_ref().is_some_and(|p| p.send(&json!({"type": "abort"})));
         if !asked { return self.force_pi_cancel(request) }
         let (clock, wall) = (self.clock, crate::store::now_iso8601());
@@ -884,12 +883,15 @@ impl State {
 
     /// pi's events reach the chat in order, text joined for display like the bridge's.
     fn pi_dispatch(&mut self, value: Value) {
-        for e in self.pi.deltas.add(value) { self.pi_deliver(e) }
-        if self.pi.deltas.pending.is_some() && self.pi.delta_due.is_none() { self.pi.delta_due = Some(self.clock + DELTA_INTERVAL) }
+        for e in self.pi.deltas.add(value) {
+            // Phase changes and tool/terminal events bypass the frame gate.
+            self.pi.last_delta = None;
+            self.pi_deliver(e);
+        }
     }
 
     fn pi_flush(&mut self) {
-        self.pi.delta_due = None;
+        self.pi.last_delta = None;
         if let Some(e) = self.pi.deltas.flush() { self.pi_deliver(e) }
     }
 
@@ -897,18 +899,35 @@ impl State {
         if let Some(e) = crate::engine::parse(&value.to_string()) { self.apply(e) }
     }
 
+    /// A deadline can deliver the final chunk in an otherwise empty poll.
+    pub fn poll_pi(&mut self, tx: &mut rune::Tx) -> bool {
+        let before = self.revision;
+        if let Some(left) = self.pi_tick() {
+            tx.wake_after(std::time::Duration::from_secs_f64(left.clamp(0.001, 60.0)));
+        }
+        self.revision != before
+    }
+
     /// The delta flush, the Stop fallback and the load's waits; the time left.
     pub fn pi_tick(&mut self) -> Option<f64> {
         let now = self.clock;
         let mut left = self.pi.server.tick(now);
-        if self.pi.delta_due.is_some_and(|d| now >= d) { self.pi_flush() }
+        use crate::streaming::{Step, step};
+        match step(self.pi.deltas.pending.is_some(), now, self.pi.last_delta) {
+            Step::Idle => {}
+            Step::Publish => {
+                self.pi_flush();
+                self.pi.last_delta = Some(now);
+            }
+            Step::Wait(delay) => left = Some(left.map_or(delay, |l| l.min(delay))),
+        }
         if let Some((due, request)) = self.pi.cancel_due.clone() && now >= due {
             self.pi.cancel_due = None;
             if self.active.as_ref().is_some_and(|a| a.request_id == request) { self.force_pi_cancel(&request) }
         }
         if self.pi.load.as_ref().is_some_and(|l| l.phase == LoadPhase::Waiting) { self.pi_advance() }
-        for due in [self.pi.delta_due, self.pi.cancel_due.as_ref().map(|(d, _)| *d)].into_iter().flatten() {
-            left = Some(left.map_or(due - now, |l: f64| l.min(due - now)));
+        if let Some((due, _)) = &self.pi.cancel_due {
+            left = Some(left.map_or(due - now, |l| l.min(due - now)));
         }
         if self.pi.load.as_ref().is_some_and(|l| l.phase == LoadPhase::Waiting) { left = Some(left.map_or(0.05, |l: f64| l.min(0.05))) }
         left
@@ -918,3 +937,7 @@ impl State {
 #[cfg(test)]
 #[path = "pi_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "streaming_tests.rs"]
+mod streaming_tests;

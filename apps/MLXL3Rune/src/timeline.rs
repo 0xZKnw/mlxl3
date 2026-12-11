@@ -219,6 +219,7 @@ pub fn thinking(s: &State, part: &Part, streaming: bool, p: &Palette) -> El {
         } else {
             text(part.text.clone()).font(crate::decision_view::mono(11.5 * sc, 400.0).lh(11.5 * sc * 1.2 + 3.0 * sc)).color(p.secondary())
         };
+        let body = if streaming { body.reveal(crate::streaming::WORD_FADE) } else { body };
         // The thread under the icon ties the text to its line.
         c = c.child(row().w_full().max_h(180.0)
             .child(el().w(INDENT).h_full().child(el().ml(ICON_WIDTH / 2.0 - 0.5).w(1.0).h_full().my(2.0).fill(p.edge())))
@@ -339,7 +340,7 @@ pub fn segment(s: &State, m: &Message, segment: &[Part], all: &[Part], activitie
     for part in segment {
         let is_live = live && last == Some(part.id.as_str());
         match part.kind {
-            PartKind::Thinking => c = c.child(thinking(s, part, is_live, p)),
+            PartKind::Thinking => c = c.child(thinking(s, part, is_live, p).key(format!("thought-{}", part.id))),
             PartKind::Tool => if let Some(a) = activities.iter().find(|a| Some(&a.id) == part.tool_id.as_ref()) {
                 let elapsed = part.elapsed.or_else(|| part.started.map(|t| (s.clock - t).max(0.0)));
                 c = c.child(tool(s, a, elapsed, &format!("{}-{}", m.id, part.id), p));

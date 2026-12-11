@@ -908,7 +908,7 @@ fn message(s: &State, m: &Message, live: bool, last: bool, p: &Palette) -> El {
             .child(message_actions(s, m, live, p).group_opacity(0.0, 1.0)).child(bubble);
     }
     let (k, md) = kit(p);
-    let mut c = col().w_full().pb(message_gap(s)).hover_group_pointer();
+    let mut c = col().w_full().pb(message_gap(s)).hover_group_pointer().streaming(live);
     // `AssistantSegment.split(message.parts)`: reasoning and tool lines as one log, each answer alone.
     use crate::timeline::{self as tl, PartKind};
     let all = tl::parts(m, s.thought_for.get(&m.id).copied());
@@ -1078,7 +1078,9 @@ fn markdown(source: &str, live: bool, html: bool, id: &str, message: &str, s: &S
     // The block showing its page, unless the studio runs its own (`studioDocument == nil`).
     let shown = s.html.inline.as_ref().filter(|_| s.studio.is_none()).map(|i| (i.key.clone(), i.fullscreen, s.html.inline_error().map(str::to_string)));
     let (slot, slot2) = (s.html.hosts[0].slot.clone(), s.html.hosts[0].slot.clone());
-    Markdown::new(source).streaming(live).style(md.clone()).selectable(true)
+    let document = Markdown::new(source).streaming(live).style(md.clone()).selectable(true);
+    let document = if live { document.reveal(crate::streaming::WORD_FADE) } else { document };
+    document
         .on_link(move |s: &mut State, url: &str| s.open_chat_link(&link_message, url)).on_link_key(message.to_string())
         .code_frame(move |card, c| {
             let key = format!("code-{mid}-{}", c.index);
