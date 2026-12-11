@@ -128,7 +128,7 @@ pub fn window(s: &State, p: &Palette) -> El {
 
 fn page_sidebar(s: &State, p: &Palette) -> El {
     let header = row().key("settings-header").w_full().px(17.0).pt(42.0).pb(16.0).gap(8.0).center_y().window_drag()
-        .child(el().size(24.0, 24.0).center().child(glyph(icon::CPU, 17.0, p.ink)))
+        .child(el().size(24.0, 24.0).center().child(glyph(crate::view::icon::SETTINGS, 17.0, p.ink)))
         .child(text(l("Réglages", "Settings")).font(style(15.0, 600.0).tracking(-0.2)).color(p.ink));
     let mut nav = col().key("settings-nav").role("tablist").label(l("Réglages", "Settings")).w_full().px(8.0).gap(1.0);
     for (i, tab) in Tab::ALL.into_iter().enumerate() {

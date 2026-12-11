@@ -14,7 +14,6 @@ use crate::State;
 
 /// Codicons for the page's SF Symbols.
 pub(crate) mod icon {
-    pub const CPU: char = '\u{EC19}';
     pub const BACK: char = '\u{EAB5}';
     pub const RIGHT: char = '\u{EAB6}';
     pub const DOWN: char = '\u{EAB4}';
@@ -73,7 +72,7 @@ fn sidebar(s: &State, p: &Palette, width: f32) -> El {
     let m = st(s);
     let mutating = s.studio_mutating();
     let header = row().key("studio-header").w_full().px(17.0).pt(42.0).pb(16.0).gap(8.0).center_y().window_drag()
-        .child(el().size(24.0, 24.0).center().child(glyph(icon::CPU, 17.0, p.ink)))
+        .child(el().size(24.0, 24.0).center().child(glyph(crate::view::icon::STUDIO, 17.0, p.ink)))
         .child(text("Agent Studio").font(style(15.0, 600.0).tracking(-0.2)).color(p.ink).role("heading"));
     let files = row().w_full().px(18.0).h(26.0).center_y()
         .child(text(l("Fichiers", "Files")).font(style(12.5, 600.0)).color(p.secondary()).grow(1.0))
@@ -497,7 +496,7 @@ fn dialog(which: Confirm, p: &Palette) -> El {
     };
     let mut card = col().key("studio-dialog").role("alertdialog").label(title.to_string()).w(280.0).padding(18.0).gap(8.0).items_center()
         .radius(14.0).fill(p.composer).border(0.5, p.edge()).shadow(4.0, 12.0, Color::BLACK.alpha(0.12)).shadow(18.0, 44.0, Color::BLACK.alpha(0.22))
-        .child(el().size(44.0, 44.0).radius(11.0).center().fill(p.c(0.06)).child(glyph(icon::CPU, 22.0, p.ink)))
+        .child(el().size(44.0, 44.0).radius(11.0).center().fill(p.c(0.06)).child(glyph(icon::WARNING, 22.0, p.ink)))
         .child(text(title.to_string()).font(style(13.0, 600.0)).color(p.ink).wrap().align(rune::Align::Center).pt(6.0));
     if let Some(m) = message { card = card.child(text(m.to_string()).font(style(11.0, 400.0)).color(p.secondary()).wrap().align(rune::Align::Center)) }
     let mut stack = col().w_full().gap(6.0).pt(10.0);

@@ -178,12 +178,8 @@ pub fn tool_glyph(shown: &Presentation) -> (char, Option<u32>) {
 
 pub fn failure(p: &Palette) -> Color { if p.dark { srgb(0xEC as f32 / 255.0, 0x7A as f32 / 255.0, 0x72 as f32 / 255.0) } else { srgb(0xB8 as f32 / 255.0, 0x34 as f32 / 255.0, 0x2C as f32 / 255.0) } }
 
-fn nerd(c: char, color: Color) -> El {
-    text(c.to_string()).font(rune::TextStyle::new((15.0 * text_scale()).round(), 400.0).family(rune::Family::Named("OpenMono Nerd"))).color(color)
-}
-
 /// `ActivityIcon`: a fixed 16 pt column.
-fn activity_icon(c: char, color: Color) -> El { el().w(ICON_WIDTH).center().child(nerd(c, color)) }
+fn activity_icon(c: char, color: Color) -> El { el().w(ICON_WIDTH).center().child(glyph(c, 12.5 * text_scale().min(1.0), color)) }
 
 fn chevron(open: bool, p: &Palette) -> El {
     let g = glyph(if open { icon::CHEVRON } else { icon::RIGHT }, 8.5, p.quiet());

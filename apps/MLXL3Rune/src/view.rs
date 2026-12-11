@@ -152,20 +152,21 @@ const ICONS: Family = Family::Named("OpenMono Nerd");
 
 pub(crate) fn style(size: f32, weight: f32) -> TextStyle { TextStyle::new(size, weight).family(Family::Named("Schibsted Grotesk")) }
 
-/// OpenMono Nerd code points (codicons) standing in for the app's SF Symbols.
+/// Shared control keys. The vector catalog also serves page-local aliases.
 pub(crate) mod icon {
     pub const AGENT: char = '\u{EA85}';
     pub const DECISION: char = '\u{EAB3}';
     pub const SERVER: char = '\u{EB50}';
     pub const IMAGE: char = '\u{F0976}';
     pub const SEARCH: char = '\u{EA6D}';
-    pub const NEW: char = '\u{EA73}';
+    pub const NEW: char = '\u{EA7F}';
     pub const MODELS: char = '\u{EBD2}';
     pub const MORE: char = '\u{EA7C}';
     pub const SETTINGS: char = '\u{EAF8}';
     pub const SIDEBAR: char = '\u{EBF3}';
     pub const SLIDERS: char = '\u{EB52}';
     pub const PLUS: char = '\u{EA60}';
+    pub const TOOLS: char = '\u{EB6D}';
     pub const UP: char = '\u{EAA1}';
     pub const CHEVRON: char = '\u{EAB4}';
     pub const RIGHT: char = '\u{EAB6}';
@@ -186,19 +187,20 @@ pub(crate) mod icon {
     pub const FOLDER: char = '\u{EA83}';
     pub const FOLDER_ADD: char = '\u{EAF7}';
     pub const CLOSE: char = '\u{EA76}';
-    /// `brain`: « Mémoriser ».
-    pub const BRAIN: char = '\u{F09D1}';
+    pub const REMEMBER: char = '\u{EA61}';
     pub const STUDIO: char = '\u{EBF4}';
     pub const DIAL: char = '\u{F062E}';
-    pub const WAND: char = '\u{EBCF}';
     pub const SHIELD: char = '\u{EB53}';
     pub const CHIP: char = '\u{F061A}';
     pub const COMMAND: char = '\u{F0633}';
     pub const TO_TOP: char = '\u{EAA1}';
 }
 
-/// Codicons sit smaller in their cell than SF Symbols at the same point size: scale them up.
+/// Align vector marks with their labels. Preserve the font for language logos and unmapped glyphs.
 pub(crate) fn glyph(c: char, size: f32, color: Color) -> El {
+    if let Some(mark) = crate::icons::lookup(c) {
+        return rune::icon(mark.icon(), (size * 1.3).round()).color(color);
+    }
     text(c.to_string()).font(TextStyle::new((size * 1.2).round(), 400.0).family(ICONS)).color(color)
 }
 
@@ -704,7 +706,7 @@ fn composer(s: &State, p: &Palette) -> El {
     send = if generating { send.child(el().size(9.0, 9.0).radius(2.0).fill(p.on_accent)) } else { send.child(glyph(icon::UP, 13.0, p.on_accent)) };
     let tools = row().key("tools").role("button").label(l("Fichiers et outils", "Files and tools")).h(28.0).px(9.0).gap(5.0).center_y().radius(14.0).fill(p.panel())
         .hover_fill(p.c(0.075))
-        .child(glyph(icon::PLUS, 11.0, p.secondary()))
+        .child(glyph(icon::TOOLS, 11.0, p.secondary()))
         .child(text(l("Outils", "Tools")).font(style(12.0, 500.0)).color(p.secondary()))
         .help(l("Fichiers et outils (⌘⇧O pour joindre un fichier)", "Files and tools (⌘⇧O to attach a file)"))
         .on_press(|s: &mut State, tx: &mut Tx| {
@@ -826,7 +828,7 @@ fn message_actions(s: &State, m: &Message, live: bool, p: &Palette) -> El {
         // `RememberMessageButton`, when memories are on.
         if s.prefs.memories && !m.content.trim().is_empty() {
             let content = m.content.clone();
-            bar = bar.child(message_action(format!("remember-{}", m.id), l("Mémoriser", "Remember"), icon::BRAIN, p)
+            bar = bar.child(message_action(format!("remember-{}", m.id), l("Mémoriser", "Remember"), icon::REMEMBER, p)
                 .on_press(move |s: &mut State, tx: &mut Tx| { s.remember_open(&content); tx.focus("remember-draft", false) }));
         }
     } else {
@@ -1368,7 +1370,7 @@ fn sampling_controls(s: &State, p: &Palette, k: &Kit) -> El {
         let active = presets.iter().find(|pr| s.preset_active(pr)).map_or(l("Personnalisé", "Custom"), |pr| pr.title());
         c = c.child(row().key("sampling-presets").role("button").focusable(true).label(l("Réglages recommandés", "Recommended settings"))
             .w_full().gap(7.0).pb(8.0).mb(13.0).center_y().disabled(s.generating() || s.sampling_locked())
-            .child(glyph(icon::WAND, 12.0, p.ink))
+            .child(glyph(icon::SLIDERS, 12.0, p.ink))
             .child(text(l("Réglages recommandés", "Recommended settings")).font(style(13.0, 500.0)).color(p.ink))
             .child(el().grow(1.0))
             .child(text(active).font(style(13.0, 500.0)).color(p.quiet()))

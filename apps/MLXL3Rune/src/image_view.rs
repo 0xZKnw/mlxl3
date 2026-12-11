@@ -18,7 +18,6 @@ use crate::models_view::{Look, Notice, button, card, digits, failure, icon_butto
 use crate::view::{Palette, glyph, kit, row_button, style};
 
 pub(crate) mod icon {
-    pub const CPU: char = '\u{EC19}';
     pub const WAND: char = '\u{EBCF}';
     pub const VECTOR: char = '\u{F0559}';
     pub const HISTORY: char = '\u{EA82}';
@@ -137,7 +136,7 @@ pub(crate) fn hairline(p: &Palette) -> El { el().w_full().h(0.5).fill(p.edge()) 
 fn page_sidebar(s: &State, p: &Palette, width: f32) -> El {
     let im = &s.image;
     let header = row().key("images-header").w_full().px(17.0).pt(42.0).pb(16.0).gap(8.0).center_y().window_drag()
-        .child(el().size(24.0, 24.0).center().child(glyph(icon::CPU, 17.0, p.ink)))
+        .child(el().size(24.0, 24.0).center().child(glyph(icon::PHOTO, 17.0, p.ink)))
         .child(text(l("Images", "Images")).font(style(15.0, 600.0).tracking(-0.2)).color(p.ink).role("heading"));
     let nav = col().key("images-nav").role("tablist").label("Images").w_full().px(8.0).gap(1.0).pb(16.0)
         .child(nav_row("images.create", icon::WAND, l("Générer", "Generate"), im.tab == Tab::Generate, im.running, Tab::Generate, p))

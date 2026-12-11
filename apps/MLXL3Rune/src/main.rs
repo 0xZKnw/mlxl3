@@ -42,6 +42,7 @@ mod server;
 mod server_view;
 mod storage;
 mod nerd;
+mod icons;
 mod store;
 mod attachment;
 mod attach_state;
