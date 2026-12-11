@@ -5,12 +5,13 @@ final class ChannelProtocol: URLProtocol, @unchecked Sendable {
   struct State: Sendable {
     var bodies: [String: Data] = [:]
     var blocked: Set<String> = []
+    var statuses: [String: [Int]] = [:]
     var started: [String] = []
     var stopped: [String] = []
   }
   static let state = Mutex(State())
-  static func configure(_ bodies: [String: Data], blocked: Set<String> = []) {
-    state.withLock { $0 = State(bodies: bodies, blocked: blocked) }
+  static func configure(_ bodies: [String: Data], blocked: Set<String> = [], statuses: [String: [Int]] = [:]) {
+    state.withLock { $0 = State(bodies: bodies, blocked: blocked, statuses: statuses) }
   }
   static func started(_ url: String) -> Int { state.withLock { $0.started.filter { $0 == url }.count } }
   static func stopped(_ url: String) -> Int { state.withLock { $0.stopped.filter { $0 == url }.count } }
@@ -18,12 +19,18 @@ final class ChannelProtocol: URLProtocol, @unchecked Sendable {
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
   override func startLoading() {
     guard let url = request.url else { client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return }
-    let (body, blocked) = Self.state.withLock { state -> (Data?, Bool) in
-      state.started.append(url.absoluteString)
-      return (state.bodies[url.absoluteString], state.blocked.contains(url.absoluteString))
+    let (body, blocked, status) = Self.state.withLock { state in
+      let key = url.absoluteString
+      let attempt = state.started.filter { $0 == key }.count
+      state.started.append(key)
+      return (state.bodies[key], state.blocked.contains(key), state.statuses[key]?.dropFirst(attempt).first ?? 200)
     }
-    guard let body else { client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL)); return }
-    let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": String(body.count)])!
+    guard let body else {
+      client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+      return
+    }
+    let response = HTTPURLResponse(
+      url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": String(body.count)])!
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
     if blocked {
       client?.urlProtocol(self, didLoad: Data(body.prefix(1)))
@@ -172,6 +179,53 @@ final class ChannelProtocol: URLProtocol, @unchecked Sendable {
       let configuration = URLSessionConfiguration.ephemeral
       configuration.protocolClasses = [ChannelProtocol.self]
       return URLSession(configuration: configuration)
+    }
+    let api = "https://api.github.com/repos/0xZKnw/mlxl3/releases"
+    let page = api + "?per_page=100"
+    let latest = api + "/latest"
+    let desktop = try JSONSerialization.data(withJSONObject: [stable, beta2])
+    for channel in UpdateChannel.allCases {
+      let session = makeSession()
+      defer { session.invalidateAndCancel() }
+      ChannelProtocol.configure([page: desktop, latest: Data()], statuses: [latest: [403]])
+      let manager = UpdateManager(currentVersion: "9.0.0", preferences: preferences, session: session)
+      manager.setUpdateChannel(channel)
+      manager.checkForUpdates()
+      try await waitFor("API check stalled") { !manager.isBusy }
+      check(
+        manager.latestRelease?.tag == (channel == .stable ? "v1.5.1" : "v2.0.0-beta.2"),
+        "A failed /latest discarded a valid release list")
+      check(ChannelProtocol.started(latest) == 0, "Redundant request costs GitHub quota")
+    }
+    do {
+      let session = makeSession()
+      defer { session.invalidateAndCancel() }
+      let manager = UpdateManager(currentVersion: "9.0.0", preferences: preferences, session: session)
+      manager.setUpdateChannel(.stable)
+      ChannelProtocol.configure(
+        [page: Data("[]".utf8), latest: try JSONSerialization.data(withJSONObject: stable)],
+        statuses: [page: [503]])
+      manager.checkForUpdates()
+      try await waitFor("Fallback check stalled") { !manager.isBusy }
+      check(manager.latestRelease?.tag == "v1.5.1")
+      check(ChannelProtocol.started(page) == 2 && ChannelProtocol.started(latest) == 1)
+      ChannelProtocol.configure([page: desktop], statuses: [page: [429]])
+      manager.checkForUpdates()
+      try await waitFor("Rate limit check stalled") { !manager.isBusy }
+      guard case .failed(let message) = manager.state else { preconditionFailure("Rate limit ignored") }
+      check(message.contains("429") && ChannelProtocol.started(page) == 1)
+      check(manager.releasePageURL.absoluteString == "https://github.com/0xZKnw/mlxl3/releases/latest")
+      manager.setUpdateChannel(.beta)
+      check(manager.releasePageURL.absoluteString == "https://github.com/0xZKnw/mlxl3/releases")
+      manager.setUpdateChannel(.stable)
+      let oldEngine = payload("engine-v0.0.1", "MLXL3-Engine-v0.0.1-arm64.tar.gz")
+      ChannelProtocol.configure(
+        [page: try JSONSerialization.data(withJSONObject: [oldEngine]), latest: Data()],
+        statuses: [latest: [403]])
+      manager.checkForUpdates()
+      try await waitFor("Engine-only check stalled") { !manager.isBusy }
+      guard case .failed = manager.state else { preconditionFailure("Missing app reported as current") }
+      check(manager.engineRelease?.tag == "engine-v0.0.1" && ChannelProtocol.started(latest) == 1)
     }
     do {
       let lookup = "https://updates.invalid/checking"
@@ -462,7 +516,8 @@ final class ChannelProtocol: URLProtocol, @unchecked Sendable {
           && shown.message.contains("(code 21)") && !shown.message.contains("could not"), "French failure message")
     check(zip(english, french).allSatisfy { $0 != $1 && !$0.contains("’a pas") && !$1.contains("could not") },
           "A failure reason is the same in both languages")
-    check(Set(english[19...24]).count == 6 && Set(english).count == 7, "Installer exit codes 20 to 25 each have a reason")
+    check(
+      Set(english[19...25]).count == 7 && Set(english).count == 8, "Installer exit codes 20 to 26 each have a reason")
     check(UpdateManager.takeInstallFailure(at: failureRecord, currentVersion: "1.0.0", currentBuild: 1) == nil,
           "No record")
     let recordTarget = root.appendingPathComponent("record-target")

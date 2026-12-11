@@ -8,7 +8,7 @@ private final class ReleaseNotesProtocol: URLProtocol, @unchecked Sendable {
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
   override func startLoading() {
     let body = """
-      [{"tag_name":"v9.0.0","name":"Test release","body":"## Improvements\\n\\n- **Faster startup** for models.\\n- [Read documentation](https://example.com/docs)\\n\\n## Fixes\\n\\n- Update notes now render correctly.","html_url":"https://github.com/0xZKnw/mlxl3/releases/tag/v9.0.0","draft":false,"prerelease":false,"assets":[{"name":"MLXL3-Desktop-v9.0.0-b99-Apple-Silicon.dmg","size":5,"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","browser_download_url":"https://github.com/0xZKnw/mlxl3/releases/download/v9.0.0/MLXL3-Desktop-v9.0.0-b99-Apple-Silicon.dmg"}]}]
+      [{"tag_name":"v9.0.0","name":"Test release","body":"## Improvements\\n\\n- **Faster startup** for models.\\n- [Read documentation](https://example.com/docs)\\n\\n## Fixes\\n\\n- Update notes now render correctly.","html_url":"https://github.com/0xZKnw/mlxl3/releases/tag/v9.0.0","draft":false,"prerelease":false,"assets":[{"name":"MLXL3-Desktop-v9.0.0-b99-Apple-Silicon.dmg","size":5,"digest":"sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824","browser_download_url":"https://github.com/0xZKnw/mlxl3/releases/download/v9.0.0/MLXL3-Desktop-v9.0.0-b99-Apple-Silicon.dmg"}]}]
       """.data(using: .utf8)!
     let response = HTTPURLResponse(
       url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
@@ -48,17 +48,25 @@ private final class ReleaseNotesProtocol: URLProtocol, @unchecked Sendable {
       conversationFileURL: root.appendingPathComponent("history.json"),
       updateManager: updater, isPreview: true, preferences: preferences)
     studio.appSettingsPage = .updates
+    try Data("hello".utf8).write(
+      to: root.appendingPathComponent("MLXL3-Desktop-v9.0.0-b99-Apple-Silicon.dmg"))
     updater.checkForUpdates()
-    for _ in 0..<200 where updater.latestRelease == nil {
+    for _ in 0..<200 where updater.isBusy {
       try await Task.sleep(for: .milliseconds(25))
     }
     precondition(
-      updater.hasAppUpdate && updater.latestRelease?.notes.contains("## Improvements") == true,
+      updater.hasReadyUpdate && updater.latestRelease?.notes.contains("## Improvements") == true,
       "Update fixture was not loaded")
     defer { AppLocalization.set(.fr) }
     // The app's own text is checked in both languages: French, then English.
-    for (width, theme, language) in [(CGFloat(1000), AppTheme.dark, AppLanguage.fr),
-                                     (CGFloat(700), AppTheme.light, AppLanguage.en)] {
+    for (width, theme, language, code) in [
+      (CGFloat(1000), AppTheme.dark, AppLanguage.fr, 21),
+      (CGFloat(700), AppTheme.light, AppLanguage.en, 21),
+      (CGFloat(700), AppTheme.light, AppLanguage.fr, 23),
+      (CGFloat(1000), AppTheme.dark, AppLanguage.en, 23),
+    ] {
+      try Data("9.0.0 99 \(code)\n".utf8).write(to: root.appendingPathComponent("update-failure"))
+      precondition(updater.loadInstallFailure())
       AppLocalization.set(language)
       let host = NSHostingView(
         rootView: AppSettingsView().environmentObject(studio).studioAppearance(theme))
@@ -101,7 +109,7 @@ private final class ReleaseNotesProtocol: URLProtocol, @unchecked Sendable {
             try bitmap.representation(using: .png, properties: [:])!.write(
               to:
                 URL(fileURLWithPath: folder).appendingPathComponent(
-                  "update-notes-\(Int(width))-\(theme.rawValue).png"))
+                  "update-notes-\(Int(width))-\(theme.rawValue)-\(code).png"))
           }
           break
         }
@@ -115,14 +123,25 @@ private final class ReleaseNotesProtocol: URLProtocol, @unchecked Sendable {
           && recognized.localizedCaseInsensitiveContains("render correctly"),
         "Release note content is missing from the settings view")
       let failureText = recognized.replacingOccurrences(of: "\n", with: " ")
+      let expected =
+        code == 23
+        ? (language == .fr ? "interrompue" : "interrupted")
+        : (language == .fr ? "pas pu" : "could not be installed")
       precondition(
-        failureText.localizedCaseInsensitiveContains(language == .fr ? "pas pu" : "could not be installed")
-          && failureText.localizedCaseInsensitiveContains(language == .fr ? "Voir le journal" : "Show log")
+        failureText.localizedCaseInsensitiveContains(expected)
+          && failureText.localizedCaseInsensitiveContains(
+            language == .fr ? "Afficher le DMG" : "Show DMG")
+          && failureText.localizedCaseInsensitiveContains(
+            language == .fr ? "Voir le journal" : "Show log")
           && !failureText.localizedCaseInsensitiveContains(language == .fr ? "could not" : "pas pu")
-          && failureText.localizedCaseInsensitiveContains("code 21"),
+          && failureText.localizedCaseInsensitiveContains("code \(code)"),
         "The failed installation is missing from the settings view, or in the wrong language")
+      // Vision can read the sparkles icon beside the section title as two asterisks.
+      let notes = recognized.replacingOccurrences(
+        of: #"(?m)^\*\* (?=Nouveautés de |What’s new in |What's new in )"#, with: "",
+        options: .regularExpression)
       precondition(
-        !recognized.contains("##") && !recognized.contains("**"),
+        !notes.contains("##") && !notes.contains("**"),
         "Raw Markdown appeared in update notes")
     }
     print("Update release notes checks passed: actual update selection and Markdown display")

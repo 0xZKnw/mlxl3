@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Bounded loopback transfer and denied-preview-network oracle; disposable only."""
 
 import hashlib
@@ -33,7 +32,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         with lock:
             requests.append(self.path)
-        if self.path == "/error":
+            attempt = requests.count(self.path)
+        if self.path == "/missing":
+            self.send_error(404)
+            return
+        if self.path == "/error" or (self.path == "/retry" and attempt == 1):
             self.send_error(503)
             return
         body = payload * (2 if self.path == "/oversize" else 1)

@@ -421,7 +421,7 @@ private struct UpdateSettingsCard: View {
                             .textSelection(.enabled)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    updateAction
+                    updateAction.fixedSize()
                 }
                 if case .downloading = updater.state, let progress = updater.downloadProgress {
                     UpdateTransferView(progress: progress)
@@ -431,12 +431,20 @@ private struct UpdateSettingsCard: View {
                     HStack(spacing: 8) {
                         Button(L("Voir le journal", "Show log"), action: updater.openInstallerLog)
                             .accessibilityIdentifier("settings.update.failure.log")
-                        if updater.latestRelease != nil {
+                        if case .ready(_, let diskImage) = updater.state {
+                            Button(L("Afficher le DMG", "Show DMG")) {
+                                NSWorkspace.shared.activateFileViewerSelecting([diskImage])
+                            }
+                            .accessibilityIdentifier("settings.update.failure.dmg")
+                        } else {
                             Button(L("Page de la release", "Release page"), action: updater.openReleasePage)
                         }
                         Button(L("Masquer", "Dismiss"), action: updater.dismissInstallFailure)
                     }
                     .buttonStyle(.studio(.quiet, height: 24))
+                } else if case .failed = updater.state {
+                    Button(L("Téléchargement sur GitHub", "Download on GitHub"), action: updater.openReleasePage)
+                        .buttonStyle(.studio(.quiet, height: 24))
                 }
                 if updater.hasReadyUpdate && !canInstall {
                     StudioNotice(kind: .warning, text: L(
@@ -471,7 +479,9 @@ private struct UpdateSettingsCard: View {
                     "The app and engine can update separately. Downloads are verified before installation.")
             ) {
                 SettingRow(title: "Trellis Desktop", detail: L("L’interface.", "The interface.")) {
-                    Text(updater.currentVersion).font(StudioFonts.mono(12.5)).foregroundStyle(StudioTheme.secondary)
+                    Text(updater.installedVersionLabel).font(StudioFonts.mono(12.5)).foregroundStyle(
+                        StudioTheme.secondary
+                    )
                         .textSelection(.enabled)
                 }
                 VStack(alignment: .leading, spacing: 8) {
