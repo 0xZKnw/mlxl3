@@ -2414,6 +2414,80 @@ fn the_indexer_takes_the_attention_rope_width() {
     assert!(parse(&config).is_err());
 }
 
+/// The same resident checkpoint, routes and positions for both input preparations.
+#[test]
+#[ignore = "profiling; needs Mia 2.0bpw on M5, MLXL3_MIA_DECODE=prep; run alone"]
+fn mia_common_input_paired_steps() -> Result<()> {
+    fn step(model: &mut Qwen4Moe, tokens: &[u32]) -> Result<Array> {
+        if let [token] = *tokens {
+            let logits = model.forward(token)?;
+            logits.eval()?;
+            return Ok(logits);
+        }
+        let logits = model.verify_rows(tokens)?;
+        logits.eval()?;
+        let hidden = model.commit_verified(tokens.len())?;
+        Array::eval_many(&hidden.iter().collect::<Vec<_>>())?;
+        Ok(logits)
+    }
+
+    let mut model = test_model().context("missing Mia checkpoint")?;
+    assert_eq!(model.layers.len(), 40);
+    let mut saved: Vec<Option<Array>> = model.layers.iter().map(|_| None).collect();
+    let mut active = true;
+    let mut select = |model: &mut Qwen4Moe, common| {
+        if active != common {
+            for (layer, slot) in model.layers.iter_mut().zip(&mut saved) {
+                layer.moe.swap_mia_input_for_profile(slot);
+                assert_eq!(slot.is_none(), common, "missing common scales in a layer");
+            }
+            active = common;
+        }
+    };
+    let tokens = prompt_tokens(120);
+    for rows in [1, 2] {
+        // Check all logits and the live states at this prefix before timing either mode.
+        let mut reference = Vec::new();
+        for common in [false, true] {
+            select(&mut model, common);
+            model.reset();
+            model.forward_tokens(&tokens[..64])?.eval()?;
+            let mut bytes = Vec::new();
+            for ids in tokens[64..64 + rows * 4].chunks_exact(rows) {
+                let logits = step(&mut model, ids)?;
+                assert_eq!(logits.shape(), [1, rows as i32, model.dims.vocab]);
+                let vals = logits.astype(Dtype::Float32)?.to_f32()?;
+                assert!(!vals.is_empty() && vals.iter().all(|v| v.is_finite()));
+                bytes.push(logits.to_bytes()?);
+            }
+            bytes.extend(state_bytes(&model)?);
+            if common {
+                assert_eq!(first_difference(&bytes, &reference), None);
+            } else {
+                reference = bytes;
+            }
+        }
+        for (block, common) in [false, true, true, false, true, false, false, true]
+            .into_iter()
+            .enumerate()
+        {
+            select(&mut model, common);
+            model.reset();
+            model.forward_tokens(&tokens[..64])?.eval()?;
+            for ids in tokens[64..64 + rows * 4].chunks_exact(rows) {
+                step(&mut model, ids)?;
+            }
+            let start = std::time::Instant::now();
+            for ids in tokens[64 + rows * 4..64 + rows * 24].chunks_exact(rows) {
+                step(&mut model, ids)?;
+            }
+            let ms = start.elapsed().as_secs_f64() * 1000.0 / 20.0;
+            eprintln!("MIA-PAIRED rows={rows} block={block} common={common} ms={ms:.4}");
+        }
+    }
+    Ok(())
+}
+
 /// MEASURE-2026-12-05-QWEN4-MOE-PARTS: GPU time of each part of the decode MoE over the 40
 /// real layers, one graph per part (independent layers, each with its own `[1, hidden]` F32
 /// row), inside the decode GEMV scope. Checks first that `full` = `routed + shared` bit for

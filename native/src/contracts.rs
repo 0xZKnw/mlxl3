@@ -4229,6 +4229,78 @@ fn q36_expert_lane_domain() {
     kani::cover!(!selected);
 }
 
+/// Logical [K tiles, total output tiles, words] of a resident expert bank.
+/// Four dimensions retain each checkpoint matrix as one contiguous slab.
+#[cfg(any(feature = "mlx", test, kani))]
+pub(crate) fn resident_bank_shape(shape: &[i32]) -> Option<[i32; 3]> {
+    let logical = match *shape {
+        [k, n, words] => [k, n, words],
+        [banks, k, n, words] if banks > 0 => [k, banks.checked_mul(n)?, words],
+        _ => return None,
+    };
+    logical.iter().all(|&x| x > 0).then_some(logical)
+}
+
+#[cfg(any(feature = "mlx", test, kani))]
+pub(crate) fn same_scale_rows(bytes: &[u8], row_bytes: usize) -> bool {
+    let Some(first) = bytes.get(..row_bytes).filter(|row| !row.is_empty()) else {
+        return false;
+    };
+    bytes.chunks(row_bytes).all(|row| row == first)
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn mia_bank_dimensions_do_not_alias_on_overflow() {
+    let [banks, k, n, words]: [i32; 4] = kani::any();
+    let total = i64::from(banks) * i64::from(n);
+    let valid = banks > 0 && k > 0 && n > 0 && words > 0 && total <= i64::from(i32::MAX);
+    let result = resident_bank_shape(&[banks, k, n, words]);
+    assert_eq!(result.is_some(), valid);
+    if let Some([depth, width, packed]) = result {
+        assert_eq!((depth, i64::from(width), packed), (k, total, words));
+    }
+    kani::cover!(valid);
+    kani::cover!(banks > 0 && n > 0 && total > i64::from(i32::MAX));
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(5)]
+fn mia_scale_comparison_rejects_every_different_byte_in_three_rows() {
+    let bytes: [u8; 6] = kani::any();
+    let equal = same_scale_rows(&bytes, 2);
+    assert_eq!(
+        equal,
+        bytes[0] == bytes[2]
+            && bytes[0] == bytes[4]
+            && bytes[1] == bytes[3]
+            && bytes[1] == bytes[5]
+    );
+    kani::cover!(equal);
+    kani::cover!(!equal && bytes[5] != bytes[1]);
+}
+
+#[test]
+fn mia_resident_dimensions_and_scale_identity() {
+    assert_eq!(
+        resident_bank_shape(&[512, 128, 32, 32]),
+        Some([128, 16384, 32])
+    );
+    assert_eq!(
+        resident_bank_shape(&[128, 16384, 32]),
+        Some([128, 16384, 32])
+    );
+    for shape in [&[i32::MAX, 1, 2, 1][..], &[1, 0, 2, 32], &[3, 4]] {
+        assert_eq!(resident_bank_shape(shape), None);
+    }
+    assert!(same_scale_rows(&[0, 128, 0, 128], 2));
+    assert!(!same_scale_rows(&[0, 128, 0, 0], 2)); // +0 and -0 differ
+    assert!(!same_scale_rows(&[1, 2, 1], 2));
+    assert!(!same_scale_rows(&[], 2));
+    assert!(!same_scale_rows(&[1], 0));
+}
+
 #[cfg(any(feature = "mlx", test, kani))]
 pub(crate) fn q36_qkv_lane(rows: i32, input: i32, k: usize, mcg: bool, widths: &[i32]) -> bool {
     rows == 4 && input == 2048 && k == 4 && mcg && widths == [8192, 4096]
