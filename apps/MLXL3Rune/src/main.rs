@@ -14,6 +14,8 @@ mod agent_studio;
 mod agent_studio_view;
 mod editor;
 mod timeline;
+#[cfg(test)]
+mod workspace_tests;
 mod tool_call;
 mod turn_result;
 mod accel_view;
@@ -710,12 +712,29 @@ impl State {
         if self.edit_message(&question) { self.send(tx) }
     }
 
-    /// The composer's send: a new conversation from the home screen, then the turn.
+    pub fn has_chat_model(&self) -> bool {
+        self.ws.model.is_some() || matches!(self.engine, EngineState::Ready { .. } | EngineState::Loading(_))
+    }
+
+    /// Shared by the send button, keyboard submission and retries.
+    pub fn composer_action(&self) -> model_controls::ComposerAction {
+        model_controls::ComposerAction::for_draft(
+            self.composer_busy(),
+            self.server_holds_model(),
+            self.has_draft_content(),
+            self.importing_files() || (self.ready_info().is_some() && !self.images_sendable()),
+            self.has_chat_model(),
+        )
+    }
+
     pub fn send(&mut self, tx: &mut Tx) {
+        use model_controls::ComposerAction;
+        match self.composer_action() {
+            ComposerAction::Disabled | ComposerAction::Stop => return,
+            ComposerAction::ChooseModel => return self.open_models(),
+            ComposerAction::Send => {}
+        }
         let trimmed = self.draft.text.trim().to_string();
-        if !self.has_draft_content() || self.composer_busy() || self.server_holds_model() { return }
-        // Attachments still importing, or pictures the loaded model cannot read (`canSend`).
-        if self.importing_files() || (self.ready_info().is_some() && !self.images_sendable()) { return }
         // Chat wins over automatic tuning: stop it, then send once the engine acknowledges.
         if self.preempt_auto_tune_for_send() { return }
         self.stop_dictation();
@@ -1223,7 +1242,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
     let shortcut = |spec: &str| spec.parse::<rune::Chord>().is_ok_and(|sc| sc.matches_tx(key, tx));
     if shortcut("mod+n") { s.new_chat(); tx.focus("composer", false); return true }
-    if shortcut("mod+k") { s.page = Page::Agent; tx.focus("search", false); return true }
+    if shortcut("mod+k") { s.sidebar = true; s.page = Page::Agent; tx.focus("search", false); return true }
     if shortcut("mod+,") { s.page = Page::Settings; return true }
     if shortcut("ctrl+mod+s") { s.sidebar = !s.sidebar; return true }
     for (i, page) in [Page::Agent, Page::Decision, Page::Server].into_iter().enumerate() {
@@ -1392,6 +1411,22 @@ fn demo_caps() -> accel::Caps {
 }
 
 fn scene_home(s: &mut State) { demo_workspace(s); s.selected = None }
+fn scene_first_launch(s: &mut State) {
+    scene_home(s);
+    s.ws.conversations.clear();
+    s.ws.model = None;
+    s.models.clear();
+    s.engine = EngineState::Idle;
+    s.accel = Default::default();
+    s.accel.dry_run = true;
+}
+fn scene_home_draft(s: &mut State) {
+    scene_home(s);
+    demo_vision(s);
+    s.prefs.sidebar_width = prefs::SidebarWidth::Wide;
+    s.draft = TextEdit::new((1..=30).map(|n| format!("Line {n} of the draft.")).collect::<Vec<_>>().join("\n"));
+    s.attach.drafts.insert(s.draft_key(), demo_attachments());
+}
 fn scene_chat(s: &mut State) { demo_workspace(s) }
 /// An Agent reply saved by the app: reasoning, tool calls (one open, one failed), context reading, answers.
 fn scene_agent_transcript(s: &mut State) {
@@ -2126,7 +2161,7 @@ fn main() {
         poll: Some(poll),
         setup: Some(setup),
         on_key: Some(on_key),
-        scenes: &[("home", scene_home), ("chat", scene_chat), ("streaming", scene_streaming), ("long", scene_long),
+        scenes: &[("home", scene_home), ("home-draft", scene_home_draft), ("first-launch", scene_first_launch), ("chat", scene_chat), ("streaming", scene_streaming), ("long", scene_long),
             ("light", scene_light), ("light-home", scene_light_home), ("aurora-ascii", scene_aurora_ascii),
             ("inspector", scene_inspector), ("settings", scene_settings), ("settings-appearance", scene_settings_appearance),
             ("settings-models", scene_settings_models), ("settings-conversations", scene_settings_conversations),

@@ -48,8 +48,10 @@ fn each_conversation_keeps_its_own_text() {
 fn a_message_sent_from_home_leaves_no_draft_anywhere() {
     let (mut s, _) = state(0);
     let mut tx = rune::Tx::default();
+    s.engine = crate::EngineState::Loading("local".into());
     s.draft = TextEdit::new("Bonjour");
     s.send(&mut tx);
+    assert!(s.pending_send);
     let id = s.selected.clone().unwrap();
     assert!(s.draft.text.is_empty() && s.attach.texts.is_empty());
     s.new_chat();

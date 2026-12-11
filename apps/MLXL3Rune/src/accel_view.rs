@@ -39,11 +39,16 @@ fn dim(e: El, disabled: bool) -> El { if disabled { e.disabled(true).opacity(0.3
 #[allow(clippy::too_many_arguments)]
 fn badge(s: &State, p: &Palette, k: &Kit, which: Popover, title: &str, value: &str, color: Color, busy: bool, help: &str, label: &str, status: &str) -> El {
     let mut r = workspace_control(key(which), s.accel.open == Some(which), p).px(8.0).gap(5.0).center_y()
-        .help(help.to_string()).label(label.to_string()).a11y_value(status.to_string());
+        .help(format!("{help} · {status}")).label(label.to_string()).a11y_value(status.to_string());
     if busy { r = r.child(Spinner::new().size(10.0).color(p.secondary()).build(k)) }
-    r.child(text(title.to_string()).font(style(11.0, 600.0)).color(p.ink))
-        .child(text(value.to_string()).font(style(10.0, 500.0)).color(color))
-        .on_press(move |s: &mut State| s.accel.open = if s.accel.open == Some(which) { None } else { Some(which) })
+    let off = value == "Off";
+    r = r.child(text(title.to_string()).font(style(11.5, 500.0)).color(if off { p.secondary() } else { p.ink }));
+    let indicator = if off {
+        el().size(6.0, 6.0).radius(3.0).border(1.0, p.quiet())
+    } else {
+        text(value.to_string()).font(style(10.0, 500.0)).color(color)
+    };
+    r.child(indicator).on_press(move |s: &mut State| s.accel.open = if s.accel.open == Some(which) { None } else { Some(which) })
 }
 
 /// The header's acceleration badges, in the app's order and conditions.

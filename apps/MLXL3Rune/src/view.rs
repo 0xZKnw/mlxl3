@@ -298,10 +298,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 /// The modes the sidebar offers in ⌘-number order (`StudioMode.navigation(unified: true)`, Lab
 /// in the footer menu).
 const MODES: [(&str, &str, char, Page); 3] = [("Agent", "Agent", icon::AGENT, Page::Agent),
-    ("Décision", "Decision", icon::DECISION, Page::Decision), ("Server", "Server", icon::SERVER, Page::Server)];
+    ("Décision", "Decision", icon::DECISION, Page::Decision), ("Serveur", "Server", icon::SERVER, Page::Server)];
 
 fn nav_row(key: String, c: char, title: &str, selected: bool, p: &Palette) -> El {
-    row_button(key, p, selected, 7.0).w_full().label(title.to_string()).checked(selected).h(28.0).pl(9.0).pr(10.0).gap(9.0)
+    row_button(key, p, selected, 7.0).w_full().label(title.to_string()).checked(selected).h(32.0).pl(9.0).pr(10.0).gap(9.0)
         .child(el().w(18.0).center().child(glyph(c, 13.0, if selected { p.ink } else { p.quiet() })))
         .child(text(title.to_string()).font(style(13.0, if selected { 500.0 } else { 400.0 }))
             .color(if selected { p.ink } else { p.secondary() }))
@@ -442,11 +442,11 @@ fn conversation_row(id: String, title: &str, empty: bool, on: bool, live: bool, 
     let more = el().key(more_key.clone()).role("button").label(l("Actions de la conversation", "Conversation actions")).size(22.0, 22.0).radius(6.0).center()
         .hover_fill(p.c(0.075)).group_opacity(0.0, 1.0).child(glyph(icon::MORE, 11.0, p.secondary()))
         .on_press(task_menu_at(id.clone(), more_key));
-    let mut r = row_button(format!("conversation-{id}"), p, on, 7.0).w_full().label(shown.clone()).help(title.to_string()).h(28.0).pl(10.0).pr(4.0).gap(6.0)
+    let mut r = row_button(format!("conversation-{id}"), p, on, 7.0).w_full().label(shown.clone()).help(title.to_string()).h(31.0).pl(10.0).pr(4.0).gap(6.0)
         .hover_group_pointer()
         .on_press(move |s: &mut State| s.select(sel_id.clone()))
         .on_secondary_press(task_menu(id))
-        .child(text(shown).font(style(13.0, if on && !p.graphite { 500.0 } else { 400.0 }))
+        .child(text(shown).font(style(13.0, if on { 500.0 } else { 400.0 }))
             .color(if on { p.ink } else if empty { p.quiet() } else { p.secondary() }).grow(1.0).truncate_fade());
     if live { r = r.child(el().size(6.0, 6.0).radius(3.0).fill(p.live)) }
     r.child(more)
@@ -479,13 +479,17 @@ fn scope_menu(s: &State, p: &Palette) -> El {
 
 fn sidebar(s: &State, p: &Palette) -> El {
     let top = row().key("sidebar-top").w_full().h(30.0).px(8.0).mt(14.0).gap(2.0).window_drag().child(el().grow(1.0))
-        // `DownloadNotificationButton`: downloads are not ported yet, so it only leads to Models.
-        .child(control("downloads", l("Téléchargements · Aucun téléchargement", "Downloads · No downloads"), icon::DOWNLOAD, 14.0, p)
-            .label(l("Téléchargements", "Downloads")).on_press(|s: &mut State| s.open_models()))
-        .child(control("new-chat", l("Nouvelle tâche · ⌘N", "New task · ⌘N"), icon::NEW, 14.0, p)
-            .on_press(|s: &mut State, tx: &mut Tx| { s.new_chat(); tx.focus("composer", false) }));
-    let mut search = row().w_full().h(30.0).pl(10.0).pr(9.0).gap(7.0).center_y().radius(8.0)
-        .fill(if p.graphite { p.c(0.05) } else { p.panel() })
+        .child(crate::models_view::downloads_button(s, p));
+    let new_task = row_button("new-chat".into(), p, false, 9.0).w_full().h(35.0).px(11.0).gap(9.0)
+        .fill(p.c(0.075)).border(0.5, p.edge()).hover_fill(p.c(0.115))
+        .label(l("Nouvelle tâche", "New task")).help(l("Nouvelle tâche · ⌘N", "New task · ⌘N"))
+        .child(glyph(icon::NEW, 13.0, p.ink))
+        .child(text(l("Nouvelle tâche", "New task")).font(style(13.0, 500.0)).color(p.ink))
+        .child(el().grow(1.0))
+        .child(text("⌘N").font(style(11.0, 400.0)).color(p.quiet()))
+        .on_press(|s: &mut State, tx: &mut Tx| { s.new_chat(); tx.focus("composer", false) });
+    let mut search = row().w_full().h(32.0).px(11.0).gap(9.0).center_y().radius(8.0)
+        .fill(p.panel())
         .child(glyph(icon::SEARCH, 12.0, p.quiet()))
         .child(text_input(&s.search, style(13.0, 400.0)).key("search").label(l("Rechercher dans les conversations", "Search conversations"))
             .placeholder(l("Rechercher", "Search"), p.quiet()).color(p.ink).grow(1.0).single_line().on_edit(|s: &mut State| &mut s.search));
@@ -530,13 +534,13 @@ fn sidebar(s: &State, p: &Palette) -> El {
         let mut c = col().w_full().px(10.0).pt(10.0).gap(4.0);
         if searching.is_empty() {
             c = c.child(text(l("Aucune tâche", "No tasks yet")).font(style(12.5, 500.0)).color(p.secondary()))
-                .child(text(l("Commencez avec ⌘N.", "Start one with ⌘N.")).font(style(12.0, 400.0)).color(p.quiet()));
+                .child(text(l("Vos échanges apparaîtront ici.", "Your chats will appear here.")).font(style(12.0, 400.0)).color(p.quiet()));
         } else {
             c = c.child(text(ls(format!("Aucun résultat pour « {searching} »"), format!("No results for “{searching}”"))).font(style(12.0, 400.0)).color(p.quiet()).wrap());
         }
         c
     } else {
-        col().key("conversations").w_full().growth(GrowthSpec::default()).virtual_rows(lines.len(), 29.0,
+        col().key("conversations").w_full().growth(GrowthSpec::default()).virtual_rows(lines.len(), 31.0,
             move |s: &State, i| sidebar_lines(s).get(i).map_or(format!("row-{i}"), |line| line_key(s, line)).into(),
             |s: &State, i| {
                 let p = palette(DARK.load(Ordering::Relaxed), s.look());
@@ -560,9 +564,11 @@ fn sidebar(s: &State, p: &Palette) -> El {
         bar.linear_gradient(PI, [(0.0, p.sidebar.alpha(0.20)), (0.5, p.sidebar.alpha(0.78)), (1.0, p.sidebar.alpha(0.78))])
     };
     bar.child(top)
-        .child(row().w_full().px(8.0).mt(8.0).child(search))
+        .child(row().w_full().px(10.0).mt(10.0).child(new_task))
+        .child(row().w_full().px(10.0).mt(6.0).child(search))
         .child(nav)
-        .child(row().w_full().px(8.0).mt(16.0).child(scope_menu(s, p)))
+        .child(row().w_full().px(18.0).py(11.0).child(el().w_full().h(1.0).fill(p.edge())))
+        .child(row().w_full().px(8.0).child(scope_menu(s, p)))
         .child(col().key("conversation-scroll").w_full().grow(1.0).min_h(0.0).px(8.0).pb(14.0)
             .scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(14.0).child(list))
         .child(footer)
@@ -576,12 +582,15 @@ fn model_pill(s: &State, p: &Palette) -> El {
         EngineState::Idle => (p.quiet(), s.ws.model.clone().unwrap_or_else(|| l("Choisir un modèle", "Choose a model").into())),
     };
     let locked = s.composer_busy() || s.server_holds_model();
-    row().key("model").role("button").label("Model").h(30.0).px(10.0).gap(7.0).center_y().radius(8.0).max_w(260.0).min_w(64.0).shrink()
+    row().key("model").role("button").focusable(true).label(l("Modèle", "Model")).a11y_value(name.clone()).help(name.clone()).fill(p.panel()).h(30.0).px(10.0).gap(7.0).center_y().radius(8.0).max_w(260.0).min_w(140.0).shrink()
         .hover_fill(p.c(0.075)).press_fill(p.c(0.11)).disabled(locked).opacity(if locked { 0.45 } else { 1.0 })
         .child(el().size(7.0, 7.0).radius(3.5).fill(dot))
         .child(text(name).font(style(if p.graphite { 12.5 } else { 11.0 }, 500.0)).color(p.ink).truncate_middle().shrink())
         .child(glyph(icon::CHEVRON, 9.0, p.quiet()))
         .on_press(|s: &mut State, tx: &mut Tx| {
+            if s.chat_models().next().is_none() && s.unload_control() == crate::model_controls::Unload::Hidden {
+                return s.open_models();
+            }
             let mut menu = PopupMenu::new();
             for m in s.chat_models() {
                 menu = menu.item(PopupItem::new(format!("m:{}", m.name), format!("{}  ·  {}", m.name, m.size)).checked(s.ws.model.as_ref() == Some(&m.name)));
@@ -601,7 +610,7 @@ fn model_pill(s: &State, p: &Palette) -> El {
         })
 }
 
-/// `AgentFolderMenu`: the folder the task works in, as a pill in the header.
+/// The task folder stays below the composer on both home and chat.
 fn folder_menu(s: &State, p: &Palette) -> El {
     let current = s.agent_folder().map(str::to_string);
     let title = current.as_deref().map_or_else(|| l("Choisir un dossier", "Choose a folder").to_string(), folder_name);
@@ -610,7 +619,7 @@ fn folder_menu(s: &State, p: &Palette) -> El {
             "Choose the folder the Agent works in. Without one, it works on a private copy.").to_string(),
         Some(c) => format!("{c}\n{}", l("L’agent modifie directement ce dossier.", "The Agent changes this folder directly.")),
     };
-    row().key("agent-folder").role("button").label(l("Dossier de travail de l’agent", "Agent working folder")).help(help)
+    row().key("agent-folder").role("button").focusable(true).label(l("Dossier de travail de l’agent", "Agent working folder")).help(help)
         .h(28.0).px(10.0).gap(6.0).center_y().max_w(240.0).min_w(50.0).shrink().radius(14.0).fill(p.panel()).border(0.5, p.edge()).hover_fill(p.c(0.075))
         .disabled(s.generating())
         .child(glyph(if current.is_none() { icon::FOLDER_ADD } else { icon::FOLDER }, 11.0, if current.is_none() { p.secondary() } else { p.ink }))
@@ -638,16 +647,16 @@ fn folder_menu(s: &State, p: &Palette) -> El {
 
 fn toolbar(s: &State, p: &Palette) -> El {
     let title = match s.page {
-        Page::Agent => s.conversation().filter(|c| !c.messages.is_empty()).map_or_else(|| "Agent".to_string(), |c| c.title.clone()),
+        Page::Agent => s.conversation().filter(|c| !c.messages.is_empty()).map_or_else(|| "Trellis".to_string(), |c| c.title.clone()),
         page => page_title(page).to_string(),
     };
     let mut bar = row().key("toolbar").role("toolbar").label("Conversation").w_full().pl(if s.sidebar { 22.0 } else { 86.0 }).pr(18.0).py(14.0)
-        .gap(10.0).center_y().window_drag()
+        .gap(7.0).center_y().window_drag()
         .child(control("toggle-sidebar", if s.sidebar { l("Masquer l’historique", "Hide history") } else { l("Afficher l’historique", "Show history") },
-            icon::SIDEBAR, 13.0, p).label(l("Afficher ou masquer l’historique", "Toggle history")).on_press(|s: &mut State| s.sidebar = !s.sidebar))
-        .child(text(title).font(style(if p.graphite { 13.0 } else { 12.0 }, 500.0)).color(if p.graphite { p.ink } else { p.secondary() }).truncate().shrink());
-    if s.page == Page::Agent { bar = bar.child(folder_menu(s, p)) }
-    bar = bar.child(el().grow(1.0));
+            icon::SIDEBAR, 13.0, p).label(l("Afficher ou masquer l’historique", "Toggle history")).on_press(|s: &mut State| s.sidebar = !s.sidebar));
+    let caption = text(title.clone()).help(title).font(style(13.0, 500.0)).color(p.ink);
+    let caption = if s.page == Page::Agent && s.conversation().is_some() { caption.truncate().shrink() } else { caption };
+    bar = bar.child(caption).child(el().grow(1.0));
     if s.page != Page::Decision {
         bar = bar.child(model_pill(s, p));
         let unload = s.unload_control();
@@ -660,10 +669,14 @@ fn toolbar(s: &State, p: &Palette) -> El {
                 }));
         }
     }
-    // `HStack(spacing: 3)`: display, the acceleration badges, then the inspector.
     let mut controls = row().gap(3.0).center_y();
-    if s.page != Page::Decision { controls = controls.child(crate::settings::display_control(s, p)) }
-    for c in crate::accel_view::toolbar_controls(s, p) { controls = controls.child(c) }
+    if s.page != Page::Decision {
+        if s.has_chat_model() {
+            for c in crate::accel_view::toolbar_controls(s, p) { controls = controls.child(c) }
+            controls = controls.child(el().w(1.0).h(16.0).mx(5.0).fill(p.c(0.13)));
+        }
+        controls = controls.child(crate::settings::display_control(s, p));
+    }
     if s.page == Page::Agent {
         controls = controls.child(control("generation", l("Réglages de génération", "Generation settings"), icon::SLIDERS, 13.0, p)
             .on_press(|s: &mut State| s.inspector = !s.inspector));
@@ -675,11 +688,10 @@ fn toolbar(s: &State, p: &Palette) -> El {
 /// else the task's own copy in the Finder.
 fn composer_folder(s: &State, p: &Palette) -> El {
     match s.agent_folder().map(str::to_string) {
-        Some(f) => row().key("composer-folder").role("button").label(ls(format!("Autorisations du dossier {}", folder_name(&f)), format!("Permissions for folder {}", folder_name(&f))))
+        Some(f) => row().key("composer-folder").role("button").focusable(true).label(ls(format!("Autorisations du dossier {}", folder_name(&f)), format!("Permissions for folder {}", folder_name(&f))))
             .help(format!("{f}\n{}", l("Voir les autorisations de cette tâche", "View permissions for this task")))
-            .h(28.0).px(7.0).gap(5.0).center_y().max_w(160.0).radius(8.0).hover_fill(p.c(0.075)).disabled(s.studio_mutating())
-            .child(glyph(icon::FOLDER, 11.0, p.secondary()))
-            .child(text(folder_name(&f)).font(style(12.0, 500.0)).color(p.secondary()).truncate_middle().shrink())
+            .size(28.0, 28.0).center().radius(8.0).hover_fill(p.c(0.075)).disabled(s.studio_mutating())
+            .child(glyph('\u{EB53}', 13.0, p.secondary()))
             .on_press(|s: &mut State| s.open_studio(None, true, None)),
         None => control("composer-folder", l("Ouvrir le dossier de la tâche dans le Finder", "Open the task’s folder in Finder"), icon::FOLDER, 12.0, p)
             .size(28.0, 28.0).label(l("Dossier de la tâche", "Task folder")).disabled(s.selected.is_none())
@@ -688,23 +700,29 @@ fn composer_folder(s: &State, p: &Palette) -> El {
 }
 
 fn composer(s: &State, p: &Palette) -> El {
-    let generating = s.composer_busy();
-    // `canSend`'s draft and attachment parts: something to send, nothing importing, pictures
-    // the loaded model reads.
-    let empty = !s.has_draft_content() || s.importing_files() || (s.ready_info().is_some() && !s.images_sendable());
+    use crate::model_controls::ComposerAction;
+    let home = s.page == Page::Agent && s.conversation().is_none();
+    let action = s.composer_action();
+    let generating = action == ComposerAction::Stop;
+    let disabled = action == ComposerAction::Disabled;
     // UI-RUNE-FIX F2 diagnostic only: MLXL3_RUNE_CARET_BLINK=0 keeps a steady caret.
     let blink = std::env::var_os("MLXL3_RUNE_CARET_BLINK").is_none_or(|v| v != "0");
-    let field = text_input(&s.draft, style(15.0, 400.0)).key("composer").label(l("Message", "Message")).caret_blink(blink)
-        .placeholder(if s.page == Page::Agent { l("Décrivez votre tâche…", "Describe your task…") } else { l("Écrivez un message…", "Write a message…") }, p.quiet()).color(p.ink).w_full().min_h(38.0).max_h(220.0).px(18.0).pt(15.0).pb(3.0)
+    let field = text_input(&s.draft, style(if home { 16.0 } else { 15.0 }, 400.0)).key("composer").label("Message").caret_blink(blink).reveal_caret_on_focus(true)
+        .placeholder(if home { l("Décrivez votre tâche ou déposez un fichier…", "Describe your task or drop a file…") } else { l("Écrivez un message…", "Write a message…") }, p.quiet()).color(p.ink).w_full().min_h(if home { 78.0 } else { 44.0 }).px(20.0).pt(18.0).pb(3.0)
         .on_edit(|s: &mut State| &mut s.draft).on_submit(|s: &mut State, tx: &mut Tx| s.send(tx))
         .on_input_paste_handler(rune::InputPasteHandler::new(crate::attach_view::paste));
-    let mut send = el().key("send").role("button").label(if generating { l("Arrêter la génération", "Stop generation") } else { l("Envoyer le message", "Send message") })
-        .help(if generating { l("Arrêter", "Stop") } else { l("Envoyer (Retour). Nouvelle ligne : Ctrl+Retour.", "Send (Return). New line: Control+Return.") })
-        .disabled(!generating && empty).opacity(if !generating && empty { 0.35 } else { 1.0 })
-        .size(31.0, 31.0).radius(15.5).center().fill(p.ink).shadow(2.0, 4.0, Color::BLACK.alpha(0.18))
+    let label = match action {
+        ComposerAction::Stop => l("Arrêter la génération", "Stop generation"),
+        ComposerAction::ChooseModel => l("Choisir un modèle", "Choose a model"),
+        _ => l("Envoyer le message", "Send message"),
+    };
+    let help = if action == ComposerAction::Send { l("Envoyer (Retour). Nouvelle ligne : Ctrl+Retour.", "Send (Return). New line: Control+Return.") } else { label };
+    let mut send = el().key("send").role("button").focusable(true).label(label).help(help)
+        .disabled(disabled).opacity(if disabled { 0.42 } else { 1.0 })
+        .size(34.0, 34.0).radius(17.0).center().fill(p.ink).hover_fill(p.contrast).shadow(2.0, 4.0, Color::BLACK.alpha(0.18))
         .on_press(|s: &mut State, tx: &mut Tx| if s.composer_busy() { s.stop() } else { s.send(tx) });
-    send = if generating { send.child(el().size(9.0, 9.0).radius(2.0).fill(p.on_accent)) } else { send.child(glyph(icon::UP, 13.0, p.on_accent)) };
-    let tools = row().key("tools").role("button").label(l("Fichiers et outils", "Files and tools")).h(28.0).px(9.0).gap(5.0).center_y().radius(14.0).fill(p.panel())
+    send = if generating { send.child(el().size(9.0, 9.0).radius(2.0).fill(p.on_accent)) } else { send.child(glyph(if action == ComposerAction::ChooseModel { icon::MODELS } else { icon::UP }, 14.0, p.on_accent)) };
+    let tools = row().key("tools").role("button").focusable(true).label(l("Fichiers et outils", "Files and tools")).h(28.0).px(9.0).gap(5.0).center_y().radius(14.0).fill(p.panel())
         .hover_fill(p.c(0.075))
         .child(glyph(icon::TOOLS, 11.0, p.secondary()))
         .child(text(l("Outils", "Tools")).font(style(12.0, 500.0)).color(p.secondary()))
@@ -723,14 +741,16 @@ fn composer(s: &State, p: &Palette) -> El {
                 _ => {}
             });
         });
-    let mut footer = row().w_full().px(18.0).pt(6.0).pb(10.0).gap(7.0).center_y().child(tools);
+    let attach = control("attach-files", l("Joindre des fichiers · ⌘⇧O", "Attach files · ⌘⇧O"), icon::PLUS, 14.0, p)
+        .radius(15.0).border(1.0, p.c(0.13)).disabled(!s.can_import_files())
+        .on_press(|s: &mut State| s.choose_chat_files());
+    let mut footer = row().w_full().px(14.0).pt(6.0).pb(13.0).gap(8.0).center_y().child(attach).child(tools);
     if let Some(menu) = reasoning_menu(s, p) { footer = footer.child(menu) }
-    if s.page == Page::Agent { footer = footer.child(composer_folder(s, p)) }
     let footer = footer.child(el().grow(1.0)).child(crate::attach_view::voice_control(s, p)).child(send);
     let (contact, ambient) = if p.graphite { ((1.0, 1.0, 0.06), (6.0, 14.0, 0.08)) } else { ((1.0, 2.0, 0.08), (7.0, 16.0, 0.11)) };
     let targeted = s.attach.drop_targeted;
-    let mut card = col().key("composer-card").w_full().max_w(s.prefs.reading_width.composer_maximum()).radius(18.0).fill(p.composer)
-        .border(if targeted { 2.0 } else if p.graphite { 0.5 } else { 1.0 }, if targeted { p.accent() } else { p.c(if p.graphite { 0.10 } else { 0.12 }) })
+    let mut card = col().key("composer-card").w_full().max_w(s.prefs.reading_width.composer_maximum()).radius(if home { 23.0 } else { 20.0 }).fill(p.composer)
+        .border(if targeted { 2.0 } else { 1.0 }, if targeted { p.accent() } else { p.c(if p.dark { 0.14 } else { 0.11 }) })
         .shadow(contact.0, contact.1, Color::BLACK.alpha(contact.2)).shadow(ambient.0, ambient.1, Color::BLACK.alpha(ambient.2))
         .on_drop_files(|s: &mut State, paths: &[std::path::PathBuf], _: &mut Tx| {
             s.attach.drop_targeted = false;
@@ -738,7 +758,10 @@ fn composer(s: &State, p: &Palette) -> El {
         })
         .on_drop_hover(|s: &mut State, over, _| s.attach.drop_targeted = over && s.can_import_files());
     for r in crate::attach_view::composer_rows(s, p) { card = card.child(r) }
-    card.child(field).child(footer)
+    // A height limit on the editor alone still paints long drafts over the controls.
+    let editor = col().key("composer-viewport").w_full().max_h(if home { 198.0 } else { 206.0 })
+        .scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(8.0).child(field);
+    card.child(editor).child(footer)
 }
 
 /// `StatsRow`: (value, label) pairs in the app's order, or none when the stats lack the
@@ -912,12 +935,29 @@ fn message(s: &State, m: &Message, live: bool, last: bool, p: &Palette) -> El {
     if let Some(user) = user && let Some(r) = crate::turn_result::row_view(s, &user, &m.id, live, p) { c = c.child(r.mt(10.0)) }
     let sources = crate::projects_view::message_sources(m);
     if !sources.is_empty() { c = c.child(crate::projects_view::chips(&sources, &m.id, p).mt(10.0)) }
-    if let Some(chips) = m.stats.as_ref().and_then(stat_chips) { c = c.child(stats_row(chips, p).mt(10.0)) }
-    if !m.content.is_empty() {
-        // The latest reply keeps its actions; older ones show them on hover. The first icon's
-        // glyph lines up with the text above it.
-        let bar = message_actions(s, m, live, p).ml(-6.0).mt(6.0);
-        c = c.child(if last { bar } else { bar.group_opacity(0.0, 1.0) });
+    let stats = m.stats.as_ref().and_then(stat_chips);
+    if !m.content.is_empty() || stats.is_some() {
+        let mut footer = row().w_full().mt(8.0).center_y();
+        if !m.content.is_empty() {
+            let actions = message_actions(s, m, live, p).ml(-6.0);
+            footer = footer.child(if last { actions } else { actions.group_opacity(0.0, 1.0) });
+        }
+        if let Some(chips) = stats {
+            let key = format!("stats-{}", m.id);
+            let open = s.expanded.contains(&key);
+            let label = if open { l("Masquer les statistiques", "Hide statistics") } else { l("Afficher les statistiques", "Show statistics") };
+            // The first value is the decode rate. Keep the full breakdown one click away.
+            let summary = &chips[0].0;
+            let toggle = row_button(key.clone(), p, false, 7.0).h(28.0).px(8.0).gap(6.0)
+                .label(label).help(label).checked(open).a11y_value(summary.clone())
+                .child(text(summary.clone()).font(style(11.5, 500.0)).color(p.secondary()))
+                .child(glyph(if open { icon::CHEVRON } else { icon::RIGHT }, 8.0, p.quiet()))
+                .on_press(move |s: &mut State| { if !s.expanded.remove(&key) { s.expanded.insert(key.clone()); } });
+            c = c.child(footer.child(el().grow(1.0)).child(toggle));
+            if open { c = c.child(stats_row(chips, p).mt(4.0)) }
+        } else {
+            c = c.child(footer);
+        }
     }
     c
 }
@@ -1104,29 +1144,70 @@ fn fullscreen_code(s: &State, language: Option<&str>, source: &str, p: &Palette)
 /// `AgentTaskBar`: the task's studio (files, changes, versions, permissions).
 fn task_bar(s: &State, p: &Palette) -> El {
     let off = s.studio_mutating() || s.task_workspace().is_none();
-    row().key("task-bar").w_full().gap(8.0).center_y()
-        .child(row().key("agent-studio").role("button").label("Agent Studio")
+    row().key("task-bar").w_full().gap(6.0).center_y()
+        .child(folder_menu(s, p))
+        .child(el().grow(1.0))
+        .child(composer_folder(s, p))
+        .child(row().key("agent-studio").role("button").focusable(true).label("Agent Studio")
             .help(l("Fichiers, changements à valider, versions et permissions de la tâche", "The task’s files, changes to review, versions and permissions"))
             .h(28.0).px(8.0).gap(6.0).center_y().radius(8.0).hover_fill(p.c(0.075)).disabled(off).opacity(if off { 0.5 } else { 1.0 })
             .on_press(|s: &mut State| s.open_studio(None, false, None))
             .child(glyph(icon::STUDIO, 12.0, p.secondary()))
             .child(text("Agent Studio").font(style(12.0, 400.0)).color(p.secondary())))
-        .child(el().grow(1.0))
+}
+
+/// The two transparent, theme-specific marks shipped with Trellis.
+fn trellis_mark(dark: bool) -> El {
+    static LIGHT_INK: std::sync::OnceLock<Option<rune::Pixels>> = std::sync::OnceLock::new();
+    static DARK_INK: std::sync::OnceLock<Option<rune::Pixels>> = std::sync::OnceLock::new();
+    let cache = if dark { &LIGHT_INK } else { &DARK_INK };
+    let mark = cache.get_or_init(|| {
+        let png: &[u8] = if dark {
+            include_bytes!("../../../apps/MLXL3Studio/Resources/AppIcon.png")
+        } else {
+            include_bytes!("../../../apps/MLXL3Studio/Resources/LogoDark.png")
+        };
+        crate::macos::imageio::thumbnail_rgba(None, Some(png), 256)
+            .map(|(w, h, rgba)| rune::Pixels::from_rgba(w, h, rgba))
+    });
+    match mark {
+        Some(px) => el().key("trellis-mark").role("img").label("Trellis").size(82.0, 82.0).pixels_fit(px, rune::SurfaceFit::Fit),
+        None => el(),
+    }
 }
 
 fn welcome(s: &State, p: &Palette) -> El {
-    // Agent (the unified app): "Nouvelle tâche", the composer and the task bar; the Graphite
-    // monochrome type rises behind from the bottom (`WelcomeView`).
-    let title = if p.graphite { style(30.0, 600.0).tracking(-0.7) } else { style(44.0, 400.0).tracking(-1.5) };
-    let content = col().w_full().max_w(660.0).px(28.0).py(16.0).items_center()
-        .child(text(l("Nouvelle tâche", "New task")).font(title).color(p.ink).role("heading").pb(if p.graphite { 26.0 } else { 32.0 }))
-        .child(composer(s, p))
-        .child(row().w_full().px(4.0).pt(8.0).child(task_bar(s, p)));
+    let folder = s.agent_folder().is_some();
+    let context = if folder {
+        l("Modifications dans ce dossier", "Edits apply directly to this folder")
+    } else {
+        l("Copie de travail privée", "Private working copy")
+    };
+    let mut options = row().w_full().max_w(s.prefs.reading_width.composer_maximum()).px(6.0).pt(12.0)
+        .gap(10.0).center_y().child(folder_menu(s, p)).child(el().grow(1.0));
+    options = if !s.has_chat_model() {
+        let label = if s.chat_models().next().is_none() { l("Ajouter un modèle", "Add a model") } else { l("Choisir un modèle", "Choose a model") };
+        options.child(row_button("setup-model".into(), p, false, 8.0).label(label).h(30.0).px(9.0).gap(7.0).fill(p.edge())
+            .child(glyph(icon::MODELS, 12.0, p.ink)).child(text(label).font(style(12.5, 500.0)).color(p.ink))
+            .on_press(|s: &mut State| s.open_models()))
+    } else {
+        options.child(row().center_y().gap(6.0).shrink()
+            .child(glyph(if folder { icon::EDIT } else { '\u{EA75}' }, 11.0, p.secondary()))
+            .child(text(context).font(style(12.0, 400.0)).color(p.secondary()).truncate().shrink()))
+    };
+    let mut content = col().w_full().max_w(748.0).px(30.0).pt(14.0).pb(64.0).items_center();
+    if s.pending_attachments().is_empty() && s.attachment_error().is_none() {
+        content = content.child(trellis_mark(p.dark));
+    }
+    let content = content.child(text(l("Sur quoi travaille-t-on ?", "What are we working on?"))
+        .font(style(34.0, 500.0).tracking(-1.1)).color(p.ink).role("heading").pt(6.0).pb(30.0))
+        .child(composer(s, p)).child(options);
     let mut home = el().key("welcome").w_full().grow(1.0).min_h(0.0);
     if s.prefs.style == crate::prefs::Style::Graphite {
         home = home.child(rune::effect(SLOT).key("home-texture").absolute(0.0, 0.0).w_full().h_full());
     }
-    home.child(col().absolute(0.0, 0.0).w_full().h_full().center().child(layer(content)))
+    home.child(col().absolute(0.0, 0.0).w_full().h_full().items_center().scroll(ScrollSpec { stick_bottom: false })
+        .child(el().grow(1.0)).child(layer(content)).child(el().grow(1.0)))
 }
 
 fn chat(s: &State, p: &Palette) -> El {
@@ -1145,7 +1226,7 @@ fn chat(s: &State, p: &Palette) -> El {
             let last = i + 1 == c.messages.len();
             let copied = s.copied.as_ref().filter(|(k, until)| k.contains(m.id.as_str()) && s.clock < *until).map(|(k, _)| k.clone());
             let ready = matches!(s.engine, EngineState::Ready { .. });
-            let version = (m.content.len(), m.thinking.len(), m.error.is_some(), m.stats.is_some(), live, open, p.dark, p.graphite,
+            let version = (m.content.len(), m.thinking.len(), m.error.is_some(), m.stats.as_ref().map(|_| s.expanded.contains(&format!("stats-{}", m.id))), live, open, p.dark, p.graphite,
                 s.thought_for.get(&m.id).map(|t| t.round() as u64), (last, copied, s.generating(), ready, crate::i18n::french()),
                 (s.prefs.bubbles, s.prefs.font, s.prefs.density, s.prefs.text_size.to_bits(), p.tint),
                 // A sent picture's thumbnail arrives after its decode.
@@ -1166,7 +1247,7 @@ fn chat(s: &State, p: &Palette) -> El {
 
 fn page_title(page: Page) -> &'static str {
     match page {
-        Page::Agent => "Agent", Page::Decision => l("Décision", "Decision"), Page::Server => "Server", Page::Image => "Image",
+        Page::Agent => "Agent", Page::Decision => l("Décision", "Decision"), Page::Server => l("Serveur", "Server"), Page::Image => "Image",
         Page::Models => l("Modèles", "Models"), Page::Settings => l("Réglages", "Settings"), Page::Lab => "Lab",
         Page::Projects => l("Projets et profils", "Projects and profiles"), Page::Mcp => l("Serveurs MCP", "MCP servers"),
     }

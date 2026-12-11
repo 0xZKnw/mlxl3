@@ -575,13 +575,16 @@ fn step(key: &str, c: char, disabled: bool, f: fn(&mut State), p: &Palette) -> E
 
 // MARK: downloads (`DownloadNotificationButton`, `DownloadProgressCard`)
 
-fn downloads_button(s: &State, p: &Palette) -> El {
+pub(crate) fn downloads_button(s: &State, p: &Palette) -> El {
     let lib = &s.lib;
     let mut b = el().key("downloads").role("button").focusable(true).label(l("Téléchargements", "Downloads")).help(l("Téléchargements", "Downloads"))
         .a11y_value(models::status_description(lib)).size(30.0, 30.0).center().radius(8.0)
         .hover_fill(p.c(0.075)).press_fill(p.c(0.11)).child(glyph(icon::DOWNLOAD, 13.0, p.secondary()))
-        .on_press(|s: &mut State| s.lib.downloads_open = !s.lib.downloads_open);
-    if lib.downloads_open { b = b.fill(p.c(0.075)) }
+        .on_press(|s: &mut State| {
+            if s.page != crate::Page::Models { s.open_models() }
+            s.lib.downloads_open = !s.lib.downloads_open;
+        });
+    if s.page == crate::Page::Models && lib.downloads_open { b = b.fill(p.c(0.075)) }
     if lib.status != DownloadStatus::Idle {
         b = b.child(el().absolute(22.0, 2.0).size(6.0, 6.0).radius(3.0).fill(if lib.status == DownloadStatus::Failed { orange(p) } else { p.accent() }));
     }
