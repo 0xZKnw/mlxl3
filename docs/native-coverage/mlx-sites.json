@@ -7,6 +7,79 @@
   "Cargo.toml": {
     "mlx": 2
   },
+  "apps/MLXL3Rune/src/aurora.rs": {
+    "array::from_fn": 1
+  },
+  "apps/MLXL3Rune/src/benchmark.rs": {
+    "mlx": 1
+  },
+  "apps/MLXL3Rune/src/benchmark_tests.rs": {
+    "mlx": 4
+  },
+  "apps/MLXL3Rune/src/editor.rs": {
+    "mlxl3_agent_screenshot": 2,
+    "mlxl3_dock_icon": 2,
+    "mlxl3_editor_free": 2,
+    "mlxl3_editor_new": 2,
+    "mlxl3_editor_register_mono": 2,
+    "mlxl3_editor_theme": 2,
+    "mlxl3_editor_update": 2,
+    "mlxl3_preview_free": 3,
+    "mlxl3_preview_new": 3,
+    "mlxl3_preview_zoom": 2,
+    "mlxl3_quick_look": 2
+  },
+  "apps/MLXL3Rune/src/engine_store.rs": {
+    "libjaccl.dylib": 1,
+    "libmlx.dylib": 1,
+    "mlx": 1,
+    "mlx.metallib": 3,
+    "mlx_enabled": 1
+  },
+  "apps/MLXL3Rune/src/main.rs": {
+    "mlx": 2
+  },
+  "apps/MLXL3Rune/src/pi_tests.rs": {
+    "mlx": 4
+  },
+  "apps/MLXL3Rune/src/speech.rs": {
+    "mlxl3_dictation_start": 2,
+    "mlxl3_dictation_stop": 2,
+    "mlxl3_string_free": 2,
+    "mlxl3_transcribe_file": 2
+  },
+  "apps/MLXL3Rune/src/storage.rs": {
+    "mlx": 1
+  },
+  "apps/MLXL3Rune/src/tool_call_tests.rs": {
+    "mlx": 2
+  },
+  "apps/MLXL3Rune/src/updater_tests.rs": {
+    "libjaccl.dylib": 1,
+    "libmlx.dylib": 2,
+    "mlx": 9,
+    "mlx.metallib": 1,
+    "mlx_enabled": 8
+  },
+  "apps/MLXL3Rune/swift/Editor.swift": {
+    "mlxl3_agent_screenshot": 1,
+    "mlxl3_dock_icon": 1,
+    "mlxl3_editor_free": 1,
+    "mlxl3_editor_new": 1,
+    "mlxl3_editor_register_mono": 1,
+    "mlxl3_editor_theme": 1,
+    "mlxl3_editor_update": 1,
+    "mlxl3_preview_free": 1,
+    "mlxl3_preview_new": 1,
+    "mlxl3_preview_zoom": 1,
+    "mlxl3_quick_look": 1
+  },
+  "apps/MLXL3Rune/swift/Speech.swift": {
+    "mlxl3_dictation_start": 1,
+    "mlxl3_dictation_stop": 1,
+    "mlxl3_string_free": 1,
+    "mlxl3_transcribe_file": 1
+  },
   "apps/MLXL3Studio/Resources/Image21/render.py": {
     "call mlx.core.all": 2,
     "call mlx.core.device_info": 1,
@@ -503,7 +576,7 @@
     ".apply": 6,
     ".argmax": 2,
     ".argsort": 1,
-    ".astype": 14,
+    ".astype": 13,
     ".async_eval": 5,
     ".broadcast_to": 1,
     ".byte_len": 8,
@@ -562,7 +635,6 @@
     "array API argmax": 1,
     "array API argsort": 1,
     "array API astype": 1,
-    "array API astype_f16": 1,
     "array API async_eval": 1,
     "array API async_eval_all": 1,
     "array API backing": 1,
@@ -573,7 +645,6 @@
     "array API capture_for_request": 1,
     "array API chat_greedy_ids": 1,
     "array API clamp_max": 1,
-    "array API clamp_min": 1,
     "array API clear_cache": 1,
     "array API compact_exact_for_cache": 1,
     "array API compact_for_cache": 1,
@@ -616,7 +687,6 @@
     "array API is_available": 1,
     "array API is_m5_gpu": 1,
     "array API item_size": 1,
-    "array API kernel_key": 1,
     "array API l2_clip": 1,
     "array API l2_clip_scaled": 1,
     "array API layer_norm_without_weight": 1,
@@ -913,22 +983,22 @@
     "config MLXL3_NATIVE_DEVICE_RESIDENT_ROUTE": 1
   },
   "native/src/dflash.rs": {
-    ".astype": 17,
+    ".astype": 16,
     ".chat_greedy_ids": 4,
     ".compact_for_cache": 2,
     ".dtype": 7,
     ".eval": 29,
-    ".reshape": 7,
+    ".reshape": 6,
     ".retained_bytes": 2,
     ".rms_norm": 7,
     ".rope": 3,
-    ".shape": 59,
+    ".shape": 57,
     ".slice": 27,
     ".swiglu": 1,
     ".take": 3,
     ".to_bytes": 16,
     ".to_f32": 14,
-    ".to_u32": 3,
+    ".to_u32": 2,
     ".transpose": 8,
     ".try_clone": 7,
     "Array::async_eval_all": 1,
@@ -940,10 +1010,10 @@
     "Array::sdpa": 1,
     "Array::sdpa_mask": 1,
     "Array::zeros_dtype": 1,
-    "array::Array": 46,
+    "array::Array": 45,
     "array::Dtype": 2,
     "array::is_m5_gpu": 4,
-    "array::metal_kernel": 6,
+    "array::metal_kernel": 5,
     "array::require_native_q4": 2,
     "array::synchronize": 2,
     "array::with_metal_os_for_test": 3,
@@ -960,14 +1030,13 @@
     "shader ../shaders/dflash_conv.metal": 1,
     "shader ../shaders/dflash_q4.metal": 1,
     "shader ../shaders/dflash_q4_mpp.h": 1,
-    "shader ../shaders/dflash_select.h": 2,
-    "shader ../shaders/dflash_select.metal": 4,
+    "shader ../shaders/dflash_select.h": 1,
+    "shader ../shaders/dflash_select.metal": 3,
     "shader mlxl3_dflash_conv_h{}_{}_g{groups}{}": 1,
     "shader mlxl3_dflash_q4_{}_{}_b{begin}_t{tile}_g{groups}_p{}": 1,
     "shader mlxl3_dflash_select_edges_p{positions}_v2_e{}": 1,
     "shader mlxl3_dflash_select_greedy_p{positions}_v2_e{}": 1,
-    "shader mlxl3_dflash_select_top16_p{positions}_v2_e{}": 1,
-    "shader mlxl3_dflash_target_argmax_v1": 1
+    "shader mlxl3_dflash_select_top16_p{positions}_v2_e{}": 1
   },
   "native/src/direct_bridge.rs": {
     ".log_probs": 1,
@@ -4081,6 +4150,9 @@
     "mlx.metallib": 5,
     "mlx_lm": 3,
     "ponyexl3": 2
+  },
+  "scripts/build-rune-app.sh": {
+    "mlx.metallib": 1
   },
   "scripts/build_manifest.py": {
     "mlx": 2

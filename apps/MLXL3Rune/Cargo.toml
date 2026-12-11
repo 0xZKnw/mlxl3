@@ -1,0 +1,48 @@
+# Throwaway prototype: MLXL3 Desktop's chat screen rebuilt on Rune (github.com/anomalyco/rune).
+# Its own workspace on purpose: Rune's [patch.crates-io] (winit, wgpu-hal, naga, parley, accesskit)
+# must stay out of the engine's workspace.
+[workspace]
+
+[package]
+name = "mlxl3-rune-prototype"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "6365b8198c58fc295ca0a532d671b5c98f9c8cb3", features = ["tooling"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "6365b8198c58fc295ca0a532d671b5c98f9c8cb3", features = ["markdown", "math"] }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "6365b8198c58fc295ca0a532d671b5c98f9c8cb3" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+libc = "0.2"
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-gencat"] }
+unicode-segmentation = "1.14"
+unicode-normalization = "0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "6365b8198c58fc295ca0a532d671b5c98f9c8cb3" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "6365b8198c58fc295ca0a532d671b5c98f9c8cb3" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "6365b8198c58fc295ca0a532d671b5c98f9c8cb3" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "6365b8198c58fc295ca0a532d671b5c98f9c8cb3" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "6365b8198c58fc295ca0a532d671b5c98f9c8cb3" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "6365b8198c58fc295ca0a532d671b5c98f9c8cb3" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "6365b8198c58fc295ca0a532d671b5c98f9c8cb3" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "6365b8198c58fc295ca0a532d671b5c98f9c8cb3" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "6365b8198c58fc295ca0a532d671b5c98f9c8cb3" }
+
+# The halo is computed on the CPU at each resize: keep debug builds usable.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

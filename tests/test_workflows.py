@@ -22,7 +22,14 @@ NODE24 = {
     "actions/cache": 5,
 }
 # Check workflows: path filtered, so a daily full run catches what the filters miss.
-CHECKS = {"check.yml", "rust.yml", "kani.yml", "desktop.yml", "quantization.yml"}
+CHECKS = {
+    "check.yml",
+    "rust.yml",
+    "kani.yml",
+    "desktop.yml",
+    "quantization.yml",
+    "rune-desktop.yml",
+}
 # Swift files under tests/ that are not checks of their own, or are run by hand
 # on a physical Mac (named in their first line).
 NOT_HOSTED_SWIFT = {
