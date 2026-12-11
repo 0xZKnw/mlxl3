@@ -4356,7 +4356,15 @@ pub(crate) fn codebook_header(cb: Codebook) -> String {
             "uint bits=x*0xCBAC1FEDu; bits=0x3B603B60u^(bits&0x8FFF8FFFu); half2 v=as_type<half2>(bits); return float(v.x+v.y);"
         }
         Codebook::Mul1 => {
-            "uint bits=x*0x83DCD12Du; uint pairs=(bits&0x00ff00ffu)+((bits>>8)&0x00ff00ffu); uint sum=0x6400u+(pairs&0xffffu)+(pairs>>16); half value=as_type<half>(ushort(sum)); half inv=as_type<half>(ushort(0x1EEEu)); half bias=as_type<half>(ushort(0xC931u)); return float(value*inv+bias);"
+            return concat!(
+                include_str!("../shaders/mul1_pairs.h"),
+                "inline float mlxl3_decode_codeword(uint x,int unused_cb) { ",
+                "uint bits=(x&0xffffu)*0x83DCD12Du; uint pairs=mlxl3_mul1_pairs(bits); ",
+                "uint sum=0x6400u+(pairs&0xffffu)+(pairs>>16); ",
+                "half value=as_type<half>(ushort(sum)); half inv=as_type<half>(ushort(0x1EEEu)); ",
+                "half bias=as_type<half>(ushort(0xC931u)); return float(value*inv+bias); }\n"
+            )
+            .to_owned();
         }
     };
     format!("inline float mlxl3_decode_codeword(uint x,int unused_cb) {{ x &= 0xffffu; {body} }}\n")
@@ -4380,6 +4388,41 @@ mod q27_kernel_lab;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "physical Apple GPU; run alone"]
+    fn mul1_codebook_matches_cpu_for_every_state() -> anyhow::Result<()> {
+        use super::*;
+
+        let words: Vec<u32> = (0..=u32::from(u16::MAX)).collect();
+        let count = words.len() as i32;
+        let input = Array::from_u32(&words, &[count])?;
+        let output = array::metal_kernel(
+            "mlxl3_test_exhaustive_mul1_codebook",
+            &["words"],
+            &["values"],
+            &codebook_header(Codebook::Mul1),
+            "uint i=thread_position_in_grid.x; values[i]=half(mlxl3_decode_codeword(words[i],0));",
+            &[&input],
+            &[vec![count]],
+            &[Dtype::Float16],
+            [count, 1, 1],
+            [256, 1, 1],
+        )?
+        .remove(0)
+        .to_bytes()?;
+        assert_eq!(output.len(), words.len() * 2);
+        for (word, bytes) in words.into_iter().zip(output.as_chunks::<2>().0) {
+            let expected = codec::decode_codeword(word as u16, Codebook::Mul1);
+            assert!(expected.is_finite());
+            assert_eq!(
+                u16::from_ne_bytes(*bytes),
+                expected.to_bits(),
+                "MUL1 state {word:#06x}"
+            );
+        }
+        Ok(())
+    }
+
     #[cfg(kani)]
     #[kani::proof]
     fn q4_projection_reference_entry() {

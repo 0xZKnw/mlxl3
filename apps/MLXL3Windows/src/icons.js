@@ -60,9 +60,9 @@ export function icon(name, size = 16) {
   return `<svg class="ico" width="${size}" height="${size}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 }
 
-// Same master shape as the macOS and website marks.
+// Monochrome version of the Trellis Desktop mark.
 export function monogram(size = 20) {
-  return `<svg class="monogram" width="${size}" height="${size}" viewBox="0 0 128 112" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M8 14h112l-17 20H79L63 53v45H42V48l12-14H8zm57 7-9 10h10l9-10z"/></svg>`;
+  return `<svg class="monogram" width="${size}" height="${size}" viewBox="14 21 102 94" aria-hidden="true"><g fill="currentColor"><path d="M26 38H54Q58 38 61 41L68 48L61 57L60 56Q58 54 55 54H35Q32.5 54 30.8 52L24.5 44Q23 42.1 23 40.6Q23 38 26 38Z"/><path d="M102 38H78Q74 38 71 41L57 55Q54 58 54 62V97Q54 99.7 56.2 98.5L68.8 90.7Q72 88.7 72 85V65.6Q72 63.2 73.7 61.5L78.5 56.7Q81.2 54 84.6 54H94Q96.5 54 98.2 52L104.5 44Q106 42 106 40.6Q106 38 102 38Z"/></g></svg>`;
 }
 
 export const ICONS = Object.keys(P);

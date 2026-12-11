@@ -4,7 +4,14 @@
 uint lane = thread_index_in_simdgroup;
 uint sg = simdgroup_index_in_threadgroup;
 uint group_n = sg % BN;
+#if defined(HC_PAIR_MIX)
+// One group owns eight hidden columns across all four streams.
+// The lane's columns and reduction order for each dot product stay unchanged.
+uint hidden_column = threadgroup_position_in_grid.x * 8 + (sg % 2) * 4;
+uint output = (sg / 2) * HIDDEN + hidden_column;
+#else
 uint output = threadgroup_position_in_grid.x * (BM * 4) + (sg / BN) * 4;
+#endif
 float result[ROWS][4];
 for (uint r = 0; r < ROWS; ++r) {
     for (uint m = 0; m < 4; ++m) result[r][m] = 0.0f;
@@ -50,8 +57,38 @@ if (group_n == 0) {
     }
 }
 #endif
-if (group_n == 0 && lane == 0) {
+#if defined(HC_PAIR_MIX)
+threadgroup float products[4][ROWS][8];
+if (lane == 0) {
     for (uint r = 0; r < ROWS; ++r) {
-        for (uint m = 0; m < 4; ++m) out[r * N + output + m] = result[r][m];
+        for (uint m = 0; m < 4; ++m) {
+            float v = result[r][m];
+            float y = 1 / (1 + metal::precise::exp(metal::abs(v)));
+            float gate = (v < 0) ? y : 1 - y;
+            products[sg / 2][r][(sg % 2) * 4 + m] = gate * normalized[r * N + output + m];
+        }
     }
 }
+threadgroup_barrier(mem_flags::mem_threadgroup);
+if (sg == 0 && lane < 8 * ROWS) {
+    uint r = lane / 8, h = lane % 8;
+    float total = 0.0f;
+    for (uint s = 0; s < 4; ++s) total = products[s][r][h] + total;
+    out[r * HIDDEN + threadgroup_position_in_grid.x * 8 + h] = total * 0.25f;
+}
+#else
+if (group_n == 0 && lane == 0) {
+    for (uint r = 0; r < ROWS; ++r) {
+        for (uint m = 0; m < 4; ++m) {
+            float v = result[r][m];
+#if defined(HC_PAIR_ACTIVATE)
+            float t = v * 0.25f;
+            // MLX's compiled SiLU uses fast exp; the separate HC stream mix uses precise exp.
+            float y = 1 / (1 + metal::fast::exp(metal::abs(t)));
+            v = t * ((t < 0) ? y : 1 - y);
+#endif
+            out[r * N + output + m] = v;
+        }
+    }
+}
+#endif

@@ -298,6 +298,11 @@ struct Hc {
     hidden: i32,
 }
 
+#[cfg(test)]
+thread_local! {
+    static HC_PAIR_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 impl Hc {
     fn load(c: &Checkpoint, p: &str, d: &Dims, combine: bool) -> Result<Self> {
         let width = d.hidden * STREAMS;
@@ -370,6 +375,31 @@ impl Hc {
             .iter()
             .map(|row| self.norm.forward(row))
             .collect::<Result<Vec<_>>>()?;
+        static HC_PAIR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if rows.len() == 2
+            && *HC_PAIR.get_or_init(|| std::env::var("MLXL3_MIA_V2_HC").as_deref() == Ok("1"))
+            && hc_glue::enabled()
+            && let Some(mixed) = self.down.hc_pair_mix(&self.up, &normalized, self.hidden)?
+        {
+            #[cfg(test)]
+            HC_PAIR_CALLS.with(|counter| counter.set(counter.get() + 1));
+            let injections = self
+                .inject
+                .as_ref()
+                .map(|p| p.forward_rows(&normalized))
+                .transpose()?;
+            return mixed
+                .into_iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    let gate = injections
+                        .as_ref()
+                        .map(|a| a[i].qwen4_hc_gate()?.reshape(&[1, STREAMS]))
+                        .transpose()?;
+                    Ok((row, gate))
+                })
+                .collect();
+        }
         let lowrank = self
             .down
             .forward_rows(&normalized)?

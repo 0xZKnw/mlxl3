@@ -4201,6 +4201,71 @@ fn hc_fused_dispatches_require_exact_shapes_and_preserve_index_bounds() {
     }
 }
 
+/// Eight SIMD groups compute eight hidden columns across four streams.
+#[cfg(any(feature = "mlx", kani, test))]
+pub(crate) fn hc_pair_up_launch(
+    rows: usize,
+    hidden: i32,
+    down: &[i32],
+    up: &[i32],
+    paired_f32_x_f16: bool,
+    m5: bool,
+) -> Option<[i32; 2]> {
+    (m5 && paired_f32_x_f16
+        && rows == 2
+        && hidden == 2048
+        && down == [256, 8192]
+        && up == [8192, 256])
+    .then_some([2048 / 8 * 256, 256])
+}
+
+#[cfg(test)]
+#[test]
+fn hc_pair_requires_the_two_dense_m5_verification_rows() {
+    let check = |rows, h, down: &[i32], up: &[i32], dtype, m5| {
+        hc_pair_up_launch(rows, h, down, up, dtype, m5)
+    };
+    let (down, up) = ([256, 8192], [8192, 256]);
+    assert_eq!(check(2, 2048, &down, &up, true, true), Some([65536, 256]));
+    for rows in [0, 1, 3, 4, usize::MAX] {
+        assert!(check(rows, 2048, &down, &up, true, true).is_none());
+    }
+    assert!(check(2, 2048, &down, &up, false, true).is_none());
+    assert!(check(2, 2048, &down, &up, true, false).is_none());
+    assert!(check(2, 2048, &up, &down, true, true).is_none());
+    assert!(check(2, 2048, &[], &up, true, true).is_none());
+    assert!(check(2, 4096, &down, &up, true, true).is_none());
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(12)]
+fn hc_pair_up_admission_and_offsets() {
+    let rows: usize = kani::any();
+    let hidden: i32 = kani::any();
+    let down: [i32; 2] = kani::any();
+    let up: [i32; 2] = kani::any();
+    let paired_f32_x_f16 = kani::any();
+    let m5 = kani::any();
+    let launch = hc_pair_up_launch(rows, hidden, &down, &up, paired_f32_x_f16, m5);
+    let eligible = (rows, hidden, down, up, paired_f32_x_f16, m5)
+        == (2, 2048, [256, 8192], [8192, 256], true, true);
+    assert_eq!(launch.is_some(), eligible);
+    kani::cover!(launch.is_none());
+    if let Some([grid, group]) = launch {
+        let group_id = u32::from(kani::any::<u8>());
+        let sg = u32::from(kani::any::<u8>()) % 8;
+        let m = u32::from(kani::any::<u8>()) % 4;
+        assert_eq!(grid / group, 256);
+        let column = group_id * 8 + (sg % 2) * 4 + m;
+        let output = (sg / 2) * 2048 + column;
+        assert!(column < 2048 && output < 8192);
+        assert_eq!((output / 2048, output % 2048), (sg / 2, column));
+        kani::cover!(output == 0);
+        kani::cover!(output == 8191);
+    }
+}
+
 #[cfg(any(feature = "mlx", kani))]
 pub(crate) fn q36_expert_lane_shape(shape: [i32; 5], k: usize, mcg: bool) -> bool {
     matches!(shape, [1..=4, 2048, 512, 256, 8]) && matches!(k, 2 | 3) && mcg
