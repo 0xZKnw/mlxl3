@@ -312,21 +312,21 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_QSA_MODEL` | `native/src/qwen4/direct_gdn_oracle.rs:145`, `native/src/qwen4/direct_gdn_oracle.rs:187` |
 | `MLXL3_QSA_ORACLE_DIR` | `native/src/qwen4/direct_gdn_oracle.rs:146`, `native/src/qwen4/direct_gdn_oracle.rs:188` |
 | `MLXL3_QUANT_KERNEL` | `native/src/gpu/quantize.rs:125` |
-| `MLXL3_QWEN4_CACHE_TRIM` | `native/src/qwen4_moe.rs:2380` |
-| `MLXL3_QWEN4_EMBED_LAZY` | `native/src/qwen4_moe.rs:2373` |
-| `MLXL3_QWEN4_GDN_GLUE` | `native/src/qwen4_moe.rs:435`, `native/src/qwen4_moe.rs:2414` |
-| `MLXL3_QWEN4_HC_GLUE` | `native/src/qwen4_moe.rs:493`, `native/src/qwen4_moe.rs:2408` |
-| `MLXL3_QWEN4_IMAGE_CACHE` | `native/src/qwen4_moe.rs:3089` |
-| `MLXL3_QWEN4_MOE_GROUP` | `native/src/qwen4_moe.rs:2400` |
+| `MLXL3_QWEN4_CACHE_TRIM` | `native/src/qwen4_moe.rs:2387` |
+| `MLXL3_QWEN4_EMBED_LAZY` | `native/src/qwen4_moe.rs:2380` |
+| `MLXL3_QWEN4_GDN_GLUE` | `native/src/qwen4_moe.rs:436`, `native/src/qwen4_moe.rs:2421` |
+| `MLXL3_QWEN4_HC_GLUE` | `native/src/qwen4_moe.rs:494`, `native/src/qwen4_moe.rs:2415` |
+| `MLXL3_QWEN4_IMAGE_CACHE` | `native/src/qwen4_moe.rs:3096` |
+| `MLXL3_QWEN4_MOE_GROUP` | `native/src/qwen4_moe.rs:2407` |
 | `MLXL3_QWEN4_MTP_COMPACT` | `native/src/qwen4_moe/mtp.rs:246` |
 | `MLXL3_QWEN4_MTP_EVICT` | `native/src/main.rs:8367`, `native/src/qwen4_moe/mtp.rs:245` |
-| `MLXL3_QWEN4_PIPELINE_STRIDE` | `native/src/qwen4_moe.rs:2420` |
+| `MLXL3_QWEN4_PIPELINE_STRIDE` | `native/src/qwen4_moe.rs:2427` |
 | `MLXL3_QWEN4_PREFIX_STORE` | `native/src/main.rs:3306` |
 | `MLXL3_QWEN4_PREFIX_STORE_DIR` | `native/src/main.rs:3310` |
 | `MLXL3_QWEN4_PREFIX_STORE_MIB` | `native/src/main.rs:3315` |
 | `MLXL3_QWEN4_PROFILE_CONTEXT` | `native/src/qwen4_moe/tests.rs:727`, `native/src/qwen4_moe/tests.rs:3481`, `native/src/qwen4_moe/tests.rs:3858`, `native/src/qwen4_moe/tests.rs:4550` |
 | `MLXL3_QWEN4_PROMPT_CACHE` | `native/src/main.rs:4643` |
-| `MLXL3_QWEN4_QSA_SLICE_MIB` | `native/src/qwen4_moe.rs:1059` |
+| `MLXL3_QWEN4_QSA_SLICE_MIB` | `native/src/qwen4_moe.rs:1060` |
 | `MLXL3_QWEN4_TEST_MODEL` | `native/src/main.rs:11135`, `native/src/main.rs:11334`, `native/src/main.rs:11405`, `native/src/qwen4_moe/tests.rs:237` |
 | `MLXL3_QWEN4_VISION_FUSED` | `native/src/qwen4_vision.rs:390` |
 | `MLXL3_QWEN_FUSED_NORM` | `native/src/qwen35.rs:52` |
@@ -480,11 +480,11 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_QSA_REPORT` | `native/src/gpu/qsa.rs:1527` |
 | `MLXL3_QSA_TEST_CLASS` | `native/src/gpu/qsa.rs:1542` |
 | `MLXL3_QSA_TEST_CLASSIC` | `native/src/gpu/qsa.rs:1546` |
-| `MLXL3_QWEN4_EMBED_MODEL` | `native/src/flash_plain_ngrams.rs:862`, `native/src/flash_plain_ngrams.rs:862` |
-| `MLXL3_QWEN4_EMBED_ORACLE` | `native/src/flash_plain_ngrams.rs:864`, `native/src/flash_plain_ngrams.rs:864` |
+| `MLXL3_QWEN4_EMBED_MODEL` | `native/src/flash_plain_ngrams.rs:910`, `native/src/flash_plain_ngrams.rs:910` |
+| `MLXL3_QWEN4_EMBED_ORACLE` | `native/src/flash_plain_ngrams.rs:912`, `native/src/flash_plain_ngrams.rs:912` |
 | `MLXL3_QWEN4_FRAC_MODEL` | `native/src/moe.rs:5299`, `native/src/moe.rs:5299` |
-| `MLXL3_QWEN4_NGRAM_MODEL` | `native/src/flash_plain_ngrams.rs:910`, `native/src/flash_plain_ngrams.rs:910` |
-| `MLXL3_QWEN4_NGRAM_ORACLE` | `native/src/flash_plain_ngrams.rs:912`, `native/src/flash_plain_ngrams.rs:912` |
+| `MLXL3_QWEN4_NGRAM_MODEL` | `native/src/flash_plain_ngrams.rs:958`, `native/src/flash_plain_ngrams.rs:958` |
+| `MLXL3_QWEN4_NGRAM_ORACLE` | `native/src/flash_plain_ngrams.rs:960`, `native/src/flash_plain_ngrams.rs:960` |
 | `MLXL3_QWEN_NATIVE_ORACLE` | `native/src/gpu/qwen.rs:1712`, `native/src/gpu/qwen.rs:1825`, `native/src/qwen35.rs:4015` |
 | `MLXL3_QWEN_PREFILL_PROMPT` | `native/src/qwen35.rs:4394`, `native/src/qwen35.rs:5119`, `native/src/qwen35.rs:5232` |
 | `MLXL3_QWEN_REFERENCE_DIR` | `native/src/qwen35.rs:6149` |

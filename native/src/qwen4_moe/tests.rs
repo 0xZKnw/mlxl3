@@ -5054,3 +5054,106 @@ fn profile_direct_glue() -> Result<()> {
     );
     Ok(())
 }
+
+/// Compare every F16 bit with the former inverse permutation, including ties at the cutoff.
+/// Independently check the allowed block count and the score threshold on the host. A tie
+/// can straddle the threshold; the inverse-permutation oracle fixes the exact same winners.
+#[test]
+#[ignore = "physical Apple GPU"]
+fn qsa_sparse_mask_matches_inverse_permutation_at_budget_and_tail() -> Result<()> {
+    for (ratio, keep, end) in [
+        (4, 512, 2047),
+        (4, 512, 2048),
+        (4, 512, 2051),
+        (4, 512, 2052),
+        (4, 512, 2053),
+        (4, 512, 2054),
+        (4, 512, 8195),
+        (1, 3, 17),
+        (3, 4, 21),
+        (3, 4, 23),
+    ] {
+        let d = Dims {
+            ratio,
+            ..test_dims(keep)
+        };
+        let rows = 9;
+        let start = end - rows;
+        let blocks = end / ratio;
+        let qsa = bare_qsa(d, &Array::zeros(&[blocks, d.index_dim])?, end);
+        let mut scores = Vec::new();
+        for row in 0..rows {
+            let visible = (start + row + 1) / ratio;
+            for block in 0..blocks {
+                scores.push(if block >= visible {
+                    f32::NEG_INFINITY
+                } else {
+                    match row % 3 {
+                        0 => 0.,
+                        1 if block % 7 == 0 => f32::INFINITY,
+                        1 => (block % 5) as f32,
+                        _ => (blocks - block) as f32,
+                    }
+                });
+            }
+        }
+        let reduced = Array::from_f32(&scores, &[rows, blocks])?;
+        let ranks = reduced.argsort()?.argsort()?.to_u32()?;
+        let mask = qsa.sparse_mask(&reduced, rows, start, end)?;
+        assert_eq!(mask.shape(), [1, 1, rows, end]);
+        assert_eq!(mask.dtype(), Dtype::Float16);
+        let bits = mask.to_f16_bits()?;
+        assert_eq!(bits.len(), (rows * end) as usize);
+        assert_eq!(ranks.len(), (rows * blocks) as usize);
+        for row in 0..rows {
+            let position = start + row;
+            let visible = (position + 1) / ratio;
+            let first = (row * blocks) as usize;
+            let row_scores = &scores[first..first + visible as usize];
+            let mut sorted = row_scores.to_vec();
+            sorted.sort_by(f32::total_cmp);
+            let cutoff = sorted[(visible - keep).max(0) as usize];
+            let mut selected = 0;
+            for key in 0..end {
+                let block = key / ratio;
+                let visible_block = block < visible;
+                let allowed = key <= position
+                    && (visible <= keep
+                        || !visible_block
+                        || ranks[first + block as usize] as i32 >= blocks - keep);
+                let actual = bits[(row * end + key) as usize];
+                let expected = if allowed {
+                    0
+                } else {
+                    half::f16::NEG_INFINITY.to_bits()
+                };
+                assert_eq!(
+                    actual, expected,
+                    "ratio {ratio} end {end} row {row} key {key}"
+                );
+                if visible_block && key % ratio == 0 {
+                    let chosen = actual == 0;
+                    selected += i32::from(chosen);
+                    if chosen {
+                        assert!(row_scores[block as usize] >= cutoff);
+                    } else {
+                        assert!(row_scores[block as usize] <= cutoff);
+                    }
+                }
+            }
+            assert_eq!(selected, visible.min(keep));
+        }
+    }
+
+    let d = test_dims(3);
+    let qsa = bare_qsa(d, &Array::zeros(&[5, d.index_dim])?, 20);
+    for invalid in [
+        Array::zeros(&[25])?,
+        Array::zeros(&[5, 4])?,
+        Array::zeros(&[4, 5])?,
+        Array::zeros_dtype(&[5, 5], Dtype::Float16)?,
+    ] {
+        assert!(qsa.sparse_mask(&invalid, 5, 15, 20).is_err());
+    }
+    Ok(())
+}
