@@ -611,6 +611,7 @@ pub fn ready_info(capabilities: &Value, pi_version: Option<&str>) -> (Option<u64
     let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     let accel = crate::accel::Caps {
         mtp_supported: boolean(bridge.get("mtp_supported")),
+        mtp_builtin: boolean(bridge.get("mtp_builtin")) == Some(true),
         mtp_sampling_supported: boolean(bridge.get("mtp_sampling_supported")),
         mtp_max_depth: 1, mtp_tune_supported: false, mtp_tuning_key: None,
         ..crate::accel::Caps::default()
@@ -648,9 +649,8 @@ impl State {
         self.stop_pi_process();
         self.pi.op += 1;
         let mut speculation = Vec::new();
-        if self.accel.mtp_remembered && let Some(m) = self.selected_model() {
-            let head = if !self.accel.mtp_head_path.is_empty() { self.accel.mtp_head_path.clone() }
-                else if ["qwen4_exp", "qwen4_moe"].contains(&m.model_type.as_str()) { m.path.clone() } else { String::new() };
+        if self.accel.mtp_remembered {
+            let head = self.mtp_effective_head();
             if !head.is_empty() { speculation = vec!["--mtp-head".to_string(), head] }
         }
         let attempts = if speculation.is_empty() { vec![speculation] } else { vec![speculation, vec![]] };
@@ -727,13 +727,13 @@ impl State {
         };
         let pi_version = self.pi.executable().map(|(_, v)| v);
         let (context_limit, info, mtp_served) = ready_info(&capabilities, pi_version);
-        self.apply(Event::Ready { model: load.model, load_seconds: 0.0, context_limit, info });
         // The server takes its head at start: what it reports runs until the next load.
         self.accel.mtp_active = Some(mtp_served);
         self.accel.mtp_enabled = mtp_served;
         if load.requested_mtp && !mtp_served {
             self.accel.mtp_error = Some(l("Le modèle a démarré sans MTP : sa tête n’a pas pu être chargée.", "The model started without MTP: its head could not be loaded.").into());
         }
+        self.apply(Event::Ready { model: load.model, load_seconds: 0.0, context_limit, info });
     }
 
     /// Output or the end of the Agent model server.

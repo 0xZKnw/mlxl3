@@ -167,7 +167,7 @@ const ENGINE: &str = r#"#!/bin/sh
 read key
 echo "$@" >> "$DIR/engine-args"
 echo "$MLXL3_NATIVE_QWEN_PROFILE" > "$DIR/engine-profile"
-case "$*" in *--mtp-head*) echo 'no head' >&2; exit 3;; esac
+case "$*" in *--mtp-head*) [ -f "$DIR/has-head" ] || { echo 'no head' >&2; exit 3; };; esac
 port=$(echo "$@" | sed 's/.*--port \([0-9]*\).*/\1/')
 echo '{"type":"ready","port":'$port'}'
 if [ -f "$DIR/engine-life" ]; then /bin/sleep "$(cat "$DIR/engine-life")"; exit 9; fi
@@ -296,6 +296,91 @@ fn a_refused_prompt_a_crash_and_a_stop_end_the_turn() {
     pump(&mut f.s, |s| s.active.is_none());
     assert!(read(&f, "pi-in").contains("\"type\":\"abort\""));
     assert!(f.s.conversation().unwrap().messages[5].error.is_none());
+}
+
+#[test]
+fn agent_mtp_toggle_restarts_the_server_and_unload_releases_it() {
+    let mut f = fixture();
+    f.s.models[0].model_type = "qwen4_moe".into();
+    let d = crate::defaults::Defaults::open(&format!("io.mlxl3.rune.test.{}", crate::store::uuid())).unwrap();
+    f.s.defaults = crate::defaults::Defaults::open(&d.domain);
+    std::fs::write(f.dir.join("has-head"), "").unwrap();
+    let args = f.dir.join("engine-args");
+    f.s.pi.fetch_override = Some(Arc::new(move |_, _| {
+        let args = std::fs::read_to_string(&args).unwrap();
+        let mtp = args.lines().last().unwrap().ends_with("--mtp-head /models/Qwen");
+        Ok(json!({"bridge": {"mtp_supported": true, "mtp_sampling_supported": true}, "api": {"mtp": mtp}}))
+    }));
+    assert!(f.s.load_model());
+    for (count, enabled) in [(1, false), (2, true), (3, false)] {
+        if count > 1 {
+            f.s.set_mtp_enabled(enabled);
+            assert!(matches!(f.s.engine, EngineState::Loading(_)), "the switch must restart the Agent server");
+            if enabled { assert_eq!(f.s.mtp_status(), crate::i18n::l("Activation en cours…", "Enabling…")); }
+        }
+        pump(&mut f.s, |s| matches!(s.engine, EngineState::Ready { .. }));
+        assert_eq!(read(&f, "engine-args").lines().count(), count);
+        assert_eq!(f.s.accel.mtp_active, Some(enabled));
+        assert_eq!(f.s.accel.mtp_enabled, enabled);
+        assert!(f.s.accel.mtp_error.is_none());
+        assert_eq!(d.bool_entry("studio.mtpEnabledByModel", "/models/Qwen"), Some(enabled));
+    }
+    f.s.eject();
+    pump(&mut f.s, |s| s.pi_gone());
+    assert!(!f.s.can_eject());
+    d.remove_domain();
+}
+
+#[test]
+#[ignore = "requires an Apple GPU, a Qwen4 checkpoint with MTP and the packaged engine and pi"]
+fn packaged_qwen4_agent_turns_with_and_without_mtp() {
+    let bundle = PathBuf::from(std::env::var_os("MLXL3_TEST_DESKTOP_APP").expect("path to the app bundle")).join("Contents/Resources");
+    let model = PathBuf::from(std::env::var_os("MLXL3_TEST_QWEN4").expect("path to a Qwen4 checkpoint"));
+    let mut f = fixture();
+    let d = crate::defaults::Defaults::open(&format!("io.mlxl3.rune.test.{}", crate::store::uuid())).unwrap();
+    f.s.defaults = crate::defaults::Defaults::open(&d.domain);
+    f.s.pi.fetch_override = None;
+    f.s.bridge_executable = Some(bundle.join("runtime/mlxl3"));
+    f.s.pi.executable_override = Some(bundle.join("pi/pi"));
+    f.s.models[0].model_type = "qwen4_moe".into();
+    f.s.models[0].path = model.to_str().unwrap().to_owned();
+    f.s.models[0].name = f.s.models[0].path.clone();
+    f.s.ws.model = Some(f.s.models[0].name.clone());
+    f.s.sampling.temperature = 1.0;
+    f.s.sampling.top_p = 0.95;
+    f.s.sampling.top_k = 20;
+    f.s.sampling.repetition_penalty = 1.0;
+    let start = Instant::now();
+    let wait = |s: &mut State, until: fn(&State) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(150);
+        while !until(s) {
+            assert!(Instant::now() < deadline, "timeout waiting for packaged Agent");
+            s.clock = start.elapsed().as_secs_f64();
+            for event in s.inbox.as_ref().unwrap().drain() { s.apply(event) }
+            s.pi_tick();
+            assert!(!matches!(s.engine, EngineState::Failed(_)), "{:?}", s.engine);
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    };
+    assert!(f.s.load_model());
+    for enabled in [false, true] {
+        if enabled { f.s.set_mtp_enabled(true) }
+        wait(&mut f.s, |s| matches!(s.engine, EngineState::Ready { .. }));
+        assert_eq!(f.s.accel.mtp_active, Some(enabled));
+        f.s.new_chat();
+        send(&mut f, "Without using tools, explain in three sentences why the Moon has phases.");
+        wait(&mut f.s, |s| s.active.is_none());
+        let msg = f.s.conversation().unwrap().messages.last().unwrap();
+        assert!(msg.error.is_none() && !msg.content.trim().is_empty(), "{:?}", msg.error);
+        assert!(msg.extra["parts"].as_array().unwrap().iter().any(|p| p["phase"] == "prefill"));
+        let stats = msg.stats.as_ref().unwrap();
+        assert!(stats["generated_tokens"].as_i64().unwrap() > 0 && stats["decode_tps"].as_f64().unwrap() > 0.0);
+        println!("Agent MTP={enabled} {stats}");
+    }
+    f.s.eject();
+    wait(&mut f.s, |s| s.pi_gone());
+    assert_eq!(f.s.engine, EngineState::Idle);
+    d.remove_domain();
 }
 
 #[test]

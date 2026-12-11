@@ -98,12 +98,13 @@ fn drafts_are_saved_open_one_first_and_restored_at_launch() {
     assert!(s.warning.is_none(), "{:?}", s.warning);
     assert_eq!(saved(&s), [(ids[1].clone(), "one".into()), (ids[0].clone(), String::new()), (ids[2].clone(), "two".into())]);
     // The next launch.
-    let ws = store::load(&path).unwrap().unwrap();
-    let mut t = State::default();
-    t.selected = ws.selected.clone();
-    t.ws = ws;
-    t.restore_drafts();
-    assert_eq!(t.selected.as_deref(), Some(ids[1].as_str()));
+    let before = std::fs::read(&path).unwrap();
+    let mut t = crate::open_history(path.clone(), false);
+    assert!(t.on_home() && t.ws.selected.is_none());
+    assert!(t.draft.text.is_empty() && t.pending_attachments().is_empty());
+    assert_eq!(t.history().len(), 3);
+    assert_eq!(std::fs::read(&path).unwrap(), before, "opening the app must not rewrite history");
+    t.select(ids[1].clone());
     assert_eq!((t.draft.text.as_str(), t.draft_text(&ids[2])), ("one", "two"));
     assert_eq!(t.attach.drafts[&ids[0]][0].text, "abc");
     // An empty composer everywhere saves an empty list.

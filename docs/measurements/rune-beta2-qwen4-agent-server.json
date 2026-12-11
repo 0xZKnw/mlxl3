@@ -1,0 +1,237 @@
+{
+  "status": "complete",
+  "sha256": "c5ed95809b69f6d86344244cbc832b355e8f89ad67d4b7bd2a5a690516a66704",
+  "model": "Qwen4-35B-A3B-EXL3-v2-12GB-0989dd0c",
+  "checkpoint": "9dbd905998147feb5f9ffb3bb1f794cbd6d842a1",
+  "context_length": 0,
+  "order": "ABBA",
+  "runs": [
+    {
+      "mtp": false,
+      "block": 0,
+      "rep": 0,
+      "warmup": true,
+      "ttft_s": 0.6674897079938091,
+      "total_s": 3.4178903329884633,
+      "decode_tok_s": 34.54042263395161,
+      "tokens": 96,
+      "prompt_tokens": 44,
+      "cached": 0
+    },
+    {
+      "mtp": false,
+      "block": 0,
+      "rep": 1,
+      "warmup": false,
+      "ttft_s": 0.2822964590159245,
+      "total_s": 3.020219417026965,
+      "decode_tok_s": 34.69783535071147,
+      "tokens": 96,
+      "prompt_tokens": 44,
+      "cached": 0
+    },
+    {
+      "mtp": false,
+      "block": 0,
+      "rep": 2,
+      "warmup": false,
+      "ttft_s": 0.28460299997823313,
+      "total_s": 3.0479804579808842,
+      "decode_tok_s": 34.378220653455465,
+      "tokens": 96,
+      "prompt_tokens": 44,
+      "cached": 0
+    },
+    {
+      "mtp": true,
+      "block": 1,
+      "rep": 0,
+      "warmup": true,
+      "ttft_s": 3.0771797080233227,
+      "total_s": 5.467668042023433,
+      "decode_tok_s": 39.740833974718576,
+      "tokens": 96,
+      "prompt_tokens": 44,
+      "cached": 0
+    },
+    {
+      "mtp": true,
+      "block": 1,
+      "rep": 1,
+      "warmup": false,
+      "ttft_s": 0.28859195800032467,
+      "total_s": 2.622768000001088,
+      "decode_tok_s": 40.69958661668456,
+      "tokens": 96,
+      "prompt_tokens": 44,
+      "cached": 0
+    },
+    {
+      "mtp": true,
+      "block": 1,
+      "rep": 2,
+      "warmup": false,
+      "ttft_s": 0.29246912500821054,
+      "total_s": 2.6113595830101985,
+      "decode_tok_s": 40.96786878059531,
+      "tokens": 96,
+      "prompt_tokens": 44,
+      "cached": 0
+    },
+    {
+      "mtp": true,
+      "block": 2,
+      "rep": 0,
+      "warmup": true,
+      "ttft_s": 3.1327053749992047,
+      "total_s": 5.512374832993373,
+      "decode_tok_s": 39.921510813554676,
+      "tokens": 96,
+      "prompt_tokens": 44,
+      "cached": 0
+    },
+    {
+      "mtp": true,
+      "block": 2,
+      "rep": 1,
+      "warmup": false,
+      "ttft_s": 0.28233370900852606,
+      "total_s": 2.572503333998611,
+      "decode_tok_s": 41.4816435269118,
+      "tokens": 96,
+      "prompt_tokens": 44,
+      "cached": 0
+    },
+    {
+      "mtp": true,
+      "block": 2,
+      "rep": 2,
+      "warmup": false,
+      "ttft_s": 0.2860864580143243,
+      "total_s": 2.60522341702017,
+      "decode_tok_s": 40.96351430694462,
+      "tokens": 96,
+      "prompt_tokens": 44,
+      "cached": 0
+    },
+    {
+      "mtp": false,
+      "block": 3,
+      "rep": 0,
+      "warmup": true,
+      "ttft_s": 0.5235186249774415,
+      "total_s": 3.2392418749805074,
+      "decode_tok_s": 34.98147316737548,
+      "tokens": 96,
+      "prompt_tokens": 44,
+      "cached": 0
+    },
+    {
+      "mtp": false,
+      "block": 3,
+      "rep": 1,
+      "warmup": false,
+      "ttft_s": 0.28040795799461193,
+      "total_s": 3.05806883299374,
+      "decode_tok_s": 34.20143936758652,
+      "tokens": 96,
+      "prompt_tokens": 44,
+      "cached": 0
+    },
+    {
+      "mtp": false,
+      "block": 3,
+      "rep": 2,
+      "warmup": false,
+      "ttft_s": 0.2866573340143077,
+      "total_s": 3.054122334026033,
+      "decode_tok_s": 34.32744406870457,
+      "tokens": 96,
+      "prompt_tokens": 44,
+      "cached": 0
+    }
+  ],
+  "conditions_before": {
+    "power": "Battery power, 85%, Low Power Mode off",
+    "memory": "The system has 25769803776 (1572864 pages with a page size of 16384).\nSystem-wide memory free percentage: 80%",
+    "swap": "vm.swapusage: total = 4096.00M  used = 2540.19M  free = 1555.81M  (encrypted)"
+  },
+  "logits": {
+    "shape": [
+      3,
+      248320
+    ],
+    "finite": true,
+    "sha256": "0bf88f17188630b4c96a6b1582478cb69cd94eb9d4c378d74acf55b7150d6a75",
+    "top1": [
+      2014,
+      16,
+      4
+    ]
+  },
+  "greedy": {
+    "matching": true,
+    "generated": 96,
+    "retokenized": 96,
+    "sha256": "1f83e4e91c749a6b149e31b66f730e02aa8880d127f7ad2bbd7c525ef9165500"
+  },
+  "conditions_after": {
+    "power": "Battery power, 83%, Low Power Mode off",
+    "memory": "The system has 25769803776 (1572864 pages with a page size of 16384).\nSystem-wide memory free percentage: 58%",
+    "swap": "vm.swapusage: total = 4096.00M  used = 2999.56M  free = 1096.44M  (encrypted)"
+  },
+  "hardware": "Apple M5, 24 GB",
+  "os": "macOS 27.2 (26B123)",
+  "engine_version": "2.0.65",
+  "transport": "Agent model server, /v1/chat/completions, streamed SSE. Decode = (completion_tokens - 1) / seconds from first non-empty reasoning or answer delta to DONE.",
+  "options": {
+    "temperature": 1,
+    "top_k": 20,
+    "top_p": 0.95,
+    "repetition_penalty": 1,
+    "presence_penalty": 0,
+    "max_tokens": 96,
+    "seeds": [
+      42,
+      43,
+      44
+    ],
+    "MLXL3_NATIVE_QWEN_PROFILE": "reference",
+    "MLXL3_QWEN4_PREFIX_STORE": "0"
+  },
+  "prompt": "Write a long, numbered field guide to observing the Moon with a telescope. Give detailed explanations for each observation.",
+  "desktop_agent_smoke": {
+    "protocol": "Fresh conversation, bundled pi 1.8.0 and server, one sampled response per mode. Output lengths and agent prompts differ. A functional check only.",
+    "user_prompt": "Without using tools, explain in three sentences why the Moon has phases.",
+    "runs": [
+      {
+        "mtp": false,
+        "ttft_seconds": 7.253071125,
+        "prefill_tps": 422.86872038431306,
+        "decode_tps": 30.885273129639955,
+        "prompt_tokens": 2958,
+        "generated_tokens": 104,
+        "cached_prompt_tokens": 0,
+        "evaluated_prompt_tokens": 2958,
+        "elapsed_seconds": 10.587993875,
+        "tool_rounds": 0,
+        "context_used": 3062,
+        "context_limit": 262144
+      },
+      {
+        "mtp": true,
+        "ttft_seconds": 9.884486082999999,
+        "prefill_tps": 305.6786022370872,
+        "decode_tps": 32.622591488168034,
+        "prompt_tokens": 2960,
+        "generated_tokens": 106,
+        "cached_prompt_tokens": 0,
+        "evaluated_prompt_tokens": 2960,
+        "elapsed_seconds": 13.1031145,
+        "tool_rounds": 0,
+        "context_used": 3066,
+        "context_limit": 262144
+      }
+    ]
+  }
+}

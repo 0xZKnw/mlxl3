@@ -21,6 +21,7 @@ pub struct Part {
     pub id: String,
     pub kind: PartKind,
     pub text: String,
+    pub phase: Option<String>,
     pub tool_id: Option<String>,
     pub elapsed: Option<f64>,
     pub interrupted: bool,
@@ -35,6 +36,7 @@ impl Part {
             "thinking" => PartKind::Thinking, "answer" => PartKind::Answer, "tool" => PartKind::Tool, "processing" => PartKind::Processing, _ => return None,
         };
         Some(Part { id: o.get("id")?.as_str()?.to_string(), kind, text: o.get("text")?.as_str()?.to_string(),
+            phase: o.get("phase").and_then(Value::as_str).map(String::from),
             tool_id: o.get("toolID").and_then(Value::as_str).map(String::from), elapsed: o.get("elapsed").and_then(Value::as_f64),
             interrupted: o.get("interrupted").and_then(Value::as_bool) == Some(true), started: o.get("_clock").and_then(Value::as_f64) })
     }
@@ -55,13 +57,13 @@ pub fn parts(m: &Message, thought_for: Option<f64>) -> Vec<Part> {
     }
     let mut out = vec![];
     if !m.thinking.is_empty() {
-        out.push(Part { id: format!("{}-thinking", m.id), kind: PartKind::Thinking, text: m.thinking.clone(), tool_id: None, elapsed: thought_for, interrupted: false, started: None });
+        out.push(Part { id: format!("{}-thinking", m.id), kind: PartKind::Thinking, text: m.thinking.clone(), phase: None, tool_id: None, elapsed: thought_for, interrupted: false, started: None });
     }
     for a in activities(m) {
-        out.push(Part { id: format!("{}-tool-{}", m.id, a.id), kind: PartKind::Tool, text: String::new(), tool_id: Some(a.id), elapsed: None, interrupted: false, started: None });
+        out.push(Part { id: format!("{}-tool-{}", m.id, a.id), kind: PartKind::Tool, text: String::new(), phase: None, tool_id: Some(a.id), elapsed: None, interrupted: false, started: None });
     }
     if !m.content.is_empty() {
-        out.push(Part { id: m.id.clone(), kind: PartKind::Answer, text: m.content.clone(), tool_id: None, elapsed: None, interrupted: false, started: None });
+        out.push(Part { id: m.id.clone(), kind: PartKind::Answer, text: m.content.clone(), phase: None, tool_id: None, elapsed: None, interrupted: false, started: None });
     }
     out
 }
@@ -209,7 +211,10 @@ pub fn thinking(s: &State, part: &Part, streaming: bool, p: &Palette) -> El {
     let id = part.id.clone();
     let head = line(format!("thinking-{}", part.id), label.clone(), p)
         .child(activity_icon(glyphs::BRAIN, p.quiet())).child(title(label, p)).child(chevron(open, p))
-        .on_press(move |s: &mut State| toggle(s, &id, open));
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            toggle(s, &id, open);
+            tx.invalidate_memos_by_prefix("msg-");
+        });
     let mut c = col().w_full().gap(4.0).child(head);
     if open {
         let sc = text_scale();
@@ -230,18 +235,23 @@ pub fn thinking(s: &State, part: &Part, streaming: bool, p: &Palette) -> El {
 /// Whether a reading row stays in a finished reply.
 pub fn processing_shown(live: bool, interrupted: bool, elapsed: f64) -> bool { live || interrupted || elapsed >= 1.0 }
 
-/// `PrefillActivityRow`: live, what is read and for how long; done, only when it took a
-/// second or more or was interrupted.
+/// Keep a reported phase even when it completed between two displayed frames.
 pub fn processing(s: &State, part: &Part, live: bool, started: Option<f64>, p: &Palette) -> Option<El> {
     let elapsed = part.elapsed.or_else(|| started.map(|t| (s.clock - t).max(0.0))).unwrap_or(0.0);
-    if !processing_shown(live, part.interrupted, elapsed) { return None }
-    let label = if live { localized_progress(&part.text) } else if part.interrupted {
+    if part.phase.is_none() && !processing_shown(live, part.interrupted, elapsed) { return None }
+    let progress = localized_progress(&part.text);
+    let reading = matches!(part.phase.as_deref(), None | Some("prefill"));
+    let label = if live || !reading { progress } else if part.interrupted {
         l("Lecture du contexte interrompue", "Context reading interrupted").into()
-    } else { l("Contexte lu", "Read the context").into() };
+    } else {
+        let done = l("Contexte lu", "Read the context");
+        progress.split_once(" · ").map_or_else(|| done.into(), |(_, detail)| format!("{done} · {detail}"))
+    };
+    let time = if !live && elapsed < 1.0 { "< 1 s".into() } else { duration(elapsed) };
     Some(row().items_center().gap(SPACING).py(3.0)
         .child(activity_icon(if part.interrupted { glyphs::STOP } else { glyphs::READING }, p.quiet()))
         .child(title(label, p).max_lines(2).shrink())
-        .child(meta(duration(elapsed), p.quiet(), 400.0)))
+        .child(meta(time, p.quiet(), 400.0)))
 }
 
 /// `ToolCallRow`: one line, the arguments and the result under it on click.
@@ -272,7 +282,10 @@ pub fn tool(s: &State, activity: &ToolActivity, elapsed: Option<f64>, key: &str,
     }
     if expandable {
         let k = key.to_string();
-        head = head.child(chevron(open, p)).on_press(move |s: &mut State| toggle(s, &k, open));
+        head = head.child(chevron(open, p)).on_press(move |s: &mut State, tx: &mut Tx| {
+            toggle(s, &k, open);
+            tx.invalidate_memos_by_prefix("msg-");
+        });
     } else {
         head = head.hover_fill(Color::TRANSPARENT).press_fill(Color::TRANSPARENT).focusable(false);
     }
@@ -302,7 +315,10 @@ fn section(s: &State, key: &str, heading: &str, body: &str, lines: usize, p: &Pa
         head = head.child(el().key(format!("{key}-all")).role("button").focusable(true).px(7.0).h(22.0).radius(6.0).center()
             .hover_fill(p.c(0.075)).press_fill(p.c(0.11))
             .child(text(if full { l("Réduire", "Show less") } else { l("Tout afficher", "Show all") }).font(style(11.0 * sc, 500.0)).color(p.secondary()))
-            .on_press(move |s: &mut State| { if !s.expanded.remove(&k) { s.expanded.insert(k.clone()); } }));
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if !s.expanded.remove(&k) { s.expanded.insert(k.clone()); }
+                tx.invalidate_memos_by_prefix("msg-");
+            }));
     }
     let (k, copy) = (key.to_string(), body.to_string());
     head = head.child(el().key(format!("{key}-copy")).role("button").label(l("Copier", "Copy")).help(l("Copier", "Copy")).focusable(true)

@@ -48,6 +48,8 @@ jobs:
           kani-version: '0.68.0'
           command: kani
           args: --harness supported_names_only apps/MLXL3Rune/src/model_format.rs
+      - name: Verify Agent MTP selection and unload availability
+        run: kani --harness agent_model_controls apps/MLXL3Rune/src/model_controls.rs
 
   rune-tests:
     runs-on: xcode-27
