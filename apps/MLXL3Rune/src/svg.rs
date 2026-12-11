@@ -633,7 +633,7 @@ impl State {
 /// `CLICommand.output(arguments, onLine:)` for `mlxl3 svg`: each line that decodes as an
 /// event is handed over, and the last line is the result. A failure carries the stderr tail.
 fn run_engine(exe: Option<PathBuf>, overridden: bool, args: &[String], job: u64, run: &Run, inbox: &Option<Inbox>) -> Result<Vec<u8>, Option<String>> {
-    let exe = exe.ok_or_else(|| Some(l("Runtime MLXL3 introuvable. Réinstalle MLXL3 Desktop depuis le DMG.", "MLXL3 runtime not found. Reinstall MLXL3 Desktop from the DMG.").to_string()))?;
+    let exe = exe.ok_or_else(|| Some(l("Runtime Trellis introuvable. Réinstalle Trellis Desktop depuis le DMG.", "Trellis runtime not found. Reinstall Trellis Desktop from the DMG.").to_string()))?;
     let mut child = {
         let mut g = run.inner.lock().unwrap();
         if g.cancelled { return Err(None) }

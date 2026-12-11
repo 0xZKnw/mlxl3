@@ -279,7 +279,7 @@ impl State {
     }
 
     pub fn lab_export(&mut self) {
-        let Some(path) = crate::macos::save_panel("MLXL3-Lab.json", None, "public.json") else { return };
+        let Some(path) = crate::macos::save_panel("Trellis-Lab.json", None, "public.json") else { return };
         let text = crate::tool_call::foundation_pretty(&Value::Array(self.lab.samples.clone()));
         if let Err(e) = std::fs::write(&path, text) { self.warning = Some(e.to_string()) }
     }
@@ -716,7 +716,7 @@ fn hardware_page(s: &State, p: &Palette) -> El {
     let part = |title: &str, value: String, c: rune::Color| row().gap(7.0).center_y().child(el().size(7.0, 7.0).radius(3.5).fill(c))
         .child(text(title.to_string()).font(style(12.0, 400.0)).color(p.secondary())).child(text(value).font(style(13.0, 500.0)).color(p.ink));
     let memory = card(p, 18.0).radius(13.0).gap(12.0)
-        .child(row().w_full().center_y().child(text(l("Mémoire utilisée par MLXL3", "Memory used by MLXL3")).font(style(12.0, 500.0)).color(p.secondary())).child(el().grow(1.0))
+        .child(row().w_full().center_y().child(text(l("Mémoire utilisée par Trellis", "Memory used by Trellis")).font(style(12.0, 500.0)).color(p.secondary())).child(el().grow(1.0))
             .child(text(ls(format!("sur {} de mémoire unifiée", bytes(Some(hw.memory))), format!("of {} unified memory", bytes(Some(hw.memory))))).font(style(12.0, 400.0)).color(p.quiet())))
         .child(bar)
         .child(row().gap(22.0)
@@ -735,7 +735,7 @@ fn hardware_page(s: &State, p: &Palette) -> El {
             reading(l("Budget GPU conseillé", "Recommended GPU budget"), bytes(gpu.map(|g| g.1))),
         ], p))
         .child(crate::settings::section(l("Logiciels", "Software"), icon::BOX, None, vec![
-            reading("macOS", hw.system.clone()), reading("MLXL3 Studio", env!("CARGO_PKG_VERSION").into()), reading(l("Moteur", "Runtime"), runtime),
+            reading("macOS", hw.system.clone()), reading("Trellis Studio", env!("CARGO_PKG_VERSION").into()), reading(l("Moteur", "Runtime"), runtime),
         ], p))
         .child(crate::settings::section(l("État actuel", "Current status"), icon::PULSE, None, vec![
             reading(l("État thermique", "Thermal state"), thermal.into()),

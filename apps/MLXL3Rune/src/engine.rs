@@ -156,6 +156,7 @@ pub fn executable() -> Option<PathBuf> {
     let bundled = crate::engine_store::bundled_version(resources.as_deref(), Some(&app_version));
     if let Some(managed) = crate::engine_store::resolve(&app_version, &crate::engine_store::root(), &bundled) { candidates.push(managed) }
     if let Some(r) = &resources { candidates.push(r.join("runtime/mlxl3")) }
+    candidates.push(PathBuf::from("/Applications/Trellis Desktop.app/Contents/Resources/runtime/mlxl3"));
     candidates.push(PathBuf::from("/Applications/MLXL3 Desktop.app/Contents/Resources/runtime/mlxl3"));
     candidates.into_iter().find(|p| is_executable(p))
 }
@@ -238,7 +239,7 @@ pub fn list_models(inbox: &Inbox) {
     let inbox = inbox.clone();
     std::thread::spawn(move || {
         let result = (|| {
-            let exe = executable().ok_or("MLXL3 runtime not found. Install MLXL3 Desktop or set MLXL3_EXECUTABLE.")?;
+            let exe = executable().ok_or("Trellis runtime not found. Install Trellis Desktop or set MLXL3_EXECUTABLE.")?;
             let out = Command::new(exe).args(["list", "--json"]).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
             if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
             serde_json::from_slice::<Vec<LocalModel>>(&out.stdout).map_err(|e| format!("{} {e}", crate::i18n::l("La commande mlxl3 a renvoyé une réponse illisible.", "The mlxl3 command returned an unreadable response.")))
@@ -298,7 +299,7 @@ fn run_program(exe: Option<PathBuf>, op: String, args: Vec<String>, lines: bool,
     let (inbox, h) = (inbox.clone(), handle.clone());
     std::thread::spawn(move || {
         let result = (|| -> Result<Vec<u8>, String> {
-            let exe = exe.ok_or(crate::i18n::l("Runtime MLXL3 introuvable. Réinstalle MLXL3 Desktop depuis le DMG.", "MLXL3 runtime not found. Reinstall MLXL3 Desktop from the DMG."))?;
+            let exe = exe.ok_or(crate::i18n::l("Runtime Trellis introuvable. Réinstalle Trellis Desktop depuis le DMG.", "Trellis runtime not found. Reinstall Trellis Desktop from the DMG."))?;
             let mut child = {
                 let mut g = h.inner.lock().unwrap();
                 if g.0 { return Err(String::new()) }
@@ -389,7 +390,7 @@ impl Bridge {
     /// executed is disabled and the next executable (the bundled one) is tried once.
     pub fn start_in(model: &str, context_length: u32, inbox: &Inbox, root: &std::path::Path, find: fn() -> Option<PathBuf>) -> Result<Bridge, String> {
         let args = ["bridge".into(), model.into(), "--context-length".into(), context_length.to_string()];
-        let missing = || "MLXL3 runtime not found. Install MLXL3 Desktop or set MLXL3_EXECUTABLE.".to_string();
+        let missing = || "Trellis runtime not found. Install Trellis Desktop or set MLXL3_EXECUTABLE.".to_string();
         let exe = find().ok_or_else(missing)?;
         match Bridge::spawn(&exe, &args, inbox, Some(root)) {
             Err(e) if crate::engine_store::is_executable_launch_failure(&e) && crate::engine_store::reject(&exe, root) => {
@@ -462,7 +463,7 @@ impl Bridge {
             }
             let message = (!asked).then(|| {
                 let t = String::from_utf8_lossy(&tail.lock().unwrap()).trim().to_string();
-                if t.is_empty() { crate::i18n::l("Le moteur MLXL3 s’est arrêté de façon inattendue.", "The MLXL3 engine stopped unexpectedly.").to_string() } else { t }
+                if t.is_empty() { crate::i18n::l("Le moteur Trellis s’est arrêté de façon inattendue.", "The Trellis engine stopped unexpectedly.").to_string() } else { t }
             });
             inbox.push(Event::Exited { pid, message });
         })?;
@@ -473,7 +474,7 @@ impl Bridge {
     pub fn pid(&self) -> u32 { self.child.id() }
 
     pub fn send(&mut self, request: &Value) -> Result<(), String> {
-        let stdin = self.stdin.as_mut().ok_or(crate::i18n::l("Le moteur MLXL3 n’est pas prêt.", "The MLXL3 engine is not ready."))?;
+        let stdin = self.stdin.as_mut().ok_or(crate::i18n::l("Le moteur Trellis n’est pas prêt.", "The Trellis engine is not ready."))?;
         let mut line = serde_json::to_vec(request).map_err(|e| e.to_string())?;
         line.push(b'\n');
         stdin.write_all(&line).and_then(|_| stdin.flush()).map_err(|e| e.to_string())

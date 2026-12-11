@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory(prefix="mlxl3-agent-preview-") as directory:
     check("% of the picture changed since the previous snapshot" in playing and "% of the picture changed" in moved, "changes measured")
     check("ReferenceError: Can't find variable: boom at game.html:" in played and "Script error." not in played,
           "an error in a key handler, with its line")
-    check("Storage is unavailable in the MLXL3 preview" in played and "every access was caught" in played,
+    check("Storage is unavailable in the Trellis preview" in played and "every access was caught" in played,
           "storage refused as in the app's preview, caught by the page")
     check("Visible text at the end: hi Ana" in played, "typed text reached the field")
     check(rows[1]["result"]["isError"] is False and "Steps (" not in plain and re.search(r"\nRendered page at 2(\.\d)? s, \d+ frames so far:", plain)

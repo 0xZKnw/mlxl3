@@ -1,10 +1,8 @@
-//! Throwaway prototype: MLXL3 Desktop's Chat on Rune, end to end, to judge the framework on the
-//! real thing. Design: the Mac app at main 62754f63a (Desktop 2.5.20), Graphite style (default
-//! since 2.1); the 2.0 Aurora ASCII style is a setting.
+//! Trellis Desktop for macOS, built with Rune. Graphite and Aurora are available in Settings.
 //!
 //! - Engine: the installed `mlxl3` (or `MLXL3_EXECUTABLE`), driven over the same bridge protocol
 //!   as the app; models from `mlxl3 list --json`, loaded at launch like the app does.
-//! - History: MLXL3 Desktop's file format; the prototype keeps its own copy (see `store`).
+//! - History: the packaged app opens the existing Desktop workspace (see `store`).
 //!
 //! `cargo run --release` opens the window. Headless (debug builds): `cargo run -- --snap
 //! target/s.png --scene chat --size 1180x780 --scale 2`, `--tree`, `--list-scenes`.
@@ -37,6 +35,7 @@ mod image;
 mod image_store;
 mod image_view;
 mod models;
+mod model_format;
 mod models_view;
 mod server;
 mod server_view;
@@ -586,7 +585,7 @@ impl State {
 
     /// The engine's failure, or that it is not ready.
     fn engine_error(&self) -> String {
-        match &self.engine { EngineState::Failed(e) => e.clone(), _ => i18n::l("Le moteur MLXL3 n’est pas prêt.", "The MLXL3 engine is not ready.").into() }
+        match &self.engine { EngineState::Failed(e) => e.clone(), _ => i18n::l("Le moteur Trellis n’est pas prêt.", "The Trellis engine is not ready.").into() }
     }
 
     /// `currentProject?.instructions`: the project chosen in the sidebar.
@@ -832,7 +831,7 @@ impl State {
         if self.pi.active { return self.send_to_pi() }
         let Some(a) = self.active.clone() else { return };
         let request = self.generate_request(&a);
-        let sent = match self.bridge.as_mut() { Some(b) => b.send(&request), None => Err(i18n::l("Le moteur MLXL3 n’est pas prêt.", "The MLXL3 engine is not ready.").into()) };
+        let sent = match self.bridge.as_mut() { Some(b) => b.send(&request), None => Err(i18n::l("Le moteur Trellis n’est pas prêt.", "The Trellis engine is not ready.").into()) };
         if let Err(e) = sent { self.fail_active(e) }
     }
 
@@ -1334,9 +1333,9 @@ fn demo_workspace(s: &mut State) {
     if let Some(d) = scene_domain.and_then(|d| defaults::Defaults::open(&d)) { s.load_preferences(d) }
     s.startup = false;
     s.ws = Workspace::default();
-    let mut c = Conversation::new("Rune for MLXL3 Desktop");
+    let mut c = Conversation::new("Rune for Trellis Desktop");
     c.updated_at = Some(store::iso8601(1_796_900_000));
-    c.messages.push(Message::new("user", "Could Rune replace SwiftUI and the Tauri webview for MLXL3 Desktop?"));
+    c.messages.push(Message::new("user", "Could Rune replace SwiftUI and the Tauri webview for Trellis Desktop?"));
     let mut a = Message::new("assistant", DEMO_ANSWER);
     a.thinking = "Compare rendering, text, memory and the cost of two front ends.".into();
     a.stats = Some(serde_json::json!({"decode_tps": 61.4, "prefill_tps": 1840.2, "generated_tokens": 642, "ttft_seconds": 0.21,
@@ -1474,7 +1473,7 @@ fn scene_remember(s: &mut State) {
 fn scene_settings_privacy(s: &mut State) { scene_settings_tab(s, settings::Tab::Privacy) }
 fn scene_settings_updates(s: &mut State) { scene_settings_tab(s, settings::Tab::Updates) }
 fn demo_release(tag: &str, asset: &str) -> updater::Release {
-    updater::Release { version: tag.trim_start_matches("engine-").trim_start_matches('v').into(), tag: tag.into(), title: format!("MLXL3 {tag}"),
+    updater::Release { version: tag.trim_start_matches("engine-").trim_start_matches('v').into(), tag: tag.into(), title: format!("Trellis {tag}"),
         notes: "## What's new\n- Faster prefill on long prompts\n- Fix: the menu bar shows the last decode speed".into(),
         page_url: format!("https://github.com/0xZKnw/mlxl3/releases/tag/{tag}"),
         asset: updater::Asset { name: asset.into(), download_url: String::new(), size: 412_000_000, digest: None } }
@@ -1615,7 +1614,7 @@ fn scene_server_online(s: &mut State) {
     s.serve.network = true;
     s.serve.context = TextEdit::new("32768");
     s.serve.server = server::LocalServer::demo(8000, "6F1C2A9E-4B7D-4E21-9A3C-5D8E7F102B44",
-        "MLXL3 serve: Qwen3.6-35B-A3B-EXL3-4bpw, context 32768\n{\"type\":\"ready\",\"port\":8000}\n");
+        "Trellis serve: Qwen3.6-35B-A3B-EXL3-4bpw, context 32768\n{\"type\":\"ready\",\"port\":8000}\n");
     s.serve.server.which = server::Which::Chat;
     s.serve.show_log = true;
 }
@@ -1845,7 +1844,7 @@ fn scene_models_detail(s: &mut State) {
     s.lib.detail = Some(models::HubDetails { id: "0xzknw/LFM3-1.7B-EXL3-8bpw".into(), revision: "19aa14c461813d7a5abc462bdf2af2d90f7b771f".into(),
         commit: "19aa14c461813d7a5abc462bdf2af2d90f7b771f".into(), branches: vec!["main".into()],
         variants: vec![models::HubVariant { id: String::new(), label: "8 bpw".into(), size_bytes: 1_840_000_000, preview: Some(preview) }],
-        readme: "---\nlicense: other\n---\n# LFM3 1.7B EXL3\n\nAn **8 bpw** EXL3 build for MLXL3.\n\n| Variant | Size |\n|---|---|\n| 8 bpw | 1.8 GB |\n\nSee the [original model](https://huggingface.co/LiquidAI) and [files](config.json).".into(),
+        readme: "---\nlicense: other\n---\n# LFM3 1.7B EXL3\n\nAn **8 bpw** EXL3 build for Trellis.\n\n| Variant | Size |\n|---|---|\n| 8 bpw | 1.8 GB |\n\nSee the [original model](https://huggingface.co/LiquidAI) and [files](config.json).".into(),
         gated: false, downloads: 3_310, likes: 12 });
     s.lib.variant_id = String::new();
     s.lib.advice_open = true;
@@ -1884,8 +1883,8 @@ fn scene_models_light_en(s: &mut State) { scene_models(s); s.theme = Theme::Ligh
 fn scene_search(s: &mut State) { scene_chat(s); s.search = TextEdit::new("tuning") }
 fn scene_error(s: &mut State) {
     scene_chat(s);
-    s.engine = EngineState::Failed("MLXL3 runtime not found. Install MLXL3 Desktop or set MLXL3_EXECUTABLE.".into());
-    s.ws.conversations[0].messages[1].error = Some("The MLXL3 engine stopped unexpectedly.".into());
+    s.engine = EngineState::Failed("Trellis runtime not found. Install Trellis Desktop or set MLXL3_EXECUTABLE.".into());
+    s.ws.conversations[0].messages[1].error = Some("The Trellis engine stopped unexpectedly.".into());
 }
 
 /// A reply with an HTML block showing « Aperçu » (the page itself needs a window: white here).
@@ -1911,7 +1910,7 @@ fn scene_lab_sites(s: &mut State) {
 }
 fn scene_code_fullscreen(s: &mut State) {
     scene_chat(s);
-    s.fullscreen_code = Some((Some("rust".into()), "fn main() {\n    println!(\"MLXL3\");\n}\n".into()));
+    s.fullscreen_code = Some((Some("rust".into()), "fn main() {\n    println!(\"Trellis\");\n}\n".into()));
 }
 
 /// The generation inspector over a task with a recorded context and a catalog model.
@@ -2153,7 +2152,7 @@ fn main() {
             include_bytes!("../../../apps/MLXL3Studio/Resources/Fonts/OpenMonoNerd-Regular.ttf"),
         ],
         families: ("Schibsted Grotesk", "OpenMono"),
-        ..AppSpec::new("MLXL3", (1180.0, 780.0), initial, view::view)
+        ..AppSpec::new("Trellis", (1180.0, 780.0), initial, view::view)
     };
     // Unsteered motion (the textures, a growing reply) at most 30 fps, as SwiftUI's Graphite
     // texture; input keeps the display's rate. (UI-RUNE-FIX F1: the environment variable is
@@ -2959,7 +2958,7 @@ mod tests {
         s.bridge = None;
         s.engine = EngineState::Ready { model: s.models[0].name.clone(), context_limit: None, info: engine::ReadyInfo { accel: demo_caps(), ..Default::default() } };
         s.tune_mtp();
-        assert_eq!((s.tuning(), s.accel.mtp_error.as_deref()), (false, Some("Le moteur MLXL3 n’est pas prêt.")));
+        assert_eq!((s.tuning(), s.accel.mtp_error.as_deref()), (false, Some("Le moteur Trellis n’est pas prêt.")));
         let _ = std::fs::remove_file(file);
     }
 

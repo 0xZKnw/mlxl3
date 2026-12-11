@@ -56,7 +56,7 @@ pub struct HubModelPreview {
     pub recurrent_bytes: Option<u64>,
 }
 
-/// `HubVariant`: one EXL3 checkpoint folder of a repository.
+/// `HubVariant`: one checkpoint variant of a repository.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct HubVariant {
     pub id: String,
@@ -93,6 +93,7 @@ pub struct Recommended {
     pub title: &'static str,
     pub parameters: &'static str,
     pub quantization: &'static str,
+    pub format: &'static str,
     pub symbol: &'static str,
     pub revision: &'static str,
     pub preferred_variant: Option<&'static str>,
@@ -101,7 +102,7 @@ pub struct Recommended {
 
 const fn rec(id: &'static str, title: &'static str, parameters: &'static str, quantization: &'static str, symbol: &'static str,
     revision: &'static str, preferred_variant: Option<&'static str>, choices: &'static [Choice]) -> Recommended {
-    Recommended { id, title, parameters, quantization, symbol, revision, preferred_variant, choices }
+    Recommended { id, title, parameters, quantization, format: "EXL3", symbol, revision, preferred_variant, choices }
 }
 const fn ch(id: &'static str, label: &'static str, revision: &'static str) -> Choice { Choice { id, label, revision } }
 
@@ -151,6 +152,12 @@ pub static FAMILIES: &[(&str, &[Recommended])] = &[
     ]),
     ("MiniCPM", &[
         rec("0xzknw/MiniCPM5-15B-A2.5B-EXL3-4.55bpw", "MiniCPM5", "15B · A2.5B", "4.55 bpw", "cpu", "abdd8e725185ac63e04c74388adab657aa088679", Some(""), &[]),
+    ]),
+    ("QTIP · GLQ · EXLR8 · FITQ", &[
+        Recommended { format: "QTIP", ..rec("relaxml/Llama-2-7b-QTIP-2Bit", "Llama 2", "7B · Base", "2 bpw", "square.stack.3d.up", "392a351a81d19c2af0ab0da9203e641cd8e441f9", Some(""), &[]) },
+        Recommended { format: "GLQ", ..rec("xv0y5ncu/SmolLM2-360M-Instruct-GLQ-trellis-3inst-6bpw", "SmolLM2", "360M · Instruct", "6 bpw · 3inst", "square.stack.3d.up", "533a7d32edc76fb99ea6dcad6beeca08c1c863b4", Some(""), &[]) },
+        Recommended { format: "EXLR8", ..rec("kindlingai/qwen3.8-27b-exlr8-bit235", "Qwen3.8", "27B", "bit235", "square.stack.3d.up", "f107b46b49451e785425f5bc4eee62289b5d5a1e", Some("manifests/exlr8-manifest-bit235.json"), &[]) },
+        Recommended { format: "FITQ", ..rec("needmorevramog/LFM3-1.7B-FITQ-4.0bpw", "LFM3", "1.7B", "4 bpw", "waveform.path", "a2b4aa06efc6cc295d91a09062fb2ba54291fbfc", Some(""), &[]) },
     ]),
 ];
 
@@ -1110,6 +1117,23 @@ mod flow_tests {
         if let Some((op, ..)) = s.lib.detail_op.clone() { s.apply(Event::InstallDone { op, result: ok(&details("org/m", &[("", 1000)])) }) }
         s.hub_download();
         s.lib.download_op.clone().unwrap()
+    }
+
+    #[test]
+    fn native_format_cards_open_the_pinned_variant_for_download() {
+        for (format, folder) in [("QTIP", ""), ("GLQ", ""), ("EXLR8", "manifests/exlr8-manifest-bit235.json"), ("FITQ", "")] {
+            let card = FAMILIES.iter().flat_map(|(_, cards)| cards.iter()).find(|m| m.format == format).unwrap();
+            let mut s = state();
+            s.hub_open(card.id, Some(card.revision), card.preferred_variant);
+            let (op, _, preferred) = s.lib.detail_op.clone().unwrap();
+            assert_eq!(preferred.as_deref(), Some(folder));
+            let mut response: serde_json::Value = serde_json::from_str(&details(card.id, &[("other", 2), (folder, 100)])).unwrap();
+            response["commit"] = card.revision.into();
+            s.apply(Event::InstallDone { op, result: ok(&response.to_string()) });
+            assert_eq!(s.lib.variant_id, folder);
+            s.hub_download();
+            assert_eq!(s.lib.downloading.as_deref(), Some(card.id));
+        }
     }
 
     #[test]

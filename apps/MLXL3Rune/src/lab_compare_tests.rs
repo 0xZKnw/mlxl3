@@ -44,6 +44,21 @@ echo '{{"type":"ready","model":"'$2'","context_limit":32768,"version":"2.5.20","
     Fixture { s, dir, log }
 }
 
+#[test]
+fn comparison_recognizes_installed_trellis_models_and_skips_unknown_formats() {
+    let mut f = fixture("");
+    let cases = [("llama", "qTiP"), ("llama", "GLQ"), ("qwen3_5", "EXLR8"), ("lfm3", "FITQ"),
+                 ("qwen3", "EXL3"), ("llama", "GGUF"), ("unknown", "QTIP")];
+    f.s.models = cases.iter().enumerate().map(|(i, (family, format))| {
+        let mut m = model(&format!("format-{i}"), &f.dir);
+        m.model_type = (*family).into();
+        m.format = (*format).into();
+        m
+    }).collect();
+    let selected: Vec<_> = f.s.comparison_models().into_iter().map(|m| m.name).collect();
+    assert_eq!(selected, ["format-0", "format-1", "format-2", "format-3", "format-4"]);
+}
+
 const ANSWER: &str = r#"read line
 echo "$line" >> LOG
 rid=$(printf '%s' "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')

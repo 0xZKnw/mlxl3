@@ -205,11 +205,11 @@ pub fn memory(bytes: Option<u64>) -> String {
 
 impl Card {
     pub fn hardware_text(&self) -> String { format!("{} · {}", self.chip.as_deref().unwrap_or(MISSING), memory(self.memory)) }
-    pub fn engine_text(&self) -> String { format!("MLXL3 engine {}", self.engine.as_deref().unwrap_or(MISSING)) }
+    pub fn engine_text(&self) -> String { format!("Trellis engine {}", self.engine.as_deref().unwrap_or(MISSING)) }
 
     /// Every string the card draws, for the privacy check.
     pub fn all_text(&self) -> Vec<String> {
-        let mut t = vec![self.hardware_text(), self.engine_text(), PROJECT_URL.into(), "MLXL3".into()];
+        let mut t = vec![self.hardware_text(), self.engine_text(), PROJECT_URL.into(), "Trellis".into()];
         for e in &self.entries {
             t.extend([e.model.clone(), e.detail.clone().unwrap_or_default(), bits(e.bits).unwrap_or_default(), speed(e.decode_tps), speed(e.prefill_tps),
                 duration(e.first_token_seconds), tokens(e.prompt_tokens), tokens(e.output_tokens), drafter_text(e)]);
@@ -221,7 +221,7 @@ impl Card {
     pub fn file_name(&self) -> String {
         let model = if self.entries.len() == 1 { self.entries[0].model.clone() } else { "comparison".into() };
         let safe: String = model.chars().map(|c| if c.is_alphanumeric() || "._-".contains(c) { c } else { '-' }).take(60).collect();
-        format!("MLXL3-benchmark-{safe}.png")
+        format!("Trellis-benchmark-{safe}.png")
     }
 
     /// The card as JSON, for the headless renderer.
@@ -301,7 +301,7 @@ pub fn view(card: &Card) -> El {
         col().child(pair)
     };
     let header = row().w_full().gap(14.0).center_y()
-        .child(text("MLXL3").font(font(26.0, 600.0).tracking(-0.5)).color(ink))
+        .child(text("Trellis").font(font(26.0, 600.0).tracking(-0.5)).color(ink))
         .child(text(if card.entries.len() == 1 { "LOCAL BENCHMARK" } else { "LOCAL COMPARISON" }).font(font(13.0, 600.0).tracking(2.2)).color(quiet).pl(8.0))
         .child(el().grow(1.0))
         .child(text("EXL3 · Apple silicon").font(font(14.0, 400.0)).color(quiet));

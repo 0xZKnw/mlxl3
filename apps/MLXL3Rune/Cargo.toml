@@ -1,14 +1,17 @@
-# Throwaway prototype: MLXL3 Desktop's chat screen rebuilt on Rune (github.com/anomalyco/rune).
+# Trellis Desktop for macOS, using Rune (github.com/anomalyco/rune).
 # Its own workspace on purpose: Rune's [patch.crates-io] (winit, wgpu-hal, naga, parley, accesskit)
 # must stay out of the engine's workspace.
 [workspace]
 
 [package]
 name = "mlxl3-rune-prototype"
-version = "0.0.1"
+version = "3.0.0-beta.1"
 edition = "2024"
 license = "MIT"
 publish = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "6365b8198c58fc295ca0a532d671b5c98f9c8cb3", features = ["tooling"] }

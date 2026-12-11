@@ -144,7 +144,7 @@ fn a_link_opens_its_repository_in_models_and_an_unusable_one_says_why() {
     let mut s = state();
     s.page = Page::Settings;
     s.lib.query = TextEdit::new("old search");
-    s.handle_open_url("mlxl3://models/download?repo=org/Model-EXL3&revision=main");
+    s.handle_open_url("trellis://models/download?repo=org/Model-EXL3&revision=main");
     assert_eq!((s.page, s.lib.tab, s.lib.query.text.as_str()), (Page::Models, Tab::Hub, ""));
     assert!(s.lib.loading_detail && s.lib.link_open);
     let op = s.lib_detail_op().unwrap();

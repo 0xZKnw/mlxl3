@@ -4,7 +4,6 @@ set -euo pipefail
 
 work_dir='' stage_dir='' app_dir='' backup='' profile_temp='' lock_dir=''
 cli_path='' cli_target='' cli_backup_dir='' log_file=''
-trellis_cli='' alias_linked=0
 mounted=0 swapped=0 committed=0 linked=0 locked=0
 reported=0 cancelled=0 phase='starting' recovery_hint='Run the command again. If it still fails, share the log shown below.'
 installer_argc=$#
@@ -13,7 +12,7 @@ if [[ -t 1 && -z ${NO_COLOR+x} && ${TERM:-dumb} != dumb ]]; then
   bold=$'\033[1m' dim=$'\033[2m' accent=$'\033[36m' good=$'\033[32m' bad=$'\033[31m' reset=$'\033[0m'
 fi
 
-banner() { printf '\n%sTrellis%s  %sDesktop + CLI installer%s\n' "$bold" "$reset" "$dim" "$reset"; }
+banner() { printf '\n%sMLXL3%s  %sDesktop + CLI installer%s\n' "$bold" "$reset" "$dim" "$reset"; }
 step() {
   phase=$2
   printf '\n%s[%s/5]%s %s%s%s\n' "$accent" "$1" "$reset" "$bold" "$phase" "$reset"
@@ -29,7 +28,7 @@ show_error() {
   if [[ ! -t 2 ]]; then style='' ending=''; fi
   if [[ $committed == 1 ]]; then heading='Installed; cleanup needs attention'; fi
   reported=1
-  printf '\n%s! Trellis: %s%s\n  Step: %s\n  Cause: %s\n\n  Next: %s\n' "$style" "$heading" "$ending" "$phase" "$1" "${2:-$recovery_hint}" >&2
+  printf '\n%s! MLXL3: %s%s\n  Step: %s\n  Cause: %s\n\n  Next: %s\n' "$style" "$heading" "$ending" "$phase" "$1" "${2:-$recovery_hint}" >&2
   if [[ -n $log_file ]]; then printf '  Details: %s\n' "$log_file" >&2; fi
   if [[ -n $log_file ]]; then printf 'Step: %s\nCause: %s\nNext: %s\n' "$phase" "$1" "${2:-$recovery_hint}" >>"$log_file"; fi
 }
@@ -57,9 +56,6 @@ cleanup() {
     else
       note 'Your previous Desktop app was restored.'
     fi
-  fi
-  if [[ $committed == 0 && $alias_linked == 1 && -L $trellis_cli && $(readlink "$trellis_cli") == mlxl3 ]]; then
-    rm -f "$trellis_cli" || status=1
   fi
   if [[ $committed == 0 && $linked == 1 && -L $cli_path && $(readlink "$cli_path") == "$cli_target" ]] && ! rm -f "$cli_path" 2>>"$log_file"; then
     show_error 'The new CLI link could not be removed during rollback.' 'Use the previous CLI backup shown below to restore your command manually.'
@@ -144,9 +140,8 @@ main() {
   note "Apple Silicon · macOS $version"
   mkdir -p "$HOME/Library/Logs/MLXL3" || fail 'Your home folder is not writable.' 'Check your home folder permissions, then try again.'
   log_file=$(mktemp "$HOME/Library/Logs/MLXL3/install.XXXXXX") || fail 'An installer log could not be created.' 'Check free disk space and the permissions of ~/Library/Logs/MLXL3, then retry.'
-  printf 'Trellis installer · channel: %s\n' "$channel" >"$log_file"
+  printf 'MLXL3 installer · channel: %s\n' "$channel" >"$log_file"
   cli_path="$HOME/.local/bin/mlxl3"
-  trellis_cli="$HOME/.local/bin/trellis"
   lock_dir="$HOME/Library/Caches/io.mlxl3.install.lock"
   mkdir -p "${lock_dir%/*}" || fail 'The installer cache folder is not writable.' 'Check your ~/Library/Caches permissions, then retry.'
   mkdir "$lock_dir" 2>/dev/null || fail 'Another installer is running, or a previous run was interrupted.' "Let the other installer finish. If none is running, remove the empty lock folder at $lock_dir and retry."
@@ -218,18 +213,16 @@ main() {
   version=${tag#v}
   bundle_version=${version%%-*}
   note "Selected: Desktop $version · build $build"
-  app_dir="$HOME/Applications/Trellis Desktop.app"
-  local previous="$HOME/Applications/MLXL3 Desktop.app"
-  if [[ ! -e $app_dir && ! -L $app_dir && (-e $previous || -L $previous) ]]; then app_dir=$previous; fi
+  app_dir="$HOME/Applications/MLXL3 Desktop.app"
   if [[ ! -e $app_dir && ! -L $app_dir ]]; then
-    system_app=$(find /Applications -maxdepth 1 -type d \( -name 'Trellis Desktop.app' -o -name 'MLXL3 Desktop.app' \) -print -quit 2>/dev/null || true)
+    system_app=$(find /Applications -maxdepth 1 -type d -name 'MLXL3 Desktop.app' -print -quit 2>/dev/null || true)
     [[ -z $system_app ]] || app_dir=$system_app
   fi
-  [[ ! -L $app_dir ]] || fail 'The app in Applications is a symbolic link.' 'Place the actual Trellis Desktop app in ~/Applications, then run the command again.'
+  [[ ! -L $app_dir ]] || fail 'The app in Applications is a symbolic link.' 'Place the actual MLXL3 Desktop app in ~/Applications, then run the command again.'
   runtime="$app_dir/Contents/Resources/runtime/mlxl3"
   cli_target=$runtime
   if [[ -e $app_dir ]]; then
-    [[ $(plutil -extract CFBundleIdentifier raw -o - "$app_dir/Contents/Info.plist" 2>>"$log_file") == io.mlxl3.desktop ]] || fail 'The existing application has an unexpected bundle identifier.' "Move $app_dir out of the way before retrying. It was not changed."
+    [[ $(plutil -extract CFBundleIdentifier raw -o - "$app_dir/Contents/Info.plist" 2>>"$log_file") == io.mlxl3.desktop ]] || fail 'The existing item named MLXL3 Desktop is not a recognized MLXL3 app.' "Move $app_dir out of the way before retrying. It was not changed."
     current_version=$(plutil -extract CFBundleShortVersionString raw -o - "$app_dir/Contents/Info.plist")
     current_build=$(plutil -extract CFBundleVersion raw -o - "$app_dir/Contents/Info.plist")
   fi
@@ -256,12 +249,12 @@ main() {
     if ! grep -Fqx "$path_line" "$profile" 2>/dev/null; then
       profile_temp=$(mktemp "$HOME/.mlxl3-profile.XXXXXX")
       [[ ! -e $profile ]] || cp -p "$profile" "$profile_temp"
-      printf '\n# Trellis command line\n%s\n' "$path_line" >>"$profile_temp"
+      printf '\n# MLXL3 command line\n%s\n' "$path_line" >>"$profile_temp"
     fi
     ;;
   esac
   if [[ ($current_version != "$version" && $current_version != "$bundle_version") || $current_build != "$build" ]]; then
-    if pgrep -x MLXL3Studio >/dev/null; then fail 'Trellis Desktop is still running.' 'Quit the app, then rerun the same command. Your app and CLI have not been changed.'; fi
+    if pgrep -x MLXL3Studio >/dev/null; then fail 'MLXL3 Desktop is still running.' 'Quit the app, then rerun the same command. Your app and CLI have not been changed.'; fi
     parent=${app_dir%/*}
     mkdir -p "$parent" "$HOME/.local/bin"
     [[ -w $parent ]] || fail "Cannot write to $parent. Move the app to ~/Applications and retry."
@@ -277,23 +270,21 @@ main() {
       || fail 'The downloaded file failed its SHA-256 integrity check.' 'Run the command again to download a fresh copy. The rejected file will not be installed.'
     note 'Download verified.'
     if [[ -n $current_version ]]; then step 4 'Update Desktop'; else step 4 'Install Desktop'; fi
-    recovery_hint='Close Trellis Desktop and check that your Applications folder is writable, then retry.'
+    recovery_hint='Close MLXL3 Desktop and check that your Applications folder is writable, then retry.'
     mkdir "$work_dir/mount"
     mounted=1
     hdiutil attach -readonly -nobrowse -mountpoint "$work_dir/mount" "$work_dir/desktop.dmg" >>"$log_file" 2>&1 \
       || fail 'macOS could not open the downloaded disk image.' 'Retry the download. If it still fails, share the log shown in Details.'
-    local mounted_app="$work_dir/mount/Trellis Desktop.app"
-    if [[ ! -d $mounted_app ]]; then mounted_app="$work_dir/mount/MLXL3 Desktop.app"; fi
-    ditto "$mounted_app" "$stage_dir/new.app" >>"$log_file" 2>&1 \
+    ditto "$work_dir/mount/MLXL3 Desktop.app" "$stage_dir/new.app" >>"$log_file" 2>&1 \
       || fail 'The app could not be copied into Applications.' 'Check that there is enough free disk space and that the Applications folder is writable.'
-    [[ $(plutil -extract CFBundleIdentifier raw -o - "$stage_dir/new.app/Contents/Info.plist" 2>>"$log_file") == io.mlxl3.desktop ]] || fail 'The disk image contains a different app instead of Trellis Desktop.' 'Try the other channel, or report this release and its log.'
+    [[ $(plutil -extract CFBundleIdentifier raw -o - "$stage_dir/new.app/Contents/Info.plist" 2>>"$log_file") == io.mlxl3.desktop ]] || fail 'The disk image contains a different app instead of MLXL3 Desktop.' 'Try the other channel, or report this release and its log.'
     candidate_version=$(plutil -extract CFBundleShortVersionString raw -o - "$stage_dir/new.app/Contents/Info.plist")
-    [[ ($candidate_version == "$version" || $candidate_version == "$bundle_version")
-      && $(plutil -extract CFBundleVersion raw -o - "$stage_dir/new.app/Contents/Info.plist") == "$build" ]] || fail 'The app version inside the download does not match the selected release.' 'Try the other channel, or report this release and its log.'
+    [[ ($candidate_version == "$version" || $candidate_version == "$bundle_version") &&
+      $(plutil -extract CFBundleVersion raw -o - "$stage_dir/new.app/Contents/Info.plist") == "$build" ]] || fail 'The app version inside the download does not match the selected release.' 'Try the other channel, or report this release and its log.'
     [[ -x $stage_dir/new.app/Contents/MacOS/MLXL3Studio && -x $stage_dir/new.app/Contents/Resources/runtime/mlxl3 ]] || fail 'The release is missing the Desktop executable or its command-line tool.' 'Try the other channel, or report this incomplete release and its log.'
     codesign --verify --deep --strict "$stage_dir/new.app" >>"$log_file" 2>&1 \
       || fail 'The downloaded app failed its signature check.' 'Try a fresh download. If it still fails, report this release and its log; the previous app is kept.'
-    if pgrep -x MLXL3Studio >/dev/null; then fail 'Trellis Desktop was opened while the update was downloading.' 'Quit the app and rerun the command. The running app was not replaced.'; fi
+    if pgrep -x MLXL3Studio >/dev/null; then fail 'MLXL3 Desktop was opened while the update was downloading.' 'Quit the app and rerun the command. The running app was not replaced.'; fi
     if [[ -e $app_dir ]]; then
       backup="$stage_dir/previous.app"
       mv "$app_dir" "$backup" 2>>"$log_file" || fail 'The current app could not be moved into its temporary backup.'
@@ -326,24 +317,14 @@ main() {
   [[ -L $cli_path && $(readlink "$cli_path") == "$runtime" ]] || fail 'The CLI command changed during setup.' 'Check ~/.local/bin/mlxl3 and retry. Its previous version is kept in the backup shown below.'
   "$cli_path" --help >>"$log_file" 2>&1 || fail 'The newly installed CLI could not start.' 'Retry once. If it still fails, share the log; the previous app and command will be restored when possible.'
   note "CLI linked to Desktop $version."
-  local command_name=mlxl3
-  if [[ ! -e $trellis_cli && ! -L $trellis_cli ]]; then
-    ln -s mlxl3 "$trellis_cli" || fail 'The Trellis command link could not be created.'
-    alias_linked=1
-  fi
-  if [[ -L $trellis_cli && $(readlink "$trellis_cli") == mlxl3 ]]; then
-    command_name=trellis
-  else
-    note "Another command already uses $trellis_cli. Use $cli_path to run Trellis."
-  fi
   [[ -z $profile_temp ]] || mv "$profile_temp" "$profile" 2>>"$log_file" || fail 'Your shell profile could not be updated.'
   profile_temp=''
   committed=1
-  printf '\n%s✓ Trellis is ready%s\n' "$good$bold" "$reset"
+  printf '\n%s✓ MLXL3 is ready%s\n' "$good$bold" "$reset"
   note "Desktop: $version ($channel) · CLI included"
   note "CLI: $cli_path"
   if [[ -n $cli_backup_dir ]]; then note "CLI backup: $cli_backup_dir/mlxl3"; fi
-  printf '\n%sNext steps%s\n  1. Open Trellis Desktop from Applications.\n  2. Open a new terminal, then run: %s --help\n' "$bold" "$reset" "$command_name"
+  printf '\n%sNext steps%s\n  1. Open MLXL3 Desktop from Applications.\n  2. Open a new terminal, then run: mlxl3 --help\n' "$bold" "$reset"
   note 'Models and conversations are kept.'
   note 'If macOS blocks the first launch: System Settings → Privacy & Security → Open Anyway.'
 }

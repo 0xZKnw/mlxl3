@@ -39,7 +39,10 @@ import SwiftUI
                       && abs(a.blueComponent - b.blueComponent) < 0.06,
                       "Running app must use packaged icon rather than an old cached icon")
             }
-            check(sample(actual, 0.15, 0.5).greenComponent > 0.8,
+            let real = sample(actual, 0.15, 0.5), pink = sample(sentinel, 0.15, 0.5)
+            check(max(abs(real.redComponent - pink.redComponent),
+                      abs(real.greenComponent - pink.greenComponent),
+                      abs(real.blueComponent - pink.blueComponent)) > 0.3,
                   "Oracle rejects the pink sentinel")
         } else {
             check(Bundle.main.url(forResource: "MLXL3DockV2", withExtension: "icns") == nil,

@@ -106,7 +106,7 @@ else if (name === 'plutil') {
     if (config.fail === 'mount') fail();
     const mount = args[args.indexOf('-mountpoint') + 1];
     const selected = JSON.parse(fs.readFileSync(config.state));
-    const app = path.join(mount, config.legacyImage ? 'MLXL3 Desktop.app/Contents' : 'Trellis Desktop.app/Contents');
+    const app = path.join(mount, 'MLXL3 Desktop.app/Contents');
     fs.mkdirSync(path.join(app, 'Resources/runtime'), { recursive: true });
     fs.mkdirSync(path.join(app, 'MacOS'), { recursive: true });
     fs.writeFileSync(path.join(app, 'Info.plist'), JSON.stringify({CFBundleIdentifier: config.bundleId ?? 'io.mlxl3.desktop', CFBundleShortVersionString: config.bundleVersion ?? selected.tag_name.slice(1).split('-')[0], CFBundleVersion: selected.assets[0].name.match(/-b([0-9]+)-/)[1]}));
@@ -123,7 +123,7 @@ else if (name === 'mv' || name === 'ln' || name === 'rm') {
   if(name==='rm'&&config.fail==='cleanup-stage'&&args.some(arg=>arg.includes('/Applications/.mlxl3-install.')))fail();
   const cli = path.join(process.env.HOME, '.local/bin/mlxl3');
   if (name === 'mv' && ((config.fail === 'cli-backup' && args[0] === cli) || (config.failRestoreApp && args[0].endsWith('/previous.app')) || (config.failRestoreCli && args[0].includes('/.mlxl3-cli-backup.') && args[0].endsWith('/mlxl3')))) fail();
-  if ((name === 'mv' && config.fail === 'swap' && args[0].endsWith('/new.app')) || (name === 'mv' && config.fail === 'profile' && args[1].endsWith('/.zprofile')) || (name === 'ln' && (config.fail === 'link' || (config.fail === 'alias-link' && args.includes('mlxl3'))))) fail();
+  if ((name === 'mv' && config.fail === 'swap' && args[0].endsWith('/new.app')) || (name === 'mv' && config.fail === 'profile' && args[1].endsWith('/.zprofile')) || (name === 'ln' && config.fail === 'link')) fail();
   const result = cp.spawnSync('/bin/' + name, args, {stdio: 'inherit'});
   if (name === 'mv' && config.pauseAfterCliBackup && args[0] === cli && result.status === 0) { fs.writeFileSync(config.state + '.cli-backup', ''); setTimeout(() => process.exit(0), 60000); }
   else
@@ -168,12 +168,7 @@ async function fixture(options = {}) {
       mode: 0o755,
     });
   }
-  const app = join(
-    home,
-    options.legacyApp
-      ? "Applications/MLXL3 Desktop.app"
-      : "Applications/Trellis Desktop.app",
-  );
+  const app = join(home, "Applications/MLXL3 Desktop.app");
   const profile = join(home, ".zprofile");
   await writeFile(profile, "# user's existing config\nexport KEEP_ME=yes\n");
   return {
@@ -442,7 +437,6 @@ for (const fail of [
   "swap",
   "profile",
   "link",
-  "alias-link",
   "missing-cli",
   "cli-smoke",
 ]) {
@@ -477,7 +471,6 @@ for (const fail of [
         swap: "mv",
         profile: "mv",
         link: "ln",
-        "alias-link": "ln",
         "missing-cli": "hdiutil",
         "cli-smoke": "ln",
       }[fail];
@@ -954,28 +947,3 @@ scenario("explicit stable channel can replace an installed beta", async (f) => {
     "1.5.1",
   );
 });
-
-scenario("an unrelated trellis command survives installation", async (f) => {
-  const command = join(f.home, ".local/bin/trellis");
-  await mkdir(join(f.home, ".local/bin"), { recursive: true });
-  await writeFile(command, "previous command");
-  const result = await f.run();
-  assert.equal(result.code, 0, result.output);
-  assert.equal(await readFile(command, "utf8"), "previous command");
-  assert.match(result.output, /Another command already uses/);
-});
-
-scenario(
-  "upgrades a legacy app in place and provides both CLI names",
-  async (f) => {
-    await f.existing();
-    const result = await f.run(["--channel", "beta"]);
-    assert.equal(result.code, 0, result.output);
-    assert.equal(await readlink(join(f.home, ".local/bin/trellis")), "mlxl3");
-    assert.equal(
-      await readlink(join(f.home, ".local/bin/mlxl3")),
-      join(f.app, "Contents/Resources/runtime/mlxl3"),
-    );
-  },
-  { legacyApp: true, legacyImage: true },
-);

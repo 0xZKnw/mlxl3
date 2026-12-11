@@ -22,7 +22,7 @@ pub const THINKING_OUTPUT_LIMIT: i64 = 16_384;
 pub const BUDGETS: [i64; 6] = [128, 256, 512, 1024, 2048, 4096];
 const OVERALL: Duration = Duration::from_secs(3600);
 /// `NativeChatModel.from_checkpoint`'s text families; decision models use a separate engine.
-const FAMILIES: [&str; 11] = ["qwen4_exp", "gemma4", "bailing_hybrid", "inkling2_loop", "lfm3", "lfm3_vl", "lfm2", "lfm2_moe", "qwen3_5", "qwen3_5_moe", "minicpm5_moe"];
+const FAMILIES: [&str; 13] = ["llama", "qwen3", "qwen4_exp", "gemma4", "bailing_hybrid", "inkling2_loop", "lfm3", "lfm3_vl", "lfm2", "lfm2_moe", "qwen3_5", "qwen3_5_moe", "minicpm5_moe"];
 
 /// `AgentThinkingTarget`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -171,11 +171,11 @@ pub fn card_of(runs: &[Run], chip: Option<String>, memory: Option<u64>) -> Optio
 }
 
 impl State {
-    /// `comparisonModels`: installed EXL3 text models in a folder that still exists, once each.
+    /// `comparisonModels`: installed trellis-quantized text models in a folder that still exists, once each.
     pub fn comparison_models(&self) -> Vec<LocalModel> {
         let mut seen = std::collections::HashSet::new();
         self.models.iter().filter(|m| {
-            if !FAMILIES.contains(&m.model_type.as_str()) || !m.format.eq_ignore_ascii_case("EXL3") || m.path.is_empty() { return false }
+            if !FAMILIES.contains(&m.model_type.as_str()) || crate::model_format::canonical(&m.format).is_none() || m.path.is_empty() { return false }
             let folder = std::fs::canonicalize(&m.path).unwrap_or_else(|_| m.path.clone().into());
             // Demo scenes (`dry_run`) show models that are not on this disk.
             (self.accel.dry_run || folder.is_dir()) && seen.insert(folder) && !self.is_decision_model(m)
@@ -333,7 +333,7 @@ impl State {
         let args = ["bridge".to_string(), name.clone(), "--context-length".into(), "0".into()];
         let started = match &self.bridge_executable {
             Some(exe) => Bridge::launch(exe, &args, &inbox),
-            None => crate::engine::executable().ok_or_else(|| l("MLXL3 runtime not found. Install MLXL3 Desktop or set MLXL3_EXECUTABLE.", "MLXL3 runtime not found. Install MLXL3 Desktop or set MLXL3_EXECUTABLE.").to_string())
+            None => crate::engine::executable().ok_or_else(|| l("Trellis runtime not found. Install Trellis Desktop or set MLXL3_EXECUTABLE.", "Trellis runtime not found. Install Trellis Desktop or set MLXL3_EXECUTABLE.").to_string())
                 .and_then(|exe| Bridge::launch(&exe, &args, &inbox)),
         };
         let bridge = match started {

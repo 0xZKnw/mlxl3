@@ -179,7 +179,7 @@ fn project_menu(s: &mut State, tx: &mut Tx) {
         Some("folder") => s.studio_navigate(Nav::ChooseFolder),
         Some("checkpoint") => s.studio_checkpoint(),
         Some("zip") => {
-            if let Some(dest) = crate::macos::save_panel("MLXL3-project.zip", None, "public.zip-archive") { s.studio_export_zip(dest.into()) }
+            if let Some(dest) = crate::macos::save_panel("Trellis-project.zip", None, "public.zip-archive") { s.studio_export_zip(dest.into()) }
         }
         Some("reveal") => if let Some(st) = &s.studio && let Some(store) = &st.store { crate::macos::reveal(&store.workspace.to_string_lossy()) },
         Some("refresh") => s.studio_navigate(Nav::Reload),
