@@ -37,6 +37,18 @@ permissions:
   contents: read
 
 jobs:
+  catalogue-format-proof:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify the format selector on bounded UTF-8 input
+        uses: model-checking/kani-github-action@69d357bade1eb7b32bc3fc3d5c3d173c5bfa5237
+        with:
+          kani-version: '0.68.0'
+          command: kani
+          args: --harness supported_names_only apps/MLXL3Rune/src/model_format.rs
+
   rune-tests:
     runs-on: xcode-27
     timeout-minutes: 45

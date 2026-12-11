@@ -1019,7 +1019,7 @@ mod tests {
         assert_eq!(recommended_choices("0xzknw/LFM3-1.7B-EXL3-4bpw").len(), 3);
         assert!(recommended_choices("turboderp/Qwen3.8-27B-exl3").is_empty());
         let all: Vec<&Recommended> = FAMILIES.iter().flat_map(|(_, m)| m.iter()).collect();
-        assert_eq!(all.len(), 13, "4 LFM, 2 Decision, 5 Qwen, Inkling, MiniCPM");
+        assert_eq!(all.len(), 17, "4 LFM, 2 Decision, 5 Qwen, Inkling, MiniCPM and 4 native format cards");
         for m in &all {
             assert_eq!(m.revision.len(), 40, "{}", m.id);
             assert!(m.choices.is_empty() || m.choices[0].id == m.id, "{} leads with itself", m.id);

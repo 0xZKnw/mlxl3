@@ -1,4 +1,4 @@
-// MLXL3 Desktop: `screenshot` tool (written by the app; changes are overwritten).
+// Trellis Desktop: `screenshot` tool (written by the app; changes are overwritten).
 const { execFile } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
