@@ -574,7 +574,7 @@ fn model_pill(s: &State, p: &Palette) -> El {
         EngineState::Idle => (p.quiet(), s.ws.model.clone().unwrap_or_else(|| l("Choisir un modèle", "Choose a model").into())),
     };
     let locked = s.composer_busy() || s.server_holds_model();
-    row().key("model").role("button").label("Model").h(30.0).px(10.0).gap(7.0).center_y().radius(8.0).max_w(260.0)
+    row().key("model").role("button").label("Model").h(30.0).px(10.0).gap(7.0).center_y().radius(8.0).max_w(260.0).min_w(64.0).shrink()
         .hover_fill(p.c(0.075)).press_fill(p.c(0.11)).disabled(locked).opacity(if locked { 0.45 } else { 1.0 })
         .child(el().size(7.0, 7.0).radius(3.5).fill(dot))
         .child(text(name).font(style(if p.graphite { 12.5 } else { 11.0 }, 500.0)).color(p.ink).truncate_middle().shrink())
@@ -609,7 +609,7 @@ fn folder_menu(s: &State, p: &Palette) -> El {
         Some(c) => format!("{c}\n{}", l("L’agent modifie directement ce dossier.", "The Agent changes this folder directly.")),
     };
     row().key("agent-folder").role("button").label(l("Dossier de travail de l’agent", "Agent working folder")).help(help)
-        .h(28.0).px(10.0).gap(6.0).center_y().max_w(240.0).radius(14.0).fill(p.panel()).border(0.5, p.edge()).hover_fill(p.c(0.075))
+        .h(28.0).px(10.0).gap(6.0).center_y().max_w(240.0).min_w(50.0).shrink().radius(14.0).fill(p.panel()).border(0.5, p.edge()).hover_fill(p.c(0.075))
         .disabled(s.generating())
         .child(glyph(if current.is_none() { icon::FOLDER_ADD } else { icon::FOLDER }, 11.0, if current.is_none() { p.secondary() } else { p.ink }))
         .child(text(title).font(style(12.0, 500.0)).color(if current.is_none() { p.secondary() } else { p.ink }).truncate_middle().shrink())
@@ -1441,7 +1441,7 @@ fn workspace(s: &State, p: &Palette) -> El {
         Page::Server => crate::server_view::page(s, p),
         other => not_ported(other, p),
     };
-    let mut w = col().key("workspace").grow(1.0).h_full().min_h(0.0).child(layer(toolbar(s, p)));
+    let mut w = col().key("workspace").grow(1.0).shrink().h_full().min_h(0.0).child(layer(toolbar(s, p)));
     if let Some(warning) = &s.warning {
         w = w.child(row().w_full().px(22.0).pb(8.0).child(row().w_full().px(12.0).py(8.0).radius(9.0).fill(p.live.alpha(0.12)).gap(8.0).center_y()
             .child(text(warning.clone()).font(style(12.5, 400.0)).color(p.ink).wrap().grow(1.0))

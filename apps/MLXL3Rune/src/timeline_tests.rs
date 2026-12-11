@@ -5,6 +5,24 @@ use serde_json::json;
 use super::*;
 
 #[test]
+fn a_long_conversation_keeps_the_model_controls_inside_the_window() {
+    use rune::{Env, Runtime};
+
+    for width in [920.0, 1180.0] {
+        let mut s = State::default();
+        crate::scene_agent_transcript_light(&mut s);
+        let selected = s.selected.clone().unwrap();
+        s.ws.conversations.iter_mut().find(|c| c.id == selected).unwrap().title = "Conversation title ".repeat(20);
+        let mut ui = Runtime::new(s, crate::view::view, (width, 680.0), Env::default());
+        ui.frame(0.0);
+        for key in ["agent-folder", "model", "unload-model", "toolbar.mtp", "generation"] {
+            let ([x, _, w, _], _) = ui.presented(key).unwrap();
+            assert!(x >= 0.0 && w >= 24.0 && x + w <= width, "{key} at {x} + {w} exceeds {width}");
+        }
+    }
+}
+
+#[test]
 fn the_rendered_chat_updates_during_prefill_and_exposes_tool_details_and_unload() {
     use crate::{Active, EngineState, engine::Event, store::Conversation};
     use rune::{Env, Runtime};
