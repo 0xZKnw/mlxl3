@@ -105,7 +105,7 @@ fn nav_row(key: &str, c: char, title: &str, selected: bool, badge: Option<String
 
 fn page_sidebar(s: &State, p: &Palette, width: f32) -> El {
     let header = row().key("models-header").w_full().px(17.0).pt(42.0).pb(16.0).gap(8.0).center_y().window_drag()
-        .child(el().size(24.0, 24.0).center().child(glyph(icon::CPU, 17.0, p.ink)))
+        .child(el().size(24.0, 24.0).center().child(glyph(icon::STACK, 17.0, p.ink)))
         .child(text(l("Modèles", "Models")).font(style(15.0, 600.0).tracking(-0.2)).color(p.ink).grow(1.0))
         .child(downloads_button(s, p));
     let tab = s.lib.tab;

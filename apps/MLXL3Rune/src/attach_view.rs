@@ -148,7 +148,7 @@ pub fn voice_control(s: &State, p: &Palette) -> El {
     let mut r = row().key("voice").gap(6.0).center_y()
         .child(el().key("dictate").role("button").label(label).help(s.dictation_help()).focusable(true).size(28.0, 28.0).radius(7.0).center()
             .hover_fill(p.c(0.075)).disabled(s.generating())
-            .child(glyph(if s.voice.recording { '\u{EC1C}' } else { '\u{EC12}' }, 13.0, color))
+            .child(glyph(if s.voice.recording { '\u{F147D}' } else { '\u{EC12}' }, 13.0, color))
             .on_press(|s: &mut State| s.toggle_dictation()));
     if s.voice.starting {
         let (k, _) = crate::view::kit(p);
