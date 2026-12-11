@@ -288,6 +288,7 @@ def test_required_obligations_preserve_baseline_and_complete_partitions():
         "router_network::router_network_padded_dispatch_bounds",
         "ssd_reads::batch_cancellation_is_irreversible_across_flag_reset",
         "hub::verification::checkpoint_digest_family_and_syntax_are_required",
+        "hub::verification::qwen4_template_requires_its_verified_config_and_an_empty_slot",
         "flash_qmv::verify_specialization_keys_preserve_admission_and_table_bounds",
         "expert_ar_policy::consumer_grid_preserves_expert_and_odd_row_bounds",
         "ssd_reads::window::sliding_credits_bound_whole_jobs_and_pending_descriptors",

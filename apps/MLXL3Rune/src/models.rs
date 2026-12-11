@@ -126,16 +126,16 @@ pub static FAMILIES: &[(&str, &[Recommended])] = &[
         rec("0xzknw/d1-Omni-2B-EXL3-8bpw", "d1-Omni", "2B · Decision · Vision · Audio", "8 bpw", "waveform", "54ded3cfde24661248600f19e713e15f935144c9", Some(""), &[]),
     ]),
     ("Qwen", &[
-        rec("Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw", "Qwen4", "35B · A3B", "6 quants mcg · Engram SSD", "sparkle", "6d9443886679227410c938d8654bedc0a6cfd12c", Some(""), &[
-            ch("Mia-AiLab/Qwen4-35B-A3B-EXL3-2.0bpw", "2.0 bpw", "6d9443886679227410c938d8654bedc0a6cfd12c"),
+        rec("Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-12GB", "Qwen4", "35B · A3B", "2.0 bpw v2 · Engram SSD", "sparkle", "9dbd905998147feb5f9ffb3bb1f794cbd6d842a1", Some(""), &[
+            ch("Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-12GB", "2.0 bpw · v2", "9dbd905998147feb5f9ffb3bb1f794cbd6d842a1"),
             ch("Mia-AiLab/Qwen4-35B-A3B-EXL3-2.5bpw", "2.5 bpw", "4b07b1e7bfd866da9dfba015050ce1fc77465528"),
             ch("Mia-AiLab/Qwen4-35B-A3B-EXL3-16GB", "16 GB", "7bcdef51fda6862f8fbf13c7f3f2928d0b5c5ad5"),
             ch("Mia-AiLab/Qwen4-35B-A3B-EXL3-3.0bpw", "3.0 bpw", "4a31d1e49db5238f681422d20cdde046bf132a46"),
             ch("Mia-AiLab/Qwen4-35B-A3B-EXL3-3.5bpw", "3.5 bpw", "df3d72290f7ea7bacfc71d673806552536b80e21"),
             ch("Mia-AiLab/Qwen4-35B-A3B-EXL3-24GB", "24 GB", "9db95bc0262e15e2eb0d1efe5330fbe5aebd86b1"),
         ]),
-        rec("Mia-AiLab/Cyber-Frost-35B-EXL3-2.0bpw", "Cyber-Frost", "35B · A3B · Qwen4", "6 quants mcg · Engram SSD", "shield.lefthalf.filled", "5aa672cf18dd901fdde529066e79654e71f5b2a2", Some(""), &[
-            ch("Mia-AiLab/Cyber-Frost-35B-EXL3-2.0bpw", "2.0 bpw", "5aa672cf18dd901fdde529066e79654e71f5b2a2"),
+        rec("Mia-AiLab/Cyber-Frost-35B-EXL3-v2-12GB", "Cyber-Frost", "35B · A3B · Qwen4", "2.0 bpw v2 · Engram SSD", "shield.lefthalf.filled", "148b467512ca5fe8b8704c3901cf480af968c8d0", Some(""), &[
+            ch("Mia-AiLab/Cyber-Frost-35B-EXL3-v2-12GB", "2.0 bpw · v2", "148b467512ca5fe8b8704c3901cf480af968c8d0"),
             ch("Mia-AiLab/Cyber-Frost-35B-EXL3-2.5bpw", "2.5 bpw", "e1fb9eb2832f265483b9be4dab2a3588058ab8e3"),
             ch("Mia-AiLab/Cyber-Frost-35B-EXL3-16GB", "16 GB", "914f7cdc0c3fb365809c3186b3d2234442fe4e6c"),
             ch("Mia-AiLab/Cyber-Frost-35B-EXL3-3.0bpw", "3.0 bpw", "39e5f79b7eed5ec54cab1275b62c5ef5c2bbecd9"),
@@ -1110,6 +1110,34 @@ mod flow_tests {
         if let Some((op, ..)) = s.lib.detail_op.clone() { s.apply(Event::InstallDone { op, result: ok(&details("org/m", &[("", 1000)])) }) }
         s.hub_download();
         s.lib.download_op.clone().unwrap()
+    }
+
+    #[test]
+    fn two_bpw_choices_open_the_pinned_v2_and_keep_the_sampling_presets() {
+        for (title, repo, revision, legacy) in [
+            ("Qwen4", "Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-12GB", "9dbd905998147feb5f9ffb3bb1f794cbd6d842a1", "Qwen4-35B-A3B-EXL3-2.0bpw"),
+            ("Cyber-Frost", "Mia-AiLab/Cyber-Frost-35B-EXL3-v2-12GB", "148b467512ca5fe8b8704c3901cf480af968c8d0", "Cyber-Frost-35B-EXL3-2.0bpw"),
+        ] {
+            let card = FAMILIES.iter().flat_map(|(_, models)| models.iter()).find(|m| m.title == title).unwrap();
+            assert_eq!((card.id, card.revision, card.preferred_variant), (repo, revision, Some("")));
+            let choices = recommended_choices(card.id);
+            assert_eq!(choices.len(), 6);
+            assert_eq!((choices[0].id, choices[0].revision, choices[0].label), (repo, revision, "2.0 bpw · v2"));
+            let mut s = state();
+            s.lib.detail = Some(serde_json::from_str(&details(choices[1].id, &[("", 123)])).unwrap());
+            s.hub_choose(repo);
+            let (op, key, folder) = s.lib.detail_op.clone().unwrap();
+            assert_eq!((key, folder.as_deref()), (format!("{repo}@{revision}"), Some("")));
+            let mut result: serde_json::Value = serde_json::from_str(&details(repo, &[("", 456)])).unwrap();
+            result["commit"] = serde_json::json!(revision);
+            s.apply(Event::InstallDone { op, result: ok(&result.to_string()) });
+            s.hub_download();
+            assert_eq!(s.lib.downloading.as_deref(), Some(repo));
+            let installed = format!("/models/{}-0123abcd", repo.rsplit('/').next().unwrap());
+            let presets = crate::presets::presets("local alias", &installed);
+            assert_eq!(presets.len(), 2);
+            assert_eq!(presets, crate::presets::presets(legacy, ""));
+        }
     }
 
     #[test]

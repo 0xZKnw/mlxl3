@@ -1,5 +1,5 @@
 {
- "source": "GitHub Actions run 46622388884 (Native Rust checks, origin/main 33428f6a4, 2026-12-01), Kani 0.68.0 on ubuntu-22.04; seconds per harness as printed by kani_ci.py, compilation included; the eight Inkling and Flash Next conversion proofs added 2026-12-03 from PR runs 46956056552 (0xZKnw/mlxl3#250) and 46978174215 (0xZKnw/mlxl3#251), same Kani version and runner",
+ "source": "GitHub Actions run 46622388884 (Native Rust checks, origin/main 33428f6a4, 2026-12-01), Kani 0.68.0 on ubuntu-22.04; seconds per harness as printed by kani_ci.py, compilation included; the eight Inkling and Flash Next conversion proofs added 2026-12-03 from PR runs 46956056552 (0xZKnw/mlxl3#250) and 46978174215 (0xZKnw/mlxl3#251), same Kani version and runner; Qwen4 template selection measured on run 48691721167 (PR #282), same Kani version and runner",
  "seconds": {
   "agent_loop::reasoning_cut_reserves_answer_tokens": 4.2,
   "agent_turn::queued_guidance_never_overrides_stop_or_starts_a_tool": 3.8,
@@ -244,6 +244,7 @@
   "hub::preview_proofs::preview_cache_arithmetic": 4.8,
   "hub::verification::accepted_checkpoint_paths_have_no_traversal_component": 100.0,
   "hub::verification::checkpoint_digest_family_and_syntax_are_required": 34.5,
+  "hub::verification::qwen4_template_requires_its_verified_config_and_an_empty_slot": 10.9,
   "hub::verification::repository_names_have_one_nonempty_safe_separator": 15.1,
   "image_budget::image_admission_preserves_aggregate_bounds": 7.6,
   "inkling2_vision_slot::vision_slot_preserves_checkpoint_and_releases_only_when_requested": 6.7,

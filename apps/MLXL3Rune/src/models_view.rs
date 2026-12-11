@@ -92,7 +92,7 @@ pub fn window(s: &State, p: &Palette, width: f32) -> El {
         .child(page_sidebar(s, p, sidebar))
         .child(el().w(0.5).h_full().fill(p.c(0.085 * 0.7)))
         .child(row().grow(1.0).h_full().min_h(0.0).justify_center().window_drag()
-            .child(col().key(format!("models-tab-{:?}", s.lib.tab)).w_full().max_w(880.0).h_full().min_h(0.0).child(content)))
+            .child(col().key(format!("models-tab-{:?}", s.lib.tab)).w_full().max_w(column.max(0.0)).h_full().min_h(0.0).child(content)))
 }
 
 fn nav_row(key: &str, c: char, title: &str, selected: bool, badge: Option<String>, p: &Palette) -> El {
@@ -773,4 +773,33 @@ fn storage_details(s: &State, item: &Item, p: &Palette) -> El {
             .on_press(move |s: &mut State| s.storage.requested = Some(removal.clone())));
     }
     d.child(actions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wide_model_cards_keep_the_quantization_and_download_controls_in_view() {
+        for width in [820.0, 920.0, 1320.0] {
+            let mut state = State::default();
+            crate::scene_models_detail(&mut state);
+            let detail = state.lib.detail.as_mut().unwrap();
+            detail.readme = format!("| Model | Size |\n|---|---|\n| {} | 12 GB |", "WideColumn".repeat(40));
+            let mut runtime = rune::Runtime::new(
+                state,
+                |s, cx| window(s, &crate::view::palette(s.dark, s.look()), cx.window_size().0),
+                (width, 840.0),
+                rune::Env::default(),
+            );
+            runtime.frame(0.0);
+            let elements = runtime.elements();
+            for key in ["hub-quantization", "hub-download"] {
+                let control = elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+                let [x, y, w, h] = control.rect;
+                assert!(x >= 0.0 && y >= 0.0 && w > 0.0 && h > 0.0 && x + w <= width && y + h <= 840.0,
+                    "{key} at {:?} outside the {width}-point window", control.rect);
+            }
+        }
+    }
 }
