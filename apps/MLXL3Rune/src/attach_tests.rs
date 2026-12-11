@@ -48,6 +48,37 @@ fn pump(s: &mut State) {
 fn names(list: &[crate::attachment::ChatAttachment]) -> Vec<String> { list.iter().map(|a| a.file_name.clone()).collect() }
 
 #[test]
+fn missing_model_keeps_the_entire_draft_until_send_can_succeed() {
+    let t = Temp::new();
+    let mut s = state(true);
+    s.new_chat();
+    s.import_chat_files(vec![t.file("notes.md", b"Review this")]);
+    pump(&mut s);
+    s.inbox = None;
+    s.draft = rune::TextEdit::new("Review");
+    s.work_in_folder(Some(t.0.to_string_lossy().into_owned()));
+    s.ws.model = None;
+    s.engine = EngineState::Idle;
+    let before = s.ws.conversations.len();
+    s.send(&mut Tx::default());
+    assert_eq!(s.ws.conversations.len(), before);
+    assert_eq!(s.page, crate::Page::Models);
+    assert_eq!(s.draft.text, "Review");
+    assert_eq!(names(s.pending_attachments()), ["notes.md"]);
+    assert_eq!(s.agent_folder(), t.0.to_str());
+    s.close_models();
+    s.ws.model = Some(s.models[0].name.clone());
+    s.engine = EngineState::Loading(s.models[0].name.clone());
+    s.send(&mut Tx::default());
+    assert!(s.pending_send);
+    assert_eq!(s.ws.conversations.len(), before + 1);
+    let c = s.conversation().unwrap();
+    assert_eq!(c.agent_folder.as_deref(), t.0.to_str());
+    assert_eq!(c.messages[0].content, "Review");
+    assert_eq!(c.messages[0].extra["attachments"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn a_home_import_becomes_the_first_message_and_the_request() {
     let t = Temp::new();
     let notes = t.file("notes.md", "# Plan\nShip lot 11.".as_bytes());

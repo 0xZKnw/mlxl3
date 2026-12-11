@@ -28,6 +28,35 @@ impl Unload {
     }
 }
 
+/// Return submits only a ready draft. Clicking Stop is an explicit action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComposerAction {
+    Stop,
+    Disabled,
+    ChooseModel,
+    Send,
+}
+
+impl ComposerAction {
+    pub fn for_draft(
+        busy: bool,
+        server: bool,
+        has_content: bool,
+        attachments_blocked: bool,
+        has_model: bool,
+    ) -> Self {
+        if busy {
+            Self::Stop
+        } else if server || !has_content || attachments_blocked {
+            Self::Disabled
+        } else if has_model {
+            Self::Send
+        } else {
+            Self::ChooseModel
+        }
+    }
+}
+
 #[cfg(kani)]
 #[kani::proof]
 #[kani::unwind(12)]
@@ -38,6 +67,17 @@ fn agent_model_controls() {
     assert_eq!(unload == Unload::Ready, loaded && !busy && !server);
     kani::cover!(unload == Unload::Busy);
     kani::cover!(unload == Unload::Ready);
+    let (content, blocked, model) = (kani::any(), kani::any(), kani::any());
+    let action = ComposerAction::for_draft(busy, server, content, blocked, model);
+    let can_submit = content && !blocked && !busy && !server;
+    assert_eq!(action == ComposerAction::Stop, busy);
+    assert_eq!(action == ComposerAction::Send, can_submit && model);
+    assert_eq!(action == ComposerAction::ChooseModel, can_submit && !model);
+    assert_eq!(action == ComposerAction::Disabled, !busy && !can_submit);
+    kani::cover!(action == ComposerAction::Stop && !content);
+    kani::cover!(action == ComposerAction::Disabled && blocked && content);
+    kani::cover!(action == ComposerAction::ChooseModel);
+    kani::cover!(action == ComposerAction::Send);
     let (reported, agent, supported) = (kani::any(), kani::any(), kani::any::<Option<bool>>());
     assert!(builtin_mtp("qwen4_exp", reported, agent, supported));
     assert_eq!(
