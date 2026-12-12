@@ -162,3 +162,45 @@ fn drafts_keep_their_text_and_attachments() {
     gif.attachments[1].image.as_mut().unwrap().mime_type = "image/gif".into();
     assert!(!gif.valid());
 }
+
+#[test]
+fn v2_workspace_opens_without_replaying_tools_and_round_trips_with_backup() {
+    let dir = Temp::new();
+    let path = dir.file();
+    let mut w = workspace();
+    let task = w.conversations[0].id.clone();
+    w.model = Some("local-model".into());
+    let project = uuid();
+    w.conversations[0].project_id=Some(project.clone());
+    w.conversations[0].messages[1].was_streaming = true;
+    w.extra.insert("projects".into(),json!([{"id":project,"name":"Tests","instructions":"retain"}]));
+    w.extra.insert("memories".into(),json!([{"id":uuid(),"text":"Bonjour","createdAt":"2026-12-01T10:00:00Z"}]));
+    w.extra.insert("futureField".into(),json!({"keep":42}));
+    let original=serde_json::to_vec(&w).unwrap();
+    std::fs::write(&path,&original).unwrap();
+    let mut s=crate::open_history(path.clone(),false);
+    assert!(s.warning.is_none(),"{:?}",s.warning);
+    assert_eq!(s.projects().len(),1);
+    assert_eq!(s.memories().len(),1);
+    assert_eq!(s.ws.model,w.model);
+    assert!(!s.generating());
+    assert_eq!(std::fs::read(&path).unwrap(),original);
+    s.select(task.clone());
+    assert_eq!(s.conversation().unwrap().messages[1].content,"x");
+    assert!(!s.conversation().unwrap().messages[1].was_streaming);
+    s.resume_interrupted("M2");
+    assert!(!s.draft.text.is_empty() && !s.generating());
+    s.draft=rune::TextEdit::new("my own draft");
+    s.resume_interrupted("M2");
+    assert_eq!(s.draft.text,"my own draft");
+    s.save_now();
+    let backup=dir.0.join("conversations.json.backup");
+    assert_eq!(std::fs::read(&backup).unwrap(),original);
+    assert_eq!(load(&backup).unwrap(),Some(w));
+    let mut back=crate::open_history(path,false);
+    back.select(task);
+    assert_eq!(back.draft.text,"my own draft");
+    assert_eq!(back.ws.extra["futureField"]["keep"],42);
+    assert_eq!(back.memories()[0].text,"Bonjour");
+    assert_eq!(back.ws.version,2);
+}

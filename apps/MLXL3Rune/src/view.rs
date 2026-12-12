@@ -491,8 +491,8 @@ fn sidebar(s: &State, p: &Palette) -> El {
     let mut search = row().w_full().h(32.0).px(11.0).gap(9.0).center_y().radius(8.0)
         .fill(p.panel())
         .child(glyph(icon::SEARCH, 12.0, p.quiet()))
-        .child(text_input(&s.search, style(13.0, 400.0)).key("search").label(l("Rechercher dans les conversations", "Search conversations"))
-            .placeholder(l("Rechercher", "Search"), p.quiet()).color(p.ink).grow(1.0).single_line().on_edit(|s: &mut State| &mut s.search));
+        .child(text_input(&s.search, style(13.0, 400.0)).key("search").label(l("Rechercher partout", "Search everywhere"))
+            .placeholder(l("Rechercher", "Search"), p.quiet()).color(p.ink).grow(1.0).single_line().on_edit(|s: &mut State| &mut s.search).on_submit(|s: &mut State, _: &mut Tx| crate::search::submit(s)));
     search = if s.search.text.is_empty() { search.child(text("⌘K").font(style(11.0, 400.0)).color(p.quiet())) } else {
         search.child(el().key("clear-search").role("button").label(l("Effacer la recherche", "Clear search")).size(18.0, 18.0).center()
             .child(glyph(icon::CLOSE, 10.0, p.quiet())).on_press(|s: &mut State| s.search = TextEdit::new("")))
@@ -528,17 +528,14 @@ fn sidebar(s: &State, p: &Palette) -> El {
             }))
         .child(control("settings", l("Réglages · ⌘,", "Settings · ⌘,"), icon::SETTINGS, 14.0, p).label(l("Réglages", "Settings"))
             .on_press(|s: &mut State| s.page = Page::Settings));
-    let lines = sidebar_lines(s);
-    let list = if lines.is_empty() {
-        let searching = s.search.text.trim();
-        let mut c = col().w_full().px(10.0).pt(10.0).gap(4.0);
-        if searching.is_empty() {
-            c = c.child(text(l("Aucune tâche", "No tasks yet")).font(style(12.5, 500.0)).color(p.secondary()))
-                .child(text(l("Vos échanges apparaîtront ici.", "Your chats will appear here.")).font(style(12.0, 400.0)).color(p.quiet()));
-        } else {
-            c = c.child(text(ls(format!("Aucun résultat pour « {searching} »"), format!("No results for “{searching}”"))).font(style(12.0, 400.0)).color(p.quiet()).wrap());
-        }
-        c
+    let searching = !s.search.text.trim().is_empty();
+    let lines = if searching { vec![] } else { sidebar_lines(s) };
+    let list = if searching {
+        crate::search::results(s, p)
+    } else if lines.is_empty() {
+        col().w_full().px(10.0).pt(10.0).gap(4.0)
+            .child(text(l("Aucune tâche", "No tasks yet")).font(style(12.5, 500.0)).color(p.secondary()))
+            .child(text(l("Vos échanges apparaîtront ici.", "Your chats will appear here.")).font(style(12.0, 400.0)).color(p.quiet()))
     } else {
         col().key("conversations").w_full().growth(GrowthSpec::default()).virtual_rows(lines.len(), 31.0,
             move |s: &State, i| sidebar_lines(s).get(i).map_or(format!("row-{i}"), |line| line_key(s, line)).into(),
@@ -568,7 +565,7 @@ fn sidebar(s: &State, p: &Palette) -> El {
         .child(row().w_full().px(10.0).mt(6.0).child(search))
         .child(nav)
         .child(row().w_full().px(18.0).py(11.0).child(el().w_full().h(1.0).fill(p.edge())))
-        .child(row().w_full().px(8.0).child(scope_menu(s, p)))
+        .child(if searching { el() } else { row().w_full().px(8.0).child(scope_menu(s, p)) })
         .child(col().key("conversation-scroll").w_full().grow(1.0).min_h(0.0).px(8.0).pb(14.0)
             .scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(14.0).child(list))
         .child(footer)
@@ -927,6 +924,15 @@ fn message(s: &State, m: &Message, live: bool, last: bool, p: &Palette) -> El {
     if let Some(e) = &m.error {
         c = c.child(row().mt(10.0).px(12.0).py(9.0).radius(10.0).fill(srgb(0.95, 0.36, 0.33).alpha(0.10)).w_full()
             .child(text(e.clone()).font(style(13.0, 400.0)).color(if p.dark { srgb(1.0, 0.62, 0.58) } else { srgb(0.62, 0.15, 0.12) }).wrap()));
+    }
+    if m.extra.get("interrupted").and_then(|v| v.as_bool()) == Some(true)
+        && s.conversation().and_then(|c| c.messages.last()).is_some_and(|last| last.id == m.id) {
+        let id = m.id.clone();
+        let label = l("Réponse interrompue · Préparer la reprise", "Interrupted reply · Prepare to resume");
+        c = c.child(row_button(format!("resume-{id}"), p, false, 7.0).label(label).mt(8.0).px(8.0).h(32.0)
+            .disabled(s.generating() || !s.draft.text.trim().is_empty() || !s.pending_attachments().is_empty())
+            .child(text(label).font(style(12.5, 500.0)).color(p.ink))
+            .on_press(move |s: &mut State, tx: &mut Tx| { s.resume_interrupted(&id); tx.focus("composer", false); }));
     }
     let user = s.conversation().and_then(|cv| {
         let i = cv.messages.iter().position(|x| x.id == m.id)?;
@@ -1385,10 +1391,21 @@ fn context_settings(s: &State, p: &Palette, k: &Kit) -> El {
         .on_press(|s: &mut State, tx: &mut Tx| {
             let max = s.ready_info().and_then(|i| i.model_context_limit).unwrap_or(0);
             let mut menu = PopupMenu::new().item(PopupItem::new("0", l("Automatique", "Automatic")));
+            for (key, goal) in crate::profiles::GOALS {
+                if let Some((limit, mtp)) = s.profile_plan(goal) {
+                    let idle = match goal { crate::guidance::Goal::Battery => 1, crate::guidance::Goal::Balanced => 5, crate::guidance::Goal::Performance => 15 };
+                    let mode = if mtp { "MTP" } else { l("sans MTP", "MTP off") };
+                    let title = format!("{} · {} · {mode} · {} {idle} min", crate::profiles::title(goal), crate::store::grouped(limit as i64), l("décharger après", "unload after"));
+                    menu = menu.item(PopupItem::new(key, title));
+                }
+            }
             for n in [2048u64, 4096, 8192, 16384, 32768, 65536, 131072, 262144].into_iter().filter(|n| *n <= max) {
                 menu = menu.item(PopupItem::new(n.to_string(), crate::store::grouped(n as i64)));
             }
-            tx.popup_menu(menu, "context-presets", |s: &mut State, picked, _| if let Some(v) = picked { s.context_draft = TextEdit::new(v) });
+            tx.popup_menu(menu, "context-presets", |s: &mut State, picked, _| if let Some(v) = picked {
+                if let Some((_, goal)) = crate::profiles::GOALS.into_iter().find(|(key, _)| *key == v) { s.apply_profile_goal(goal) }
+                else { s.context_draft = TextEdit::new(v) }
+            });
         });
     let mut field = col().w_full().gap(8.0)
         .child(row().w_full().center_y().child(text(l("Limite en tokens", "Token limit")).font(style(13.0, 500.0)).color(p.ink)).child(el().grow(1.0)).child(presets))

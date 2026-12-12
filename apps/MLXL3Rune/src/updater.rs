@@ -265,6 +265,7 @@ impl InstallFailure {
             22 => l("Trellis ne s’est pas fermé à temps", "Trellis did not quit in time"),
             23 => l("l’installation a été interrompue", "the installation was interrupted"),
             24 => l("la nouvelle app n’a pas passé les vérifications (signature, version ou moteur)", "the new app did not pass verification (signature, version or engine)"),
+            26 => l("la version précédente s’est rouverte", "the previous version reopened"),
             25 => l("la nouvelle app n’a pas pu être lancée", "the new app could not be opened"),
             _ => l("erreur inattendue", "unexpected error"),
         }
@@ -532,14 +533,37 @@ fn spawn_detached(arguments: &[String]) -> Result<(), Error> {
     argv.push(std::ptr::null_mut());
     unsafe extern "C" { static environ: *const *mut libc::c_char; }
     let mut pid: libc::pid_t = 0;
-    // SAFETY: NUL-terminated argument strings that outlive the call, and this process's environment.
-    let result = unsafe { libc::posix_spawn(&mut pid, c"/bin/zsh".as_ptr(), std::ptr::null(), std::ptr::null(), argv.as_ptr(), environ) };
-    if result != 0 {
-        // SAFETY: strerror's static message.
-        let message = unsafe { std::ffi::CStr::from_ptr(libc::strerror(result)) }.to_string_lossy().to_string();
-        return Err(Error::CommandFailed(message));
+    // Darwin sys/spawn.h (POSIX_SPAWN_SETSID is missing from libc).
+    const SETSID: libc::c_int = 0x0400;
+    let check = |code| if code == 0 { Ok(()) } else {
+        Err(Error::CommandFailed(std::io::Error::from_raw_os_error(code).to_string()))
+    };
+    // SAFETY: Darwin's handles are opaque pointers. Destroy only initialized
+    // handles. The strings, argv and actions live until posix_spawn returns.
+    unsafe {
+        let mut attrs = std::ptr::null_mut();
+        check(libc::posix_spawnattr_init(&mut attrs))?;
+        let result = (|| {
+            let flags = (SETSID | libc::POSIX_SPAWN_CLOEXEC_DEFAULT) as libc::c_short;
+            check(libc::posix_spawnattr_setflags(&mut attrs, flags))?;
+            let mut actions = std::ptr::null_mut();
+            check(libc::posix_spawn_file_actions_init(&mut actions))?;
+            let launched = (|| {
+                for fd in 0..=2 {
+                    check(libc::posix_spawn_file_actions_addopen(
+                        &mut actions, fd, c"/dev/null".as_ptr(), libc::O_RDWR, 0,
+                    ))?;
+                }
+                check(libc::posix_spawn(
+                    &mut pid, c"/bin/zsh".as_ptr(), &actions, &attrs, argv.as_ptr(), environ,
+                ))
+            })();
+            libc::posix_spawn_file_actions_destroy(&mut actions);
+            launched
+        })();
+        libc::posix_spawnattr_destroy(&mut attrs);
+        result
     }
-    Ok(())
 }
 
 fn volume_read_only(path: &Path) -> bool {

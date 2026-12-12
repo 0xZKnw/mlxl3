@@ -174,3 +174,38 @@ fn a_long_home_draft_with_files_keeps_send_and_folder_reachable() {
         "caret at {y} + {h} outside {top} + {height}"
     );
 }
+
+#[test]
+fn first_model_links_are_visible_and_open_details_without_downloading() {
+    for width in [820.0, 1180.0] {
+        let mut ui = window(crate::scene_recommendations, width);
+        for i in 0..3 {
+            let ([x, y, w, h], _) = ui.presented(&format!("first-model-{i}")).unwrap();
+            assert!(x > 0. && x + w <= width && y >= 0. && y + h <= 600.);
+        }
+        ui.click("first-model-0");
+        ui.frame(0.1);
+        assert!(ui.state.lib.tab == crate::models::Tab::Hub);
+        assert!(ui.state.lib_detail_op().is_some());
+        assert!(!ui.state.lib.install.working());
+    }
+}
+
+#[test]
+fn local_search_opens_a_command_by_keyboard() {
+    let mut ui = window(scene_home, 820.);
+    ui.click("search");
+    ui.key(KeyEvent {
+        key: Key::Text(crate::i18n::l("Réglages", "Settings").into()),
+        mods: Mods::default(),
+    });
+    ui.frame(0.1);
+    assert!(ui.find("search-hit-0").is_some());
+    ui.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    ui.frame(0.2);
+    assert_eq!(ui.state.page, Page::Settings);
+    assert!(ui.state.search.text.is_empty());
+}

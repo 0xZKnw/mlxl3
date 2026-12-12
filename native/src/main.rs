@@ -4178,6 +4178,7 @@ fn report_prefill_progress(done: usize, total: usize) -> Result<()> {
     if let Some(request_id) = due {
         emit_event(json!({
             "type":"generation_status", "request_id":request_id, "phase":"prefill",
+            "completed":done, "total":total,
             "text":format!("Reading context · {done} / {total} tokens")
         }))?;
     }

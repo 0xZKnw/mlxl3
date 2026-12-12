@@ -400,6 +400,13 @@ fn public_level_name(level: &str) -> bool {
     !level.is_empty() && level.len() <= 16 && level.bytes().all(|b| b.is_ascii_lowercase())
 }
 
+fn prefill_counts(event: &Value) -> Option<(u64, u64)> {
+    let done = event.get("completed")?.as_u64()?;
+    let total = event.get("total")?.as_u64()?;
+    (event["phase"] == "prefill" && total > 0 && done <= total && total <= i32::MAX as u64)
+        .then_some((done, total))
+}
+
 fn bridge_capabilities(ready: &Value) -> Value {
     let mut public = serde_json::Map::new();
     for key in [
@@ -2305,6 +2312,18 @@ async fn generate(
                 }
             }
             Some("generation_status") => {
+                // Out-of-band for the local Desktop parent. Never forward prompt
+                // text, tool names or IDs, or change the client's SSE stream.
+                if let Some((completed, total)) = prefill_counts(&event)
+                    && std::env::var("MLXL3_DESKTOP_PROGRESS").as_deref() == Ok("1")
+                {
+                    use std::io::Write;
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "{}",
+                        json!({"type":"desktop_prefill","completed":completed,"total":total})
+                    );
+                }
                 let Some(sink) = sink.as_mut() else { continue };
                 let name = event["tool_name"].as_str().filter(|_| {
                     event["phase"] == "tool_preparation" && !announced && schema.is_none()

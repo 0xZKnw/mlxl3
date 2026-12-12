@@ -72,6 +72,10 @@ mod pi;
 mod documents;
 mod projects;
 mod projects_view;
+mod search;
+mod guidance;
+mod profiles;
+mod first_model;
 mod history;
 mod html_page;
 mod pi_screenshot;
@@ -580,6 +584,7 @@ impl State {
 
     /// `agentTaskDirectory`: a task's own data beside the history.
     pub fn agent_task_directory(&self, id: &str) -> Option<PathBuf> {
+        if id.is_empty() || id == "." || id == ".." || id.contains('/') { return None }
         let history = self.path.clone()?;
         let dir = history.parent()?.canonicalize().unwrap_or_else(|_| history.parent().unwrap().to_path_buf());
         Some(dir.join("agent-workspaces").join(id))
@@ -598,6 +603,16 @@ impl State {
         let Some(id) = &self.project else { return String::new() };
         self.ws.extra.get("projects").and_then(serde_json::Value::as_array).and_then(|list| list.iter().find(|p| p.get("id").and_then(serde_json::Value::as_str) == Some(id)))
             .and_then(|p| p.get("instructions")).and_then(serde_json::Value::as_str).unwrap_or_default().to_string()
+    }
+
+    pub fn resume_interrupted(&mut self, message: &str) {
+        if self.generating() || !self.draft.text.trim().is_empty() || !self.pending_attachments().is_empty() { return }
+        if self.conversation().and_then(|c| c.messages.last()).is_some_and(|m|
+            m.id == message && m.extra.get("interrupted").and_then(|v| v.as_bool()) == Some(true)) {
+            self.draft = TextEdit::new(i18n::l(
+                "Reprends la tâche interrompue. Vérifie d’abord les fichiers et les actions déjà effectuées avant de continuer.",
+                "Resume the interrupted task. Check the files and previous actions before continuing."));
+        }
     }
 
     /// The turn's user message (the one before the reply).
@@ -673,7 +688,7 @@ impl State {
     /// `branchConversation(at:includeMessage:)`: a new task with the messages up to this one
     /// (or before it), the same project, folder and memories; the original is untouched.
     pub fn branch_at(&mut self, message_id: &str, include: bool) -> bool {
-        if self.generating() { return false }
+        if self.generating() || self.server_holds_model() { return false }
         let Some(original) = self.conversation().cloned() else { return false };
         let Some(index) = original.messages.iter().position(|m| m.id == message_id) else { return false };
         let mut branch = Conversation::new(format!("{}{}", original.title, i18n::l(" · branche", " · branch")));
@@ -689,6 +704,17 @@ impl State {
             && let Some(first) = summary.get("firstKept").and_then(serde_json::Value::as_str)
             && branch.messages.iter().any(|m| m.id == first) {
             branch.extra.insert("contextSummary".into(), summary.clone());
+        }
+        // Direct folders deliberately stay shared. Private tasks fork the exact
+        // checkpoint, including when Edit or Retry excludes the question.
+        if original.agent_folder.is_none() && let Some(source) = self.agent_store()
+            && (source.workspace.exists() || source.metadata.exists()) {
+            let Some(dest) = self.agent_task_directory(&branch.id) else { return false };
+            let retained = branch.messages.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+            if let Err(error) = source.fork(&dest.join("files"), message_id, &retained) {
+                self.warning = Some(error);
+                return false
+            }
         }
         let id = branch.id.clone();
         self.ws.conversations.insert(0, branch);
@@ -861,6 +887,7 @@ impl State {
         // The composer's stop never targets a background automatic Tune.
         if self.tuning() { if !self.auto_tune_active() { self.cancel_tuning() } return }
         if self.active.is_none() { return }
+        if self.pi.saving { return self.finish_active(None, None) }
         if self.pi.active && !self.pending_send && let Some(request) = self.pi.translator.as_ref().map(|t| t.request_id.clone()) {
             return self.stop_pi_turn(&request);
         }
@@ -877,6 +904,7 @@ impl State {
     }
 
     fn finish_active(&mut self, stats: Option<serde_json::Value>, answer: Option<String>) {
+        if self.snapshot_reply(&stats, &answer) { return }
         let (started, clock) = (self.active.as_ref().map(|a| a.started), self.clock);
         let mut thought = None;
         if let Some(m) = self.active_message() {
@@ -1265,6 +1293,7 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
+    if shortcut("escape") && s.page == Page::Agent && !s.search.text.is_empty() { s.search = TextEdit::new(""); return true }
     if shortcut("escape") && s.page == Page::Settings { s.page = s.base_page(); return true }
     if shortcut("escape") && s.cited.is_some() { s.cited = None; return true }
     if shortcut("escape") && s.page == Page::Projects {
@@ -1421,6 +1450,7 @@ fn scene_first_launch(s: &mut State) {
     s.accel = Default::default();
     s.accel.dry_run = true;
 }
+fn scene_recommendations(s: &mut State) { scene_first_launch(s); s.page = Page::Models; }
 fn scene_home_draft(s: &mut State) {
     scene_home(s);
     demo_vision(s);
@@ -2138,7 +2168,16 @@ fn open_history(path: PathBuf, import: bool) -> State {
     s.ws.selected = None;
     s.restore_drafts();
     // The unified app keeps every conversation as an Agent task (`StudioModel.adopted`).
-    for c in &mut s.ws.conversations { c.agent = Some(true) }
+    for c in &mut s.ws.conversations {
+        c.agent = Some(true);
+        // Keep the partial answer. Never reissue a tool request on launch.
+        for m in &mut c.messages {
+            if m.was_streaming && !m.user() {
+                m.was_streaming = false;
+                m.extra.insert("interrupted".into(), serde_json::Value::Bool(true));
+            }
+        }
+    }
     let mut seen = HashSet::new();
     s.recent_folders = s.history().iter().filter_map(|&i| s.ws.conversations[i].agent_folder.clone()).filter(|f| seen.insert(f.clone())).take(6).collect();
     s
@@ -2162,7 +2201,7 @@ fn main() {
         poll: Some(poll),
         setup: Some(setup),
         on_key: Some(on_key),
-        scenes: &[("home", scene_home), ("home-draft", scene_home_draft), ("first-launch", scene_first_launch), ("chat", scene_chat), ("streaming", scene_streaming), ("long", scene_long),
+        scenes: &[("home", scene_home), ("home-draft", scene_home_draft), ("first-launch", scene_first_launch), ("recommendations", scene_recommendations), ("chat", scene_chat), ("streaming", scene_streaming), ("long", scene_long),
             ("light", scene_light), ("light-home", scene_light_home), ("aurora-ascii", scene_aurora_ascii),
             ("inspector", scene_inspector), ("settings", scene_settings), ("settings-appearance", scene_settings_appearance),
             ("settings-models", scene_settings_models), ("settings-conversations", scene_settings_conversations),

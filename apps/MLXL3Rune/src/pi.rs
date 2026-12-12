@@ -187,6 +187,7 @@ pub struct Translator {
     answer: String,
     first_output: Option<f64>,
     request_start: Option<f64>,
+    progress_sample: Option<(u32, u32, f64)>,
     request_first_piece: Option<f64>,
     request_timed: bool,
     output_tokens: i64,
@@ -235,11 +236,28 @@ impl Translator {
         match v { Some(v @ (Value::Object(_) | Value::Array(_) | Value::String(_))) => v.clone(), _ => Value::Null }
     }
 
+    fn prefill_label(&mut self, done: u32, total: u32, now: f64) -> Option<String> {
+        if self.request_start.is_none() || self.request_first_piece.is_some() || self.finished { return None }
+        let mut label = format!("{} · {done} / {total} tokens", l("Lecture du contexte", "Reading context"));
+        // Only estimate from two different counters on this same request. The
+        // first count may already include a long cached prefix.
+        if let Some((before, previous_total, time)) = self.progress_sample
+            && previous_total == total && done > before && done < total && now-time >= 1.0 {
+            let left = f64::from(total-done) * (now-time) / f64::from(done-before);
+            if (1.0..3600.0).contains(&left) {
+                label.push_str(&format!(" · ≈ {}", crate::timeline::duration(left)));
+            }
+        }
+        self.progress_sample = Some((done,total,now));
+        Some(label)
+    }
+
     pub fn translate(&mut self, record: &Value, now: f64) -> Vec<Value> {
         let Some(kind) = string(record, "type").filter(|_| !self.finished) else { return vec![] };
         match kind {
             "turn_start" => {
                 self.request_start = Some(now);
+                self.progress_sample = None;
                 self.request_first_piece = None;
                 vec![self.status(l("Lecture du contexte", "Reading context"), "prefill")]
             }
@@ -419,7 +437,9 @@ pub fn arguments(agent_directory: &Path, session_directory: &Path, session_id: &
 
 /// What a pi process sends the window: one JSONL record, or its end with the tail of stderr.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Msg { Record { process: u64, record: Value }, Exited { process: u64, status: i32, stderr: String } }
+pub enum Msg {
+    Snapshot { request: String, starting: bool, result: Result<Option<i64>, String> },
+    Record { process: u64, record: Value }, Exited { process: u64, status: i32, stderr: String } }
 
 /// `PiProcess`: one `pi --mode rpc` process, JSONL commands in, JSONL records out (split on LF only).
 pub struct Process { pub id: u64, pid: u32, stdin: Mutex<Option<ChildStdin>>, exited: Arc<std::sync::atomic::AtomicBool> }
@@ -542,6 +562,9 @@ pub enum Fetched { Capabilities { op: u64, result: Result<Value, String> } }
 
 #[derive(Default)]
 pub struct Pi {
+    boundary: Option<(String, crate::agent_store::Store)>,
+    pub(crate) saving: bool,
+    completing: Option<(Option<Value>, Option<String>)>,
     /// `piAgentActive`: the loaded model is served for pi rather than in the bridge.
     pub active: bool,
     pub server: crate::server::LocalServer,
@@ -558,6 +581,10 @@ pub struct Pi {
     /// Tests: the executable instead of the bundled one, and no capabilities request.
     pub executable_override: Option<PathBuf>,
     pub fetch_override: Option<Arc<dyn Fn(u16, &str) -> Result<Value, String> + Send + Sync>>,
+}
+
+fn not_ready_history() -> String {
+    l("Impossible de sauvegarder les fichiers de la tâche.", "Could not save the task files.").into()
 }
 
 impl Pi {
@@ -738,6 +765,12 @@ impl State {
     pub fn pi_server_receive(&mut self, m: crate::server::Message) {
         let was_running = self.pi.server.running;
         self.pi.server.receive(m);
+        if let Some((done, total)) = self.pi.server.prefill.take()
+            && let Some(t) = self.pi.translator.as_mut()
+            && let Some(text) = t.prefill_label(done, total, self.clock) {
+            let request_id = t.request_id.clone();
+            self.apply(Event::Status { request_id, text, phase: Some("prefill".into()) });
+        }
         if self.pi.load.is_some() { return self.pi_advance() }
         // `piServerFailed`: the server stopped on its own after it was ready.
         if was_running && !self.pi.server.running && self.pi.active && let Some(error) = self.pi.server.error.clone() {
@@ -769,6 +802,66 @@ impl State {
     /// `sendToPi`: the task's pi session (started or reused) receives the prompt.
     pub fn send_to_pi(&mut self) {
         let Some(a) = self.active.clone() else { return };
+        let Some(c) = self.ws.conversations.iter().find(|c| c.id == a.conversation) else { return self.finish_active(None, None) };
+        let Some(dir) = self.agent_task_directory(&c.id) else { return self.fail_active(not_ready_history()) };
+        let store = match &c.agent_folder {
+            Some(folder) => crate::agent_store::Store::new(Path::new(folder), Some(&dir.join("studio"))),
+            None => crate::agent_store::Store::new(&dir.join("files"), None),
+        };
+        let Some(question) = self.pi_question(&a) else { return self.fail_active(not_ready_history()) };
+        let id = question.id.clone();
+        self.pi.boundary = Some((a.request_id, store));
+        self.snapshot_boundary(id, true);
+    }
+
+    fn snapshot_boundary(&mut self, message: String, starting: bool) {
+        let (Some((request, store)), Some(inbox)) = (self.pi.boundary.clone(), self.inbox.clone()) else {
+            self.pi.boundary = None;
+            self.pi.completing = None;
+            return self.fail_active(not_ready_history());
+        };
+        self.pi.saving = true;
+        std::thread::spawn(move || {
+            let result = if store.direct && !store.workspace.is_dir() {
+                Err(not_ready_history())
+            } else {
+                store.checkpoint_message(&message, starting)
+            };
+            inbox.push(Event::Pi(Msg::Snapshot { request, starting, result }));
+        });
+    }
+
+    pub(crate) fn snapshot_reply(&mut self, stats: &Option<Value>, answer: &Option<String>) -> bool {
+        let Some(a) = self.active.as_ref() else { return false };
+        if !self.pi.boundary.as_ref().is_some_and(|(id, _)| id == &a.request_id) { return false }
+        if self.pi.completing.is_none() {
+            self.pi.completing = Some((stats.clone(), answer.clone()));
+            if !self.pi.saving { self.snapshot_boundary(a.message.clone(), false) }
+        }
+        true
+    }
+
+    fn dispatch_snapshot(&mut self, request: String, starting: bool, result: Result<Option<i64>, String>) {
+        if !self.pi.boundary.as_ref().is_some_and(|(id, _)| *id == request) { return }
+        self.pi.saving = false;
+        let Some(a) = self.active.clone().filter(|a| a.request_id == request) else {
+            self.pi.boundary = None;
+            self.pi.completing = None;
+            return
+        };
+        if let Ok(Some(n)) = result { self.warning = Some(crate::agent_store::unversioned_notice(n)) }
+        if self.pi.completing.is_some() && starting {
+            return self.snapshot_boundary(a.message, false)
+        }
+        if let Some((stats, answer)) = self.pi.completing.take() {
+            self.pi.boundary = None;
+            if let Err(e) = result { self.warning = Some(format!("{} {e}", not_ready_history())) }
+            return self.finish_active(stats, answer)
+        }
+        if let Err(e) = result {
+            self.pi.boundary = None;
+            return self.fail_active(format!("{} {e}", not_ready_history()))
+        }
         if let Err(e) = self.try_send_to_pi(&a) {
             self.pi.translator = None;
             self.fail_active(e);
@@ -778,7 +871,8 @@ impl State {
     fn try_send_to_pi(&mut self, a: &crate::Active) -> Result<(), String> {
         let not_ready = || l("pi ou le modèle n’est pas prêt.", "pi or the model is not ready.").to_string();
         let (true, Some(port), Some(key)) = (self.pi.server.running, self.pi.server.port, self.pi.server.api_key.clone()) else { return Err(not_ready()) };
-        let ((runtime, _), Some(workspace), Some(model), Some(task)) = (self.pi.executable().ok_or_else(not_ready)?, self.task_workspace(), self.ws.model.clone(), self.agent_task_directory(&a.conversation))
+        let workspace = self.pi.boundary.as_ref().map(|(_, store)| store.workspace.clone());
+        let ((runtime, _), Some(workspace), Some(model), Some(task)) = (self.pi.executable().ok_or_else(not_ready)?, workspace, self.ws.model.clone(), self.agent_task_directory(&a.conversation))
             else { return Err(not_ready()) };
         let sessions = task.join("pi-sessions");
         std::fs::create_dir_all(&workspace).map_err(|e| e.to_string())?;
@@ -831,6 +925,7 @@ impl State {
     /// One pi record of the open process.
     pub fn pi_receive(&mut self, m: Msg) {
         match m {
+            Msg::Snapshot { request, starting, result } => self.dispatch_snapshot(request, starting, result),
             Msg::Record { process, record } => {
                 let Some(p) = self.pi.process.as_ref().filter(|p| p.id == process) else { return };
                 let kind = record.get("type").and_then(Value::as_str);

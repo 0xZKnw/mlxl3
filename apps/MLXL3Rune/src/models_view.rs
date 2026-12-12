@@ -233,12 +233,9 @@ fn library(s: &State, p: &Palette) -> El {
     let mut list = col().w_full().gap(10.0);
     for job in &s.lib.pending { list = list.child(pending_row(s, job, p)) }
     if s.models.is_empty() {
-        list = list.child(card(p, 0.0).child(empty_state(icon::STACK, l("Aucun modèle installé", "No models installed"),
-            Some(l("Aucun modèle installé. Téléchargez un modèle ou importez un dossier.", "No models installed. Download a model or import a folder.")),
-            vec![
-                button("browse-hub", l("Parcourir Hugging Face", "Browse Hugging Face"), None, Look::Primary, 30.0, false, p).on_press(|s: &mut State| s.models_tab(Tab::Hub)),
-                button("import-empty", l("Importer un dossier", "Import folder"), None, Look::Secondary, 30.0, working, p).on_press(|s: &mut State| s.import_model_folder(None)),
-            ], p)));
+        list = list.child(crate::first_model::suggestions(p));
+        list = list.child(row().w_full().pt(8.0).child(button("browse-hub", l("Parcourir Hugging Face", "Browse Hugging Face"),
+            None, Look::Secondary, 30.0, working, p).on_press(|s: &mut State| s.models_tab(Tab::Hub))));
     }
     for (i, m) in s.models.iter().enumerate() { list = list.child(model_row(s, i, m, working, p)) }
     let mut page = col().w_full().h_full().min_h(0.0).px(32.0).pt(40.0).pb(24.0).gap(18.0)

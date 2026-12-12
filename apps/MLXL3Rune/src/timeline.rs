@@ -236,7 +236,7 @@ pub fn processing_shown(live: bool, interrupted: bool, elapsed: f64) -> bool { l
 pub fn processing(s: &State, part: &Part, live: bool, started: Option<f64>, p: &Palette) -> Option<El> {
     let elapsed = part.elapsed.or_else(|| started.map(|t| (s.clock - t).max(0.0))).unwrap_or(0.0);
     if part.phase.is_none() && !processing_shown(live, part.interrupted, elapsed) { return None }
-    let progress = localized_progress(&part.text);
+    let progress = localized_progress(if live { &part.text } else { part.text.split_once(" · ≈ ").map_or(&part.text, |(label, _)| label) });
     let reading = matches!(part.phase.as_deref(), None | Some("prefill"));
     let label = if live || !reading { progress } else if part.interrupted {
         l("Lecture du contexte interrompue", "Context reading interrupted").into()

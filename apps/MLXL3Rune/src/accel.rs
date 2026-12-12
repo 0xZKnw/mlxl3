@@ -540,7 +540,7 @@ impl State {
         if enabled && self.accel.dflash_draft_path.is_empty() { d.set_bool(K_DFLASH, false) }
     }
 
-    fn remember_mtp(&mut self, enabled: bool) {
+    pub(crate) fn remember_mtp(&mut self, enabled: bool) {
         self.accel.mtp_remembered = enabled;
         let path = self.model_path();
         if let Some(d) = self.defaults.as_ref() {

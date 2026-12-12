@@ -616,9 +616,13 @@ impl State {
                 if let Some(nav) = nav { self.studio_perform(nav) }
             }
             (Confirm::Edits, None) => st.pending = None,
-            (Confirm::Restore, Some(_)) => self.studio_restore(),
+            (Confirm::Restore, Some(1)) if st.file_exists && !st.selected.is_empty() && !st.is_current() && !st.dirty() => {
+                let (revision, path) = (st.revision.clone(), st.selected.clone());
+                self.studio_mutate(false, move |s| s.restore_file(&revision, &path));
+            }
+            (Confirm::Restore, Some(0)) => self.studio_restore(),
             (Confirm::Apply, Some(_)) => self.studio_apply(),
-            (_, None) => {}
+            _ => {}
         }
     }
 

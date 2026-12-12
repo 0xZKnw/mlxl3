@@ -1,0 +1,103 @@
+//! Explicit presets. No background change of model, quantization or active turn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Goal {
+    Battery,
+    Balanced,
+    Performance,
+}
+
+/// Never silently shrink the current conversation. Defaults are conservative
+/// targets, not a claim that a checkpoint fits or reaches a given speed.
+pub fn plan(
+    goal: Goal,
+    gib: u64,
+    pressure: bool,
+    ceiling: u64,
+    used: u64,
+    builtin: bool,
+) -> Option<(u64, bool)> {
+    if gib == 0 {
+        return None;
+    }
+    let target = match goal {
+        Goal::Battery => 4096,
+        Goal::Balanced => 8192,
+        Goal::Performance => 32768,
+    };
+    let cap = if pressure || gib < 12 {
+        4096
+    } else if gib < 24 {
+        8192
+    } else {
+        32768
+    };
+    let limit = target.min(cap).min(ceiling);
+    if limit < 512 || used >= limit {
+        return None;
+    }
+    Some((limit, builtin && !pressure && goal != Goal::Battery))
+}
+
+pub fn progress(done: u64, total: u64) -> Option<(u32, u32)> {
+    if total == 0 || total > i32::MAX as u64 || done > total {
+        return None;
+    }
+    Some((done as u32, total as u32))
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(4)]
+fn desktop_limits() {
+    let (goal, gib, pressure, max, used, builtin): (Goal, u64, bool, u64, u64, bool) = (
+        if kani::any() {
+            Goal::Performance
+        } else if kani::any() {
+            Goal::Balanced
+        } else {
+            Goal::Battery
+        },
+        kani::any(),
+        kani::any(),
+        kani::any(),
+        kani::any(),
+        kani::any(),
+    );
+    let result = plan(goal, gib, pressure, max, used, builtin);
+    if let Some((limit, mtp)) = result {
+        assert!(limit >= 512 && limit <= max && limit <= 32768 && limit > used && gib != 0);
+        assert!(!mtp || (builtin && !pressure && goal != Goal::Battery));
+        assert!(!pressure || limit <= 4096);
+    }
+    kani::cover!(result == Some((32768, true)));
+    kani::cover!(pressure && result == Some((4096, false)));
+    kani::cover!(result.is_none() && used > max);
+    let ok = progress(used, max);
+    assert_eq!(ok.is_some(), max > 0 && max <= 2147483647 && used <= max);
+    if let Some((n, t)) = ok {
+        assert!(n <= t && t > 0 && n as u64 == used && t as u64 == max);
+    }
+    kani::cover!(ok.is_some() && used == max);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bounded_profiles() {
+        assert_eq!(
+            plan(Goal::Performance, 24, false, 16384, 100, true),
+            Some((16384, true))
+        );
+        assert_eq!(
+            plan(Goal::Performance, 24, true, 16384, 100, true),
+            Some((4096, false))
+        );
+        assert_eq!(plan(Goal::Battery, 32, false, 5000, 4096, true), None);
+        assert_eq!(
+            plan(Goal::Balanced, 16, false, 65536, 0, false),
+            Some((8192, false))
+        );
+        assert_eq!(plan(Goal::Balanced, 0, false, 65536, 0, false), None);
+    }
+}

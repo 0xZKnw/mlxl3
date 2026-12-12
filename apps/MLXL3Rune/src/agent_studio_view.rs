@@ -386,7 +386,7 @@ pub fn overlays(s: &State, p: &Palette) -> Vec<El> {
             .shadow(2.0, 6.0, Color::BLACK.alpha(0.08)).shadow(12.0, 30.0, Color::BLACK.alpha(0.16))
             .child(col().w_full().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(content)));
     }
-    if let Some(which) = m.confirm { out.push(dialog(which, p)) }
+    if let Some(which) = m.confirm { out.push(dialog(which, m, p)) }
     out
 }
 
@@ -483,13 +483,18 @@ fn permission_controls(s: &State, p: &Palette) -> El {
 }
 
 /// `confirmationDialog`: the title, its message, the buttons stacked, Cancel last.
-fn dialog(which: Confirm, p: &Palette) -> El {
+fn dialog(which: Confirm, m: &Studio, p: &Palette) -> El {
     let (title, message, buttons): (&str, Option<&str>, Vec<(&str, bool)>) = match which {
         Confirm::Edits => (l("Enregistrer les modifications ?", "Save your changes?"), None,
             vec![(l("Enregistrer et continuer", "Save and continue"), false), (l("Ignorer les modifications", "Discard changes"), true)]),
-        Confirm::Restore => (l("Restaurer tous les fichiers de cette version ?", "Restore all files from this version?"),
-            Some(l("Un checkpoint conserve la version actuelle. Les fichiers originaux du projet restent inchangés.", "A checkpoint preserves the current version. The original project files stay unchanged.")),
-            vec![(l("Restaurer la copie de travail", "Restore workspace"), true)]),
+        Confirm::Restore => {
+            let mut options = vec![(l("Tout restaurer", "Restore all files"), true)];
+            if m.file_exists && !m.selected.is_empty() {
+                options.push((l("Uniquement le fichier sélectionné", "Selected file only"), false));
+            }
+            (l("Restaurer cette version ?", "Restore this version?"),
+                Some(l("Les fichiers du dossier de travail seront modifiés. Un point de reprise conserve leur état actuel.", "Files in the working folder will change. A checkpoint keeps their current state.")), options)
+        },
         Confirm::Apply => (l("Appliquer cette version au projet original ?", "Apply this version to the original project?"),
             Some(l("Les ajouts, modifications et suppressions du diff complet seront appliqués. Tout conflit ou changement depuis la revue sera refusé.", "The complete diff's additions, edits and deletions will be applied. Conflicts or changes since review are refused.")),
             vec![(l("Appliquer les changements revus", "Apply reviewed changes"), false)]),

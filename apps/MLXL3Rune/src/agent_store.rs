@@ -503,6 +503,7 @@ impl Store {
     /// a task's copy, so the app says once that they stay out of the history.
     pub fn checkpoint_message(&self, message_id: &str, starting_turn: bool) -> R<Option<i64>> {
         let _g = lock();
+        if !is_uuid(message_id) { return Err(invalid_name()) }
         let before = self.state()?.unversioned_files.unwrap_or(0);
         let revision = self.checkpoint_with("Conversation boundary", false, None)?;
         let mut state = self.state()?;
@@ -943,6 +944,21 @@ impl Store {
             }
             return Err(e)
         }
+        Ok(())
+    }
+
+    /// Restore one tracked file only. Never replace an excluded (oversized,
+    /// symlinked or ignored) entry, and keep a way back before touching it.
+    pub fn restore_file(&self, revision: &str, path: &str) -> R<()> {
+        let _g = lock();
+        let wanted = self.tree_file(path, revision)?;
+        let before = self.checkpoint("Before file restore", true)?;
+        let tracked = self.paths(&before)?.iter().any(|name| name == path);
+        if tracked && disk_file(path, &self.workspace)?.data != self.contents(path, &before)? {
+            return Err(changed_workspace())
+        }
+        write(&wanted.data, path, &self.workspace, Some(wanted.mode), tracked, |_| {})?;
+        self.checkpoint(&format!("Restored {path}"), true)?;
         Ok(())
     }
 

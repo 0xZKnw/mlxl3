@@ -42,6 +42,7 @@ pub struct LocalServer {
     pub api_key: Option<String>,
     pub error: Option<String>,
     pub log: String,
+    pub(crate) prefill: Option<(u32, u32)>,
     process: Option<Process>,
     stopping: bool,
     ticket: u64,
@@ -101,7 +102,10 @@ impl LocalServer {
             let mut command = Command::new(&exe);
             command.args(&args).current_dir(crate::engine::working_directory(&exe));
             // The Agent's server runs the app's engine as the bridge does (`QwenRuntimeProfile`).
-            if self.which == Which::Pi { crate::engine::with_qwen_profile(&mut command); }
+            if self.which == Which::Pi {
+                command.env("MLXL3_DESKTOP_PROGRESS", "1");
+                crate::engine::with_qwen_profile(&mut command);
+            }
             let mut child = command
                 .stdin(Stdio::piped()).stdout(writer.try_clone()?).stderr(writer).spawn()?;
             if let Some(mut stdin) = child.stdin.take() { let _ = stdin.write_all(key.as_bytes()); }
@@ -159,6 +163,11 @@ impl LocalServer {
             // `JSONSerialization.jsonObject(with:) as? [String: Any]`, with its NSNumber bridging.
             let Ok(event) = crate::macos::json::parse(&line, false).map(|o| o.value()) else { continue };
             if !event.is_object() { continue }
+            if self.which == Which::Pi && self.running && event["type"] == "desktop_prefill"
+                && let (Some(done), Some(total)) = (event["completed"].as_u64(),event["total"].as_u64())
+                && let Some(counts) = crate::guidance::progress(done,total) {
+                self.prefill = Some(counts);
+            }
             let port = event.get("port").and_then(crate::decision::int);
             if event.get("type").and_then(Value::as_str) == Some("ready") && let Some(port) = port.filter(|p| (1024..=65535).contains(p)) {
                 self.port = Some(port as u16);
@@ -716,4 +725,15 @@ mod tests {
         d.remove_domain();
         if let Some(b) = s.bridge.take() { b.stop(); }
     }
+}
+
+#[test]
+fn desktop_counts_require_a_live_server_and_a_complete_line() {
+    let mut s = LocalServer { which: Which::Pi, running: true, ..Default::default() };
+    s.consume(b"{\"type\":\"desktop_prefill\",\"completed\":32,");
+    assert_eq!(s.prefill,None);
+    s.consume(b"\"total\":128}\n");
+    assert_eq!(s.prefill.take(),Some((32,128)));
+    s.consume(b"{\"type\":\"desktop_prefill\",\"completed\":99,\"total\":1}\n");
+    assert_eq!(s.prefill,None);
 }

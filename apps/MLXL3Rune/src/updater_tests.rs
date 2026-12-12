@@ -340,7 +340,10 @@ fn installing_needs_an_app_bundle_and_waits_for_the_generation() {
 
 #[test]
 fn the_installer_script_is_the_apps_and_parses() {
-    assert!(INSTALLER_SCRIPT.starts_with("#!/bin/zsh\nset -u\n") && INSTALLER_SCRIPT.contains("print -r -- \"$expected_version $expected_build $exit_code\""));
+    let swift = include_str!("../../MLXL3Studio/Sources/MLXL3Studio/UpdateManager.swift");
+    assert!(swift.contains(INSTALLER_SCRIPT));
+    assert!(INSTALLER_SCRIPT.starts_with("#!/bin/zsh\nset -u\n"));
+    assert!(INSTALLER_SCRIPT.find("replacing=1").unwrap() < INSTALLER_SCRIPT.find(r#"/bin/mv "$destination_app" "$backup_app""#).unwrap());
     assert!(INSTALLER_SCRIPT.contains("Contents/MacOS/MLXL3Studio"), "the bundle executable keeps the SwiftUI name");
     let d = temp("script");
     let path = d.0.join("install.zsh");
@@ -600,4 +603,22 @@ fn a_managed_engine_on_another_protocol_is_disabled_and_the_bundled_one_loads() 
         assert_eq!(es::is_executable_launch_failure(&std::io::Error::from_raw_os_error(code)), expected, "{code}");
     }
     assert!(!es::is_executable_launch_failure(&std::io::Error::other("x")));
+}
+
+#[test]
+fn installer_runs_outside_the_desktop_process_group() {
+    let dir = temp("detach");
+    let file = dir.0.join("group");
+    spawn_detached(&["/bin/zsh".into(), "-c".into(),
+        r#"/bin/ps -o pgid= -p $$ > "$1""#.into(), "test".into(), file.display().to_string()]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(group) = std::fs::read_to_string(&file).ok().and_then(|s| s.trim().parse::<i32>().ok()) {
+            assert_ne!(group, std::process::Command::new("/bin/ps").args(["-o","pgid=", "-p", &std::process::id().to_string()])
+                .output().map(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<i32>().unwrap()).unwrap());
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

@@ -334,6 +334,16 @@ fn agent_mtp_toggle_restarts_the_server_and_unload_releases_it() {
 #[test]
 #[ignore = "requires an Apple GPU, a Qwen4 checkpoint with MTP and the packaged engine and pi"]
 fn packaged_qwen4_agent_turns_with_and_without_mtp() {
+    packaged_agent(false);
+}
+
+#[test]
+#[ignore = "requires an Apple GPU, a Qwen4 checkpoint and the packaged engine and pi"]
+fn packaged_qwen4_code_edit_and_restore() {
+    packaged_agent(true);
+}
+
+fn packaged_agent(edit: bool) {
     let bundle = PathBuf::from(std::env::var_os("MLXL3_TEST_DESKTOP_APP").expect("path to the app bundle")).join("Contents/Resources");
     let model = PathBuf::from(std::env::var_os("MLXL3_TEST_QWEN4").expect("path to a Qwen4 checkpoint"));
     let mut f = fixture();
@@ -341,12 +351,18 @@ fn packaged_qwen4_agent_turns_with_and_without_mtp() {
     f.s.defaults = crate::defaults::Defaults::open(&d.domain);
     f.s.pi.fetch_override = None;
     f.s.bridge_executable = Some(bundle.join("runtime/mlxl3"));
-    f.s.pi.executable_override = Some(bundle.join("pi/pi"));
+    f.s.pi.executable_override = Some(if edit {
+        script(&f.dir, "edit.sh", r#"#!/bin/sh
+exec "$MLXL3_TEST_DESKTOP_APP/Contents/Resources/pi/pi" "$@" --no-extensions --no-mcp --no-skills --tools read,edit
+"#)
+    } else {
+        bundle.join("pi/pi")
+    });
     f.s.models[0].model_type = "qwen4_moe".into();
     f.s.models[0].path = model.to_str().unwrap().to_owned();
     f.s.models[0].name = f.s.models[0].path.clone();
     f.s.ws.model = Some(f.s.models[0].name.clone());
-    f.s.sampling.temperature = 1.0;
+    f.s.sampling.temperature = if edit { 0.0 } else { 1.0 };
     f.s.sampling.top_p = 0.95;
     f.s.sampling.top_k = 20;
     f.s.sampling.repetition_penalty = 1.0;
@@ -363,19 +379,50 @@ fn packaged_qwen4_agent_turns_with_and_without_mtp() {
         }
     };
     assert!(f.s.load_model());
-    for enabled in [false, true] {
-        if enabled { f.s.set_mtp_enabled(true) }
+    if edit {
         wait(&mut f.s, |s| matches!(s.engine, EngineState::Ready { .. }));
-        assert_eq!(f.s.accel.mtp_active, Some(enabled));
-        f.s.new_chat();
-        send(&mut f, "Without using tools, explain in three sentences why the Moon has phases.");
+        assert_eq!(f.s.accel.mtp_active, Some(false));
+        let folder = f.dir.join("example");
+        std::fs::create_dir(&folder).unwrap();
+        let original = "def add(a, b):\n    return a - b\n";
+        let fixed = "def add(a, b):\n    return a + b\n";
+        let file = folder.join("calc.py");
+        let witness = folder.join("other.txt");
+        std::fs::write(&file, original).unwrap();
+        std::fs::write(&witness, "unchanged").unwrap();
+        f.s.new_task_in(Some(folder.to_str().unwrap().to_owned()));
+        send(&mut f, "Read calc.py and use edit to fix add so it adds its arguments. Change only the incorrect operator, preserve whitespace, then briefly confirm.");
         wait(&mut f.s, |s| s.active.is_none());
-        let msg = f.s.conversation().unwrap().messages.last().unwrap();
-        assert!(msg.error.is_none() && !msg.content.trim().is_empty(), "{:?}", msg.error);
-        assert!(msg.extra["parts"].as_array().unwrap().iter().any(|p| p["phase"] == "prefill"));
-        let stats = msg.stats.as_ref().unwrap();
-        assert!(stats["generated_tokens"].as_i64().unwrap() > 0 && stats["decode_tps"].as_f64().unwrap() > 0.0);
-        println!("Agent MTP={enabled} {stats}");
+        let messages = &f.s.conversation().unwrap().messages;
+        let answer = messages.last().unwrap();
+        assert!(answer.error.is_none(), "{:?}", answer.error);
+        println!("Agent edit {:?}", answer.stats);
+        let store = f.s.agent_store().unwrap();
+        let turn = store.turn_result(&messages[0].id, &answer.id).unwrap().unwrap();
+        assert_eq!(turn.files.len(), 1);
+        assert_eq!(turn.files[0].path, "calc.py");
+        assert_eq!(store.contents("calc.py", &turn.before).unwrap(), original.as_bytes());
+        assert_eq!(store.contents("calc.py", &turn.after).unwrap(), fixed.as_bytes());
+        assert_eq!(std::fs::read(&file).unwrap(), fixed.as_bytes());
+        std::fs::write(&witness, "later change").unwrap();
+        store.restore_file(&turn.before, "calc.py").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), original.as_bytes());
+        assert_eq!(std::fs::read(&witness).unwrap(), b"later change");
+    } else {
+        for enabled in [false, true] {
+            if enabled { f.s.set_mtp_enabled(true) }
+            wait(&mut f.s, |s| matches!(s.engine, EngineState::Ready { .. }));
+            assert_eq!(f.s.accel.mtp_active, Some(enabled));
+            f.s.new_chat();
+            send(&mut f, "Without using tools, explain in three sentences why the Moon has phases.");
+            wait(&mut f.s, |s| s.active.is_none());
+            let msg = f.s.conversation().unwrap().messages.last().unwrap();
+            assert!(msg.error.is_none() && !msg.content.trim().is_empty(), "{:?}", msg.error);
+            assert!(msg.extra["parts"].as_array().unwrap().iter().any(|p| p["phase"] == "prefill"));
+            let stats = msg.stats.as_ref().unwrap();
+            assert!(stats["generated_tokens"].as_i64().unwrap() > 0 && stats["decode_tps"].as_f64().unwrap() > 0.0);
+            println!("Agent MTP={enabled} {stats}");
+        }
     }
     f.s.eject();
     wait(&mut f.s, |s| s.pi_gone());
@@ -563,6 +610,8 @@ fn reading_capabilities_fails_a_waiting_turn_and_a_server_that_dies_fails_the_en
     pump(&mut f.s, |s| s.pi.translator.is_some());
     pump(&mut f.s, |s| matches!(s.engine, EngineState::Failed(_)));
     assert_eq!(f.s.engine, EngineState::Failed("Server exited (9).".into()));
+    assert!(f.s.pi.process.is_none());
+    pump(&mut f.s, |s| s.active.is_none()); // final checkpoint is asynchronous
     assert!(f.s.active.is_none() && f.s.pi.process.is_none());
     assert_eq!(f.s.conversation().unwrap().messages.last().unwrap().error.as_deref(), Some("Server exited (9)."));
 }
@@ -580,4 +629,54 @@ fn dry_runs_and_other_modes_use_the_bridge_and_stop_pi() {
     assert!(!f.s.pi_agent_active());
     pump(&mut f.s, |s| s.pi_gone());
     f.s.eject();
+}
+
+#[test]
+fn private_turns_fork_at_the_message_and_restore_one_file() {
+    let mut f = fixture();
+    f.s.new_chat();
+    send(&mut f, "start");
+    pump(&mut f.s, |s| s.active.is_none());
+    let store = f.s.agent_store().unwrap();
+    let file = store.workspace.join("notes.txt");
+    std::fs::write(&file, "before").unwrap();
+    send(&mut f, "silent");
+    pump(&mut f.s, |s| s.pi.translator.is_some());
+    std::fs::write(&file, "after").unwrap();
+    f.s.stop();
+    pump(&mut f.s, |s| s.active.is_none());
+    let original = f.s.conversation().unwrap().clone();
+    let user = &original.messages[2].id;
+    let reply = &original.messages[3].id;
+    let result = store.turn_result(user, reply).unwrap().unwrap();
+    std::fs::write(&file, "later").unwrap();
+    assert!(f.s.branch_at(reply, true), "{:?}", f.s.warning);
+    let branch = f.s.task_workspace().unwrap();
+    assert_ne!(branch, store.workspace);
+    assert_eq!(std::fs::read(branch.join("notes.txt")).unwrap(), b"after");
+    assert_eq!(std::fs::read(&file).unwrap(), b"later");
+    f.s.select(original.id.clone());
+    assert!(f.s.edit_message(user));
+    assert_eq!(std::fs::read(f.s.task_workspace().unwrap().join("notes.txt")).unwrap(), b"before");
+    let other = store.workspace.join("other.txt");
+    std::fs::write(&other, "keep").unwrap();
+    store.restore_file(&result.before, "notes.txt").unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"before");
+    assert_eq!(std::fs::read(&other).unwrap(), b"keep");
+    assert!(store.restore_file(&result.after, "../other.txt").is_err());
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&other,&file).unwrap();
+    assert!(store.restore_file(&result.after, "notes.txt").is_err());
+    assert_eq!(std::fs::read(&other).unwrap(), b"keep");
+}
+
+#[test]
+fn prefill_eta_needs_two_samples_and_expires_at_the_first_token() {
+    let mut t = Translator::new("request", 0.0, None);
+    assert!(t.prefill_label(20,100,1.).is_none());
+    t.translate(&json!({"type":"turn_start"}),2.);
+    assert!(t.prefill_label(60,100,5.).unwrap().ends_with("60 / 100 tokens"));
+    assert!(t.prefill_label(80,100,10.).unwrap().ends_with("≈ 5 s"));
+    t.translate(&json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Hi"}}),11.);
+    assert!(t.prefill_label(95,100,12.).is_none());
 }
