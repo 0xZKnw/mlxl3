@@ -81,9 +81,9 @@ unsafe impl RefEncode for CGColorSpace {
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
-    fn CGColorCreateSRGB(r: f64, g: f64, b: f64, a: f64) -> *mut CGColor;
+    fn CGColorCreateSRGB(r: f64, g: f64, b: f64, a: f64) -> *mut std::ffi::c_void;
     fn CGColorRelease(c: *mut CGColor);
-    fn CGColorSpaceCreateWithName(name: *const AnyObject) -> *mut CGColorSpace;
+    fn CGColorSpaceCreateWithName(name: *const AnyObject) -> *mut std::ffi::c_void;
     fn CGColorSpaceRelease(s: *mut CGColorSpace);
     static kCGColorSpaceSRGB: *const AnyObject;
 }
@@ -166,12 +166,13 @@ impl HomeLayer {
             quietly(|| {
                 let _: () = msg_send![&*m.layer, setFrame: bounds];
                 let _: () = msg_send![&*m.layer, setContentsScale: scale];
-                let c = CGColorCreateSRGB(
+                let c: *mut CGColor = CGColorCreateSRGB(
                     look.canvas[0] as f64,
                     look.canvas[1] as f64,
                     look.canvas[2] as f64,
                     1.0,
-                );
+                )
+                .cast();
                 let _: () = msg_send![&*m.layer, setBackgroundColor: c];
                 CGColorRelease(c);
                 if !m.shown {
@@ -273,7 +274,7 @@ fn make() -> Option<Made> {
                     is
                 })?;
             let layer: Retained<AnyObject> = msg_send![metal_class, new];
-            let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            let space: *mut CGColorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB).cast();
             quietly(|| {
                 let _: () = msg_send![&*layer, setOpaque: true];
                 let _: () = msg_send![&*layer, setColorspace: space];

@@ -75,13 +75,19 @@ jobs:
           fi
           # Installs the channel the toolchain file pins (rustup 1.28+).
           rustup toolchain install
+          rustup component add clippy rustfmt
           rustc --version
+      - name: Check formatting and lint Rune
+        working-directory: apps/MLXL3Rune
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets -- -D warnings
       - name: Build
         working-directory: apps/MLXL3Rune
         run: cargo build --locked --bin mlxl3-rune-prototype
       - name: Tests
         working-directory: apps/MLXL3Rune
-        run: cargo test --locked --bin mlxl3-rune-prototype
+        run: cargo test --locked --bin mlxl3-rune-prototype -- --test-threads=1
       - name: Packaging script syntax
         # One file per call: `zsh -n a b` would check `a` only.
         run: for f in scripts/build-rune-app.sh scripts/build-rune-dmg.sh; do zsh -n "$f"; done

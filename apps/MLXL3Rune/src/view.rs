@@ -360,6 +360,19 @@ fn control(key: &str, label: &str, c: char, size: f32, p: &Palette) -> El {
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let root = window_contents(s, cx);
+    if let Some(edit) = &s.quick_find {
+        root.child(crate::search::dialog(
+            s,
+            edit,
+            &palette(DARK.load(Ordering::Relaxed), s.look()),
+        ))
+    } else {
+        root
+    }
+}
+
+fn window_contents(s: &State, cx: &mut Cx<State>) -> El {
     let dark = match s.theme {
         Theme::System => cx.system_dark(),
         Theme::Light => false,
@@ -1008,6 +1021,8 @@ fn sidebar(s: &State, p: &Palette) -> El {
                 .grow(1.0)
                 .single_line()
                 .on_edit(|s: &mut State| &mut s.search)
+                .on_input_change(crate::search::changed)
+                .on_input_key(crate::search::navigate)
                 .on_submit(|s: &mut State, _: &mut Tx| crate::search::submit(s)),
         );
     search = if s.search.text.is_empty() {
@@ -1141,7 +1156,7 @@ fn sidebar(s: &State, p: &Palette) -> El {
             .label(l("Réglages", "Settings"))
             .on_press(|s: &mut State| s.page = Page::Settings),
         );
-    let searching = !s.search.text.trim().is_empty();
+    let searching = s.quick_find.is_none() && !s.search.text.trim().is_empty();
     let lines = if searching { vec![] } else { sidebar_lines(s) };
     let list = if searching {
         crate::search::results(s, p)
@@ -2925,6 +2940,12 @@ fn trellis_mark(dark: bool) -> El {
 }
 
 fn welcome(s: &State, p: &Palette) -> El {
+    let starter = s.ws.conversations.is_empty()
+        && s.chat_models().next().is_none()
+        && s.pending_attachments().is_empty()
+        && s.attachment_error().is_none()
+        && !s.lib.install.working()
+        && matches!(s.engine, EngineState::Idle);
     let folder = s.agent_folder().is_some();
     let context = if folder {
         l(
@@ -2944,7 +2965,9 @@ fn welcome(s: &State, p: &Palette) -> El {
         .child(folder_menu(s, p))
         .child(el().grow(1.0));
     options = if !s.has_chat_model() {
-        let label = if s.chat_models().next().is_none() {
+        let label = if starter {
+            l("Autres modèles", "More models")
+        } else if s.chat_models().next().is_none() {
             l("Ajouter un modèle", "Add a model")
         } else {
             l("Choisir un modèle", "Choose a model")
@@ -2990,17 +3013,23 @@ fn welcome(s: &State, p: &Palette) -> El {
     if s.pending_attachments().is_empty() && s.attachment_error().is_none() {
         content = content.child(trellis_mark(p.dark));
     }
-    let content = content
-        .child(
-            text(l("Sur quoi travaille-t-on ?", "What are we working on?"))
-                .font(style(34.0, 500.0).tracking(-1.1))
-                .color(p.ink)
-                .role("heading")
-                .pt(6.0)
-                .pb(30.0),
-        )
-        .child(composer(s, p))
-        .child(options);
+    let heading = if starter {
+        l("Bienvenue dans Trellis", "Welcome to Trellis")
+    } else {
+        l("Sur quoi travaille-t-on ?", "What are we working on?")
+    };
+    content = content.child(
+        text(heading)
+            .font(style(if starter { 30. } else { 34. }, 500.0).tracking(-1.1))
+            .color(p.ink)
+            .role("heading")
+            .pt(6.)
+            .pb(if starter { 20. } else { 30. }),
+    );
+    if starter {
+        content = content.child(crate::first_model::welcome(p));
+    }
+    let content = content.child(composer(s, p)).child(options);
     let mut home = el().key("welcome").w_full().grow(1.0).min_h(0.0);
     if s.prefs.style == crate::prefs::Style::Graphite {
         home = home.child(

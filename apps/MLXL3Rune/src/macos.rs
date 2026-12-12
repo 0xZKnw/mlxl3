@@ -230,7 +230,7 @@ unsafe extern "C" {
     #[link_name = "CGColorSpaceCreateDeviceRGB"]
     fn device_rgb() -> *mut std::ffi::c_void;
     #[link_name = "CFRelease"]
-    fn cf_release(object: *mut std::ffi::c_void);
+    fn cf_release(object: *const std::ffi::c_void);
     fn CGBitmapContextCreate(
         data: *mut std::ffi::c_void,
         width: usize,
@@ -1357,7 +1357,7 @@ pub mod imageio {
     unsafe extern "C" {
         fn CGImageSourceCreateWithData(data: *const c_void, options: *const c_void) -> *mut c_void;
         fn CGImageSourceCreateWithURL(url: *const c_void, options: *const c_void) -> *mut c_void;
-        fn CGImageSourceGetType(source: *mut c_void) -> *const AnyObject;
+        fn CGImageSourceGetType(source: *mut c_void) -> *mut AnyObject;
         fn CGImageSourceCopyPropertiesAtIndex(
             source: *mut c_void,
             index: usize,
@@ -1396,7 +1396,7 @@ pub mod imageio {
     }
     #[allow(non_snake_case)]
     unsafe fn CFRelease(object: *const c_void) {
-        unsafe { super::cf_release(object.cast_mut()) }
+        unsafe { super::cf_release(object) }
     }
 
     /// An owned Core Foundation object.

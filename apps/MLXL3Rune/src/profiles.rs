@@ -21,7 +21,7 @@ pub fn title(goal: Goal) -> &'static str {
     }
 }
 
-fn under_pressure() -> bool {
+pub(crate) fn under_pressure() -> bool {
     let mut level = 0i32;
     let mut len = std::mem::size_of_val(&level);
     // SAFETY: the Darwin pressure level is a 32-bit integer, read only.

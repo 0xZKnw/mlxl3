@@ -5,7 +5,7 @@ use crate::{
     settings,
     view::{Palette, row_button, style},
 };
-use rune::{El, TextEdit, col, text};
+use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, row, text, text_input};
 
 #[derive(Clone)]
 enum Target {
@@ -22,13 +22,21 @@ enum Target {
 }
 struct Hit(&'static str, String, Target);
 
+fn fold(v: &str) -> String {
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+    v.nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 fn matches(s: &State) -> Vec<Hit> {
-    let q = s.search.text.trim().to_lowercase();
+    let q = fold(s.quick_find.as_ref().unwrap_or(&s.search).text.trim());
     let mut hits = vec![];
-    if q.is_empty() {
+    if q.is_empty() && s.quick_find.is_none() {
         return hits;
     }
-    let has = |v: &str| v.to_lowercase().contains(&q);
+    let has = |v: &str| q.is_empty() || fold(v).contains(&q);
     for (name, action) in [
         (l("Nouvelle tâche", "New task"), Target::New),
         (l("Modèles", "Models"), Target::Models),
@@ -39,6 +47,9 @@ fn matches(s: &State) -> Vec<Hit> {
         if has(name) {
             hits.push(Hit(l("Commandes", "Commands"), name.into(), action))
         }
+    }
+    if q.is_empty() {
+        return hits;
     }
     for (id, name) in s.projects().into_iter().filter(|(_, name)| has(name)) {
         hits.push(Hit(l("Projets", "Projects"), name, Target::Project(id)));
@@ -58,7 +69,7 @@ fn matches(s: &State) -> Vec<Hit> {
             .flatten()
     {
         if let (Some(name), Some(id)) = (doc["fileName"].as_str(), doc["id"].as_str())
-            && has(name)
+            && (has(name) || doc["text"].as_str().is_some_and(has))
         {
             hits.push(Hit(
                 l("Fichiers", "Files"),
@@ -88,9 +99,17 @@ fn matches(s: &State) -> Vec<Hit> {
 
 impl Target {
     fn open(&self, s: &mut State) {
-        if s.generating() || s.server_holds_model() {
+        if blocked(s) {
             return;
         }
+        close(s);
+        if s.studio.is_some() {
+            s.close_studio();
+        }
+        if s.page == Page::Image {
+            s.close_images();
+        }
+        s.page = Page::Agent;
         s.search = TextEdit::new("");
         match self {
             Self::Task(id, project) => {
@@ -134,7 +153,8 @@ impl Target {
 }
 
 pub fn submit(s: &mut State) {
-    if let Some(hit) = matches(s).first() {
+    let rows = matches(s);
+    if let Some(hit) = rows.get(s.search_index.min(rows.len().saturating_sub(1))) {
         hit.2.open(s)
     }
 }
@@ -142,7 +162,9 @@ pub fn submit(s: &mut State) {
 pub fn results(s: &State, p: &Palette) -> El {
     let mut list = col().key("search-results").w_full();
     let mut last = "";
-    for (i, Hit(category, name, target)) in matches(s).into_iter().enumerate() {
+    let rows = matches(s);
+    let at = s.search_index.min(rows.len().saturating_sub(1));
+    for (i, Hit(category, name, target)) in rows.into_iter().enumerate() {
         if last != category {
             list = list.child(
                 text(category)
@@ -155,12 +177,12 @@ pub fn results(s: &State, p: &Palette) -> El {
             last = category;
         }
         list = list.child(
-            row_button(format!("search-hit-{i}"), p, false, 7.)
+            row_button(format!("search-hit-{i}"), p, at == i, 7.)
                 .label(name.clone())
                 .w_full()
                 .h(30.)
                 .px(9.)
-                .disabled(s.generating() || s.server_holds_model())
+                .disabled(blocked(s))
                 .child(
                     text(name)
                         .font(style(13., 400.))
@@ -182,6 +204,149 @@ pub fn results(s: &State, p: &Palette) -> El {
     list
 }
 
+fn blocked(s: &State) -> bool {
+    s.generating()
+        || s.server_holds_model()
+        || s.studio.as_ref().is_some_and(|st| st.dirty() || st.busy)
+}
+
+pub fn open(s: &mut State, tx: &mut Tx) {
+    s.search_index = 0;
+    s.quick_find = Some(TextEdit::new(&s.search.text));
+    tx.focus("quick-query", false);
+}
+pub fn close(s: &mut State) {
+    s.quick_find = None;
+    s.search_index = 0;
+}
+pub fn changed(s: &mut State, tx: &mut Tx) {
+    s.search_index = 0;
+    reveal(s, tx);
+}
+fn reveal(s: &State, tx: &mut Tx) {
+    tx.scroll_into_view_in(
+        if s.quick_find.is_some() {
+            "quick-scroll"
+        } else {
+            "conversation-scroll"
+        },
+        format!("search-hit-{}", s.search_index),
+    );
+}
+pub fn navigate(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
+    if !matches!(key.key, Key::Up | Key::Down) || key.mods != Default::default() {
+        return false;
+    }
+    s.search_index =
+        crate::guidance::selection(s.search_index, matches(s).len(), key.key == Key::Down);
+    reveal(s, tx);
+    true
+}
+
+pub fn dialog(s: &State, edit: &TextEdit, p: &Palette) -> El {
+    use crate::view::{glyph, icon};
+    let label = l("Rechercher partout", "Search everywhere");
+    let hint = if s.studio.as_ref().is_some_and(|st| st.dirty() || st.busy) {
+        l(
+            "Terminez vos modifications dans le Studio.",
+            "Finish editing in Studio first.",
+        )
+    } else if blocked(s) {
+        l(
+            "Une opération est en cours.",
+            "An operation is in progress.",
+        )
+    } else {
+        l(
+            "↑ ↓  Parcourir     ↵  Ouvrir     Échap  Fermer",
+            "↑ ↓  Navigate     ↵  Open     Esc  Close",
+        )
+    };
+    let query = row()
+        .w_full()
+        .h(54.)
+        .px(16.)
+        .gap(12.)
+        .center_y()
+        .child(glyph(icon::SEARCH, 16., p.secondary()))
+        .child(
+            text_input(edit, style(16., 400.))
+                .key("quick-query")
+                .label(label)
+                .placeholder(
+                    l(
+                        "Tâches, fichiers, modèles, commandes…",
+                        "Tasks, files, models, commands…",
+                    ),
+                    p.quiet(),
+                )
+                .color(p.ink)
+                .grow(1.)
+                .single_line()
+                .select_all_on_focus(true)
+                .on_edit(|s: &mut State| s.quick_find.as_mut().expect("visible search field"))
+                .on_input_change(changed)
+                .on_input_key(navigate)
+                .on_submit(|s: &mut State, _: &mut Tx| submit(s)),
+        )
+        .child(
+            row_button("quick-close".into(), p, false, 6.)
+                .label(l("Fermer", "Close"))
+                .size(28., 28.)
+                .center()
+                .child(glyph(icon::CLOSE, 12., p.quiet()))
+                .on_press(close),
+        );
+    let panel = col()
+        .w_full()
+        .max_w(548.)
+        .max_h(404.)
+        .radius(15.)
+        .fill(p.canvas)
+        .border(1., p.edge())
+        .child(query)
+        .child(
+            col()
+                .w_full()
+                .min_h(0.)
+                .shrink()
+                .px(9.)
+                .pb(10.)
+                .key("quick-scroll")
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(results(s, p)),
+        )
+        .child(
+            text(hint)
+                .font(style(12., 400.))
+                .color(p.secondary())
+                .padding(14.),
+        );
+    col()
+        .key("quick-find")
+        .role("dialog")
+        .label(label)
+        .modal(false, close)
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .items_center()
+        .pt(88.)
+        .px(24.)
+        .fill(rune::Color::BLACK.alpha(0.38))
+        .child(
+            rune::el()
+                .absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .key("quick-backdrop")
+                .on_press(close),
+        )
+        .child(panel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,7 +363,11 @@ mod tests {
         s.ws.conversations.push(c);
         s.ws.extra.insert("documents".into(),serde_json::json!([{"id":"d","projectID":project,"fileName":"rivière.txt","originalPath":"","text":"salut"}]));
         s.project = None;
-        s.search = TextEdit::new(" RIVIÈRE ");
+        s.search = TextEdit::new("salut");
+        let documents = matches(&s);
+        assert_eq!(documents.len(), 1);
+        assert!(matches!(documents[0].2, Target::Document(_)));
+        s.search = TextEdit::new(" RIVIERE ");
         let results = matches(&s);
         assert_eq!(results.len(), 4);
         results

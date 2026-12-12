@@ -45,6 +45,28 @@ pub fn progress(done: u64, total: u64) -> Option<(u32, u32)> {
     Some((done as u32, total as u32))
 }
 
+/// Index in the pinned Fast / Balanced / Powerful (or Vision) list.
+/// Under pressure prefer the smallest variant, regardless of installed RAM.
+pub fn starter(gib: u64, pressure: bool) -> usize {
+    if pressure || gib < 12 {
+        0
+    } else if gib >= 24 {
+        2
+    } else {
+        1
+    }
+}
+
+pub fn selection(current: usize, count: usize, down: bool) -> usize {
+    let last = count.saturating_sub(1);
+    let at = current.min(last);
+    if down {
+        at.saturating_add(1).min(last)
+    } else {
+        at.saturating_sub(1)
+    }
+}
+
 #[cfg(kani)]
 #[kani::proof]
 #[kani::unwind(4)]
@@ -63,6 +85,26 @@ fn desktop_limits() {
         kani::any(),
         kani::any(),
     );
+    let pick = starter(gib, pressure);
+    assert!(pick < 3);
+    assert!(pick == 0 || (!pressure && gib >= 12));
+    assert!(pick != 2 || gib >= 24);
+    kani::cover!(pick == 2);
+    kani::cover!(pick == 1);
+    let (at, count, down): (usize, usize, bool) = (kani::any(), kani::any(), kani::any());
+    let selected = selection(at, count, down);
+    assert!(if count == 0 {
+        selected == 0
+    } else {
+        selected < count
+    });
+    if at < count && down {
+        assert!(selected >= at && selected - at <= 1);
+    }
+    if at < count && !down {
+        assert!(selected <= at && at - selected <= 1);
+    }
+    kani::cover!(selected == 1 && !down && at == 2);
     let result = plan(goal, gib, pressure, max, used, builtin);
     if let Some((limit, mtp)) = result {
         assert!(limit >= 512 && limit <= max && limit <= 32768 && limit > used && gib != 0);

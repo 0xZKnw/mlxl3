@@ -42,16 +42,94 @@ fn pin(id: &str) -> Option<&'static str> {
     None
 }
 
-pub fn suggestions(p: &Palette) -> El {
-    let gib = models::physical_memory() >> 30;
-    let title = if gib > 0 {
-        ls(
-            format!("Pour ce Mac · {gib} Gio de mémoire"),
-            format!("For this Mac · {gib} GiB memory"),
+fn hardware() -> (String, u64) {
+    static HARDWARE: std::sync::OnceLock<(String, u64)> = std::sync::OnceLock::new();
+    let (chip, gib) = HARDWARE.get_or_init(|| {
+        (
+            crate::macos::gpu_name().unwrap_or_else(|| "Mac".into()),
+            models::physical_memory() >> 30,
         )
-    } else {
-        l("Premier modèle", "First model").to_string()
+    });
+    (
+        if *gib == 0 {
+            chip.clone()
+        } else {
+            ls(format!("{chip} · {gib} Gio"), format!("{chip} · {gib} GiB"))
+        },
+        *gib,
+    )
+}
+
+fn details(s: &mut State, id: &str, revision: &str) {
+    if s.page != crate::Page::Models {
+        s.open_models();
+    }
+    s.lib.tab = Tab::Hub;
+    s.lib.detail = None;
+    s.hub_open(id, Some(revision), None);
+}
+
+pub fn welcome(p: &Palette) -> El {
+    let (machine, gib) = hardware();
+    let index = crate::guidance::starter(gib, crate::profiles::under_pressure());
+    let (_, name, id) = choices(gib)[index];
+    let why = match index {
+        0 => l("Faible empreinte mémoire", "Low memory use"),
+        1 => l("Pour les tâches courantes", "For everyday tasks"),
+        _ => l("Pour le code et les projets", "For coding and projects"),
     };
+    let Some(revision) = pin(id) else {
+        return col();
+    };
+    col()
+        .w_full()
+        .gap(8.)
+        .pb(20.)
+        .child(
+            text(ls(
+                format!("Conseillé pour ce Mac · {machine}"),
+                format!("Recommended for this Mac · {machine}"),
+            ))
+            .font(style(13., 500.))
+            .color(p.secondary()),
+        )
+        .child(
+            row_button("starter-details".into(), p, false, 12.)
+                .label(format!("{name} · {why}"))
+                .w_full()
+                .h(68.)
+                .px(16.)
+                .gap(10.)
+                .fill(p.composer)
+                .border(1., p.edge())
+                .child(
+                    col()
+                        .grow(1.)
+                        .shrink()
+                        .gap(3.)
+                        .child(text(name).font(style(15., 600.)).color(p.ink).truncate())
+                        .child(
+                            text(why)
+                                .font(style(12., 400.))
+                                .color(p.secondary())
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    text(l("Voir la fiche  ›", "View model  ›"))
+                        .font(style(13., 500.))
+                        .color(p.ink),
+                )
+                .on_press(move |s: &mut State| details(s, id, revision)),
+        )
+}
+
+pub fn suggestions(p: &Palette) -> El {
+    let (machine, gib) = hardware();
+    let title = ls(
+        format!("Pour ce Mac · {machine}"),
+        format!("For this Mac · {machine}"),
+    );
     let mut list = col()
         .key("first-model")
         .w_full()
@@ -94,9 +172,7 @@ pub fn suggestions(p: &Palette) -> El {
                         .child(text("›").font(style(18., 400.)).color(p.quiet())),
                 )
                 .on_press(move |s: &mut State| {
-                    s.lib.tab = Tab::Hub;
-                    s.lib.detail = None;
-                    s.hub_open(id, Some(revision), None);
+                    details(s, id, revision);
                 }),
         );
     }

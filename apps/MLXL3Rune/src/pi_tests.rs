@@ -791,6 +791,27 @@ exec "$MLXL3_TEST_DESKTOP_APP/Contents/Resources/pi/pi" "$@" --no-extensions --n
                     && stats["decode_tps"].as_f64().unwrap() > 0.0
             );
             println!("Agent MTP={enabled} {stats}");
+            send(
+                &mut f,
+                "Without tools, name one phase of the Moon in just two words.",
+            );
+            wait(&mut f.s, |s| s.active.is_none());
+            let next = f.s.conversation().unwrap().messages.last().unwrap();
+            assert!(
+                next.error.is_none() && !next.content.trim().is_empty(),
+                "{:?}",
+                next.error
+            );
+            let reuse = next.stats.as_ref().unwrap();
+            println!("Follow-up MTP={enabled} {reuse}");
+            let cached = reuse["cached_prompt_tokens"].as_u64().unwrap();
+            assert!(cached > 0 && reuse["generated_tokens"].as_u64().unwrap() > 0);
+            if reuse["tool_rounds"] == 0 {
+                assert_eq!(
+                    cached + reuse["evaluated_prompt_tokens"].as_u64().unwrap(),
+                    reuse["prompt_tokens"].as_u64().unwrap()
+                );
+            }
         }
     }
     f.s.eject();

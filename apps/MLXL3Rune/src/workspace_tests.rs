@@ -117,7 +117,7 @@ fn stats_expand_and_collapse_without_hiding_actions() {
 }
 
 #[test]
-fn search_reopens_the_sidebar_and_downloads_open_the_popover() {
+fn search_preserves_the_hidden_sidebar_and_downloads_open_the_popover() {
     let mut ui = window(scene_home, 1000.0);
     ui.click("toggle-sidebar");
     ui.frame(0.1);
@@ -134,8 +134,14 @@ fn search_reopens_the_sidebar_and_downloads_open_the_popover() {
     assert!(
         ui.elements()
             .iter()
-            .any(|e| e.focused && e.key.as_deref() == Some("search"))
+            .any(|e| e.focused && e.key.as_deref() == Some("quick-query"))
     );
+    assert!(!ui.state.sidebar);
+    ui.update(|s, tx| assert!(crate::on_key(s, &event, tx)));
+    ui.frame(0.25);
+    assert!(ui.find("quick-query").is_none() && !ui.state.sidebar);
+    ui.click("toggle-sidebar");
+    ui.frame(0.27);
     ui.click("downloads");
     ui.frame(0.3);
     assert!(ui.find("downloads-popover").is_some());
@@ -208,4 +214,60 @@ fn local_search_opens_a_command_by_keyboard() {
     ui.frame(0.2);
     assert_eq!(ui.state.page, Page::Settings);
     assert!(ui.state.search.text.is_empty());
+}
+
+#[test]
+fn first_run_recommends_without_downloading_or_losing_the_draft() {
+    for width in [820., 1180.] {
+        let mut ui = window(scene_first_launch, width);
+        ui.click("composer");
+        ui.key(KeyEvent {
+            key: Key::Text("Bonjour".into()),
+            mods: Mods::default(),
+        });
+        ui.frame(0.1);
+        let ([x, y, w, h], _) = ui.presented("starter-details").unwrap();
+        assert!(x >= 280. && x + w <= width && y > 0. && y + h < 600.);
+        ui.click("starter-details");
+        ui.frame(0.2);
+        assert!(ui.state.page == Page::Models && ui.state.lib.tab == crate::models::Tab::Hub);
+        assert!(ui.state.lib_detail_op().is_some() && !ui.state.lib.install.working());
+        assert_eq!(ui.state.draft.text, "Bonjour");
+    }
+    assert!(window(scene_home, 820.).find("starter-details").is_none());
+}
+
+#[test]
+fn global_search_from_settings_supports_keyboard_and_cancel() {
+    let mut ui = window(scene_home, 820.);
+    ui.update(|s, tx| {
+        s.page = Page::Settings;
+        s.draft = rune::TextEdit::new("kept");
+        crate::search::open(s, tx)
+    });
+    ui.frame(0.1);
+    ui.click("quick-query");
+    ui.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    });
+    ui.frame(0.2);
+    assert_eq!(ui.state.search_index, 1);
+    ui.click("quick-close");
+    ui.frame(0.3);
+    assert!(ui.state.page == Page::Settings && ui.state.quick_find.is_none());
+    assert_eq!(ui.state.draft.text, "kept");
+    ui.update(crate::search::open);
+    ui.frame(0.4);
+    ui.click("quick-query");
+    ui.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    });
+    ui.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    ui.frame(0.5);
+    assert!(ui.state.page == Page::Models && ui.state.quick_find.is_none());
 }

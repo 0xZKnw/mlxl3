@@ -149,6 +149,8 @@ pub struct State {
     pub selected: Option<String>,
     pub draft: TextEdit,
     pub search: TextEdit,
+    pub quick_find: Option<TextEdit>,
+    pub search_index: usize,
     /// The settings field; copied into `ws.system_prompt` as it changes.
     pub system_prompt: TextEdit,
     pub pinned_only: bool,
@@ -282,6 +284,8 @@ impl Default for State {
             selected: None,
             draft: TextEdit::new(""),
             search: TextEdit::new(""),
+            quick_find: None,
+            search_index: 0,
             system_prompt: TextEdit::new(""),
             pinned_only: false,
             project: None,
@@ -2167,15 +2171,20 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
         spec.parse::<rune::Chord>()
             .is_ok_and(|sc| sc.matches_tx(key, tx))
     };
+    if s.quick_find.is_some() {
+        if shortcut("escape") || shortcut("mod+k") {
+            search::close(s);
+            return true;
+        }
+        return false;
+    }
     if shortcut("mod+n") {
         s.new_chat();
         tx.focus("composer", false);
         return true;
     }
     if shortcut("mod+k") {
-        s.sidebar = true;
-        s.page = Page::Agent;
-        tx.focus("search", false);
+        search::open(s, tx);
         return true;
     }
     if shortcut("mod+,") {
@@ -3455,6 +3464,10 @@ fn scene_models_light_en(s: &mut State) {
     s.dark = false;
     s.set_french(false)
 }
+fn scene_quick_find(s: &mut State) {
+    scene_home(s);
+    s.quick_find = Some(TextEdit::new(""));
+}
 fn scene_search(s: &mut State) {
     scene_chat(s);
     s.search = TextEdit::new("tuning")
@@ -3929,6 +3942,7 @@ fn main() {
             ("models-removal", scene_models_removal),
             ("models-light-en", scene_models_light_en),
             ("search", scene_search),
+            ("quick-find", scene_quick_find),
             ("error", scene_error),
             ("code-fullscreen", scene_code_fullscreen),
             ("code-preview", scene_code_preview),
