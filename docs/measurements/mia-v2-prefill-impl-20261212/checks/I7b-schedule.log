@@ -1,0 +1,10 @@
+
+running 1 test
+test qwen4_moe::tests::ischedule::mia_prefill_schedule_preserves_state ... schedule len=576 mtp=false arrays=109 submits=0
+schedule len=1024 mtp=false arrays=109 submits=40
+schedule len=1089 mtp=false arrays=119 submits=40
+schedule len=577 mtp=true arrays=124 submits=40
+schedule len=1600 mtp=true arrays=114 submits=80
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1408 filtered out; finished in 49.59s

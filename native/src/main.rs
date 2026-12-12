@@ -2774,6 +2774,9 @@ impl NativeChatModel {
         group: usize,
     ) -> Option<usize> {
         let min_tail = match self {
+            Self::Qwen4(target) if group == target.moe_group() => {
+                return target.prefill_end(start, len, false);
+            }
             Self::Inkling(..) | Self::Qwen4(_) => 0,
             _ => mlxl3_native::Q36_MOE_TAIL_MIN,
         };
@@ -3725,6 +3728,7 @@ fn prefill_qwen4_mtp(
                 logits.as_ref().context("missing prefix logits")?,
             )?;
         }
+        let preserve_boundary = reuse && qwen4_prompt_cache() && prompt_cache_budget()? > 0;
         let mut start = cached;
         while start < tokens.len() {
             if cancelled.load(Ordering::Relaxed) {
@@ -3734,11 +3738,10 @@ fn prefill_qwen4_mtp(
             let NativeChatModel::Qwen4(target) = &mut *model else {
                 bail!("Qwen4 MTP requires a Qwen4-MoE target");
             };
-            // SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP: whole chunks by group, the tail alone, so
-            // the prompt-cache boundary still ends a span
-            let end =
-                mlxl3_native::prefill_span_end(start, tokens.len(), CHUNK, target.moe_group())
-                    .context("invalid Qwen4 MTP prefill span")?;
+            // Keep the last full boundary available whenever a reusable prefix is captured.
+            let end = target
+                .prefill_end(start, tokens.len(), preserve_boundary)
+                .context("invalid Qwen4 MTP prefill span")?;
             // SPEED-2026-12-06-QWEN4-PREFIX-STORE: the shared boundary ends a span of its own
             let end = shared
                 .filter(|&boundary| start < boundary && boundary < end)
@@ -5254,14 +5257,21 @@ fn prefill_round(
     } else {
         model.prefill_group()?
     };
+    let preserve_boundary = qwen4 && reuse && qwen4_prompt_cache() && prompt_cache_budget()? > 0;
     let mut start = cached;
-    while let Some(end) = model.prefill_span_end(start, tokens.len(), chunk_size, group) {
+    while let Some(end) = match &*model {
+        NativeChatModel::Qwen4(target) if preserve_boundary && group == target.moe_group() => {
+            target.prefill_end(start, tokens.len(), true)
+        }
+        _ => model.prefill_span_end(start, tokens.len(), chunk_size, group),
+    } {
         // SPEED-2026-12-06-QWEN4-PREFIX-STORE: the shared boundary ends a span of its own
         let end = shared
             .filter(|&boundary| start < boundary && boundary < end)
             .unwrap_or(end);
         let chunk = &tokens[start..end];
-        let inner_checkpoint = reuse && start < checkpoint_offset && checkpoint_offset < end;
+        let inner_checkpoint =
+            !qwen4 && reuse && start < checkpoint_offset && checkpoint_offset < end;
         report_prefill_progress(start, tokens.len())?;
         start = end;
         if cancelled.load(Ordering::Relaxed) {

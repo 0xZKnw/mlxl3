@@ -1,0 +1,1314 @@
+--- a/scripts/q4_packed_bridge.py
++++ b/scripts/q4_packed_bridge.py
+@@ -19,6 +19,11 @@
+ INITIAL = 0xCBF29CE484222325
+ PRIME = 0x100000001B3
+ LIMIT = 16 * 1024**2
++HEAD_BASELINES = ("gen", "full")
++MIA_MTP = ("mia-mtp",)
++MIA_BASELINES = ("mia-ar", *MIA_MTP)
++DECODE_BASELINES = ("p1", *HEAD_BASELINES, *MIA_BASELINES)
++MTP_COUNTERS = ("mtp_proposed_tokens", "mtp_accepted_tokens", "mtp_blocks")
+
+
+ def digest_file(path):
+@@ -31,7 +36,9 @@
+
+ def dump(path, obj):
+     temp = path.with_suffix(path.suffix + ".partial")
+-    temp.write_text(json.dumps(obj, indent=2, allow_nan=False, ensure_ascii=False) + "\n")
++    temp.write_text(
++        json.dumps(obj, indent=2, allow_nan=False, ensure_ascii=False) + "\n"
++    )
+     temp.replace(path)
+
+
+@@ -78,11 +85,16 @@
+     return visit(0, [], INITIAL)
+
+
+-def ids_for(tokenizer, event, fragments):
+-    n = event["stats"]["generated_tokens"]
+-    goal = event["token_hash"]
++def ordered_hash(event):
++    goal = event.get("token_hash")
+     if not isinstance(goal, str) or re.fullmatch("[a-f0-9]{16}", goal) is None:
+         raise ValueError(f"bad ordered-token hash {goal!r}")
++    return goal
++
++
++def ids_for(tokenizer, event, fragments):
++    n = event["stats"]["generated_tokens"]
++    goal = ordered_hash(event)
+     texts = dict.fromkeys(
+         x
+         for x in [
+@@ -94,7 +106,11 @@
+     )
+     candidates = [tokenizer.encode(t, add_special_tokens=False).ids for t in texts]
+     candidates.append(
+-        [i for _, t in fragments for i in tokenizer.encode(t, add_special_tokens=False).ids]
++        [
++            i
++            for _, t in fragments
++            for i in tokenizer.encode(t, add_special_tokens=False).ids
++        ]
+     )
+     for ids in candidates:
+         if len(ids) == n and fingerprint(ids) == goal:
+@@ -120,13 +136,18 @@
+     )
+
+
+-def prompt(tokenizer, target, kind, pair):
++def prompt(tokenizer, target, kind, pair, decode=False):
+     intro = f"Archive {pair + 1:02d}, {kind}. "
+-    end = (
+-        "Using ordinary geography, what is the capital city of France? Reply with just the city name."
+-        if kind == "smoke"
+-        else "Write twelve different English words describing the archive in one sentence. Start with The archive and continue."
+-    )
++    if kind == "smoke":
++        end = "Using ordinary geography, what is the capital city of France? Reply with just the city name."
++    elif decode:
++        end = (
++            "Write a complete Python module implementing a thread-safe LRU cache with per-entry "
++            "expiration. Include type hints, detailed docstrings, and ten pytest tests covering "
++            "eviction, expiration and concurrency. Output only the full code."
++        )
++    else:
++        end = "Write twelve different English words describing the archive in one sentence. Start with The archive and continue."
+     # The published Qwen4 non-thinking template adds 23 tokens around this one-message frame.
+     # The complete event independently supplies the actual engine-tokenized size.
+     text = "".join(
+@@ -155,7 +176,20 @@
+     return value
+
+
+-def check(event, target, budget, smoke):
++def check_memory(memory, location):
++    for field in (
++        "mlx_active_bytes",
++        "process_footprint_bytes",
++        "process_lifetime_peak_bytes",
++    ):
++        value = memory.get(field) if isinstance(memory, dict) else None
++        if type(value) is not int or value <= 0:
++            raise ValueError(
++                f"{location}.memory.{field} must be a positive integer, got {value!r}"
++            )
++
++
++def check(event, target, budget, smoke, mtp=False):
+     s = event.get("stats")
+     if not isinstance(s, dict):
+         # Invalid wire data is a protocol value error, including a non-object field.
+@@ -169,12 +203,21 @@
+     ):
+         if type(s.get(k)) is not int:
+             raise ValueError(f"missing/invalid {k}")
+-    if s["cached_prompt_tokens"] != 0 or s["evaluated_prompt_tokens"] != s["prompt_tokens"]:
++    if (
++        s["cached_prompt_tokens"] != 0
++        or s["evaluated_prompt_tokens"] != s["prompt_tokens"]
++    ):
+         raise ValueError("prompt was cached or only partly evaluated")
+     if abs(s["prompt_tokens"] - target) > max(18, target * 0.08):
+-        raise ValueError(f"prompt length mismatch: {s['prompt_tokens']} vs target {target}")
+-    if not 0 < s["generated_tokens"] <= budget or (not smoke and s["generated_tokens"] != budget):
+-        raise ValueError(f"generation length mismatch: {s['generated_tokens']} vs budget {budget}")
++        raise ValueError(
++            f"prompt length mismatch: {s['prompt_tokens']} vs target {target}"
++        )
++    if not 0 < s["generated_tokens"] <= budget or (
++        not smoke and s["generated_tokens"] != budget
++    ):
++        raise ValueError(
++            f"generation length mismatch: {s['generated_tokens']} vs budget {budget}"
++        )
+     if s["decode_tokens"] != s["generated_tokens"] - 1:
+         raise ValueError("unexpected decode token count")
+     if event.get("context_full") is not False or event.get("stop_reason") not in (
+@@ -189,12 +232,21 @@
+     if s["decode_tokens"] > 0:
+         positive(s, "decode_seconds")
+         positive(s, "decode_tps")
++    if mtp:
++        proposed, accepted, blocks = (s.get(k) for k in MTP_COUNTERS)
++        if (
++            any(type(n) is not int for n in (proposed, accepted, blocks))
++            or type(s.get("mtp_lookup_blocks")) is not int
++            or s["mtp_lookup_blocks"] != 0
++            or not 0 <= accepted <= proposed == blocks
++            or (not smoke and s["decode_tokens"] - accepted - blocks not in (0, 1))
++        ):
++            raise ValueError("invalid MTP1 counters")
+     for k in (
+-        "mtp_proposed_tokens",
++        *(() if mtp else MTP_COUNTERS),
+         "dflash_proposed_tokens",
+         "dspark_proposed_tokens",
+         "lookup_proposed_tokens",
+-        "mtp_accepted_tokens",
+         "dflash_accepted_tokens",
+         "dspark_accepted_tokens",
+         "lookup_accepted_tokens",
+@@ -220,7 +272,8 @@
+     def record(self, direction, data):
+         self.raw.write(
+             json.dumps(
+-                {"t": time.monotonic(), "direction": direction, "data": data}, ensure_ascii=False
++                {"t": time.monotonic(), "direction": direction, "data": data},
++                ensure_ascii=False,
+             )
+             + "\n"
+         )
+@@ -249,7 +302,8 @@
+                 del self.buffer[: nl + 1]
+                 try:
+                     obj = json.loads(
+-                        line, parse_constant=lambda v: (_ for _ in ()).throw(ValueError(v))
++                        line,
++                        parse_constant=lambda v: (_ for _ in ()).throw(ValueError(v)),
+                     )
+                 except (ValueError, UnicodeDecodeError):
+                     self.record("invalid", line[:4096].decode(errors="replace"))
+@@ -274,7 +328,18 @@
+                 raise ValueError("bridge event exceeds limit")
+
+
+-def request(wire, tokenizer, req_id, body, target, budget, smoke, timeout):
++def request(
++    wire,
++    tokenizer,
++    req_id,
++    body,
++    target,
++    budget,
++    smoke,
++    timeout,
++    decode=False,
++    mtp=False,
++):
+     payload = {
+         "type": "generate",
+         "request_id": req_id,
+@@ -287,7 +352,8 @@
+         "seed": 37,
+         "repetition_penalty": 1.0,
+         "reasoning_effort": "none",
+-        "mtp": False,
++        "mtp": mtp,
++        "mtp_depth": 1,
+         "dspark": False,
+         "dflash2": False,
+         "lookup": False,
+@@ -309,13 +375,26 @@
+         if kind == "complete":
+             break
+         if kind == "delta":
+-            if not isinstance(event.get("text"), str) or not isinstance(event.get("phase"), str):
++            if not isinstance(event.get("text"), str) or not isinstance(
++                event.get("phase"), str
++            ):
+                 raise ValueError("malformed delta")
+             fragments.append((event["phase"], event["text"]))
+         elif kind == "generation_mode":
+-            if mode_seen or any(
+-                event.get(k) is not False
+-                for k in ("mtp_requested", "mtp_active", "dflash_requested", "dflash_active")
++            if (
++                mode_seen
++                or any(event.get(k) is not mtp for k in ("mtp_requested", "mtp_active"))
++                or (
++                    mtp
++                    and (
++                        type(event.get("mtp_depth")) is not int
++                        or event["mtp_depth"] != 1
++                    )
++                )
++                or any(
++                    event.get(k) is not False
++                    for k in ("dflash_requested", "dflash_active")
++                )
+             ):
+                 raise ValueError(f"wrong or duplicate generation mode: {event}")
+             mode_seen = True
+@@ -326,10 +405,34 @@
+         elif kind not in ("generation_status",):
+             raise ValueError(f"unexpected event {kind}")
+     elapsed = time.monotonic() - start
+-    stats = check(event, target, budget, smoke)
++    stats = check(event, target, budget, smoke, mtp)
+     if not mode_seen or context != stats["prompt_tokens"]:
+         raise ValueError("missing or inconsistent runtime mode/context")
+-    ids = ids_for(tokenizer, event, fragments)
++    if decode:
++        token_hash = ordered_hash(event)
++        if token_hash == f"{INITIAL:016x}" or event["stop_reason"] != "max_tokens":
++            raise ValueError(
++                "expected a full decode budget and a non-empty ordered-token hash"
++            )
++        for count, seconds, rate in (
++            ("decode_tokens", "decode_seconds", "decode_tps"),
++            ("evaluated_prompt_tokens", "prefill_seconds", "prefill_tps"),
++        ):
++            if not math.isclose(
++                stats[count] / stats[seconds], stats[rate], rel_tol=1e-6
++            ):
++                raise ValueError(f"inconsistent {rate}")
++        # elapsed_seconds includes bridge finalization beyond the timed generation round.
++        if stats["ttft_seconds"] + 1e-6 < stats["prefill_seconds"]:
++            raise ValueError("prefill exceeds first-token latency")
++        if (
++            positive(stats, "elapsed_seconds") + 1e-6
++            < stats["ttft_seconds"] + stats["decode_seconds"]
++        ):
++            raise ValueError("generation times exceed elapsed_seconds")
++        ids = {}
++    else:
++        ids = {"generated_ids": ids_for(tokenizer, event, fragments)}
+     answer = "".join(t for phase, t in fragments if phase == "answer")
+     if not answer.strip():
+         raise ValueError("empty visible answer")
+@@ -349,7 +452,7 @@
+         "elapsed_wall": elapsed,
+         "stats": stats,
+         "token_hash": event["token_hash"],
+-        "generated_ids": ids,
++        **ids,
+         "answer": answer,
+         "stop_reason": event["stop_reason"],
+     }
+@@ -363,7 +466,9 @@
+         "swap": ["sysctl", "-n", "vm.swapusage"],
+     }.items():
+         try:
+-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=3, check=False)
++            r = subprocess.run(
++                cmd, capture_output=True, text=True, timeout=3, check=False
++            )
+             data[key] = (
+                 r.stdout.strip()
+                 if r.returncode == 0 and r.stdout.strip()
+@@ -374,15 +479,79 @@
+     return data
+
+
+-def arm_flags(baseline, arm):
+-    """Use one independent switch per comparison, irrespective of the parent environment."""
++IMPL_OPTIONS = ("TAIL", "PIPE", "K2", "SMALL", "HC", "GDN", "GDN_TAIL")
++
++
++def impl_flags(spec: str, arm: str) -> dict[str, str]:
++    """Parse an explicit subset, rejecting typos, duplicates and empty fields.
++
++    raises: ValueError
++    post: len(_) == 7
++    post: all(v in ("0", "1") for v in _.values())
++    post: arm != "A" or all(v == "0" for v in _.values())
++    post: arm != "B" or sum(v == "1" for v in _.values()) == len(spec.split(","))
++    """
++    names = spec.split(",")
++    if (
++        arm not in ("A", "B")
++        or any(n not in IMPL_OPTIONS for n in names)
++        or len(set(names)) != len(names)
++    ):
++        raise ValueError(
++            "MIA_IMPL_ARM requires unique comma-separated names from "
++            + ",".join(IMPL_OPTIONS)
++        )
+     return {
+-        "TRELLIS_Q4_REFERENCE": "1" if baseline == "reference" and arm == "A" else "0",
+-        "TRELLIS_Q4_P0": "1" if baseline == "p0" or (baseline == "packed" and arm == "B") else "0",
+-        "TRELLIS_Q4_P1": "1" if baseline == "p0" and arm == "B" else "0",
++        "TRELLIS_MIA_PREFILL_" + n: "1" if arm == "B" and n in names else "0"
++        for n in IMPL_OPTIONS
++    }
++
++
++def arm_flags(baseline, arm, mia_k2="stream"):
++    """Set all optimization switches explicitly for this comparison."""
++    decode = baseline in DECODE_BASELINES
++    candidate = arm == "B"
++    if baseline in MIA_BASELINES:
++        return {
++            **arm_flags("full", "B"),
++            "TRELLIS_MIA_K2_STREAM": "1"
++            if candidate and mia_k2 in ("stream", "both")
++            else "0",
++            "TRELLIS_MIA_HC12": "1"
++            if candidate and mia_k2 in ("hc12", "both")
++            else "0",
++            "TRELLIS_MIA_MTP_HEAD": "1" if candidate and mia_k2 == "mtp-head" else "0",
++            "MLXL3_MIA_V2_HC": "0",
++            "MLXL3_QWEN4_MTP_EVICT": "1",
++            "MLXL3_MTP_LOOKUP": "0",
++            "MLXL3_MTP_ADAPTIVE": "0",
++            "MLXL3_QWEN4_MTP_COMPACT": "1",
++        }
++    return {
++        **(
++            impl_flags(os.environ.get("MIA_IMPL_ARM", ""), arm)
++            if baseline == "packed"
++            else {}
++        ),
++        "TRELLIS_Q4_REFERENCE": "1" if baseline == "reference" and arm == "A" else "0",
++        "TRELLIS_Q4_P0": "1"
++        if decode or baseline == "p0" or (baseline == "packed" and candidate)
++        else "0",
++        "TRELLIS_Q4_P1": "1" if decode or (baseline == "p0" and candidate) else "0",
++        "TRELLIS_Q4_DECODE": "1"
++        if baseline == "gen" or (decode and candidate)
++        else "0",
++        "TRELLIS_Q4_HEAD": "1" if baseline in HEAD_BASELINES and candidate else "0",
+     }
+
+
++def prompt_number(fixed: bool, pair: int, repeat: int, repetition: int) -> int:
++    """
++    post: (_ == 0 if fixed else _ == pair * repeat + repetition)
++    """
++    return 0 if fixed else pair * repeat + repetition
++
++
+ def run_arm(args, tokenizer, arm, serial, pair, run, reference, persist):
+     env = {
+         **os.environ,
+@@ -409,11 +578,18 @@
+                 event = wire.read(start + args.load_timeout)
+                 if event["type"] == "ready":
+                     break
+-                if event["type"] not in ("loading", "load_progress", "progress", "status"):
++                if event["type"] not in (
++                    "loading",
++                    "load_progress",
++                    "progress",
++                    "status",
++                ):
+                     raise ValueError(f"unexpected event before ready: {event}")
+             if not isinstance(event.get("model"), str) or not event["model"]:
+                 raise ValueError("invalid ready model")
+             run.update(ready=event, load_wall_seconds=time.monotonic() - start)
++            if args.baseline in HEAD_BASELINES:
++                check_memory(event.get("memory"), "ready")
+             persist()
+             todo = (
+                 [("smoke", 96)]
+@@ -423,30 +599,54 @@
+             )
+             for i, (kind, target) in enumerate(todo):
+                 repetition = (i - 2) // len(args.lengths) if kind == "timed" else 0
+-                body = prompt(tokenizer, target, kind, pair * args.repeat + repetition)
++                decode = args.baseline in DECODE_BASELINES and kind != "smoke"
++                body = prompt(
++                    tokenizer,
++                    target,
++                    kind,
++                    prompt_number(args.fixed_prompt, pair, args.repeat, repetition),
++                    decode,
++                )
++                budget = 12 if kind == "smoke" else args.tokens
++                if decode and kind == "warmup":
++                    budget = 8
+                 req_id = f"{name}-{kind}-{target}-{i}"
+-                wire.record("begin", {"request_id": req_id, "kind": kind, "target": target})
++                wire.record(
++                    "begin", {"request_id": req_id, "kind": kind, "target": target}
++                )
++                mtp = kind != "smoke" and (
++                    args.baseline in MIA_MTP or args.prefill_mtp1
++                )
+                 row = request(
+                     wire,
+                     tokenizer,
+                     req_id,
+                     body,
+                     target,
+-                    12 if kind == "smoke" else args.tokens,
++                    budget,
+                     kind == "smoke",
+                     args.timeout,
++                    decode,
++                    mtp,
+                 )
+                 row["kind"] = kind
++                if args.baseline in MIA_BASELINES or args.prefill_mtp1:
++                    row["mtp"] = mtp
+                 run["requests"].append(row)
++                if args.baseline in HEAD_BASELINES and kind == "timed":
++                    check_memory(row["stats"].get("memory"), "timed.stats")
+                 persist()
+                 key = (pair, kind, target, repetition)
+                 s = row["stats"]
+                 identity = (
+                     row["prompt_sha256"],
+                     s["prompt_tokens"],
+-                    row["generated_ids"],
++                    s["generated_tokens"],
++                    row["token_hash"],
++                    row.get("generated_ids"),
+                     row["answer"],
+                     row["stop_reason"],
++                    tuple(s.get(k) for k in MTP_COUNTERS) if mtp else (),
+                 )
+                 other = reference.setdefault(key, identity)
+                 if other != identity:
+@@ -490,37 +690,82 @@
+     p.add_argument("--mode", choices=("smoke", "qualify", "time"), required=True)
+     p.add_argument(
+         "--baseline",
+-        choices=("reference", "packed", "p0"),
++        choices=("reference", "packed", "p0", *DECODE_BASELINES),
+         default="reference",
+-        help="reference: scalar vs packed, packed: packed vs P0, p0: P0 vs P1",
++        help="reference: scalar vs packed, packed: packed vs P0, p0: P0 vs P1, "
++        "p1: P1 vs G6, gen: G6 vs final, full: P1 vs final, "
++        "mia-ar/mia-mtp: Mia EXL3 v2, greedy AR or speculative depth 1",
+     )
+     p.add_argument(
+-        "--order", help="A=baseline, B=candidate; each consecutive pair must be AB or BA"
++        "--mia-k2",
++        choices=("stream", "hc12", "both", "mtp-head"),
++        help="Mia candidate expert kernels",
+     )
+     p.add_argument(
++        "--order",
++        help="A=baseline, B=candidate; each consecutive pair must be AB or BA",
++    )
++    p.add_argument(
+         "--lengths",
+-        default="128,512",
+         help="comma-separated target prompt lengths; actual count recorded",
+     )
+     p.add_argument(
+         "--repeat",
+         type=int,
+-        default=1,
+         choices=range(1, 17),
+         help="consecutive prompt sets per process, with distinct text and a single warm-up",
+     )
+-    p.add_argument("--tokens", type=int, choices=range(4, 13), default=8)
++    p.add_argument(
++        "--tokens", type=int, help="128 for decode comparisons; 4 to 12 for prefill"
++    )
++    p.add_argument("--fixed-prompt", action="store_true")
+     p.add_argument("--timeout", type=float, default=300)
+     p.add_argument("--load-timeout", type=float, default=600)
++    p.add_argument(
++        "--prefill-mtp1",
++        action="store_true",
++        help="use greedy MTP depth 1 for packed prefill warmup and timed requests",
++    )
+     a = p.parse_args()
++    if a.prefill_mtp1 and (a.baseline != "packed" or a.mode == "smoke"):
++        p.error("--prefill-mtp1 requires --baseline packed and --mode qualify or time")
++    if a.baseline == "packed":
++        try:
++            impl_flags(os.environ.get("MIA_IMPL_ARM", ""), "B")
++        except ValueError as exc:
++            p.error(str(exc))
++    if a.mode == "smoke" and a.baseline in MIA_MTP:
++        p.error("the Paris smoke uses AR only; use --mode qualify for MTP")
++    if a.mia_k2 is not None and a.baseline not in MIA_BASELINES:
++        p.error("--mia-k2 requires a Mia baseline")
+     a.binary = a.binary.expanduser().resolve()
+     a.model = a.model.expanduser().resolve()
+     a.out = a.out.expanduser().resolve()
+-    if not a.binary.is_file() or not os.access(a.binary, os.X_OK) or not a.model.is_dir():
++    if (
++        not a.binary.is_file()
++        or not os.access(a.binary, os.X_OK)
++        or not a.model.is_dir()
++    ):
+         p.error("executable and model folder required")
+     if not all(math.isfinite(x) and x > 0 for x in (a.timeout, a.load_timeout)):
+         p.error("timeouts must be finite and positive")
+-    a.order = (a.order or {"smoke": "B", "qualify": "AB", "time": "ABBABAAB"}[a.mode]).upper()
++    decode = a.baseline in DECODE_BASELINES
++    if a.tokens is None:
++        a.tokens = 128 if decode else 8
++    if (decode and a.tokens != 128) or (not decode and not 4 <= a.tokens <= 12):
++        p.error(
++            "--tokens must be 128 for p1, gen and full, or in [4,12] for prefill comparisons"
++        )
++    if a.repeat is None:
++        a.repeat = 2 if decode and a.mode == "time" else 1
++    a.order = (
++        a.order
++        or {"smoke": "B", "qualify": "AB", "time": "ABBA" if decode else "ABBABAAB"}[
++            a.mode
++        ]
++    ).upper()
++    if a.lengths is None:
++        a.lengths = "128" if decode else "128,512"
+     try:
+         a.lengths = [int(x) for x in a.lengths.split(",")]
+     except ValueError:
+@@ -536,8 +781,12 @@
+             p.error("smoke does not contain measured prompts")
+         if a.order not in ("A", "B", "AB", "BA"):
+             p.error("smoke order must be A, B, AB or BA")
+-    elif re.fullmatch("(?:AB|BA)+", a.order) is None or (a.mode == "time" and len(a.order) != 8):
+-        p.error("use complete AB/BA pairs (four pairs for time mode)")
++    elif re.fullmatch("(?:AB|BA)+", a.order) is None or (
++        a.mode == "time" and len(a.order) not in ((4, 8) if decode else (8,))
++    ):
++        p.error(
++            "use complete AB/BA pairs (four pairs for time mode; decode also accepts two)"
++        )
+     a.out.mkdir(parents=True, exist_ok=False)
+     report = {
+         "status": "running",
+@@ -548,11 +797,14 @@
+         "order": a.order,
+         "target_prompt_lengths": a.lengths,
+         "max_tokens": a.tokens,
++        "timed_identity": "engine_token_hash_and_text"
++        if decode
++        else "verified_token_ids_and_text",
+         "binary": str(a.binary),
+         "model": str(a.model),
+         "runs": [],
+         "preset": {
+-            "mtp": False,
++            "mtp": a.baseline in MIA_MTP or a.prefill_mtp1,
+             "dspark": False,
+             "dflash2": False,
+             "lookup": False,
+@@ -566,7 +818,9 @@
+             **{
+                 f"arm_{arm}_{name}": value
+                 for arm in "AB"
+-                for name, value in arm_flags(a.baseline, arm).items()
++                for name, value in arm_flags(
++                    a.baseline, arm, a.mia_k2 or "stream"
++                ).items()
+             },
+         },
+         "environment": {
+@@ -578,6 +832,8 @@
+                 "TRELLIS_Q4_REFERENCE",
+                 "TRELLIS_Q4_P0",
+                 "TRELLIS_Q4_P1",
++                "TRELLIS_Q4_DECODE",
++                "TRELLIS_Q4_HEAD",
+             )
+             if key in os.environ
+         },
+@@ -597,7 +853,10 @@
+         path = next(
+             (
+                 f
+-                for f in (a.model / "tokenizer-compat/tokenizer.json", a.model / "tokenizer.json")
++                for f in (
++                    a.model / "tokenizer-compat/tokenizer.json",
++                    a.model / "tokenizer.json",
++                )
+                 if f.is_file()
+             ),
+             None,
+@@ -616,7 +875,7 @@
+         for i, arm in enumerate(a.order):
+             run = {
+                 "arm": arm,
+-                "flags": arm_flags(a.baseline, arm),
++                "flags": arm_flags(a.baseline, arm, a.mia_k2 or "stream"),
+                 "pair": i // 2,
+                 "serial": i + 1,
+                 "requests": [],
+@@ -655,21 +914,50 @@
+                                 "decode_tps_gain_pct": change_pct(
+                                     baseline, candidate, "decode_tps"
+                                 ),
+-                                "ttft_change_pct": change_pct(baseline, candidate, "ttft_seconds"),
++                                "ttft_change_pct": change_pct(
++                                    baseline, candidate, "ttft_seconds"
++                                ),
+                             }
+                         )
+                 summary[str(target)] = {
+                     "pairs": pairs,
+                     **{
+                         f"median_{k}": statistics.median(r[k] for r in pairs)
+-                        for k in ("prefill_tps_gain_pct", "decode_tps_gain_pct", "ttft_change_pct")
++                        for k in (
++                            "prefill_tps_gain_pct",
++                            "decode_tps_gain_pct",
++                            "ttft_change_pct",
++                        )
+                     },
+                 }
++                if decode:
++                    summary[str(target)]["decode_by_arm"] = {}
++                    for arm in "AB":
++                        timed = [
++                            q["stats"]
++                            for run in report["runs"]
++                            if run["arm"] == arm
++                            for q in run["requests"]
++                            if q["kind"] == "timed" and q["target"] == target
++                        ]
++                        count = sum(s["decode_tokens"] for s in timed)
++                        seconds = sum(s["decode_seconds"] for s in timed)
++                        summary[str(target)]["decode_by_arm"][arm] = {
++                            "requests": len(timed),
++                            "decode_tokens": count,
++                            "decode_seconds": seconds,
++                            "median_decode_tps": statistics.median(
++                                s["decode_tps"] for s in timed
++                            ),
++                            "weighted_decode_tps": count / seconds,
++                        }
+             report["summary"] = summary
+         report.update(status="complete", parity=True if len(a.order) > 1 else None)
+     # Third-party tokenizer/bridge failures must also leave a failed, persisted report.
+     except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001
+-        report.update(status="failed", parity=False, error=f"{type(exc).__name__}: {exc}")
++        report.update(
++            status="failed", parity=False, error=f"{type(exc).__name__}: {exc}"
++        )
+     persist()
+     print(report["status"], a.out / "report.json", report.get("error", ""), flush=True)
+     return int(report["status"] != "complete")
+--- a/tests/test_q4_packed_bridge.py
++++ b/tests/test_q4_packed_bridge.py
+@@ -2,7 +2,9 @@
+
+ import contextlib
+ import io
++import itertools
+ import json
++import os
+ import sys
+ import tempfile
+ import unittest
+@@ -48,7 +50,13 @@
+             "generated_tokens": len(ids),
+             "decode_tokens": len(ids) - 1,
+             **dict.fromkeys(
+-                ("prefill_seconds", "ttft_seconds", "prefill_tps", "decode_seconds", "decode_tps"),
++                (
++                    "prefill_seconds",
++                    "ttft_seconds",
++                    "prefill_tps",
++                    "decode_seconds",
++                    "decode_tps",
++                ),
+                 1,
+             ),
+         },
+@@ -61,7 +69,25 @@
+     def __init__(self, process, raw):
+         self.p, self.raw, self.buffer = process, raw, bytearray()
+         self.events = [{"type": "ready", "model": "fixture"}]
++        self.add_memory(self.events[0], "ready")
+
++    def add_memory(self, event, stage):
++        memory = {
++            "mlx_active_bytes": 1000,
++            "process_footprint_bytes": 2000,
++            "process_lifetime_peak_bytes": 2500,
++        }
++        fault = self.p.fault
++        if self.p.head == "1" and isinstance(fault, tuple) and fault[0] == stage:
++            _, field, value = fault
++            if field is None:
++                return
++            if value is None:
++                del memory[field]
++            else:
++                memory[field] = value
++        event["memory"] = memory
++
+     def read(self, deadline):
+         if not self.events:
+             if self.p.fault == "crash":
+@@ -92,6 +118,71 @@
+             {"type": "delta", "text": text, "phase": "answer"},
+             completion(text, count),
+         ]
++        if (
++            self.p.p0 == self.p.p1 == "1"
++            and kind != "smoke"
++            and payload["max_tokens"] in (8, 128)
++        ):
++            budget = payload["max_tokens"]
++            done = self.events[-1]
++            stats = done["stats"]
++            stats.update(
++                generated_tokens=budget,
++                decode_tokens=budget - 1,
++                decode_seconds=2.0,
++                decode_tps=(budget - 1) / 2.0,
++                prefill_tps=count,
++                elapsed_seconds=3.1,
++            )
++            # The visible text deliberately cannot reconstruct this token sequence.
++            done["token_hash"] = "340ffa90bceb8815"
++            if payload["mtp"]:
++                self.events[0].update(
++                    mtp_requested=True, mtp_active=True, mtp_depth=payload["mtp_depth"]
++                )
++                stats["mtp_lookup_blocks"] = int(self.p.fault == "mtp-lookup")
++                blocks = budget // 2
++                stats.update(
++                    mtp_blocks=blocks,
++                    mtp_proposed_tokens=blocks,
++                    mtp_accepted_tokens=blocks - 1,
++                )
++                if self.p.fault == "mtp-counts" and self.p.mia == "1":
++                    stats["mtp_accepted_tokens"] -= 1
++                if self.p.fault == "mtp-inactive":
++                    self.events[0]["mtp_active"] = False
++                if self.p.fault == "mtp-wrong-depth":
++                    self.events[0]["mtp_depth"] = 2
++                if self.p.fault == "mtp-missing":
++                    del stats["mtp_proposed_tokens"]
++            if kind == "timed":
++                self.add_memory(stats, "timed")
++                if self.p.fault == "long-hash":
++                    done["token_hash"] = ""
++                elif self.p.fault == "empty-sequence":
++                    done["token_hash"] = "cbf29ce484222325"
++                elif self.p.fault == "hash-only" and self.p.decode == "1":
++                    done["token_hash"] = "af547bc26865931a"
++                elif self.p.fault == "long-text" and self.p.decode == "1":
++                    self.events[2]["text"] = "city"
++                elif self.p.fault == "empty-answer":
++                    self.events[2]["text"] = " "
++                elif self.p.fault == "rate":
++                    stats["decode_tps"] *= 2
++                elif self.p.fault == "short":
++                    stats["generated_tokens"] = budget - 1
++                elif self.p.fault == "early-eos":
++                    done["stop_reason"] = "eos"
++                elif self.p.fault == "duration":
++                    stats["elapsed_seconds"] = 1.0
++        if payload["mtp"] and self.p.p1 == "0":
++            self.events[0].update(mtp_requested=True, mtp_active=True, mtp_depth=1)
++            self.events[-1]["stats"].update(
++                mtp_blocks=1,
++                mtp_proposed_tokens=1,
++                mtp_accepted_tokens=1,
++                mtp_lookup_blocks=0,
++            )
+         for event in self.events:
+             event["request_id"] = rid
+         if self.p.fault in ("silent", "crash"):
+@@ -105,7 +196,7 @@
+
+
+ class PackedBridgeTest(unittest.TestCase):
+-    def run_fixture(self, directory, fault, *options):
++    def run_fixture(self, directory, fault, *options, cli_defaults=False):
+         model = Path(directory)
+         (model / "tokenizer.json").write_text("{}")
+         output = model / "report"
+@@ -114,10 +205,15 @@
+         def start(command, **kwargs):
+             self.assertEqual(command[1:], ["bridge", str(model.resolve())])
+             self.assertEqual(kwargs["env"]["MLXL3_QWEN4_PREFIX_STORE"], "0")
+-            process = Mock(pid=42, returncode=0, stdin=io.BytesIO(), stdout=io.BytesIO())
++            process = Mock(
++                pid=42, returncode=0, stdin=io.BytesIO(), stdout=io.BytesIO()
++            )
+             process.reference = kwargs["env"]["TRELLIS_Q4_REFERENCE"]
+             process.p0 = kwargs["env"]["TRELLIS_Q4_P0"]
+             process.p1 = kwargs["env"]["TRELLIS_Q4_P1"]
++            process.decode = kwargs["env"]["TRELLIS_Q4_DECODE"]
++            process.head = kwargs["env"]["TRELLIS_Q4_HEAD"]
++            process.mia = kwargs["env"].get("TRELLIS_MIA_K2_STREAM")
+             process.fault = fault
+             process.wait.return_value = 0
+             binaries.append(process)
+@@ -133,12 +229,11 @@
+             str(output),
+             "--mode",
+             "qualify",
+-            "--order",
+-            "AB",
+-            "--lengths",
+-            "128",
+-            "--tokens",
+-            "4",
++            *(
++                []
++                if cli_defaults
++                else ["--order", "AB", "--lengths", "128", "--tokens", "4"]
++            ),
+             *options,
+         ]
+         with contextlib.ExitStack() as stack:
+@@ -148,13 +243,17 @@
+                     TRELLIS_Q4_REFERENCE="1",
+                     TRELLIS_Q4_P0="1",
+                     TRELLIS_Q4_P1="1",
++                    TRELLIS_Q4_DECODE="1",
++                    TRELLIS_Q4_HEAD="1",
+                 )
+             )
+             stack.enter_context(patch.object(sys, "argv", args))
+             stack.enter_context(
+                 patch.dict(sys.modules, tokenizers=SimpleNamespace(Tokenizer=Tokenizer))
+             )
+-            stack.enter_context(patch.object(driver.subprocess, "Popen", side_effect=start))
++            stack.enter_context(
++                patch.object(driver.subprocess, "Popen", side_effect=start)
++            )
+             stack.enter_context(patch.object(driver, "conditions", return_value={}))
+             stack.enter_context(patch.object(driver, "Wire", MemoryBridge))
+             stack.enter_context(patch.object(driver.signal, "signal"))
+@@ -167,7 +266,274 @@
+             self.assertTrue(process.stdin.closed and process.stdout.closed)
+         self.assertEqual(kill.call_count, int(status != 0))
+         return status, json.loads((output / "report.json").read_text()), binaries
++
++    def test_long_decode_compares_engine_hash_and_text_with_matched_budgets(self):
++        opts = (
++            "--baseline",
++            "p1",
++            "--tokens",
++            "128",
++            "--mode",
++            "time",
++            "--order",
++            "ABBA",
++        )
++        with tempfile.TemporaryDirectory() as directory:
++            status, report, binaries = self.run_fixture(directory, None, *opts)
++            self.assertEqual((status, report["parity"], report["repeat"]), (0, True, 2))
++            self.assertEqual([p.decode for p in binaries], ["0", "1", "1", "0"])
++            self.assertTrue(all(p.head == "0" for p in binaries))
++            self.assertTrue(
++                all((p.p0, p.p1, p.reference) == ("1", "1", "0") for p in binaries)
++            )
++            self.assertEqual(report["timed_identity"], "engine_token_hash_and_text")
++            for arm in "AB":
++                self.assertEqual(
++                    report["summary"]["128"]["decode_by_arm"][arm],
++                    {
++                        "requests": 4,
++                        "decode_tokens": 508,
++                        "decode_seconds": 8.0,
++                        "median_decode_tps": 63.5,
++                        "weighted_decode_tps": 63.5,
++                    },
++                )
++            hashes = []
++            for run in report["runs"]:
++                warm, smoke, first, second = run["requests"]
++                hashes.append([first["prompt_sha256"], second["prompt_sha256"]])
++                self.assertNotEqual(*hashes[-1])
++                self.assertEqual(
++                    [r["stats"]["generated_tokens"] for r in run["requests"]],
++                    [8, 1, 128, 128],
++                )
++                self.assertEqual(smoke["generated_ids"], [7])
++                self.assertNotIn("generated_ids", first)
++                self.assertEqual(warm["token_hash"], first["token_hash"])
++                raw = Path(
++                    directory, "report", f"{run['serial']:02}-{run['arm']}.jsonl"
++                )
++                requests = [
++                    r["data"]
++                    for line in raw.read_text().splitlines()
++                    if (r := json.loads(line))["direction"] == "request"
++                ]
++                self.assertEqual([r["max_tokens"] for r in requests], [8, 12, 128, 128])
++                self.assertIn("Python module", requests[-1]["messages"][0]["content"])
++                self.assertIn("capital city", requests[1]["messages"][0]["content"])
++            self.assertEqual(hashes[0], hashes[1])
++            self.assertEqual(hashes[2], hashes[3])
++            self.assertNotEqual(hashes[0], hashes[2])
++
++    def test_fixed_prompt(self):
++        with tempfile.TemporaryDirectory() as directory:
++            status, report, _ = self.run_fixture(
++                directory,
++                None,
++                "--baseline",
++                "mia-ar",
++                "--mode",
++                "time",
++                "--mia-k2",
++                "both",
++                "--fixed-prompt",
++                "--order",
++                "ABBABAAB",
++                "--repeat",
++                "1",
++                cli_defaults=True,
++            )
++            self.assertEqual(
++                (status, report["parity"], len(report["runs"])), (0, True, 8)
++            )
++            self.assertEqual("".join(r["arm"] for r in report["runs"]), "ABBABAAB")
++            for r in report["runs"]:
++                self.assertEqual(len(r["requests"]), 3)
++            for i in range(3):
++                hashes = [r["requests"][i]["prompt_sha256"] for r in report["runs"]]
++                self.assertEqual(len(set(hashes)), 1)
++                self.assertEqual(len(hashes[0]), 64)
++
++    def test_mia_uses_the_same_mode_and_accepted_tokens_in_both_arms(self):
++        for mode in ("mia-ar", "mia-mtp"):
++            for k2 in ("stream", "hc12", "both", "mtp-head"):
++                with (
++                    self.subTest(mode=mode, k2=k2),
++                    tempfile.TemporaryDirectory() as directory,
++                ):
++                    status, report, _ = self.run_fixture(
++                        directory,
++                        None,
++                        "--baseline",
++                        mode,
++                        "--mode",
++                        "time",
++                        "--mia-k2",
++                        k2,
++                        cli_defaults=True,
++                    )
++                    self.assertEqual(
++                        (status, report["status"], report["parity"]),
++                        (0, "complete", True),
++                    )
++                    self.assertEqual(report["preset"]["mtp"], mode != "mia-ar")
++                    for run in report["runs"]:
++                        flag = "1" if run["arm"] == "B" else "0"
++                        self.assertEqual(
++                            run["flags"]["TRELLIS_MIA_K2_STREAM"],
++                            flag if k2 in ("stream", "both") else "0",
++                        )
++                        self.assertEqual(
++                            run["flags"]["TRELLIS_MIA_HC12"],
++                            flag if k2 in ("hc12", "both") else "0",
++                        )
++                        self.assertEqual(run["flags"]["MLXL3_MTP_LOOKUP"], "0")
++                        self.assertEqual(
++                            run["flags"]["TRELLIS_MIA_MTP_HEAD"],
++                            flag if k2 == "mtp-head" else "0",
++                        )
++                        self.assertEqual(run["flags"]["MLXL3_MIA_V2_HC"], "0")
++                        self.assertFalse(run["requests"][1]["mtp"])
++                        self.assertEqual(run["requests"][2]["mtp"], mode != "mia-ar")
++                        for row in run["requests"][2:]:
++                            self.assertEqual(
++                                row["stats"].get("mtp_accepted_tokens"),
++                                63 if mode != "mia-ar" else None,
++                            )
+
++    def test_mia_smoke_alone_cannot_validate_mtp(self):
++        for mode in ("mia-mtp",):
++            with (
++                tempfile.TemporaryDirectory() as root,
++                contextlib.redirect_stderr(io.StringIO()),
++                self.assertRaises(SystemExit) as exc,
++            ):
++                self.run_fixture(
++                    root, None, "--baseline", mode, "--mode", "smoke", cli_defaults=True
++                )
++            self.assertEqual(exc.exception.code, 2)
++
++    def test_mia_rejects_missing_inconsistent_or_divergent_speculation(self):
++        for fault in (
++            "mtp-counts",
++            "mtp-inactive",
++            "mtp-wrong-depth",
++            "mtp-missing",
++            "mtp-lookup",
++        ):
++            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
++                status, report, _ = self.run_fixture(
++                    directory,
++                    fault,
++                    "--baseline",
++                    "mia-mtp",
++                    "--mode",
++                    "time",
++                    cli_defaults=True,
++                )
++                self.assertNotEqual(status, 0)
++                self.assertIs(report["parity"], False)
++                self.assertNotIn("summary", report)
++
++    def test_head_baselines_use_decode_defaults_and_effective_flags(self):
++        for baseline, a_flags in (("gen", "01110"), ("full", "01100")):
++            with (
++                self.subTest(baseline=baseline),
++                tempfile.TemporaryDirectory() as directory,
++            ):
++                status, report, binaries = self.run_fixture(
++                    directory,
++                    None,
++                    "--baseline",
++                    baseline,
++                    "--mode",
++                    "time",
++                    cli_defaults=True,
++                )
++                self.assertEqual(
++                    (status, report["status"], report["parity"]), (0, "complete", True)
++                )
++                self.assertEqual(
++                    (report["order"], report["repeat"], report["max_tokens"]),
++                    ("ABBA", 2, 128),
++                )
++                self.assertEqual(report["target_prompt_lengths"], [128])
++                self.assertEqual(report["timed_identity"], "engine_token_hash_and_text")
++                for p, run in zip(binaries, report["runs"], strict=True):
++                    arm = run["arm"]
++                    self.assertEqual(
++                        p.reference + p.p0 + p.p1 + p.decode + p.head,
++                        a_flags if arm == "A" else "01111",
++                    )
++                    self.assertEqual(run["flags"]["TRELLIS_Q4_HEAD"], p.head)
++                    self.assertEqual(
++                        report["preset"][f"arm_{arm}_TRELLIS_Q4_HEAD"], p.head
++                    )
++                    self.assertGreater(run["ready"]["memory"]["mlx_active_bytes"], 0)
++                    self.assertEqual(
++                        [q["kind"] for q in run["requests"]],
++                        ["warmup", "smoke", "timed", "timed"],
++                    )
++                    for q in run["requests"][2:]:
++                        self.assertEqual(q["stats"]["generated_tokens"], 128)
++                        self.assertEqual(
++                            q["stats"]["memory"]["process_lifetime_peak_bytes"], 2500
++                        )
++
++    def test_head_baselines_fail_if_required_memory_is_missing_or_invalid(self):
++        for baseline in ("gen", "full"):
++            for stage in ("ready", "timed"):
++                for field, value in (
++                    (None, None),
++                    ("mlx_active_bytes", None),
++                    ("process_footprint_bytes", True),
++                    ("process_lifetime_peak_bytes", 1.0),
++                    ("process_footprint_bytes", 0),
++                    ("mlx_active_bytes", -1),
++                ):
++                    fault = stage, field, value
++                    with (
++                        self.subTest(baseline=baseline, fault=fault),
++                        tempfile.TemporaryDirectory() as directory,
++                    ):
++                        status, report, _ = self.run_fixture(
++                            directory, fault, "--baseline", baseline, "--tokens", "128"
++                        )
++                        self.assertEqual(
++                            (status, report["status"], report["parity"]),
++                            (1, "failed", False),
++                        )
++                        location = "ready" if stage == "ready" else "timed.stats"
++                        self.assertIn(
++                            f"{location}.memory.{field or 'mlx_active_bytes'}",
++                            report["error"],
++                        )
++                        self.assertTrue(report["runs"][0]["finished"])
++                        self.assertFalse(report["runs"][1]["finished"])
++                        self.assertNotIn("summary", report)
++
++    def test_long_decode_rejects_bad_identity_lengths_and_rates(self):
++        for fault, error in (
++            ("long-hash", "bad ordered-token hash"),
++            ("empty-sequence", "non-empty ordered-token"),
++            ("empty-answer", "empty visible answer"),
++            ("hash-only", "paired A/B disagreement"),
++            ("long-text", "paired A/B disagreement"),
++            ("rate", "inconsistent decode_tps"),
++            ("short", "generation length mismatch"),
++            ("early-eos", "full decode budget"),
++            ("duration", "exceed elapsed_seconds"),
++        ):
++            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
++                status, report, _ = self.run_fixture(
++                    directory, fault, "--baseline", "p1", "--tokens", "128"
++                )
++                self.assertEqual(
++                    (status, report["status"], report["parity"]), (1, "failed", False)
++                )
++                self.assertIn(error, report["error"])
++                self.assertNotIn("summary", report)
++
+     def test_repeated_prompts_are_paired_individually(self):
+         for fault in (None, "late"):
+             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
+@@ -186,11 +552,14 @@
+                     self.assertEqual(report["repeat"], 3)
+                     self.assertIs(report["parity"], True)
+                     self.assertEqual(
+-                        [p["repetition"] for p in report["summary"]["128"]["pairs"]], [0, 1, 2]
++                        [p["repetition"] for p in report["summary"]["128"]["pairs"]],
++                        [0, 1, 2],
+                     )
+                     for r in report["runs"]:
+                         self.assertEqual(len(r["requests"]), 5)
+-                        self.assertEqual(len({q["prompt_sha256"] for q in r["requests"][2:]}), 3)
++                        self.assertEqual(
++                            len({q["prompt_sha256"] for q in r["requests"][2:]}), 3
++                        )
+
+     def test_p0_baseline_keeps_p0_active_and_changes_only_p1(self):
+         for order in ["AB", "BA"]:
+@@ -198,24 +567,86 @@
+                 status, report, binaries = self.run_fixture(
+                     directory, None, "--baseline", "p0", "--order", order
+                 )
+-                self.assertEqual((status, report["baseline"], report["parity"]), (0, "p0", True))
++                self.assertEqual(
++                    (status, report["baseline"], report["parity"]), (0, "p0", True)
++                )
+                 self.assertEqual(len(binaries), 2)
+                 for arm, p, run in zip(order, binaries, report["runs"], strict=True):
+-                    self.assertEqual((p.reference, p.p0, p.p1), ("0", "1", str(int(arm == "B"))))
++                    self.assertEqual(
++                        (p.reference, p.p0, p.p1), ("0", "1", str(int(arm == "B")))
++                    )
++                    self.assertEqual(p.decode, "0")
++                    self.assertEqual(p.head, "0")
+                     self.assertEqual(run["arm"], arm)
+                     self.assertEqual(run["flags"]["TRELLIS_Q4_P1"], p.p1)
+                     self.assertEqual(report["preset"][f"arm_{arm}_TRELLIS_Q4_P1"], p.p1)
+
++    def test_impl_selector(self):
++        for size in range(1, 8):
++            for subset in itertools.combinations(driver.IMPL_OPTIONS, size):
++                for arm in "AB":
++                    flags = driver.impl_flags(",".join(subset), arm)
++                    self.assertEqual(len(flags), 7)
++                    enabled = {
++                        k.removeprefix("TRELLIS_MIA_PREFILL_")
++                        for k, v in flags.items()
++                        if v == "1"
++                    }
++                    self.assertEqual(enabled, set(subset) if arm == "B" else set())
++        for spec in (
++            "",
++            "T",
++            "tail",
++            " TAIL",
++            "TAIL ",
++            ",TAIL",
++            "TAIL,",
++            "PIPE,,HC",
++            "HC,HC",
++            "ALL",
++        ):
++            with self.assertRaises(ValueError):
++                driver.impl_flags(spec, "A")
++        with self.assertRaises(ValueError):
++            driver.impl_flags("TAIL", "C")
++
++    @patch.dict(os.environ, {"MIA_IMPL_ARM": "TAIL,GDN_TAIL"})
++    def test_packed_mtp1(self):
++        with tempfile.TemporaryDirectory() as directory:
++            status, report, _ = self.run_fixture(
++                directory, None, "--baseline", "packed", "--prefill-mtp1"
++            )
++        self.assertEqual(
++            (status, report["parity"], report["preset"]["mtp"]), (0, True, True)
++        )
++        for run in report["runs"]:
++            self.assertEqual([r["mtp"] for r in run["requests"]], [True, False, True])
++
++    @patch.dict(os.environ, {"MIA_IMPL_ARM": "TAIL,GDN"})
+     def test_packed_baseline_assigns_p0_by_arm_and_reports_effective_flags(self):
+         with tempfile.TemporaryDirectory() as directory:
+             status, report, binaries = self.run_fixture(
+                 directory, None, "--baseline", "packed", "--order", "BA"
+             )
+-        self.assertEqual((status, report["baseline"], report["parity"]), (0, "packed", True))
+-        self.assertEqual([(p.reference, p.p0) for p in binaries], [("0", "1"), ("0", "0")])
++        self.assertEqual(
++            (status, report["baseline"], report["parity"]), (0, "packed", True)
++        )
++        self.assertEqual(
++            [(p.reference, p.p0) for p in binaries], [("0", "1"), ("0", "0")]
++        )
+         self.assertEqual([r["arm"] for r in report["runs"]], ["B", "A"])
+         for run, p0 in zip(report["runs"], ("1", "0"), strict=True):
+-            expected = {"TRELLIS_Q4_REFERENCE": "0", "TRELLIS_Q4_P0": p0, "TRELLIS_Q4_P1": "0"}
++            expected = {
++                "TRELLIS_Q4_REFERENCE": "0",
++                "TRELLIS_Q4_P0": p0,
++                "TRELLIS_Q4_P1": "0",
++                "TRELLIS_Q4_DECODE": "0",
++                "TRELLIS_Q4_HEAD": "0",
++            }
++            for name in driver.IMPL_OPTIONS:
++                expected["TRELLIS_MIA_PREFILL_" + name] = str(
++                    int(run["arm"] == "B" and name in ("TAIL", "GDN"))
++                )
+             self.assertEqual(run["flags"], expected)
+             for name, value in expected.items():
+                 self.assertEqual(report["preset"][f"arm_{run['arm']}_{name}"], value)
+@@ -227,6 +658,8 @@
+             self.assertEqual([p.reference for p in binaries], ["1", "0"])
+             self.assertEqual([p.p0 for p in binaries], ["0", "0"])
+             self.assertEqual([p.p1 for p in binaries], ["0", "0"])
++            self.assertEqual([p.decode for p in binaries], ["0", "0"])
++            self.assertEqual([p.head for p in binaries], ["0", "0"])
+             self.assertEqual(report["baseline"], "reference")
+             self.assertEqual((report["status"], report["parity"]), ("complete", True))
+             self.assertEqual(report["summary"]["128"]["median_prefill_tps_gain_pct"], 0)
+@@ -234,11 +667,14 @@
+                 self.assertTrue(run["finished"])
+                 warm, smoke, timed = run["requests"]
+                 self.assertEqual(
+-                    [r["kind"] for r in (warm, smoke, timed)], ["warmup", "smoke", "timed"]
++                    [r["kind"] for r in (warm, smoke, timed)],
++                    ["warmup", "smoke", "timed"],
+                 )
+                 self.assertEqual(smoke["answer"], "Paris")
+                 self.assertEqual(timed["generated_ids"], [1, 2, 3, 4])
+-                raw = Path(directory, "report", f"{run['serial']:02}-{run['arm']}.jsonl")
++                raw = Path(
++                    directory, "report", f"{run['serial']:02}-{run['arm']}.jsonl"
++                )
+                 requests = [
+                     r["data"]
+                     for line in raw.read_text().splitlines()
+@@ -269,7 +705,9 @@
+             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
+                 status, report, _ = self.run_fixture(directory, fault)
+                 self.assertEqual(status, 1)
+-                self.assertEqual((report["status"], report["parity"]), ("failed", False))
++                self.assertEqual(
++                    (report["status"], report["parity"]), ("failed", False)
++                )
+                 self.assertNotIn("summary", report)
+                 self.assertIn(message, report["error"])
+                 self.assertFalse(report["runs"][-1]["finished"])
+@@ -291,7 +729,9 @@
+
+     def test_byte_piece_reconstruction_requires_ordered_hash(self):
+         event = {"stats": {"generated_tokens": 2}, "token_hash": "fece5a30e12404d4"}
+-        self.assertEqual(driver.ids_for(Tokenizer(), event, [("answer", "ab")]), [10, 11])
++        self.assertEqual(
++            driver.ids_for(Tokenizer(), event, [("answer", "ab")]), [10, 11]
++        )
+         with self.assertRaisesRegex(ValueError, "cannot reconstruct"):
+             driver.ids_for(Tokenizer(), event, [("answer", "ba")])
+
+--- a/arms_check.py
++++ b/arms_check.py
+@@ -0,0 +1,17 @@
++"""Finite-domain check of both arms with single options or all options enabled."""
++
++from scripts.q4_packed_bridge import IMPL_OPTIONS, impl_flags
++
++
++def verify_impl(index: int, candidate: bool) -> bool:
++    """
++    pre: 0 <= index <= 7
++    post: __return__
++    """
++    chosen = IMPL_OPTIONS if index == 7 else (IMPL_OPTIONS[index],)
++    result = impl_flags(",".join(chosen), "B" if candidate else "A")
++    return all(
++        result["TRELLIS_MIA_PREFILL_" + option]
++        == ("1" if candidate and option in chosen else "0")
++        for option in IMPL_OPTIONS
++    )

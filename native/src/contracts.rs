@@ -1,5 +1,13 @@
 //! Checked arithmetic shared by checkpoint and GPU-facing production paths.
 
+#[cfg(any(feature = "mlx", test, kani))]
+pub(crate) mod mia_expert;
+#[cfg(any(feature = "mlx", test, kani))]
+pub(crate) mod mia_gdn;
+#[cfg(any(feature = "mlx", test, kani))]
+pub(crate) mod mia_hc;
+#[cfg(any(feature = "mlx", test, kani))]
+pub(crate) mod mia_prefill;
 #[cfg(any(
     feature = "mlx",
     all(target_os = "macos", feature = "direct-metal"),

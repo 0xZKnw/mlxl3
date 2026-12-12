@@ -65,13 +65,21 @@ for (ushort index = 0; index < accumulator1.get_capacity(); ++index) {
 }
 
 constexpr uint ADDRESS_CAPACITY = BN * BK / 32u;
+#if MLXL3_MIA_PREFILL_K2
+ushort positions[ADDRESS_CAPACITY];
+#else
 uint offset0[ADDRESS_CAPACITY], offset1[ADDRESS_CAPACITY], shifts[ADDRESS_CAPACITY];
+#endif
 if (right.get_capacity() <= ADDRESS_CAPACITY) {
     for (ushort index = 0; index < right.get_capacity(); ++index) {
         if (!right.is_valid_element(index)) continue;
         auto coordinate = right.get_multidimensional_index(index);
         uint local_column = uint(coordinate[0]);
         uint input_row = uint(coordinate[1]);
+#if MLXL3_MIA_PREFILL_K2
+        uint local = input_row * 16u + (local_column & 15u);
+        positions[index] = ushort((local_column >> 4u) * 256u + mlxl3_perm_inv[local]);
+#else
         uint tile_k = input_row >> 4u;
         uint tile_n = output_tile + (local_column >> 4u);
         uint local = (input_row & 15u) * 16u + (local_column & 15u);
@@ -93,12 +101,27 @@ if (right.get_capacity() <= ADDRESS_CAPACITY) {
         offset0[index] = (tile_k * TILES_N + tile_n) * PACKED_U32 + word0;
         offset1[index] = (tile_k * TILES_N + tile_n) * PACKED_U32 + word1;
         shifts[index] = shift;
+#endif
     }
 }
 
 for (uint depth = 0u; depth < INPUT_DIMS; depth += BK) {
     for (ushort index = 0; index < right.get_capacity(); ++index) {
         if (!right.is_valid_element(index)) continue;
+#if MLXL3_MIA_PREFILL_K2
+        uint pos;
+        if (right.get_capacity() <= ADDRESS_CAPACITY) {
+            pos = positions[index];
+        } else {
+            auto coordinate = right.get_multidimensional_index(index);
+            uint col = uint(coordinate[0]);
+            pos = (col >> 4u) * 256u + mlxl3_perm_inv[uint(coordinate[1]) * 16u + (col & 15u)];
+        }
+        ulong tile = ulong(depth / 16u) * TILES_N + output_tile + (pos >> 8u);
+        const device ushort* words = reinterpret_cast<const device ushort*>(bank + tile * PACKED_U32);
+        uint codeword = mia_prefill_k2_state(words, (pos & 255u) ^ MLXL3_PREFILL_MUTATE);
+        right[index] = half(mlxl3_decode_codeword(codeword, 0));
+#else
         uint word0, word1, shift;
         const device uint* words;
         if (right.get_capacity() <= ADDRESS_CAPACITY) {
@@ -133,6 +156,7 @@ for (uint depth = 0u; depth < INPUT_DIMS; depth += BK) {
         ulong merged = (ulong(words[word0]) << 32) | ulong(words[word1]);
         uint codeword = uint(merged >> shift) & 0xffffu;
         right[index] = half(mlxl3_decode_codeword(codeword, 0));
+#endif
     }
     auto left = tensor(
         activation + ulong(row_begin) * INPUT_DIMS + depth,

@@ -1,0 +1,1566 @@
+{
+  "model_id": "Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-12GB",
+  "revision": "9dbd905998147feb5f9ffb3bb1f794cbd6d842a1",
+  "files": {
+    "01-A.jsonl": "5250005fd28b48dc6a1207de2d19fa962fca5663824eff5615213c9c846dcda9",
+    "01-A.stderr": "39f892a2840b334d25de35c7929b159298557edd62962327fe135be0da713d2f",
+    "02-B.jsonl": "83ec6d104817a6a5f758f1b59b7b032bca26b6e089158afa9dc10b1f16256fff",
+    "02-B.stderr": "39f892a2840b334d25de35c7929b159298557edd62962327fe135be0da713d2f",
+    "report.json": "403a7f034cb821dc4f0568b3a983d94416c57131a87769293cd88d01f1535834"
+  },
+  "first_requests": [
+    {
+      "type": "generate",
+      "request_id": "01-A-warmup-1024-0",
+      "conversation_id": "01-A-warmup-1024-0",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Archive 01, warmup. Record 0: The museum preserves letters, maps and photographs from the region.\nRecord 1: The museum preserves letters, maps and photographs from the region.\nRecord 2: The museum preserves letters, maps and photographs from the region.\nRecord 3: The museum preserves letters, maps and photographs from the region.\nRecord 4: The museum preserves letters, maps and photographs from the region.\nRecord 5: The museum preserves letters, maps and photographs from the region.\nRecord 6: The museum preserves letters, maps and photographs from the region.\nRecord 7: The museum preserves letters, maps and photographs from the region.\nRecord 8: The museum preserves letters, maps and photographs from the region.\nRecord 9: The museum preserves letters, maps and photographs from the region.\nRecord 10: The museum preserves letters, maps and photographs from the region.\nRecord 11: The museum preserves letters, maps and photographs from the region.\nRecord 12: The museum preserves letters, maps and photographs from the region.\nRecord 13: The museum preserves letters, maps and photographs from the region.\nRecord 14: The museum preserves letters, maps and photographs from the region.\nRecord 15: The museum preserves letters, maps and photographs from the region.\nRecord 16: The museum preserves letters, maps and photographs from the region.\nRecord 17: The museum preserves letters, maps and photographs from the region.\nRecord 18: The museum preserves letters, maps and photographs from the region.\nRecord 19: The museum preserves letters, maps and photographs from the region.\nRecord 20: The museum preserves letters, maps and photographs from the region.\nRecord 21: The museum preserves letters, maps and photographs from the region.\nRecord 22: The museum preserves letters, maps and photographs from the region.\nRecord 23: The museum preserves letters, maps and photographs from the region.\nRecord 24: The museum preserves letters, maps and photographs from the region.\nRecord 25: The museum preserves letters, maps and photographs from the region.\nRecord 26: The museum preserves letters, maps and photographs from the region.\nRecord 27: The museum preserves letters, maps and photographs from the region.\nRecord 28: The museum preserves letters, maps and photographs from the region.\nRecord 29: The museum preserves letters, maps and photographs from the region.\nRecord 30: The museum preserves letters, maps and photographs from the region.\nRecord 31: The museum preserves letters, maps and photographs from the region.\nRecord 32: The museum preserves letters, maps and photographs from the region.\nRecord 33: The museum preserves letters, maps and photographs from the region.\nRecord 34: The museum preserves letters, maps and photographs from the region.\nRecord 35: The museum preserves letters, maps and photographs from the region.\nRecord 36: The museum preserves letters, maps and photographs from the region.\nRecord 37: The museum preserves letters, maps and photographs from the region.\nRecord 38: The museum preserves letters, maps and photographs from the region.\nRecord 39: The museum preserves letters, maps and photographs from the region.\nRecord 40: The museum preserves letters, maps and photographs from the region.\nRecord 41: The museum preserves letters, maps and photographs from the region.\nRecord 42: The museum preserves letters, maps and photographs from the region.\nRecord 43: The museum preserves letters, maps and photographs from the region.\nRecord 44: The museum preserves letters, maps and photographs from the region.\nRecord 45: The museum preserves letters, maps and photographs from the region.\nRecord 46: The museum preserves letters, maps and photographs from the region.\nRecord 47: The museum preserves letters, maps and photographs from the region.\nRecord 48: The museum preserves letters, maps and photographs from the region.\nRecord 49: The museum preserves letters, maps and photographs from the region.\nRecord 50: The museum preserves letters, maps and photographs from the region.\nRecord 51: The museum preserves letters, maps and photographs from the region.\nRecord 52: The museum preserves letters, maps and photographs from the region.\nRecord 53: The museum preserves letters, maps and photographs from the region.\nRecord 54: The museum preserves letters, maps \nWrite twelve different English words describing the archive in one sentence. Start with The archive and continue."
+        }
+      ],
+      "max_tokens": 4,
+      "temperature": 0.0,
+      "top_k": 1,
+      "top_p": 1.0,
+      "seed": 37,
+      "repetition_penalty": 1.0,
+      "reasoning_effort": "none",
+      "mtp": true,
+      "mtp_depth": 1,
+      "dspark": false,
+      "dflash2": false,
+      "lookup": false,
+      "reuse_prompt_cache": false,
+      "live_prompt_cache": false,
+      "mcp_enabled": false
+    },
+    {
+      "type": "generate",
+      "request_id": "01-A-smoke-96-1",
+      "conversation_id": "01-A-smoke-96-1",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Archive 01, smoke. Record 0: The museum preserves letters, maps and photographs from the region.\nRecord 1: The museum preserves letters, maps and photographs from the region.\nRecord 2: The museum preserves letters, maps and photo\nUsing ordinary geography, what is the capital city of France? Reply with just the city name."
+        }
+      ],
+      "max_tokens": 12,
+      "temperature": 0.0,
+      "top_k": 1,
+      "top_p": 1.0,
+      "seed": 37,
+      "repetition_penalty": 1.0,
+      "reasoning_effort": "none",
+      "mtp": false,
+      "mtp_depth": 1,
+      "dspark": false,
+      "dflash2": false,
+      "lookup": false,
+      "reuse_prompt_cache": false,
+      "live_prompt_cache": false,
+      "mcp_enabled": false
+    },
+    {
+      "type": "generate",
+      "request_id": "01-A-timed-63-2",
+      "conversation_id": "01-A-timed-63-2",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Archive 01, timed. Record 0: The museum preserves letters, maps and photogra\nWrite twelve different English words describing the archive in one sentence. Start with The archive and continue."
+        }
+      ],
+      "max_tokens": 4,
+      "temperature": 0.0,
+      "top_k": 1,
+      "top_p": 1.0,
+      "seed": 37,
+      "repetition_penalty": 1.0,
+      "reasoning_effort": "none",
+      "mtp": true,
+      "mtp_depth": 1,
+      "dspark": false,
+      "dflash2": false,
+      "lookup": false,
+      "reuse_prompt_cache": false,
+      "live_prompt_cache": false,
+      "mcp_enabled": false
+    },
+    {
+      "type": "generate",
+      "request_id": "01-A-timed-576-3",
+      "conversation_id": "01-A-timed-576-3",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Archive 01, timed. Record 0: The museum preserves letters, maps and photographs from the region.\nRecord 1: The museum preserves letters, maps and photographs from the region.\nRecord 2: The museum preserves letters, maps and photographs from the region.\nRecord 3: The museum preserves letters, maps and photographs from the region.\nRecord 4: The museum preserves letters, maps and photographs from the region.\nRecord 5: The museum preserves letters, maps and photographs from the region.\nRecord 6: The museum preserves letters, maps and photographs from the region.\nRecord 7: The museum preserves letters, maps and photographs from the region.\nRecord 8: The museum preserves letters, maps and photographs from the region.\nRecord 9: The museum preserves letters, maps and photographs from the region.\nRecord 10: The museum preserves letters, maps and photographs from the region.\nRecord 11: The museum preserves letters, maps and photographs from the region.\nRecord 12: The museum preserves letters, maps and photographs from the region.\nRecord 13: The museum preserves letters, maps and photographs from the region.\nRecord 14: The museum preserves letters, maps and photographs from the region.\nRecord 15: The museum preserves letters, maps and photographs from the region.\nRecord 16: The museum preserves letters, maps and photographs from the region.\nRecord 17: The museum preserves letters, maps and photographs from the region.\nRecord 18: The museum preserves letters, maps and photographs from the region.\nRecord 19: The museum preserves letters, maps and photographs from the region.\nRecord 20: The museum preserves letters, maps and photographs from the region.\nRecord 21: The museum preserves letters, maps and photographs from the region.\nRecord 22: The museum preserves letters, maps and photographs from the region.\nRecord 23: The museum preserves letters, maps and photographs from the region.\nRecord 24: The museum preserves letters, maps and photographs from the region.\nRecord 25: The museum preserves letters, maps and photographs from the region.\nRecord 26: The museum preserves letters, maps and photographs from the region.\nRecord 27: The museum preserves letters, maps and photographs from the region.\nRecord 28: The museum preserves letters, maps and photographs from the region.\nRecord 29: The museum preserves letters, maps and photographs from \nWrite twelve different English words describing the archive in one sentence. Start with The archive and continue."
+        }
+      ],
+      "max_tokens": 4,
+      "temperature": 0.0,
+      "top_k": 1,
+      "top_p": 1.0,
+      "seed": 37,
+      "repetition_penalty": 1.0,
+      "reasoning_effort": "none",
+      "mtp": true,
+      "mtp_depth": 1,
+      "dspark": false,
+      "dflash2": false,
+      "lookup": false,
+      "reuse_prompt_cache": false,
+      "live_prompt_cache": false,
+      "mcp_enabled": false
+    },
+    {
+      "type": "generate",
+      "request_id": "01-A-timed-1024-4",
+      "conversation_id": "01-A-timed-1024-4",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Archive 01, timed. Record 0: The museum preserves letters, maps and photographs from the region.\nRecord 1: The museum preserves letters, maps and photographs from the region.\nRecord 2: The museum preserves letters, maps and photographs from the region.\nRecord 3: The museum preserves letters, maps and photographs from the region.\nRecord 4: The museum preserves letters, maps and photographs from the region.\nRecord 5: The museum preserves letters, maps and photographs from the region.\nRecord 6: The museum preserves letters, maps and photographs from the region.\nRecord 7: The museum preserves letters, maps and photographs from the region.\nRecord 8: The museum preserves letters, maps and photographs from the region.\nRecord 9: The museum preserves letters, maps and photographs from the region.\nRecord 10: The museum preserves letters, maps and photographs from the region.\nRecord 11: The museum preserves letters, maps and photographs from the region.\nRecord 12: The museum preserves letters, maps and photographs from the region.\nRecord 13: The museum preserves letters, maps and photographs from the region.\nRecord 14: The museum preserves letters, maps and photographs from the region.\nRecord 15: The museum preserves letters, maps and photographs from the region.\nRecord 16: The museum preserves letters, maps and photographs from the region.\nRecord 17: The museum preserves letters, maps and photographs from the region.\nRecord 18: The museum preserves letters, maps and photographs from the region.\nRecord 19: The museum preserves letters, maps and photographs from the region.\nRecord 20: The museum preserves letters, maps and photographs from the region.\nRecord 21: The museum preserves letters, maps and photographs from the region.\nRecord 22: The museum preserves letters, maps and photographs from the region.\nRecord 23: The museum preserves letters, maps and photographs from the region.\nRecord 24: The museum preserves letters, maps and photographs from the region.\nRecord 25: The museum preserves letters, maps and photographs from the region.\nRecord 26: The museum preserves letters, maps and photographs from the region.\nRecord 27: The museum preserves letters, maps and photographs from the region.\nRecord 28: The museum preserves letters, maps and photographs from the region.\nRecord 29: The museum preserves letters, maps and photographs from the region.\nRecord 30: The museum preserves letters, maps and photographs from the region.\nRecord 31: The museum preserves letters, maps and photographs from the region.\nRecord 32: The museum preserves letters, maps and photographs from the region.\nRecord 33: The museum preserves letters, maps and photographs from the region.\nRecord 34: The museum preserves letters, maps and photographs from the region.\nRecord 35: The museum preserves letters, maps and photographs from the region.\nRecord 36: The museum preserves letters, maps and photographs from the region.\nRecord 37: The museum preserves letters, maps and photographs from the region.\nRecord 38: The museum preserves letters, maps and photographs from the region.\nRecord 39: The museum preserves letters, maps and photographs from the region.\nRecord 40: The museum preserves letters, maps and photographs from the region.\nRecord 41: The museum preserves letters, maps and photographs from the region.\nRecord 42: The museum preserves letters, maps and photographs from the region.\nRecord 43: The museum preserves letters, maps and photographs from the region.\nRecord 44: The museum preserves letters, maps and photographs from the region.\nRecord 45: The museum preserves letters, maps and photographs from the region.\nRecord 46: The museum preserves letters, maps and photographs from the region.\nRecord 47: The museum preserves letters, maps and photographs from the region.\nRecord 48: The museum preserves letters, maps and photographs from the region.\nRecord 49: The museum preserves letters, maps and photographs from the region.\nRecord 50: The museum preserves letters, maps and photographs from the region.\nRecord 51: The museum preserves letters, maps and photographs from the region.\nRecord 52: The museum preserves letters, maps and photographs from the region.\nRecord 53: The museum preserves letters, maps and photographs from the region.\nRecord 54: The museum preserves letters, maps and \nWrite twelve different English words describing the archive in one sentence. Start with The archive and continue."
+        }
+      ],
+      "max_tokens": 4,
+      "temperature": 0.0,
+      "top_k": 1,
+      "top_p": 1.0,
+      "seed": 37,
+      "repetition_penalty": 1.0,
+      "reasoning_effort": "none",
+      "mtp": true,
+      "mtp_depth": 1,
+      "dspark": false,
+      "dflash2": false,
+      "lookup": false,
+      "reuse_prompt_cache": false,
+      "live_prompt_cache": false,
+      "mcp_enabled": false
+    }
+  ],
+  "report": {
+    "status": "complete",
+    "parity": true,
+    "mode": "qualify",
+    "baseline": "packed",
+    "repeat": 1,
+    "order": "AB",
+    "target_prompt_lengths": [
+      63,
+      576,
+      1024
+    ],
+    "max_tokens": 4,
+    "timed_identity": "verified_token_ids_and_text",
+    "binary": "/private/tmp/trellis-exl3-prefill-impl-1212/icli2",
+    "model": "~/Library/Application Support/io.mlxl3.desktop/Models/Qwen4-35B-A3B-EXL3-v2-12GB-0989dd0c",
+    "runs": [
+      {
+        "arm": "A",
+        "flags": {
+          "TRELLIS_MIA_PREFILL_TAIL": "0",
+          "TRELLIS_MIA_PREFILL_PIPE": "0",
+          "TRELLIS_MIA_PREFILL_K2": "0",
+          "TRELLIS_MIA_PREFILL_SMALL": "0",
+          "TRELLIS_MIA_PREFILL_HC": "0",
+          "TRELLIS_MIA_PREFILL_GDN": "0",
+          "TRELLIS_MIA_PREFILL_GDN_TAIL": "0",
+          "TRELLIS_Q4_REFERENCE": "0",
+          "TRELLIS_Q4_P0": "0",
+          "TRELLIS_Q4_P1": "0",
+          "TRELLIS_Q4_DECODE": "0",
+          "TRELLIS_Q4_HEAD": "0"
+        },
+        "pair": 0,
+        "serial": 1,
+        "requests": [
+          {
+            "request_id": "01-A-warmup-1024-0",
+            "target": 1024,
+            "prompt_sha256": "7babf5a5674abc9292cdaeb9df6eacafb984092b0b05625b04e8e7030976cbac",
+            "elapsed_wall": 9.37240058399766,
+            "stats": {
+              "cached_prompt_tokens": 0,
+              "context_limit": 262144,
+              "context_used": 1028,
+              "decode_seconds": 2.0620969579999997,
+              "decode_tokens": 3,
+              "decode_tps": 1.4548297490869002,
+              "dflash_accepted_tokens": null,
+              "dflash_block_seconds": 0.0,
+              "dflash_blocks": null,
+              "dflash_lookup_blocks": null,
+              "dflash_profile": null,
+              "dflash_proposed_tokens": null,
+              "draft_load_seconds": 1.7150081670000001,
+              "elapsed_seconds": 9.371830292,
+              "end_to_end_ttft_seconds": 7.309771958,
+              "evaluated_prompt_tokens": 1024,
+              "generated_tokens": 4,
+              "memory": {
+                "mlx_active_bytes": 11332549068,
+                "mlx_cache_bytes": 1048582,
+                "mlx_peak_bytes": 11782838156,
+                "process_compressed_lifetime_logical_bytes": 2258665472,
+                "process_compressed_logical_bytes": 2058567680,
+                "process_compressed_peak_logical_bytes": 2093252608,
+                "process_decompressions": 1060898,
+                "process_footprint_bytes": 12240933544,
+                "process_id": 91818,
+                "process_ledger_swapins_logical_bytes": 0,
+                "process_lifetime_peak_bytes": 12922393352,
+                "process_start_abstime": 1281010037986
+              },
+              "model_size_gb": 23.275974283,
+              "mtp_accept_histogram": [
+                [
+                  1,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "mtp_accepted_tokens": 1,
+              "mtp_blocks": 1,
+              "mtp_depth_blocks": [
+                0,
+                2,
+                0,
+                0
+              ],
+              "mtp_lookup_accept_histogram": [
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "mtp_lookup_blocks": 0,
+              "mtp_proposed_tokens": 1,
+              "prefill_seconds": 5.592591958,
+              "prefill_tps": 183.09935852466498,
+              "prepare_seconds": 0.000994583,
+              "prompt_tokens": 1024,
+              "round_count": 1,
+              "tool_rounds": 0,
+              "tool_seconds": 0.0,
+              "ttft_seconds": 7.309710875
+            },
+            "token_hash": "58a4f791d2e51c03",
+            "generated_ids": [
+              760,
+              17593,
+              369,
+              264
+            ],
+            "answer": "The archive is a",
+            "stop_reason": "max_tokens",
+            "kind": "warmup",
+            "mtp": true
+          },
+          {
+            "request_id": "01-A-smoke-96-1",
+            "target": 96,
+            "prompt_sha256": "0f13e36c263e9e24458a5c08c89877c3b7e7c01ff5590907b78305fe44f1a9f5",
+            "elapsed_wall": 0.535580833995482,
+            "stats": {
+              "cached_prompt_tokens": 0,
+              "context_limit": 262144,
+              "context_used": 97,
+              "decode_seconds": 0.040533417000000016,
+              "decode_tokens": 0,
+              "decode_tps": 0.0,
+              "dflash_accepted_tokens": null,
+              "dflash_block_seconds": 0.0,
+              "dflash_blocks": null,
+              "dflash_lookup_blocks": null,
+              "dflash_profile": null,
+              "dflash_proposed_tokens": null,
+              "draft_load_seconds": 0.0,
+              "elapsed_seconds": 0.535341917,
+              "end_to_end_ttft_seconds": 0.494808167,
+              "evaluated_prompt_tokens": 96,
+              "generated_tokens": 1,
+              "memory": {
+                "mlx_active_bytes": 10359723694,
+                "mlx_cache_bytes": 69312738,
+                "mlx_peak_bytes": 10744980032,
+                "process_compressed_lifetime_logical_bytes": 2258665472,
+                "process_compressed_logical_bytes": 1605484544,
+                "process_compressed_peak_logical_bytes": 2093252608,
+                "process_decompressions": 1060939,
+                "process_footprint_bytes": 11344662896,
+                "process_id": 91818,
+                "process_ledger_swapins_logical_bytes": 0,
+                "process_lifetime_peak_bytes": 12922393352,
+                "process_start_abstime": 1281010037986
+              },
+              "model_size_gb": 23.275974283,
+              "mtp_accepted_tokens": null,
+              "mtp_blocks": null,
+              "mtp_depth_blocks": null,
+              "mtp_lookup_blocks": null,
+              "mtp_proposed_tokens": null,
+              "prefill_seconds": 0.479481667,
+              "prefill_tps": 200.2162055551542,
+              "prepare_seconds": 0.000223584,
+              "prompt_tokens": 96,
+              "round_count": 1,
+              "tool_rounds": 0,
+              "tool_seconds": 0.0,
+              "ttft_seconds": 0.494792084
+            },
+            "token_hash": "f457042999546923",
+            "generated_ids": [
+              57590
+            ],
+            "answer": "Paris",
+            "stop_reason": "eos",
+            "kind": "smoke",
+            "mtp": false
+          },
+          {
+            "request_id": "01-A-timed-63-2",
+            "target": 63,
+            "prompt_sha256": "2395337ea2e6d703e7f78ef4ee9a3a9c2da26599ece128b893fc71e08adbe408",
+            "elapsed_wall": 2.2701185409969185,
+            "stats": {
+              "cached_prompt_tokens": 0,
+              "context_limit": 262144,
+              "context_used": 67,
+              "decode_seconds": 0.1688971669999999,
+              "decode_tokens": 3,
+              "decode_tps": 17.76228727388898,
+              "dflash_accepted_tokens": null,
+              "dflash_block_seconds": 0.0,
+              "dflash_blocks": null,
+              "dflash_lookup_blocks": null,
+              "dflash_profile": null,
+              "dflash_proposed_tokens": null,
+              "draft_load_seconds": 1.08914675,
+              "elapsed_seconds": 2.269676417,
+              "end_to_end_ttft_seconds": 2.1007680420000003,
+              "evaluated_prompt_tokens": 63,
+              "generated_tokens": 4,
+              "memory": {
+                "mlx_active_bytes": 11230214864,
+                "mlx_cache_bytes": 157805088,
+                "mlx_peak_bytes": 11529972568,
+                "process_compressed_lifetime_logical_bytes": 2939863040,
+                "process_compressed_logical_bytes": 2233597952,
+                "process_compressed_peak_logical_bytes": 2235351040,
+                "process_decompressions": 1153737,
+                "process_footprint_bytes": 12540138272,
+                "process_id": 91818,
+                "process_ledger_swapins_logical_bytes": 0,
+                "process_lifetime_peak_bytes": 13071389520,
+                "process_start_abstime": 1281010037986
+              },
+              "model_size_gb": 23.275974283,
+              "mtp_accept_histogram": [
+                [
+                  1,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "mtp_accepted_tokens": 1,
+              "mtp_blocks": 1,
+              "mtp_depth_blocks": [
+                0,
+                2,
+                0,
+                0
+              ],
+              "mtp_lookup_accept_histogram": [
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "mtp_lookup_blocks": 0,
+              "mtp_proposed_tokens": 1,
+              "prefill_seconds": 1.010554791,
+              "prefill_tps": 62.341993290297516,
+              "prepare_seconds": 0.0003865,
+              "prompt_tokens": 63,
+              "round_count": 1,
+              "tool_rounds": 0,
+              "tool_seconds": 0.0,
+              "ttft_seconds": 2.100754584
+            },
+            "token_hash": "58a4f791d2e51c03",
+            "generated_ids": [
+              760,
+              17593,
+              369,
+              264
+            ],
+            "answer": "The archive is a",
+            "stop_reason": "max_tokens",
+            "kind": "timed",
+            "mtp": true
+          },
+          {
+            "request_id": "01-A-timed-576-3",
+            "target": 576,
+            "prompt_sha256": "d3f3257075fdd34e3b22727e5c168ea97c1193ce10a43aa051862df4208863db",
+            "elapsed_wall": 2.3942720830018516,
+            "stats": {
+              "cached_prompt_tokens": 0,
+              "context_limit": 262144,
+              "context_used": 580,
+              "decode_seconds": 0.12373820800000024,
+              "decode_tokens": 3,
+              "decode_tps": 24.244734496235747,
+              "dflash_accepted_tokens": null,
+              "dflash_block_seconds": 0.0,
+              "dflash_blocks": null,
+              "dflash_lookup_blocks": null,
+              "dflash_profile": null,
+              "dflash_proposed_tokens": null,
+              "draft_load_seconds": 0.0,
+              "elapsed_seconds": 2.393737583,
+              "end_to_end_ttft_seconds": 2.269986791,
+              "evaluated_prompt_tokens": 576,
+              "generated_tokens": 4,
+              "memory": {
+                "mlx_active_bytes": 11272528508,
+                "mlx_cache_bytes": 167409432,
+                "mlx_peak_bytes": 11961080024,
+                "process_compressed_lifetime_logical_bytes": 2939863040,
+                "process_compressed_logical_bytes": 2229927936,
+                "process_compressed_peak_logical_bytes": 2235351040,
+                "process_decompressions": 1153959,
+                "process_footprint_bytes": 12593828544,
+                "process_id": 91818,
+                "process_ledger_swapins_logical_bytes": 0,
+                "process_lifetime_peak_bytes": 13378392864,
+                "process_start_abstime": 1281010037986
+              },
+              "model_size_gb": 23.275974283,
+              "mtp_accept_histogram": [
+                [
+                  1,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "mtp_accepted_tokens": 1,
+              "mtp_blocks": 1,
+              "mtp_depth_blocks": [
+                0,
+                2,
+                0,
+                0
+              ],
+              "mtp_lookup_accept_histogram": [
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "mtp_lookup_blocks": 0,
+              "mtp_proposed_tokens": 1,
+              "prefill_seconds": 2.268067333,
+              "prefill_tps": 253.96071431359047,
+              "prepare_seconds": 0.001156583,
+              "prompt_tokens": 576,
+              "round_count": 1,
+              "tool_rounds": 0,
+              "tool_seconds": 0.0,
+              "ttft_seconds": 2.2699784999999997
+            },
+            "token_hash": "58a4f791d2e51c03",
+            "generated_ids": [
+              760,
+              17593,
+              369,
+              264
+            ],
+            "answer": "The archive is a",
+            "stop_reason": "max_tokens",
+            "kind": "timed",
+            "mtp": true
+          },
+          {
+            "request_id": "01-A-timed-1024-4",
+            "target": 1024,
+            "prompt_sha256": "8071341237dc230ab663ee394f079afddef9813e2226f19568af336ef37349f7",
+            "elapsed_wall": 3.0721469999989495,
+            "stats": {
+              "cached_prompt_tokens": 0,
+              "context_limit": 262144,
+              "context_used": 1028,
+              "decode_seconds": 0.262023417,
+              "decode_tokens": 3,
+              "decode_tps": 11.449358360210988,
+              "dflash_accepted_tokens": null,
+              "dflash_block_seconds": 0.0,
+              "dflash_blocks": null,
+              "dflash_lookup_blocks": null,
+              "dflash_profile": null,
+              "dflash_proposed_tokens": null,
+              "draft_load_seconds": 0.0,
+              "elapsed_seconds": 3.0716375830000002,
+              "end_to_end_ttft_seconds": 2.8095945,
+              "evaluated_prompt_tokens": 1024,
+              "generated_tokens": 4,
+              "memory": {
+                "mlx_active_bytes": 11332401796,
+                "mlx_cache_bytes": 1048582,
+                "mlx_peak_bytes": 11783001784,
+                "process_compressed_lifetime_logical_bytes": 2939863040,
+                "process_compressed_logical_bytes": 2229846016,
+                "process_compressed_peak_logical_bytes": 2235351040,
+                "process_decompressions": 1153963,
+                "process_footprint_bytes": 12511843008,
+                "process_id": 91818,
+                "process_ledger_swapins_logical_bytes": 0,
+                "process_lifetime_peak_bytes": 13378392864,
+                "process_start_abstime": 1281010037986
+              },
+              "model_size_gb": 23.275974283,
+              "mtp_accept_histogram": [
+                [
+                  1,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "mtp_accepted_tokens": 1,
+              "mtp_blocks": 1,
+              "mtp_depth_blocks": [
+                0,
+                2,
+                0,
+                0
+              ],
+              "mtp_lookup_accept_histogram": [
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "mtp_lookup_blocks": 0,
+              "mtp_proposed_tokens": 1,
+              "prefill_seconds": 2.8080279580000003,
+              "prefill_tps": 364.6687338288958,
+              "prepare_seconds": 0.000969666,
+              "prompt_tokens": 1024,
+              "round_count": 1,
+              "tool_rounds": 0,
+              "tool_seconds": 0.0,
+              "ttft_seconds": 2.809584
+            },
+            "token_hash": "58a4f791d2e51c03",
+            "generated_ids": [
+              760,
+              17593,
+              369,
+              264
+            ],
+            "answer": "The archive is a",
+            "stop_reason": "max_tokens",
+            "kind": "timed",
+            "mtp": true
+          }
+        ],
+        "finished": true,
+        "conditions_before": {
+          "battery": "Now drawing from 'AC Power'\n -InternalBattery-0 ((id omitted))\t30%; charging; 2:05 remaining present: true",
+          "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+          "swap": "total = 3072.00M  used = 2152.88M  free = 919.12M  (encrypted)"
+        },
+        "ready": {
+          "agent_loop_supported": true,
+          "agent_status_supported": true,
+          "agent_yield_supported": true,
+          "bridge_protocol": 1,
+          "context_limit": 262144,
+          "context_memory": null,
+          "dflash_configure_supported": true,
+          "dflash_family": null,
+          "dflash_sampling_supported": false,
+          "dflash_supported": false,
+          "dflash_tune_supported": false,
+          "dflash_tuning_key": "fd332559744b7d14:2.0.65:unknown:release:0.32.2:Apple M5:262144:pipeline=all:adaptive=0:embedding-pack=0:allocator-cache-v1=0:lookup=0:mtppostnorm-v1=1:mtpevict-v1=1:q36headlane-v1=1:lanelayout-v1=1:smallm-v2=1:q4mtpevict-v1=1:dflash-v4:copy=0",
+          "dspark_default": false,
+          "dspark_supported": false,
+          "flash": null,
+          "flash_dflash_live_prompt_cache_supported": false,
+          "images_supported": true,
+          "live_prompt_cache_supported": false,
+          "load_seconds": 3.393985958,
+          "mcp_call_timeout_supported": true,
+          "mcp_errors": {},
+          "mcp_servers": 0,
+          "mcp_tools": 0,
+          "memory": {
+            "mlx_active_bytes": 10264658328,
+            "mlx_cache_bytes": 0,
+            "mlx_peak_bytes": 10264658328,
+            "process_compressed_lifetime_logical_bytes": 1137917952,
+            "process_compressed_logical_bytes": 1110179840,
+            "process_compressed_peak_logical_bytes": 1137639424,
+            "process_decompressions": 1717,
+            "process_footprint_bytes": 10778988264,
+            "process_id": 91818,
+            "process_ledger_swapins_logical_bytes": 0,
+            "process_lifetime_peak_bytes": 10857778944,
+            "process_start_abstime": 1281010037986
+          },
+          "memory_saver_supported": true,
+          "mlx_version": "0.32.2",
+          "model": "~/Library/Application Support/io.mlxl3.desktop/Models/Qwen4-35B-A3B-EXL3-v2-12GB-0989dd0c",
+          "model_context_limit": 262144,
+          "modules": 30981,
+          "mtp_auto_download_supported": false,
+          "mtp_builtin": true,
+          "mtp_configure_supported": true,
+          "mtp_max_depth": 3,
+          "mtp_sampling_supported": true,
+          "mtp_supported": true,
+          "mtp_tune_supported": true,
+          "mtp_tuning_key": "fd332559744b7d14:2.0.65:unknown:release:0.32.2:Apple M5:262144:pipeline=all:adaptive=0:embedding-pack=0:allocator-cache-v1=0:lookup=0:mtppostnorm-v1=1:mtpevict-v1=1:q36headlane-v1=1:lanelayout-v1=1:smallm-v2=1:q4mtpevict-v1=1",
+          "reasoning_effort_levels": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "reasoning_effort_supported": true,
+          "reasoning_effort_template_levels": [
+            "none",
+            "low",
+            "high",
+            "xhigh"
+          ],
+          "resident_gb": 23.275974283,
+          "runtime_commit": "unknown",
+          "runtime_executable": "/private/tmp/trellis-exl3-prefill-impl-1212/icli2",
+          "runtime_profile": "release",
+          "runtime_version": "2.0.65",
+          "tool_rounds_supported": true,
+          "type": "ready",
+          "workspace_features": true
+        },
+        "load_wall_seconds": 3.876198416997795,
+        "exit": 0,
+        "conditions_after": {
+          "battery": "Now drawing from 'AC Power'\n -InternalBattery-0 ((id omitted))\t30%; charging; 2:05 remaining present: true",
+          "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+          "swap": "total = 3072.00M  used = 2416.69M  free = 655.31M  (encrypted)"
+        }
+      },
+      {
+        "arm": "B",
+        "flags": {
+          "TRELLIS_MIA_PREFILL_TAIL": "1",
+          "TRELLIS_MIA_PREFILL_PIPE": "1",
+          "TRELLIS_MIA_PREFILL_K2": "1",
+          "TRELLIS_MIA_PREFILL_SMALL": "1",
+          "TRELLIS_MIA_PREFILL_HC": "1",
+          "TRELLIS_MIA_PREFILL_GDN": "1",
+          "TRELLIS_MIA_PREFILL_GDN_TAIL": "1",
+          "TRELLIS_Q4_REFERENCE": "0",
+          "TRELLIS_Q4_P0": "1",
+          "TRELLIS_Q4_P1": "0",
+          "TRELLIS_Q4_DECODE": "0",
+          "TRELLIS_Q4_HEAD": "0"
+        },
+        "pair": 0,
+        "serial": 2,
+        "requests": [
+          {
+            "request_id": "02-B-warmup-1024-0",
+            "target": 1024,
+            "prompt_sha256": "7babf5a5674abc9292cdaeb9df6eacafb984092b0b05625b04e8e7030976cbac",
+            "elapsed_wall": 5.948229708999861,
+            "stats": {
+              "cached_prompt_tokens": 0,
+              "context_limit": 262144,
+              "context_used": 1028,
+              "decode_seconds": 0.27051737499999984,
+              "decode_tokens": 3,
+              "decode_tps": 11.08986067900445,
+              "dflash_accepted_tokens": null,
+              "dflash_block_seconds": 0.0,
+              "dflash_blocks": null,
+              "dflash_lookup_blocks": null,
+              "dflash_profile": null,
+              "dflash_proposed_tokens": null,
+              "draft_load_seconds": 1.7641692500000001,
+              "elapsed_seconds": 5.947754834,
+              "end_to_end_ttft_seconds": 5.67728725,
+              "evaluated_prompt_tokens": 1024,
+              "generated_tokens": 4,
+              "memory": {
+                "mlx_active_bytes": 11332403660,
+                "mlx_cache_bytes": 2052106,
+                "mlx_peak_bytes": 11782854568,
+                "process_compressed_lifetime_logical_bytes": 1712717824,
+                "process_compressed_logical_bytes": 1707737088,
+                "process_compressed_peak_logical_bytes": 1709686784,
+                "process_decompressions": 561540,
+                "process_footprint_bytes": 12243587608,
+                "process_id": 92246,
+                "process_ledger_swapins_logical_bytes": 0,
+                "process_lifetime_peak_bytes": 13040882344,
+                "process_start_abstime": 1281535118209
+              },
+              "model_size_gb": 23.275974283,
+              "mtp_accept_histogram": [
+                [
+                  1,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "mtp_accepted_tokens": 1,
+              "mtp_blocks": 1,
+              "mtp_depth_blocks": [
+                0,
+                2,
+                0,
+                0
+              ],
+              "mtp_lookup_accept_histogram": [
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "mtp_lookup_blocks": 0,
+              "mtp_proposed_tokens": 1,
+              "prefill_seconds": 3.911177,
+              "prefill_tps": 261.8137711486849,
+              "prepare_seconds": 0.000769792,
+              "prompt_tokens": 1024,
+              "round_count": 1,
+              "tool_rounds": 0,
+              "tool_seconds": 0.0,
+              "ttft_seconds": 5.677187375
+            },
+            "token_hash": "58a4f791d2e51c03",
+            "generated_ids": [
+              760,
+              17593,
+              369,
+              264
+            ],
+            "answer": "The archive is a",
+            "stop_reason": "max_tokens",
+            "kind": "warmup",
+            "mtp": true
+          },
+          {
+            "request_id": "02-B-smoke-96-1",
+            "target": 96,
+            "prompt_sha256": "0f13e36c263e9e24458a5c08c89877c3b7e7c01ff5590907b78305fe44f1a9f5",
+            "elapsed_wall": 0.747715874997084,
+            "stats": {
+              "cached_prompt_tokens": 0,
+              "context_limit": 262144,
+              "context_used": 97,
+              "decode_seconds": 0.05321958300000007,
+              "decode_tokens": 0,
+              "decode_tps": 0.0,
+              "dflash_accepted_tokens": null,
+              "dflash_block_seconds": 0.0,
+              "dflash_blocks": null,
+              "dflash_lookup_blocks": null,
+              "dflash_profile": null,
+              "dflash_proposed_tokens": null,
+              "draft_load_seconds": 0.0,
+              "elapsed_seconds": 0.747298125,
+              "end_to_end_ttft_seconds": 0.694080459,
+              "evaluated_prompt_tokens": 96,
+              "generated_tokens": 1,
+              "memory": {
+                "mlx_active_bytes": 10359133864,
+                "mlx_cache_bytes": 69820648,
+                "mlx_peak_bytes": 10753417792,
+                "process_compressed_lifetime_logical_bytes": 1712717824,
+                "process_compressed_logical_bytes": 1252622336,
+                "process_compressed_peak_logical_bytes": 1709686784,
+                "process_decompressions": 561678,
+                "process_footprint_bytes": 11332276520,
+                "process_id": 92246,
+                "process_ledger_swapins_logical_bytes": 0,
+                "process_lifetime_peak_bytes": 13040882344,
+                "process_start_abstime": 1281535118209
+              },
+              "model_size_gb": 23.275974283,
+              "mtp_accepted_tokens": null,
+              "mtp_blocks": null,
+              "mtp_depth_blocks": null,
+              "mtp_lookup_blocks": null,
+              "mtp_proposed_tokens": null,
+              "prefill_seconds": 0.674094459,
+              "prefill_tps": 142.4132756445043,
+              "prepare_seconds": 0.000596834,
+              "prompt_tokens": 96,
+              "round_count": 1,
+              "tool_rounds": 0,
+              "tool_seconds": 0.0,
+              "ttft_seconds": 0.6940521669999999
+            },
+            "token_hash": "f457042999546923",
+            "generated_ids": [
+              57590
+            ],
+            "answer": "Paris",
+            "stop_reason": "eos",
+            "kind": "smoke",
+            "mtp": false
+          },
+          {
+            "request_id": "02-B-timed-63-2",
+            "target": 63,
+            "prompt_sha256": "2395337ea2e6d703e7f78ef4ee9a3a9c2da26599ece128b893fc71e08adbe408",
+            "elapsed_wall": 2.006123083003331,
+            "stats": {
+              "cached_prompt_tokens": 0,
+              "context_limit": 262144,
+              "context_used": 67,
+              "decode_seconds": 0.09473074999999997,
+              "decode_tokens": 3,
+              "decode_tps": 31.66870314021583,
+              "dflash_accepted_tokens": null,
+              "dflash_block_seconds": 0.0,
+              "dflash_blocks": null,
+              "dflash_lookup_blocks": null,
+              "dflash_profile": null,
+              "dflash_proposed_tokens": null,
+              "draft_load_seconds": 1.355748542,
+              "elapsed_seconds": 2.005793375,
+              "end_to_end_ttft_seconds": 1.911050125,
+              "evaluated_prompt_tokens": 63,
+              "generated_tokens": 4,
+              "memory": {
+                "mlx_active_bytes": 11230152788,
+                "mlx_cache_bytes": 128556256,
+                "mlx_peak_bytes": 11529710424,
+                "process_compressed_lifetime_logical_bytes": 2150416384,
+                "process_compressed_logical_bytes": 1555775488,
+                "process_compressed_peak_logical_bytes": 1709686784,
+                "process_decompressions": 631374,
+                "process_footprint_bytes": 12549526160,
+                "process_id": 92246,
+                "process_ledger_swapins_logical_bytes": 0,
+                "process_lifetime_peak_bytes": 13108482728,
+                "process_start_abstime": 1281535118209
+              },
+              "model_size_gb": 23.275974283,
+              "mtp_accept_histogram": [
+                [
+                  1,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "mtp_accepted_tokens": 1,
+              "mtp_blocks": 1,
+              "mtp_depth_blocks": [
+                0,
+                2,
+                0,
+                0
+              ],
+              "mtp_lookup_accept_histogram": [
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "mtp_lookup_blocks": 0,
+              "mtp_proposed_tokens": 1,
+              "prefill_seconds": 0.554585958,
+              "prefill_tps": 113.59826027185493,
+              "prepare_seconds": 0.000387167,
+              "prompt_tokens": 63,
+              "round_count": 1,
+              "tool_rounds": 0,
+              "tool_seconds": 0.0,
+              "ttft_seconds": 1.911042917
+            },
+            "token_hash": "58a4f791d2e51c03",
+            "generated_ids": [
+              760,
+              17593,
+              369,
+              264
+            ],
+            "answer": "The archive is a",
+            "stop_reason": "max_tokens",
+            "kind": "timed",
+            "mtp": true
+          },
+          {
+            "request_id": "02-B-timed-576-3",
+            "target": 576,
+            "prompt_sha256": "d3f3257075fdd34e3b22727e5c168ea97c1193ce10a43aa051862df4208863db",
+            "elapsed_wall": 2.306861625002057,
+            "stats": {
+              "cached_prompt_tokens": 0,
+              "context_limit": 262144,
+              "context_used": 580,
+              "decode_seconds": 0.16066537499999978,
+              "decode_tokens": 3,
+              "decode_tps": 18.67234928496575,
+              "dflash_accepted_tokens": null,
+              "dflash_block_seconds": 0.0,
+              "dflash_blocks": null,
+              "dflash_lookup_blocks": null,
+              "dflash_profile": null,
+              "dflash_proposed_tokens": null,
+              "draft_load_seconds": 0.0,
+              "elapsed_seconds": 2.30657975,
+              "end_to_end_ttft_seconds": 2.1459029590000003,
+              "evaluated_prompt_tokens": 576,
+              "generated_tokens": 4,
+              "memory": {
+                "mlx_active_bytes": 11272215172,
+                "mlx_cache_bytes": 292598884,
+                "mlx_peak_bytes": 11676827492,
+                "process_compressed_lifetime_logical_bytes": 2150416384,
+                "process_compressed_logical_bytes": 1555333120,
+                "process_compressed_peak_logical_bytes": 1709686784,
+                "process_decompressions": 631400,
+                "process_footprint_bytes": 12759798416,
+                "process_id": 92246,
+                "process_ledger_swapins_logical_bytes": 0,
+                "process_lifetime_peak_bytes": 13108482728,
+                "process_start_abstime": 1281535118209
+              },
+              "model_size_gb": 23.275974283,
+              "mtp_accept_histogram": [
+                [
+                  1,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "mtp_accepted_tokens": 1,
+              "mtp_blocks": 1,
+              "mtp_depth_blocks": [
+                0,
+                2,
+                0,
+                0
+              ],
+              "mtp_lookup_accept_histogram": [
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "mtp_lookup_blocks": 0,
+              "mtp_proposed_tokens": 1,
+              "prefill_seconds": 2.144606875,
+              "prefill_tps": 268.58069267356984,
+              "prepare_seconds": 0.000740167,
+              "prompt_tokens": 576,
+              "round_count": 1,
+              "tool_rounds": 0,
+              "tool_seconds": 0.0,
+              "ttft_seconds": 2.1458960840000003
+            },
+            "token_hash": "58a4f791d2e51c03",
+            "generated_ids": [
+              760,
+              17593,
+              369,
+              264
+            ],
+            "answer": "The archive is a",
+            "stop_reason": "max_tokens",
+            "kind": "timed",
+            "mtp": true
+          },
+          {
+            "request_id": "02-B-timed-1024-4",
+            "target": 1024,
+            "prompt_sha256": "8071341237dc230ab663ee394f079afddef9813e2226f19568af336ef37349f7",
+            "elapsed_wall": 2.987592625002435,
+            "stats": {
+              "cached_prompt_tokens": 0,
+              "context_limit": 262144,
+              "context_used": 1028,
+              "decode_seconds": 0.18092141600000033,
+              "decode_tokens": 3,
+              "decode_tps": 16.581784878358427,
+              "dflash_accepted_tokens": null,
+              "dflash_block_seconds": 0.0,
+              "dflash_blocks": null,
+              "dflash_lookup_blocks": null,
+              "dflash_profile": null,
+              "dflash_proposed_tokens": null,
+              "draft_load_seconds": 0.0,
+              "elapsed_seconds": 2.987271541,
+              "end_to_end_ttft_seconds": 2.806336708,
+              "evaluated_prompt_tokens": 1024,
+              "generated_tokens": 4,
+              "memory": {
+                "mlx_active_bytes": 11332567684,
+                "mlx_cache_bytes": 2052106,
+                "mlx_peak_bytes": 11782870740,
+                "process_compressed_lifetime_logical_bytes": 2150416384,
+                "process_compressed_logical_bytes": 1555120128,
+                "process_compressed_peak_logical_bytes": 1709686784,
+                "process_decompressions": 631411,
+                "process_footprint_bytes": 12555784848,
+                "process_id": 92246,
+                "process_ledger_swapins_logical_bytes": 0,
+                "process_lifetime_peak_bytes": 13248025280,
+                "process_start_abstime": 1281535118209
+              },
+              "model_size_gb": 23.275974283,
+              "mtp_accept_histogram": [
+                [
+                  1,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "mtp_accepted_tokens": 1,
+              "mtp_blocks": 1,
+              "mtp_depth_blocks": [
+                0,
+                2,
+                0,
+                0
+              ],
+              "mtp_lookup_accept_histogram": [
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ],
+              "mtp_lookup_blocks": 0,
+              "mtp_proposed_tokens": 1,
+              "prefill_seconds": 2.805090083,
+              "prefill_tps": 365.0506649343853,
+              "prepare_seconds": 0.000764166,
+              "prompt_tokens": 1024,
+              "round_count": 1,
+              "tool_rounds": 0,
+              "tool_seconds": 0.0,
+              "ttft_seconds": 2.80633075
+            },
+            "token_hash": "58a4f791d2e51c03",
+            "generated_ids": [
+              760,
+              17593,
+              369,
+              264
+            ],
+            "answer": "The archive is a",
+            "stop_reason": "max_tokens",
+            "kind": "timed",
+            "mtp": true
+          }
+        ],
+        "finished": true,
+        "conditions_before": {
+          "battery": "Now drawing from 'AC Power'\n -InternalBattery-0 ((id omitted))\t30%; charging; 2:05 remaining present: true",
+          "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+          "swap": "total = 3072.00M  used = 2416.69M  free = 655.31M  (encrypted)"
+        },
+        "ready": {
+          "agent_loop_supported": true,
+          "agent_status_supported": true,
+          "agent_yield_supported": true,
+          "bridge_protocol": 1,
+          "context_limit": 262144,
+          "context_memory": null,
+          "dflash_configure_supported": true,
+          "dflash_family": null,
+          "dflash_sampling_supported": false,
+          "dflash_supported": false,
+          "dflash_tune_supported": false,
+          "dflash_tuning_key": "fd332559744b7d14:2.0.65:unknown:release:0.32.2:Apple M5:262144:pipeline=all:adaptive=0:embedding-pack=0:allocator-cache-v1=0:lookup=0:mtppostnorm-v1=1:mtpevict-v1=1:q36headlane-v1=1:lanelayout-v1=1:smallm-v2=1:q4mtpevict-v1=1:dflash-v4:copy=0",
+          "dspark_default": false,
+          "dspark_supported": false,
+          "flash": null,
+          "flash_dflash_live_prompt_cache_supported": false,
+          "images_supported": true,
+          "live_prompt_cache_supported": false,
+          "load_seconds": 3.291357042,
+          "mcp_call_timeout_supported": true,
+          "mcp_errors": {},
+          "mcp_servers": 0,
+          "mcp_tools": 0,
+          "memory": {
+            "mlx_active_bytes": 10264658328,
+            "mlx_cache_bytes": 0,
+            "mlx_peak_bytes": 10264658328,
+            "process_compressed_lifetime_logical_bytes": 410517504,
+            "process_compressed_logical_bytes": 410501120,
+            "process_compressed_peak_logical_bytes": 410517504,
+            "process_decompressions": 1,
+            "process_footprint_bytes": 10758327920,
+            "process_id": 92246,
+            "process_ledger_swapins_logical_bytes": 0,
+            "process_lifetime_peak_bytes": 10825453192,
+            "process_start_abstime": 1281535118209
+          },
+          "memory_saver_supported": true,
+          "mlx_version": "0.32.2",
+          "model": "~/Library/Application Support/io.mlxl3.desktop/Models/Qwen4-35B-A3B-EXL3-v2-12GB-0989dd0c",
+          "model_context_limit": 262144,
+          "modules": 30981,
+          "mtp_auto_download_supported": false,
+          "mtp_builtin": true,
+          "mtp_configure_supported": true,
+          "mtp_max_depth": 3,
+          "mtp_sampling_supported": true,
+          "mtp_supported": true,
+          "mtp_tune_supported": true,
+          "mtp_tuning_key": "fd332559744b7d14:2.0.65:unknown:release:0.32.2:Apple M5:262144:pipeline=all:adaptive=0:embedding-pack=0:allocator-cache-v1=0:lookup=0:mtppostnorm-v1=1:mtpevict-v1=1:q36headlane-v1=1:lanelayout-v1=1:smallm-v2=1:q4mtpevict-v1=1",
+          "reasoning_effort_levels": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "reasoning_effort_supported": true,
+          "reasoning_effort_template_levels": [
+            "none",
+            "low",
+            "high",
+            "xhigh"
+          ],
+          "resident_gb": 23.275974283,
+          "runtime_commit": "unknown",
+          "runtime_executable": "/private/tmp/trellis-exl3-prefill-impl-1212/icli2",
+          "runtime_profile": "release",
+          "runtime_version": "2.0.65",
+          "tool_rounds_supported": true,
+          "type": "ready",
+          "workspace_features": true
+        },
+        "load_wall_seconds": 3.8585157089983113,
+        "exit": 0,
+        "conditions_after": {
+          "battery": "Now drawing from 'AC Power'\n -InternalBattery-0 ((id omitted))\t31%; charging; 2:00 remaining present: true",
+          "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+          "swap": "total = 3072.00M  used = 2416.69M  free = 655.31M  (encrypted)"
+        }
+      }
+    ],
+    "preset": {
+      "mtp": true,
+      "dspark": false,
+      "dflash2": false,
+      "lookup": false,
+      "prefix_store": false,
+      "prompt_reuse": false,
+      "thinking": false,
+      "temperature": 0,
+      "top_k": 1,
+      "repetition_penalty": 1,
+      "seed": 37,
+      "arm_A_TRELLIS_MIA_PREFILL_TAIL": "0",
+      "arm_A_TRELLIS_MIA_PREFILL_PIPE": "0",
+      "arm_A_TRELLIS_MIA_PREFILL_K2": "0",
+      "arm_A_TRELLIS_MIA_PREFILL_SMALL": "0",
+      "arm_A_TRELLIS_MIA_PREFILL_HC": "0",
+      "arm_A_TRELLIS_MIA_PREFILL_GDN": "0",
+      "arm_A_TRELLIS_MIA_PREFILL_GDN_TAIL": "0",
+      "arm_A_TRELLIS_Q4_REFERENCE": "0",
+      "arm_A_TRELLIS_Q4_P0": "0",
+      "arm_A_TRELLIS_Q4_P1": "0",
+      "arm_A_TRELLIS_Q4_DECODE": "0",
+      "arm_A_TRELLIS_Q4_HEAD": "0",
+      "arm_B_TRELLIS_MIA_PREFILL_TAIL": "1",
+      "arm_B_TRELLIS_MIA_PREFILL_PIPE": "1",
+      "arm_B_TRELLIS_MIA_PREFILL_K2": "1",
+      "arm_B_TRELLIS_MIA_PREFILL_SMALL": "1",
+      "arm_B_TRELLIS_MIA_PREFILL_HC": "1",
+      "arm_B_TRELLIS_MIA_PREFILL_GDN": "1",
+      "arm_B_TRELLIS_MIA_PREFILL_GDN_TAIL": "1",
+      "arm_B_TRELLIS_Q4_REFERENCE": "0",
+      "arm_B_TRELLIS_Q4_P0": "1",
+      "arm_B_TRELLIS_Q4_P1": "0",
+      "arm_B_TRELLIS_Q4_DECODE": "0",
+      "arm_B_TRELLIS_Q4_HEAD": "0"
+    },
+    "environment": {
+      "MLXL3_MLX_ROOT": "~/Documents/Code/mlxl3-post-smallm/build/studio-image-ui-check/regression-env/lib/python3.12/site-packages/mlx",
+      "MLXL3_QWEN4_PREFIX_STORE": "0",
+      "TRELLIS_Q4_REFERENCE": "0",
+      "TRELLIS_Q4_P0": "1",
+      "TRELLIS_Q4_P1": "1",
+      "TRELLIS_Q4_DECODE": "1"
+    },
+    "tokenizer_sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e",
+    "binary_sha256": "7ccdaba2785a908ff3afc7a182ae49a7cedd2f6a69f0e451032d18e1948e863d",
+    "summary": {
+      "63": {
+        "pairs": [
+          {
+            "pair": 0,
+            "repetition": 0,
+            "prompt_tokens": 63,
+            "prefill_tps_gain_pct": 82.21788280474276,
+            "decode_tps_gain_pct": 78.29180809821514,
+            "ttft_change_pct": -9.030643962169737
+          }
+        ],
+        "median_prefill_tps_gain_pct": 82.21788280474276,
+        "median_decode_tps_gain_pct": 78.29180809821514,
+        "median_ttft_change_pct": -9.030643962169737
+      },
+      "576": {
+        "pairs": [
+          {
+            "pair": 0,
+            "repetition": 0,
+            "prompt_tokens": 576,
+            "prefill_tps_gain_pct": 5.75678738323544,
+            "decode_tps_gain_pct": -22.983898677608405,
+            "ttft_change_pct": -5.466237499606241
+          }
+        ],
+        "median_prefill_tps_gain_pct": 5.75678738323544,
+        "median_decode_tps_gain_pct": -22.983898677608405,
+        "median_ttft_change_pct": -5.466237499606241
+      },
+      "1024": {
+        "pairs": [
+          {
+            "pair": 0,
+            "repetition": 0,
+            "prompt_tokens": 1024,
+            "prefill_tps_gain_pct": 0.10473371310979473,
+            "decode_tps_gain_pct": 44.827197792880135,
+            "ttft_change_pct": -0.11579116338932272
+          }
+        ],
+        "median_prefill_tps_gain_pct": 0.10473371310979473,
+        "median_decode_tps_gain_pct": 44.827197792880135,
+        "median_ttft_change_pct": -0.11579116338932272
+      }
+    }
+  }
+}
