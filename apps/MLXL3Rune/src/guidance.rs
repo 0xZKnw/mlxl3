@@ -67,6 +67,40 @@ pub fn selection(current: usize, count: usize, down: bool) -> usize {
     }
 }
 
+/// Keep the unsent home draft and conversation drafts within the same v2 budget.
+pub fn draft_fits(count: usize, used: usize, size: usize) -> bool {
+    count < 128
+        && used
+            .checked_add(size)
+            .is_some_and(|sum| sum <= 16 * 1024 * 1024)
+}
+
+/// End of a selected UTF-8 byte range. Text layout also checks character boundaries.
+pub fn highlight_end(start: usize, length: usize, total: usize) -> Option<usize> {
+    start
+        .checked_add(length)
+        .filter(|end| length > 0 && *end <= total)
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(4)]
+fn workspace_limits() {
+    let (a, b, c): (usize, usize, usize) = (kani::any(), kani::any(), kani::any());
+    let fits = draft_fits(a, b, c);
+    let sum = b as u128 + c as u128;
+    assert_eq!(fits, a < 128 && sum <= 16777216);
+    kani::cover!(fits && a == 127 && sum == 16777216);
+    kani::cover!(!fits && sum > usize::MAX as u128);
+    let end = highlight_end(b, c, a);
+    assert_eq!(end.is_some(), c > 0 && sum <= a as u128);
+    if let Some(e) = end {
+        assert!(e > b && e <= a && e - b == c);
+    }
+    kani::cover!(end == Some(a));
+    kani::cover!(c == 0 && end.is_none());
+}
+
 #[cfg(kani)]
 #[kani::proof]
 #[kani::unwind(4)]

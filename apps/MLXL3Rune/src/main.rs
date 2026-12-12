@@ -62,6 +62,7 @@ mod projects;
 mod projects_view;
 mod quantize;
 mod reasoning;
+mod recovery;
 mod search;
 mod server;
 mod server_view;
@@ -143,6 +144,8 @@ pub struct State {
     pub path: Option<PathBuf>,
     /// The history file this run last wrote (`ConversationStore.written`).
     pub written: Option<store::Written>,
+    pub recovery: Option<recovery::Dialog>,
+    pub save_incomplete: bool,
     pub dirty_at: Option<f64>,
     pub warning: Option<String>,
     /// None: the home screen.
@@ -151,6 +154,7 @@ pub struct State {
     pub search: TextEdit,
     pub quick_find: Option<TextEdit>,
     pub search_index: usize,
+    pub match_message: Option<String>,
     /// The settings field; copied into `ws.system_prompt` as it changes.
     pub system_prompt: TextEdit,
     pub pinned_only: bool,
@@ -279,6 +283,8 @@ impl Default for State {
             ws: Workspace::default(),
             path: None,
             written: None,
+            recovery: None,
+            save_incomplete: false,
             dirty_at: None,
             warning: None,
             selected: None,
@@ -286,6 +292,7 @@ impl Default for State {
             search: TextEdit::new(""),
             quick_find: None,
             search_index: 0,
+            match_message: None,
             system_prompt: TextEdit::new(""),
             pinned_only: false,
             project: None,
@@ -1031,6 +1038,7 @@ impl State {
         if self.server_holds_model() {
             return;
         }
+        self.match_message = None;
         self.switch_draft(&id);
         self.page = Page::Agent;
         self.ws.selected = Some(id.clone());
@@ -2018,16 +2026,28 @@ impl State {
     }
 
     pub fn save_now(&mut self) {
+        self.try_save_history();
+    }
+
+    /// True only when the entire workspace, including drafts, is safe to leave.
+    pub fn try_save_history(&mut self) -> bool {
+        if self.recovery.is_some() {
+            return false;
+        }
         self.dirty_at = None;
         let Some(path) = self.path.clone() else {
-            return;
+            return true;
         };
+        self.ws.system_prompt = self.system_prompt.text.clone();
         let omitted = self.store_drafts();
+        self.save_incomplete = true;
         match store::save(&path, &self.ws, &mut self.written) {
-            Err(e) => self.warning = Some(i18n::ls(format!("Échec de sauvegarde : {e}"), format!("Save failed: {e}"))),
+            Err(e) => { self.warning = Some(i18n::ls(format!("Échec de sauvegarde : {e}"), format!("Save failed: {e}"))); return false },
             Ok(_) if omitted => self.warning = Some(i18n::l("Certains brouillons dépassent la limite de sauvegarde (64 Kio de texte par conversation, 128 brouillons, 16 Mio au total). Ils restent ouverts mais ne seront pas restaurés.", "Some drafts exceed the save limit (64 KiB text per conversation, 128 drafts, 16 MiB total). They remain open but will not be restored.").into()),
             Ok(_) => {}
         }
+        self.save_incomplete = omitted;
+        !omitted
     }
 }
 
@@ -2157,7 +2177,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.ws.system_prompt = s.system_prompt.text.clone();
         s.touch();
     }
-    if s.dirty_at.is_some_and(|t| now - t >= 1.0) {
+    if s.recovery.is_none() && s.dirty_at.is_some_and(|t| now - t >= 1.0) {
         s.save_now()
     } else if s.dirty_at.is_some() {
         tx.wake_after(Duration::from_millis(1000))
@@ -2171,6 +2191,13 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
         spec.parse::<rune::Chord>()
             .is_ok_and(|sc| sc.matches_tx(key, tx))
     };
+    if s.recovery.is_some() {
+        if shortcut("escape") {
+            recovery::close(s);
+            return true;
+        }
+        return false;
+    }
     if s.quick_find.is_some() {
         if shortcut("escape") || shortcut("mod+k") {
             search::close(s);
@@ -2409,6 +2436,7 @@ fn demo_workspace(s: &mut State) {
     // Demo data never reaches a file, nor the shared preferences (`MLXL3_PREFERENCES_DOMAIN`
     // gives a scene a disposable domain to read).
     s.path = None;
+    s.recovery = None;
     s.dirty_at = None;
     s.defaults = None;
     s.prefs = prefs::Prefs::default();
@@ -3464,6 +3492,14 @@ fn scene_models_light_en(s: &mut State) {
     s.dark = false;
     s.set_french(false)
 }
+fn scene_passages(s: &mut State) {
+    demo_workspace(s);
+    s.quick_find = Some(TextEdit::new("memoire"));
+    let c = &mut s.ws.conversations[0];
+    c.messages[0].content = "Comment vérifier la mémoire disponible avant un chargement ?".into();
+    c.messages[1].content = "La pression mémoire dépend aussi des autres applications.".into();
+    s.ws.extra.insert("documents".into(),serde_json::json!([{"id":"demo","fileName":"Notes de test.md","text":"Budget mémoire du modèle et du contexte."}]));
+}
 fn scene_quick_find(s: &mut State) {
     scene_home(s);
     s.quick_find = Some(TextEdit::new(""));
@@ -3792,6 +3828,7 @@ fn scene_lab_compare_empty(s: &mut State) {
 fn open_history(path: PathBuf, import: bool) -> State {
     let mut s = State::default();
     let (ws, warning) = store::open(&path, import);
+    s.recovery = recovery::startup(&path, warning.is_some());
     s.system_prompt = TextEdit::new(ws.system_prompt.clone());
     s.ws = ws;
     s.lab_restore();
@@ -3943,6 +3980,8 @@ fn main() {
             ("models-light-en", scene_models_light_en),
             ("search", scene_search),
             ("quick-find", scene_quick_find),
+            ("history-recovery", recovery::scene),
+            ("search-passages", scene_passages),
             ("error", scene_error),
             ("code-fullscreen", scene_code_fullscreen),
             ("code-preview", scene_code_preview),

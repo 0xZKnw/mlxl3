@@ -726,6 +726,10 @@ fn installing_needs_an_app_bundle_and_waits_for_the_generation() {
     );
     h.s.active = None;
     h.s.install_update();
+    assert!(
+        h.s.updates.installing(),
+        "a second click must not start another installer"
+    );
     pump(&mut h.s, |s| matches!(s.updates.state, Phase::Failed(_)));
     assert_eq!(
         h.s.updates.state,
@@ -1309,4 +1313,38 @@ fn installer_runs_outside_the_desktop_process_group() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn failed_history_save_blocks_installation() {
+    let mut h = harness(b"dmg-bytes", b"dmg-bytes", None);
+    h.s.check_for_updates();
+    pump(&mut h.s, settled);
+    assert!(h.s.updates.state.ready().is_some());
+    let path = h.dir.0.join("conversations.json");
+    std::fs::write(&path, b"{").unwrap();
+    h.s.path = Some(path.clone());
+    h.s.updates.engine_state = h.s.updates.state.clone();
+    h.s.install_update();
+    assert!(
+        h.s.updates.engine_state.ready().is_some(),
+        "must not launch installer after a failed save"
+    );
+    assert!(h.s.warning.is_some());
+    assert!(
+        h.s.updates.state.ready().is_some(),
+        "an unsaved workspace must block the installer"
+    );
+    assert_eq!(std::fs::read(path).unwrap(), b"{");
+}
+
+#[test]
+fn restart_rechecks_drafts_entered_while_staging() {
+    let mut h = harness(b"app", b"app", None);
+    h.s.path = Some(h.dir.0.join("conversations.json"));
+    assert!(h.s.try_save_history());
+    h.s.draft = rune::TextEdit::new("x".repeat(65537));
+    h.s.restart_for_update();
+    assert!(!h.s.updates.restart_requested && !h.s.quit_requested);
+    assert!(matches!(h.s.updates.state, Phase::Failed(_)));
 }

@@ -30,6 +30,7 @@ pub struct Manager {
     pub query: rune::TextEdit,
     /// The excerpt shown in the source sheet (`DocumentSourceView`).
     pub source: Option<Excerpt>,
+    pub search_mark: Option<std::ops::Range<usize>>,
     /// A library import running for this project.
     pub importing: Option<(String, ImportReceiver)>,
 }

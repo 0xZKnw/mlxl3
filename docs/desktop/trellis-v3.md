@@ -9,6 +9,17 @@ Trellis 3 for Apple Silicon uses Rune. It needs macOS 26.2 or later. The macOS b
 3. Open Trellis Desktop. Its local history, models and preferences use the existing identifiers. Open a previous task from the sidebar and check your draft, source folder and selected model. Keep only one version running at a time.
 4. To go back, quit Trellis before reopening the previous app. Restore the data backup if necessary. Desktop keeps the last readable history as `conversations.json.backup` at each save. It is a rolling copy, not a permanent migration snapshot.
 
+## Recover history in the Beta 8 candidate
+
+Open **Settings → Conversations → Recover history → View copies**. Trellis also offers recovery at startup when the history is unreadable or missing and a copy is available. If a newer app wrote the file, use that version or a later one. Trellis will refuse to replace a newer schema.
+
+- **Previous save** is the rolling backup. **First v3 backup** stores the history found before this version first replaces an existing readable file. If you already used an earlier v3 beta, this may contain data from that beta. It cannot reconstruct an older v2 history.
+- **Other file** lets you select an exported workspace. Check the date and counts for conversations, projects and drafts. **Import a backup** remains a separate action that adds conversations missing from the current workspace.
+- Select a copy and press **Restore and quit**. Reopen Trellis. Restoring replaces the workspace, including drafts. It leaves project folders and installed models untouched. Keep a separate copy of external folders, project files and attachments.
+- Trellis rechecks the selected file and current history before writing. It keeps a readable workspace as an undo copy, or archives a damaged original beside the history with a `.damaged-…` suffix. If the file changed during preview, cancel and reopen recovery.
+
+A draft on the home screen now survives relaunch, including its supported attachments. Text is limited to 64 KiB per draft. Home and conversation drafts share the limit of 128 drafts and 16 MiB. If a draft is too large to save, copy it elsewhere before quitting. The updater blocks a restart when saving fails or a draft is omitted.
+
 ## Start a task
 
 With no tasks or installed chat models, the Beta 7 welcome page shows the Mac's chip, installed memory and a suggested model. **View model** opens the pinned model page. It does not start a download. **More models** opens the model library to browse other options or import an existing folder. Drafts are preserved while you choose.
@@ -22,6 +33,8 @@ With no tasks or installed chat models, the Beta 7 welcome page shows the Mac's 
 Elevated memory pressure selects the smallest option. These are starting points. Check the estimated cache and disk space on the model page. The catalogue does not predict speed from RAM.
 
 Press **⌘K** to open global search. An empty field lists commands. Type part of a task title, message, project name, imported filename or document, memory or installed chat model. Case and accents are ignored. Use **↑** and **↓** to select a result and **Return** to open it. **Escape** or a second **⌘K** closes the dialog without changing pages. Search stays local and does not scan arbitrary folders. Navigation is paused during generation, while the server holds a model or while Studio has unsaved changes.
+
+In the Beta 8 candidate, matches in message text and imported files show highlighted excerpts with project names when available. Choose a message to jump to it even in a long conversation. Imported documents can have multiple results, each pointing to a specific passage. The first 100 results are displayed. Refine the query to narrow them down.
 
 ## Protect your work
 

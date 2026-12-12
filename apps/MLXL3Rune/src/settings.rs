@@ -1260,6 +1260,8 @@ fn conversations(s: &State, p: &Palette) -> El {
                 None, button("import", l("Importer…", "Import…"), Some(icon::IMPORT), p).focusable(true)
                     .label(l("Importer une sauvegarde…", "Import a backup…").to_string())
                     .on_press(|s: &mut State| if !s.generating() && let Some(path) = crate::macos::pick_files(&[], false).into_iter().next() { s.import_workspace(std::path::Path::new(&path)) }), p),
+            setting(l("Récupérer l’historique", "Recover history"),Some(l("Voir les copies locales avant de restaurer.", "Review local copies before restoring.")),None,
+                button("recover-history",l("Voir les copies…","View copies…"),None,p).focusable(true).disabled(s.path.is_none() || crate::recovery::busy(s)).on_press(crate::recovery::open),p),
         ], p))
         .child(section(l("Souvenirs", "Memories"), icon::BRAIN, Some(l(
             "Les souvenirs restent sur ce Mac et sont ajoutés aux instructions du modèle. Une conversation garde ceux qui existaient à son premier message ; modifier ou supprimer un souvenir s’applique partout.",

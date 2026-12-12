@@ -9,9 +9,9 @@ use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, row, text, text_inp
 
 #[derive(Clone)]
 enum Target {
-    Task(String, Option<String>),
+    Task(String, Option<String>, Option<String>),
     Project(String),
-    Document(String),
+    Document(String, Option<std::ops::Range<usize>>),
     Memory(String),
     Model(String),
     Settings,
@@ -20,7 +20,86 @@ enum Target {
     New,
     Mcp,
 }
-struct Hit(&'static str, String, Target);
+struct Hit(&'static str, String, Target, Option<Snippet>);
+struct Snippet {
+    text: String,
+    mark: std::ops::Range<usize>,
+}
+
+// Search a normalized copy, but keep the original UTF-8 byte positions for Rune.
+// Mapping only matching bodies avoids a second full-size copy for every document.
+fn passages(value: &str, q: &str, limit: usize) -> Vec<std::ops::Range<usize>> {
+    use unicode_segmentation::UnicodeSegmentation;
+    if q.is_empty() || limit == 0 {
+        return vec![];
+    }
+    let normalized = fold(value);
+    let mut hits = normalized.match_indices(q).take(limit).peekable();
+    if hits.peek().is_none() {
+        return vec![];
+    }
+    if value.is_ascii() {
+        return hits
+            .filter_map(|(i, _)| {
+                crate::guidance::highlight_end(i, q.len(), value.len()).map(|end| i..end)
+            })
+            .collect();
+    }
+    let mut out = vec![];
+    let (mut offset, mut start) = (0, 0);
+    for (i, g) in value.grapheme_indices(true) {
+        let end = offset + fold(g).len();
+        while let Some(&(pos, _)) = hits.peek() {
+            if pos >= end {
+                break;
+            }
+            if pos >= offset {
+                start = i
+            }
+            if pos + q.len() > end {
+                break;
+            }
+            out.push(start..i + g.len());
+            hits.next();
+        }
+        if hits.peek().is_none() {
+            break;
+        }
+        offset = end;
+    }
+    out
+}
+
+fn snippet(value: &str, range: std::ops::Range<usize>) -> Snippet {
+    use unicode_segmentation::UnicodeSegmentation;
+    let left = &value[..range.start];
+    let right = &value[range.end..];
+    let from = left
+        .grapheme_indices(true)
+        .rev()
+        .nth(15)
+        .map_or(0, |(i, _)| i);
+    let to = right
+        .grapheme_indices(true)
+        .nth(52)
+        .map_or(right.len(), |(i, _)| i);
+    let clean = |v: &str| v.replace(['\r', '\n', '\t'], " ");
+    let mut text = if from > 0 {
+        "…".to_string()
+    } else {
+        String::new()
+    };
+    text.push_str(&clean(&left[from..]));
+    let start = text.len();
+    text.push_str(&clean(&value[range]));
+    let mark = start..text.len();
+    text.push_str(&clean(&right[..to]));
+    if to < right.len() {
+        text.push('…')
+    }
+    Snippet { text, mark }
+}
+const MAX_HITS: usize = 100;
 
 fn fold(v: &str) -> String {
     use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -31,7 +110,11 @@ fn fold(v: &str) -> String {
 }
 
 fn matches(s: &State) -> Vec<Hit> {
-    let q = fold(s.quick_find.as_ref().unwrap_or(&s.search).text.trim());
+    let raw = s.quick_find.as_ref().unwrap_or(&s.search).text.trim();
+    let q = fold(raw);
+    if !raw.is_empty() && q.is_empty() {
+        return vec![];
+    }
     let mut hits = vec![];
     if q.is_empty() && s.quick_find.is_none() {
         return hits;
@@ -45,20 +128,39 @@ fn matches(s: &State) -> Vec<Hit> {
         (l("Serveurs MCP", "MCP servers"), Target::Mcp),
     ] {
         if has(name) {
-            hits.push(Hit(l("Commandes", "Commands"), name.into(), action))
+            hits.push(Hit(l("Commandes", "Commands"), name.into(), action, None))
         }
     }
     if q.is_empty() {
         return hits;
     }
-    for (id, name) in s.projects().into_iter().filter(|(_, name)| has(name)) {
-        hits.push(Hit(l("Projets", "Projects"), name, Target::Project(id)));
+    let projects = s.projects();
+    let located = |title: &str, project: Option<&str>| {
+        projects
+            .iter()
+            .find(|(id, _)| Some(id.as_str()) == project)
+            .map_or_else(|| title.to_owned(), |(_, p)| format!("{title}  ·  {p}"))
+    };
+    for (id, name) in projects.iter().filter(|(_, name)| has(name)).cloned() {
+        if hits.len() >= MAX_HITS {
+            return hits;
+        }
+        hits.push(Hit(
+            l("Projets", "Projects"),
+            name,
+            Target::Project(id),
+            None,
+        ));
     }
     for m in s.chat_models().filter(|m| has(&m.name)) {
+        if hits.len() >= MAX_HITS {
+            return hits;
+        }
         hits.push(Hit(
             l("Modèles", "Models"),
             m.name.clone(),
             Target::Model(m.name.clone()),
+            None,
         ));
     }
     for doc in
@@ -68,37 +170,77 @@ fn matches(s: &State) -> Vec<Hit> {
             .into_iter()
             .flatten()
     {
-        if let (Some(name), Some(id)) = (doc["fileName"].as_str(), doc["id"].as_str())
-            && (has(name) || doc["text"].as_str().is_some_and(has))
-        {
+        if hits.len() >= MAX_HITS {
+            return hits;
+        }
+        let (Some(name), Some(id)) = (doc["fileName"].as_str(), doc["id"].as_str()) else {
+            continue;
+        };
+        let body = doc["text"].as_str().unwrap_or_default();
+        let found = passages(body, &q, MAX_HITS - hits.len());
+        let title = located(name, doc["projectID"].as_str());
+        if found.is_empty() && has(name) {
             hits.push(Hit(
                 l("Fichiers", "Files"),
-                name.into(),
-                Target::Document(id.into()),
+                title,
+                Target::Document(id.into(), None),
+                None,
             ));
+        } else {
+            for range in found {
+                hits.push(Hit(
+                    l("Fichiers", "Files"),
+                    title.clone(),
+                    Target::Document(id.into(), Some(range.clone())),
+                    Some(snippet(body, range)),
+                ))
+            }
         }
     }
     for m in s.memories().into_iter().filter(|m| has(&m.text)) {
+        if hits.len() >= MAX_HITS {
+            return hits;
+        }
         hits.push(Hit(
             l("Souvenirs", "Memories"),
             m.text,
             Target::Memory(m.id),
+            None,
         ));
     }
     for c in &s.ws.conversations {
-        if has(&c.title) || c.messages.iter().any(|m| has(&m.content)) {
+        if hits.len() >= MAX_HITS {
+            return hits;
+        }
+        let title = located(&c.title, c.project_id.as_deref());
+        let count = hits.len();
+        for m in &c.messages {
+            if let Some(range) = passages(&m.content, &q, 1).pop() {
+                hits.push(Hit(
+                    l("Messages", "Messages"),
+                    title.clone(),
+                    Target::Task(c.id.clone(), c.project_id.clone(), Some(m.id.clone())),
+                    Some(snippet(&m.content, range)),
+                ));
+                if hits.len() >= MAX_HITS {
+                    return hits;
+                }
+            }
+        }
+        if hits.len() == count && has(&c.title) {
             hits.push(Hit(
                 l("Tâches", "Tasks"),
-                c.title.clone(),
-                Target::Task(c.id.clone(), c.project_id.clone()),
-            ));
+                title,
+                Target::Task(c.id.clone(), c.project_id.clone(), None),
+                None,
+            ))
         }
     }
     hits
 }
 
 impl Target {
-    fn open(&self, s: &mut State) {
+    fn open(&self, s: &mut State, tx: &mut Tx) {
         if blocked(s) {
             return;
         }
@@ -112,12 +254,17 @@ impl Target {
         s.page = Page::Agent;
         s.search = TextEdit::new("");
         match self {
-            Self::Task(id, project) => {
+            Self::Task(task, project, message) => {
                 s.project = project.clone();
-                s.select(id.clone())
+                s.select(task.clone());
+                if let Some(id) = message {
+                    s.match_message = Some(id.clone());
+                    tx.release_stick_bottom("messages");
+                    tx.scroll_key_to(format!("rows-{task}/{id}"), 12.);
+                }
             }
             Self::Project(id) => s.choose_project(Some(id.clone())),
-            Self::Document(id) => {
+            Self::Document(id, range) => {
                 if let Some(d) = s.library().into_iter().find(|d| d.id == *id) {
                     s.choose_project(Some(d.project));
                     s.projects_page.tab = 1;
@@ -130,7 +277,11 @@ impl Target {
                         page: None,
                         text: d.text,
                     });
+                    s.projects_page.search_mark = range.clone();
                     s.page = Page::Projects;
+                    if range.is_some() {
+                        tx.scroll_key_to("document-match", 48.);
+                    }
                 }
             }
             Self::Memory(id) => {
@@ -152,10 +303,10 @@ impl Target {
     }
 }
 
-pub fn submit(s: &mut State) {
+pub fn submit(s: &mut State, tx: &mut Tx) {
     let rows = matches(s);
     if let Some(hit) = rows.get(s.search_index.min(rows.len().saturating_sub(1))) {
-        hit.2.open(s)
+        hit.2.open(s, tx)
     }
 }
 
@@ -164,7 +315,8 @@ pub fn results(s: &State, p: &Palette) -> El {
     let mut last = "";
     let rows = matches(s);
     let at = s.search_index.min(rows.len().saturating_sub(1));
-    for (i, Hit(category, name, target)) in rows.into_iter().enumerate() {
+    let capped = rows.len() >= MAX_HITS;
+    for (i, Hit(category, name, target, detail)) in rows.into_iter().enumerate() {
         if last != category {
             list = list.child(
                 text(category)
@@ -176,21 +328,43 @@ pub fn results(s: &State, p: &Palette) -> El {
             );
             last = category;
         }
+        let height = if detail.is_some() { 50. } else { 30. };
+        let mut content = col().w_full().gap(3.).child(
+            text(name.clone())
+                .font(style(13., 450.))
+                .color(p.ink)
+                .truncate(),
+        );
+        if let Some(d) = detail {
+            content = content.child(
+                text(d.text)
+                    .font(style(12., 400.))
+                    .color(p.secondary())
+                    .truncate()
+                    .text_highlight(rune::TextHighlight::new(d.mark, p.tint.alpha(0.35))),
+            );
+        }
         list = list.child(
             row_button(format!("search-hit-{i}"), p, at == i, 7.)
-                .label(name.clone())
+                .label(name)
                 .w_full()
-                .h(30.)
+                .h(height)
                 .px(9.)
+                .center_y()
                 .disabled(blocked(s))
-                .child(
-                    text(name)
-                        .font(style(13., 400.))
-                        .color(p.ink)
-                        .truncate()
-                        .shrink(),
-                )
-                .on_press(move |s: &mut State| target.open(s)),
+                .child(content)
+                .on_press(move |s: &mut State, tx: &mut Tx| target.open(s, tx)),
+        );
+    }
+    if capped {
+        list = list.child(
+            text(l(
+                "100 résultats affichés. Précisez la recherche.",
+                "Showing 100 results. Refine your search.",
+            ))
+            .font(style(12., 400.))
+            .color(p.secondary())
+            .padding(10.),
         );
     }
     if last.is_empty() {
@@ -287,7 +461,7 @@ pub fn dialog(s: &State, edit: &TextEdit, p: &Palette) -> El {
                 .on_edit(|s: &mut State| s.quick_find.as_mut().expect("visible search field"))
                 .on_input_change(changed)
                 .on_input_key(navigate)
-                .on_submit(|s: &mut State, _: &mut Tx| submit(s)),
+                .on_submit(|s: &mut State, tx: &mut Tx| submit(s, tx)),
         )
         .child(
             row_button("quick-close".into(), p, false, 6.)
@@ -366,18 +540,45 @@ mod tests {
         s.search = TextEdit::new("salut");
         let documents = matches(&s);
         assert_eq!(documents.len(), 1);
-        assert!(matches!(documents[0].2, Target::Document(_)));
+        assert!(matches!(documents[0].2, Target::Document(..)));
         s.search = TextEdit::new(" RIVIERE ");
         let results = matches(&s);
         assert_eq!(results.len(), 4);
-        results
-            .iter()
-            .find(|r| matches!(r.2, Target::Document(_)))
-            .unwrap()
-            .2
-            .open(&mut s);
+        let mut ui = rune::Runtime::new(s, crate::view::view, (820., 600.), rune::Env::default());
+        ui.update(|s, tx| {
+            results
+                .iter()
+                .find(|r| matches!(r.2, Target::Document(..)))
+                .unwrap()
+                .2
+                .open(s, tx)
+        });
+        let s = &ui.state;
         assert_eq!(s.projects_page.source.as_ref().unwrap().text, "salut");
         assert_eq!(s.project.as_ref(), Some(&project));
         assert!(s.search.text.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod match_tests {
+    use super::*;
+    #[test]
+    fn original_byte_ranges_and_excerpts_keep_graphemes() {
+        for value in ["Café", "CAFE\u{301}", "caFÉ", "cafe"] {
+            for n in 0..50 {
+                let prefix = "👩🏽‍💻".repeat(n);
+                let body = format!("{prefix} {value} / {value} après");
+                let pairs = passages(&body, "cafe", 100);
+                assert_eq!(pairs.len(), 2);
+                for r in pairs {
+                    assert_eq!(&body[r.clone()], value);
+                    let snippet = snippet(&body, r);
+                    assert_eq!(&snippet.text[snippet.mark], value);
+                }
+            }
+        }
+        assert!(passages("abc", "", 8).is_empty());
+        assert_eq!(passages(&"x".repeat(200), "x", 100).len(), 100);
     }
 }

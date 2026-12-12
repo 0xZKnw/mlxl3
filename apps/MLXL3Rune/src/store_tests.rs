@@ -315,3 +315,135 @@ fn v2_workspace_opens_without_replaying_tools_and_round_trips_with_backup() {
     assert_eq!(back.memories()[0].text, "Bonjour");
     assert_eq!(back.ws.version, 2);
 }
+
+#[test]
+fn initial_backup_survives_rotation_and_recovery_with_undo() {
+    let t = Temp::new();
+    let path = t.file();
+    let mut original = workspace();
+    original.extra.insert("futureField".into(), json!({"n":42}));
+    let original = serde_json::to_vec_pretty(&original).unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let mut s = crate::open_history(path.clone(), false);
+    assert!(s.recovery.is_none());
+    for name in ["second", "third"] {
+        s.ws.conversations[0].title = name.into();
+        assert!(s.try_save_history());
+    }
+    let initial = t.0.join("conversations.json.initial-v3");
+    assert_eq!(std::fs::read(&initial).unwrap(), original);
+    assert_eq!(
+        load(&t.0.join("conversations.json.backup"))
+            .unwrap()
+            .unwrap()
+            .conversations[0]
+            .title,
+        "second"
+    );
+    let last = std::fs::read(&path).unwrap();
+    crate::recovery::open(&mut s);
+    let mut ui = rune::Runtime::new(s, crate::view::view, (820., 600.), rune::Env::default());
+    ui.frame(0.);
+    assert!(ui.find("recovery-panel").is_some());
+    ui.click("recovery-1");
+    ui.frame(0.1);
+    assert_eq!(std::fs::read(&path).unwrap(), last);
+    ui.click("recovery-confirm");
+    ui.frame(0.2);
+    assert!(ui.state.quit_requested && ui.state.path.is_none());
+    ui.state.will_terminate();
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert_eq!(
+        std::fs::read(t.0.join("conversations.json.before-restore")).unwrap(),
+        last
+    );
+}
+
+#[test]
+fn corrupt_primary_is_archived_and_replaced_only_after_confirmation() {
+    let t = Temp::new();
+    let path = t.file();
+    std::fs::write(&path, b"{").unwrap();
+    let copy = t.0.join("conversations.json.backup");
+    let expected = serde_json::to_vec(&workspace()).unwrap();
+    std::fs::write(&copy, &expected).unwrap();
+    let s = crate::open_history(path.clone(), false);
+    let mut ui = rune::Runtime::new(s, crate::view::view, (1180., 780.), rune::Env::default());
+    ui.frame(0.);
+    ui.click("recovery-0");
+    ui.frame(0.1);
+    std::fs::write(&copy, b"{}").unwrap();
+    ui.click("recovery-confirm");
+    ui.frame(0.2);
+    assert!(!ui.state.quit_requested);
+    assert_eq!(std::fs::read(&path).unwrap(), b"{");
+    ui.click("recovery-close");
+    ui.frame(0.3);
+    std::fs::write(&copy, &expected).unwrap();
+    ui.update(|s, _| crate::recovery::open(s));
+    ui.frame(0.4);
+    ui.click("recovery-0");
+    ui.frame(0.5);
+    ui.click("recovery-confirm");
+    ui.frame(0.6);
+    assert!(ui.state.quit_requested);
+    assert_eq!(std::fs::read(&path).unwrap(), expected);
+    assert!(
+        std::fs::read_dir(&t.0).unwrap().flatten().any(|e| e
+            .file_name()
+            .to_string_lossy()
+            .contains(".damaged-")
+            && std::fs::read(e.path()).unwrap() == b"{")
+    );
+}
+
+#[test]
+fn recovery_never_offers_to_replace_a_future_version() {
+    let t = Temp::new();
+    let path = t.file();
+    std::fs::write(&path, br#"{"version":99}"#).unwrap();
+    std::fs::write(
+        t.0.join("conversations.json.backup"),
+        serde_json::to_vec(&workspace()).unwrap(),
+    )
+    .unwrap();
+    let s = crate::open_history(path.clone(), false);
+    let mut ui = rune::Runtime::new(s, crate::view::view, (820., 600.), rune::Env::default());
+    ui.frame(0.);
+    assert!(ui.find("recovery-panel").is_some() && ui.find("recovery-confirm").is_none());
+    ui.click("recovery-close");
+    ui.frame(0.1);
+    assert!(!ui.state.try_save_history());
+    assert_eq!(std::fs::read(path).unwrap(), br#"{"version":99}"#);
+}
+
+#[test]
+fn home_draft_survives_relaunch_and_clears_after_removal() {
+    let t = Temp::new();
+    let path = t.file();
+    let mut s = crate::open_history(path.clone(), false);
+    s.draft = rune::TextEdit::new("pas encore envoyé");
+    s.attach.drafts.insert(
+        String::new(),
+        vec![crate::attachment::ChatAttachment::new(
+            "notes.txt",
+            "abc",
+            3,
+            None,
+        )],
+    );
+    assert!(s.try_save_history());
+    let mut s = crate::open_history(path.clone(), false);
+    assert_eq!(s.draft.text, "pas encore envoyé");
+    assert_eq!(s.pending_attachments()[0].text, "abc");
+    s.draft = rune::TextEdit::new("");
+    s.clear_attachment_draft("");
+    assert!(s.try_save_history());
+    assert!(
+        !load(&path)
+            .unwrap()
+            .unwrap()
+            .extra
+            .contains_key("trellisHomeDraft")
+    );
+}

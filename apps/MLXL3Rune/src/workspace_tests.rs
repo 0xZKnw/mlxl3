@@ -271,3 +271,71 @@ fn global_search_from_settings_supports_keyboard_and_cancel() {
     ui.frame(0.5);
     assert!(ui.state.page == Page::Models && ui.state.quick_find.is_none());
 }
+
+#[test]
+fn search_reveals_a_distant_message_and_preserves_the_composer() {
+    for width in [820., 1180.] {
+        let mut ui = window(crate::scene_long, width);
+        ui.update(|s, tx| {
+            let c = &mut s.ws.conversations[0];
+            c.messages[12].content = "Décision pour le café de la gare".into();
+            c.messages[31].content = "Deuxième décision".into();
+            s.draft = rune::TextEdit::new("Ne pas perdre");
+            crate::search::open(s, tx);
+        });
+        ui.frame(0.1);
+        ui.click("quick-query");
+        ui.key(KeyEvent {
+            key: Key::Text("decision".into()),
+            mods: Mods::default(),
+        });
+        ui.frame(0.2);
+        assert!(ui.find("search-hit-1").is_some());
+        ui.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods::default(),
+        });
+        ui.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        ui.frame(0.3);
+        ui.frame(0.5);
+        let target = &ui.state.ws.conversations[0].messages[31].id;
+        assert_eq!(ui.state.match_message.as_ref(), Some(target));
+        let ([_, y, _, height], _) = ui.presented("found-message").unwrap_or_else(|| {
+            panic!(
+                "missing {target}, visible {:?}",
+                ui.elements()
+                    .iter()
+                    .filter_map(|e| e.key.as_ref())
+                    .filter(|k| k.contains("msg-") || k.contains("actions-") || k.contains("rows-"))
+                    .take(16)
+                    .collect::<Vec<_>>()
+            )
+        });
+        let ([_, top, _, h], _) = ui.presented("messages").unwrap();
+        assert!(y + height > top && y < top + h, "{y} outside {top} + {h}");
+        assert_eq!(ui.state.draft.text, "Ne pas perdre");
+    }
+}
+
+#[test]
+fn document_result_selects_the_second_occurrence() {
+    let mut ui = window(scene_home, 820.);
+    let body = format!("Café\n{}\nCAFE\u{301} final", "information\n".repeat(150));
+    ui.update(|s,tx|{
+        s.add_project("Dossier");
+        let project=s.project.clone().unwrap();
+        s.ws.extra.insert("documents".into(),serde_json::json!([{"id":"d","projectID":project,"fileName":"Notes.txt","originalPath":"","text":body}]));
+        crate::search::open(s,tx);
+        s.quick_find=Some(rune::TextEdit::new("cafe"));
+    });
+    ui.frame(0.1);
+    ui.click("search-hit-1");
+    ui.frame(0.2);
+    assert!(ui.find("source-sheet").is_some());
+    let r = ui.state.projects_page.search_mark.clone().unwrap();
+    assert_eq!(&body[r], "CAFE\u{301}");
+    assert!(ui.state.quick_find.is_none());
+}

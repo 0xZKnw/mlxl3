@@ -1661,6 +1661,9 @@ impl State {
 
     pub fn can_install_update(&self) -> bool {
         !self.generating()
+            && !self.importing_files()
+            && self.recovery.is_none()
+            && !self.studio.as_ref().is_some_and(|st| st.dirty() || st.busy)
     }
 
     /// `installUpdateAndRestart`: the engine first (it reloads the model when it is all there is),
@@ -1673,12 +1676,7 @@ impl State {
         if u.busy() || !u.has_ready_update() {
             return;
         }
-        self.save_now();
-        if self
-            .warning
-            .as_ref()
-            .is_some_and(|w| w.starts_with(l("Historique non enregistré", "History not saved")))
-        {
+        if !self.can_install_update() || !self.try_save_history() {
             return;
         }
         let Some(inbox) = self.inbox.clone() else {
@@ -1706,6 +1704,9 @@ impl State {
             u.paths.clone(),
             u.app_path.clone(),
         );
+        if let Some((r, _)) = &app {
+            u.state = Phase::Installing(r.clone())
+        }
         let bundled = self.updates.bundled_version();
         let (app_state, engine_state) = (
             self.updates.state.clone(),
@@ -1833,6 +1834,16 @@ impl State {
     /// The installer waits for this process: the bridge stops, the history is saved, the app quits
     /// (and exits two seconds later whatever holds it, as SwiftUI does).
     fn restart_for_update(&mut self) {
+        if !self.can_install_update() || !self.try_save_history() {
+            self.updates.state = Phase::Failed(
+                l(
+                    "Redémarrage annulé. Enregistrez votre travail.",
+                    "Restart cancelled. Save your work.",
+                )
+                .into(),
+            );
+            return;
+        }
         self.updates.restart_requested = true;
         if cfg!(test) {
             return;
@@ -1840,7 +1851,6 @@ impl State {
         if let Some(b) = self.bridge.take() {
             b.stop();
         }
-        self.save_now();
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_secs(2));
             std::process::exit(0)

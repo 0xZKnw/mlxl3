@@ -319,6 +319,7 @@ impl State {
         self.attach
             .drafts
             .insert(id.clone(), done.batch.attachments);
+        self.touch();
         if done.batch.errors.is_empty() {
             self.attach.errors.remove(&id);
         } else {
@@ -333,7 +334,8 @@ impl State {
         }
         let key = self.draft_key();
         if let Some(list) = self.attach.drafts.get_mut(&key) {
-            list.retain(|a| a.id != id)
+            list.retain(|a| a.id != id);
+            self.touch();
         }
         if self.attach.preview.as_deref() == Some(id) {
             self.attach.preview = None
@@ -401,6 +403,19 @@ impl State {
             }
             Err(_) => return,
         }
+        if let Some(home) = self
+            .ws
+            .extra
+            .get("trellisHomeDraft")
+            .and_then(crate::store::Draft::from_json)
+            && home.conversation.is_empty()
+            && home.valid()
+        {
+            self.attach.texts.insert(String::new(), home.text);
+            if !home.attachments.is_empty() {
+                self.attach.drafts.insert(String::new(), home.attachments);
+            }
+        }
         let open = self.draft_key();
         self.draft = rune::TextEdit::new(self.attach.texts.remove(&open).unwrap_or_default());
     }
@@ -412,6 +427,26 @@ impl State {
         let mut order: Vec<&crate::store::Conversation> = self.ws.conversations.iter().collect();
         order.sort_by_key(|c| c.id != open);
         let (mut saved, mut bytes, mut omitted) = (vec![], 0usize, false);
+        // A new task has no conversation ID until it is sent. Keep its draft
+        // separate from v2's UUID-keyed list, under the same aggregate budget.
+        let home = crate::store::Draft {
+            conversation: String::new(),
+            text: self.draft_text("").into(),
+            attachments: self.attach.drafts.get("").cloned().unwrap_or_default(),
+        };
+        self.ws.extra.remove("trellisHomeDraft");
+        let mut home_count = 0;
+        if !home.text.is_empty() || !home.attachments.is_empty() {
+            if home.valid() && crate::guidance::draft_fits(0, 0, home.byte_count()) {
+                bytes = home.byte_count();
+                home_count = 1;
+                self.ws
+                    .extra
+                    .insert("trellisHomeDraft".into(), home.to_json());
+            } else {
+                omitted = true
+            }
+        }
         for c in order {
             let text = self.draft_text(&c.id).to_string();
             let attachments = self.attach.drafts.get(&c.id).cloned().unwrap_or_default();
@@ -423,7 +458,9 @@ impl State {
                 text,
                 attachments,
             };
-            if !d.valid() || saved.len() >= 128 || d.byte_count() > 16 * 1024 * 1024 - bytes {
+            if !d.valid()
+                || !crate::guidance::draft_fits(saved.len() + home_count, bytes, d.byte_count())
+            {
                 omitted = true;
                 continue;
             }

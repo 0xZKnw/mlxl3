@@ -252,7 +252,7 @@ pub fn window(s: &State, p: &Palette) -> El {
         .child(el().w(0.5).h_full().fill(p.c(0.085 * 0.7)))
         .child(column);
     if let Some(source) = &s.projects_page.source {
-        w = w.child(source_sheet(source, p))
+        w = w.child(source_sheet(source, p, s.projects_page.search_mark.clone()))
     }
     w
 }
@@ -719,7 +719,20 @@ fn library(s: &State, p: &Palette) -> El {
 }
 
 /// `DocumentSourceView`: the excerpt as it was cited.
-pub fn source_sheet(source: &Excerpt, p: &Palette) -> El {
+pub fn source_sheet(source: &Excerpt, p: &Palette, mark: Option<std::ops::Range<usize>>) -> El {
+    let mut body = text(source.text.clone())
+        .font(TextStyle::new(13.0, 400.0))
+        .color(p.ink)
+        .wrap()
+        .selectable(true);
+    if let Some(range) = mark
+        .clone()
+        .filter(|r| source.text.get(r.clone()).is_some())
+    {
+        body = body.text_highlight(
+            rune::TextHighlight::new(range, p.tint.alpha(0.35)).key("document-match"),
+        );
+    }
     let panel = col()
         .key("source-sheet")
         .w(720.0)
@@ -755,19 +768,13 @@ pub fn source_sheet(source: &Excerpt, p: &Palette) -> El {
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
-                .child(
-                    text(source.text.clone())
-                        .font(TextStyle::new(13.0, 400.0))
-                        .color(p.ink)
-                        .wrap()
-                        .selectable(true),
-                ),
+                .key("source-scroll").child(body),
         )
         .child(
-            text(l(
+            text(if mark.is_some(){l("Résultat dans la copie importée.","Match in the imported copy.")} else {l(
                 "Extrait conservé au moment de la réponse. Le fichier original peut avoir changé.",
                 "Excerpt saved with the answer. The original file may have changed.",
-            ))
+            )})
             .font(style(12.0, 400.0))
             .color(p.quiet()),
         );
@@ -789,6 +796,7 @@ pub fn source_sheet(source: &Excerpt, p: &Palette) -> El {
 }
 
 fn close_source(s: &mut State) {
+    s.projects_page.search_mark = None;
     s.projects_page.source = None;
     s.cited = None
 }

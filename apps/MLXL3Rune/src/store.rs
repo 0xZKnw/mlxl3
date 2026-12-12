@@ -257,7 +257,7 @@ pub fn load(path: &Path) -> Result<Option<Workspace>, String> {
 }
 
 /// `ConversationStore.decode`: a known version and a valid workspace, else an error.
-fn decode(data: &[u8]) -> Result<Workspace, String> {
+pub(crate) fn decode(data: &[u8]) -> Result<Workspace, String> {
     let w: Workspace = serde_json::from_slice(data).map_err(|e| e.to_string())?;
     if !(1..=VERSION).contains(&w.version) {
         return Err(format!("unsupported version {}", w.version));
@@ -337,6 +337,7 @@ fn replace(path: &Path, data: &[u8], previous_is_readable: bool) -> Result<(), S
         if !previous_is_readable {
             let previous = std::fs::read(path).map_err(|e| e.to_string())?;
             decode(&previous).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::recovery::preserve_initial(path, &previous)?;
         }
         keep_backup(path).map_err(|e| e.to_string())?;
     }
@@ -496,12 +497,26 @@ pub fn validate(w: &Workspace) -> Result<(), String> {
         .iter()
         .map(|d| d.conversation.to_uppercase())
         .collect();
-    if drafts.len() > MAX_DRAFTS
+    let home = w
+        .extra
+        .get("trellisHomeDraft")
+        .map(|v| {
+            Draft::from_json(v)
+                .filter(|d| d.conversation.is_empty() && d.valid())
+                .ok_or_else(|| "invalid home draft".to_string())
+        })
+        .transpose()?;
+    if drafts.len() + usize::from(home.is_some()) > MAX_DRAFTS
         || draft_ids.len() != drafts.len()
         || !drafts
             .iter()
             .all(|d| d.valid() && conversations.contains(&d.conversation.to_uppercase()))
-        || drafts.iter().map(Draft::byte_count).sum::<usize>() > MAX_DRAFT_BYTES
+        || drafts
+            .iter()
+            .chain(home.iter())
+            .map(Draft::byte_count)
+            .sum::<usize>()
+            > MAX_DRAFT_BYTES
     {
         return corrupt("drafts");
     }
@@ -593,7 +608,14 @@ pub fn atomic_write(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> 
             .unwrap_or_default(),
         uuid()
     ));
-    std::fs::write(&tmp, data)
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    file.write_all(data)
+        .and_then(|_| file.sync_all())
         .and_then(|_| std::fs::rename(&tmp, path))
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);

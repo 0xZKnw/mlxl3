@@ -202,3 +202,32 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod hardware_matrix {
+    use super::*;
+    #[test]
+    fn recommended_models_are_pinned_at_memory_boundaries() {
+        for (ram, expected) in [
+            (0, SMALL),
+            (8, SMALL),
+            (11, SMALL),
+            (12, FULL),
+            (16, FULL),
+            (20, FULL),
+            (23, FULL),
+            (24, QWEN),
+            (64, QWEN),
+        ] {
+            for pressure in [false, true] {
+                let id = choices(ram)[crate::guidance::starter(ram, pressure)].2;
+                assert_eq!(id, if pressure { SMALL } else { expected });
+                let rev = pin(id).expect("recommendation missing from the catalog");
+                assert!(
+                    rev.len() == 40 && rev.bytes().all(|c| c.is_ascii_hexdigit()),
+                    "{id} {rev}"
+                );
+            }
+        }
+    }
+}

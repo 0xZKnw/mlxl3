@@ -361,7 +361,12 @@ fn control(key: &str, label: &str, c: char, size: f32, p: &Palette) -> El {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let root = window_contents(s, cx);
-    if let Some(edit) = &s.quick_find {
+    if let Some(d) = &s.recovery {
+        root.child(crate::recovery::dialog(
+            d,
+            &palette(DARK.load(Ordering::Relaxed), s.look()),
+        ))
+    } else if let Some(edit) = &s.quick_find {
         root.child(crate::search::dialog(
             s,
             edit,
@@ -546,7 +551,7 @@ fn window_contents(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(r)
     }
     if let Some(source) = &s.cited {
-        root = root.child(crate::projects_view::source_sheet(source, &p))
+        root = root.child(crate::projects_view::source_sheet(source, &p, None))
     }
     root
 }
@@ -1023,7 +1028,7 @@ fn sidebar(s: &State, p: &Palette) -> El {
                 .on_edit(|s: &mut State| &mut s.search)
                 .on_input_change(crate::search::changed)
                 .on_input_key(crate::search::navigate)
-                .on_submit(|s: &mut State, _: &mut Tx| crate::search::submit(s)),
+                .on_submit(|s: &mut State, tx: &mut Tx| crate::search::submit(s, tx)),
         );
     search = if s.search.text.is_empty() {
         search.child(text("⌘K").font(style(11.0, 400.0)).color(p.quiet()))
@@ -1653,8 +1658,9 @@ fn composer(s: &State, p: &Palette) -> El {
         .min_h(if home { 78.0 } else { 44.0 })
         .px(20.0)
         .pt(18.0)
-        .pb(3.0)
+        .pb(8.0)
         .on_edit(|s: &mut State| &mut s.draft)
+        .on_input_change(|s: &mut State, _: &mut Tx| s.touch())
         .on_submit(|s: &mut State, tx: &mut Tx| s.send(tx))
         .on_input_paste_handler(rune::InputPasteHandler::new(crate::attach_view::paste));
     let label = match action {
@@ -3128,8 +3134,18 @@ fn chat(s: &State, p: &Palette) -> El {
                 let math = rune_kit::math::version(&key);
                 // A status or a tool result can change while both text lengths stay the same.
                 let activity = live.then(|| (s.revision, s.clock.floor() as u64));
-                memo(key.clone(), (version, math, activity), || {
-                    rune_kit::math::collect(&key, || message(s, m, live, last, &p))
+                let found = s.match_message.as_deref() == Some(m.id.as_str());
+                memo(key.clone(), (version, math, activity, found), || {
+                    let body = rune_kit::math::collect(&key, || message(s, m, live, last, &p));
+                    if found {
+                        col()
+                            .w_full()
+                            .radius(10.)
+                            .fill(p.tint.alpha(0.10))
+                            .child(col().key("found-message").w_full().child(body))
+                    } else {
+                        body
+                    }
                 })
             },
         );
