@@ -1,6 +1,11 @@
 // Ported from MLXL3's former Python/Metal prototype.
 // See THIRD_PARTY_NOTICES.md for attribution and licenses.
 
+// K2 stores 16 transitions in each 32-bit word, high half first.
+// Each lane needs its own 16 bits and the preceding half-word on the ring.
+#define MIA_LO(lane) ((lane) ^ 1u)
+#define MIA_HI(lane) ((((lane) + 31u) & 31u) ^ 1u)
+#ifndef MIA_STREAM_INDEX_ONLY
 #ifndef MLXL3_QMV_MB
 #define MLXL3_QMV_MB 1u
 #endif
@@ -62,6 +67,8 @@
             uint k3_word1 = uint(k3_word_end) % uint(PACKED_U32);
             uint k3_word0 = uint((k3_bit_end - 21 - 16) / 32) % uint(PACKED_U32);
             uint k3_shift = uint((k3_word_end + 1) * 32 - k3_bit_end);
+#elif MLXL3_MIA_STREAM
+            // Half-word addresses are computed directly from the lane.
 #elif MLXL3_K2_PAIR
             uint k2_word = lane >> 1u;
             uint k2_shift = (lane & 1u) == 0u ? 16u : 0u;
@@ -297,11 +304,17 @@
                         }
                     }
 #else
-#if MLXL3_K2_PAIR
+#if MLXL3_MIA_STREAM
+                    const device ushort* halves = reinterpret_cast<const device ushort*>(words);
+                    uint window8 = uint(halves[MIA_LO(lane)]) | (uint(halves[MIA_HI(lane)]) << 16u);
+#elif MLXL3_K2_PAIR
                     // The eight transitions of a lane occupy exactly half a word.
                     ulong pair = (ulong(words[(k2_word + 15u) & 15u]) << 32u) | words[k2_word];
 #endif
                     for (uint group = 0u; group < 2u; ++group) {
+#if MLXL3_MIA_STREAM
+                        uint window = window8 >> (8u - group * 8u);
+#else
 #if MLXL3_K2_PAIR
                         ulong merged = pair;
                         uint shift = k2_shift + (1u - group) * 8u;
@@ -311,6 +324,7 @@
                         uint shift = shifts[group];
 #endif
                         uint window = uint(merged >> shift);
+#endif
 #if MLXL3_K_HALF
                         // positions 3, 2, 1, 0 of the group carry K + 1, K, K + 1 bits after window 0's end
                         uint cw3 = window & 0xffffu;
@@ -321,9 +335,13 @@
                         uint cw3 = window & 0xffffu;
                         uint cw2 = (window >> MLXL3_K_BITS) & 0xffffu;
                         uint cw1 = (window >> (2u * MLXL3_K_BITS)) & 0xffffu;
+#if MLXL3_MIA_STREAM
+                        uint cw0 = (window >> (3u * MLXL3_K_BITS)) & 0xffffu;
+#else
                         uint cw0 = MLXL3_K_BITS <= 5u
                             ? (window >> (3u * MLXL3_K_BITS)) & 0xffffu
                             : uint(merged >> (shift + 3u * MLXL3_K_BITS)) & 0xffffu;
+#endif
 #endif
 #if MLXL3_GROUPED_ROUTES
                         float decoded[4] = {
@@ -438,3 +456,4 @@
                     ] = sum;
                 }
             }
+#endif // MIA_STREAM_INDEX_ONLY

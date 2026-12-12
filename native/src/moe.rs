@@ -1097,6 +1097,7 @@ pub(crate) fn set_expert_fused_reduce(value: Option<bool>) {
 }
 
 pub struct Exl3SwitchGlu {
+    mia_stream: bool,
     common_suh: Option<Array>,
     gu_trellis: Array,
     gu_suh: Array,
@@ -1386,6 +1387,16 @@ impl Exl3SwitchGlu {
             activation,
             logical_hidden,
         )?;
+        bank.mia_stream = checkpoint.model_type == "qwen4_moe"
+            && matches!(activation, GluActivation::Silu)
+            && !half
+            && !down_half
+            && bank.logical_hidden == bank.hidden
+            && cb == Codebook::Mul1
+            && k == 2
+            && down_k == 2
+            && std::env::var("TRELLIS_MIA_K2_STREAM").as_deref() == Ok("1")
+            && array::is_m5_gpu()?;
         if mia
             && options.prep
             && bank.gu_suh.dtype() == Dtype::Float16
@@ -1526,6 +1537,7 @@ impl Exl3SwitchGlu {
             value.eval()?;
         }
         Ok(Self {
+            mia_stream: false,
             common_suh: None,
             gu_trellis,
             gu_suh,
@@ -1610,11 +1622,14 @@ impl Exl3SwitchGlu {
             return self.forward_segmented(x, &selected, scores, rows, None);
         }
         // the Q36 lane layout is tuned for one width shared by every projection
-        let lane_order = self.k == self.down_k
-            && crate::contracts::q36_expert_lane_shape(
-                [rows, self.input, self.hidden, self.experts, self.top_k],
-                self.k,
-                self.cb == Codebook::Mcg,
+        let shape = [rows, self.input, self.hidden, self.experts, self.top_k];
+        let lane_order = (self.k == self.down_k
+            && crate::contracts::q36_expert_lane_shape(shape, self.k, self.cb == Codebook::Mcg))
+            || crate::contracts::mia_stream_bank(
+                shape,
+                [self.k, self.down_k],
+                self.cb == Codebook::Mul1,
+                self.mia_stream,
             );
         // INVARIANT-2026-11-24-INK2M-L3-2: Inkling verifications of 2..=8 rows, each expert read once for its rows
         // (the same bits as the per-route kernel)
@@ -2652,6 +2667,103 @@ mod tests {
     /// RELEASE-2026-12-06-ENGINE-2.0.58: the decode and short-prompt paths hand `glu_down_input` an F32
     /// gate/up output. It must be accepted again (2.0.57 behaviour) and give the bits of the same values in
     /// F16, since the kernel reads through `half(...)`; mixed F16/F32 split sources stay refused.
+    #[test]
+    #[ignore = "Mia v2 EXL3 on M5, TRELLIS_MIA_K2_STREAM=1"]
+    fn mia_stream_matches_canonical_experts() -> Result<()> {
+        let path = std::env::var_os("MLXL3_QWEN4_TEST_MODEL").context("missing Mia model")?;
+        let cp = crate::checkpoint::inspect(std::path::Path::new(&path))?;
+        let mut bank = Exl3SwitchGlu::from_checkpoint(
+            &cp,
+            "model.language_model.layers.0.mlp.experts",
+            256,
+            8,
+        )?;
+        assert!(bank.mia_stream);
+        fn equal(a: &Array, b: &Array, shape: [i32; 2]) -> Result<()> {
+            assert_eq!(a.shape(), shape);
+            assert_eq!(b.shape(), shape);
+            for x in [a, b] {
+                let v = x.to_f32()?;
+                assert_eq!(v.len(), (shape[0] * shape[1]) as usize);
+                assert!(v.iter().all(|t| t.is_finite()) && v.iter().any(|t| *t != 0.0));
+            }
+            assert!(a.to_bytes()? == b.to_bytes()?);
+            Ok(())
+        }
+        for (rows, shift) in [(1, 0), (2, 0), (2, 4), (2, 121), (3, 60)] {
+            let ids: Vec<_> = (0..rows * 8)
+                .map(|i| ((255 + i % 8 + i / 8 * shift) % 256) as u32)
+                .collect();
+            let x = Array::from_f32(
+                &(0..rows * 2048)
+                    .map(|i| ((i * 71 % 307) as f32 - 149.0) / 91.0)
+                    .collect::<Vec<_>>(),
+                &[rows, 2048],
+            )?;
+            let routes = Array::from_u32(&ids, &[rows, 8])?;
+            let scores = Array::from_f32(
+                &(0..rows * 8)
+                    .map(|i| (1 + i % 8) as f32 / 36.0)
+                    .collect::<Vec<_>>(),
+                &[rows, 8],
+            )?;
+            bank.mia_stream = false;
+            let reference = bank.forward(&x, &routes, &scores)?;
+            bank.mia_stream = true;
+            let before = crate::linear::MIA_STREAM_CALLS.with(std::cell::Cell::get);
+            let actual = bank.forward(&x, &routes, &scores)?;
+            equal(&reference, &actual, [rows, 2048])?;
+            assert_eq!(
+                crate::linear::MIA_STREAM_CALLS.with(std::cell::Cell::get) - before,
+                if rows <= 2 { 2 } else { 0 }
+            );
+            if rows > 2 {
+                continue;
+            }
+            let flat = routes.reshape(&[-1])?;
+            let project = |lane| -> Result<(Array, Array)> {
+                let xt = routed_inputs_small(&x, &bank.gu_suh, &flat, rows, 8, 2048, lane)?;
+                let gu = crate::linear::prepared_expert_raw(
+                    &xt,
+                    &bank.gu_trellis,
+                    &flat,
+                    512,
+                    2,
+                    8192,
+                    2,
+                    Codebook::Mul1,
+                    lane,
+                )?;
+                let h = glu_down_input(
+                    &gu,
+                    &bank.gu_svh,
+                    &bank.down_suh,
+                    &flat,
+                    bank.activation,
+                    512,
+                    lane,
+                )?;
+                let down = crate::linear::prepared_expert_raw(
+                    &h,
+                    &bank.down_trellis,
+                    &flat,
+                    2048,
+                    1,
+                    0,
+                    2,
+                    Codebook::Mul1,
+                    lane,
+                )?;
+                Ok((gu, down))
+            };
+            let (g, d) = project(false)?;
+            let (gs, ds) = project(true)?;
+            equal(&g, &gs, [rows * 16, 512])?;
+            equal(&d, &ds, [rows * 8, 2048])?;
+        }
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires an Apple GPU"]
     fn glu_down_input_accepts_f32_gate_up() -> Result<()> {
