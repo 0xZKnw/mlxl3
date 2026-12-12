@@ -195,7 +195,7 @@ impl Sampler {
         if self.deterministic() {
             return Self::point(values.into_iter().enumerate());
         }
-        self.select(values.into_iter().enumerate().collect())
+        self.select(&mut values.into_iter().enumerate().collect())
     }
 
     /// The deterministic choice of `distribution`: the last best finite
@@ -210,11 +210,10 @@ impl Sampler {
 
     /// The selection of `distribution` over penalized `(token, value)`
     /// candidates, in the order given.
-    fn select(&self, candidates: Vec<(usize, f32)>) -> Result<Distribution> {
+    fn select(&self, candidates: &mut Vec<(usize, f32)>) -> Result<Distribution> {
         if self.deterministic() {
-            return Self::point(candidates.into_iter());
+            return Self::point(candidates.iter().copied());
         }
-        let mut candidates = candidates;
         let keep = if self.top_k == 0 {
             candidates.len()
         } else {
@@ -360,12 +359,12 @@ impl Sampler {
         if boundary < threshold || order.get(k) == Some(&boundary) {
             return Ok(None);
         }
-        let selected = sorted
+        let mut selected = sorted
             .iter()
             .zip(values)
             .map(|(c, value)| (c.0 as usize, value))
             .collect();
-        Ok(Some(self.select(selected)?.canonical()))
+        Ok(Some(self.select(&mut selected)?.canonical()))
     }
 
     /// Exact speculative verification of deterministic `proposals`.
@@ -448,6 +447,53 @@ pub struct Draw<'a> {
     pub random: &'a mut u64,
 }
 
+/// One full log-probability row per proposal followed by exactly one bonus row.
+/// Check the entire shape before mutating a row or consuming randomness.
+#[cfg(any(feature = "mlx", test, kani))]
+fn verification_rows(
+    values: &mut [f32],
+    vocab: usize,
+    proposals: usize,
+) -> Option<std::slice::ChunksExactMut<'_, f32>> {
+    if vocab == 0 || proposals.checked_add(1)?.checked_mul(vocab)? != values.len() {
+        return None;
+    }
+    Some(values.chunks_exact_mut(vocab))
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn verification_rows_require_exact_shape_and_disjoint_offsets() {
+    // At most eight rows of two elements, or any other shape fitting 16 slots.
+    // Wider dimensions are covered by the overflow checks and CPU tests.
+    let mut buffer = [0.0; 16];
+    let len = usize::from(kani::any::<u8>() % 17);
+    let vocab = usize::from(kani::any::<u8>());
+    let proposals = usize::from(kani::any::<u8>());
+    let index = usize::from(kani::any::<u8>());
+    let rows = verification_rows(&mut buffer[..len], vocab, proposals);
+    assert_eq!(rows.is_some(), vocab > 0 && len == (proposals + 1) * vocab);
+    kani::cover!(rows.is_none() && len == 5 && proposals == 1 && vocab == 2);
+    if let Some(mut rows) = rows {
+        assert_eq!(rows.len(), proposals + 1);
+        if index <= proposals {
+            let row = rows.nth(index).unwrap();
+            assert_eq!(row.len(), vocab);
+            let start = index * vocab;
+            assert!(start + vocab <= len);
+            row[vocab - 1] = 1.;
+            assert_eq!(buffer[start + vocab - 1], 1.);
+            if index > 0 {
+                assert_eq!(buffer[start - 1], 0.);
+            }
+            kani::cover!(proposals == 1 && vocab == 2 && index == 0);
+            kani::cover!(proposals == 7 && vocab == 2 && index == 7);
+        }
+    }
+    assert!(verification_rows(&mut buffer, 1, usize::MAX).is_none());
+    assert!(verification_rows(&mut buffer, usize::MAX, 1).is_none());
+}
+
 impl Draw<'_> {
     pub fn sample(&mut self, values: Vec<f32>) -> Result<u32> {
         Ok(self
@@ -463,6 +509,39 @@ impl Draw<'_> {
     ) -> Result<GreedyAcceptance> {
         self.sampler
             .speculative_accept(proposals, self.history, row, self.random)
+    }
+
+    /// Full-vocabulary verification. Both acceptance loops request consecutive
+    /// rows starting at zero and stop on rejection. Penalize only those rows,
+    /// once each, and reuse the large candidate allocation within the cycle.
+    #[cfg(any(feature = "mlx", test))]
+    fn accept_full_rows(
+        &mut self,
+        proposals: &[u32],
+        drafts: Option<&[Distribution]>,
+        values: &mut [f32],
+        vocab: usize,
+    ) -> Result<GreedyAcceptance> {
+        let mut rows = verification_rows(values, vocab, proposals.len())
+            .context("invalid speculative verification output")?;
+        let mut candidates = Vec::new();
+        let target = |_: usize, extra: &[u32]| {
+            let values = rows.next().context("missing sampled row")?;
+            self.sampler.apply_penalties(values, self.history, extra);
+            let entries = values.iter().copied().enumerate();
+            if self.sampler.deterministic() {
+                return Sampler::point(entries);
+            }
+            // Same element type and iteration order as distribution(), including
+            // ties at the boundary of the unstable top-k selection.
+            candidates.clear();
+            candidates.extend(entries);
+            self.sampler.select(&mut candidates)
+        };
+        match drafts {
+            Some(drafts) => Sampler::accept_drafts_with(proposals, drafts, target, self.random),
+            None => Sampler::accept_with(proposals, target, self.random),
+        }
     }
 }
 
@@ -505,17 +584,8 @@ impl Draw<'_> {
                 self.random,
             );
         }
-        let rows = log_prob_rows(logits)?;
-        ensure!(
-            rows.len() == proposals.len() + 1,
-            "invalid speculative verification output"
-        );
-        Sampler::accept_drafts_with(
-            proposals,
-            drafts,
-            |index, extra| sampler.distribution(rows[index].clone(), history, extra),
-            self.random,
-        )
+        let (mut values, vocab) = flat_log_probs(logits)?;
+        self.accept_full_rows(proposals, Some(drafts), &mut values, vocab)
     }
 
     /// Q3: draws a draft token from the draft log probabilities `values`
@@ -548,25 +618,27 @@ impl Draw<'_> {
                 self.random,
             );
         }
-        let rows = log_prob_rows(logits)?;
-        ensure!(
-            rows.len() == proposals.len() + 1,
-            "invalid speculative verification output"
-        );
-        self.speculative_accept(proposals, |index| Ok(rows[index].to_vec()))
+        let (mut values, vocab) = flat_log_probs(logits)?;
+        self.accept_full_rows(proposals, None, &mut values, vocab)
     }
 }
 
-/// Host log probabilities of every row of `logits` (last axis = vocabulary).
 #[cfg(feature = "mlx")]
-pub fn log_prob_rows(logits: &crate::array::Array) -> Result<Vec<Vec<f32>>> {
+fn flat_log_probs(logits: &crate::array::Array) -> Result<(Vec<f32>, usize)> {
     let vocab = usize::try_from(*logits.shape().last().context("logits without shape")?)?;
     let values = logits.log_probs()?.to_f32()?;
     ensure!(
         vocab > 0 && !values.is_empty() && values.len() % vocab == 0,
         "invalid logits shape"
     );
-    Ok(values.chunks(vocab).map(<[f32]>::to_vec).collect())
+    Ok((values, vocab))
+}
+
+/// Host log probabilities of every row of `logits` (last axis = vocabulary).
+#[cfg(feature = "mlx")]
+pub fn log_prob_rows(logits: &crate::array::Array) -> Result<Vec<Vec<f32>>> {
+    let (values, vocab) = flat_log_probs(logits)?;
+    Ok(values.chunks_exact(vocab).map(<[f32]>::to_vec).collect())
 }
 
 /// Generated tokens visible to the penalties.
@@ -1017,6 +1089,211 @@ impl Distribution {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Previous host path, starting just after log_probs().to_f32(): split all
+    /// rows, then copy each requested one into the ordinary sampler.
+    fn copying_verification(
+        draw: &mut Draw<'_>,
+        proposals: &[u32],
+        drafts: Option<&[Distribution]>,
+        values: &[f32],
+        vocab: usize,
+    ) -> Result<GreedyAcceptance> {
+        let rows: Vec<_> = values.chunks(vocab).map(<[f32]>::to_vec).collect();
+        assert_eq!(rows.len(), proposals.len() + 1);
+        if let Some(drafts) = drafts {
+            Sampler::accept_drafts_with(
+                proposals,
+                drafts,
+                |index, extra| {
+                    draw.sampler
+                        .distribution(rows[index].clone(), draw.history, extra)
+                },
+                draw.random,
+            )
+        } else {
+            draw.speculative_accept(proposals, |index| Ok(rows[index].to_vec()))
+        }
+    }
+
+    #[test]
+    fn verification_rows_match_copying_sampler_and_rng() -> Result<()> {
+        let history = History::from_tokens(&[3, 5, 7, 3, 11, 5]);
+        let samplers = [
+            Sampler::new(1., 20, 0.95, 1., 0.)?,
+            Sampler::new(0.7, 0, 0.8, 1.1, 1.5)?,
+            Sampler::new(1., 7, 1., 0.9, -0.5)?,
+            Sampler::new(0., 0, 1., 1.2, 0.5)?,
+        ];
+        let all = [3u32, 5, 3, 8, 11, 2, 2];
+        let vocab = 53;
+        for width in 0..=all.len() {
+            let proposals = &all[..width];
+            let drafts: Vec<_> = proposals
+                .iter()
+                .map(|&id| weighted(&[(id, 0.6), (19, 0.4)]))
+                .collect();
+            for seed in 0..16 {
+                let mut values = fuzz_row(seed * 19 + 1, (width + 1) * vocab);
+                // Force every possible rejection point and the bonus row.
+                // Leave the selected row tied or random to exercise actual draws.
+                let stop = (seed as usize).min(width);
+                for (i, &id) in proposals[..stop].iter().enumerate() {
+                    let row = &mut values[i * vocab..(i + 1) * vocab];
+                    row.fill(f32::NEG_INFINITY);
+                    row[id as usize] = -0.5;
+                }
+                if seed.is_multiple_of(3) {
+                    values[stop * vocab..(stop + 1) * vocab].fill(-1.);
+                }
+                if stop < width {
+                    values[stop * vocab + proposals[stop] as usize] = f32::NEG_INFINITY;
+                }
+                for sampler in samplers {
+                    for laws in [None, Some(drafts.as_slice())] {
+                        let mut reference_rng = seeded_state(seed);
+                        let mut actual_rng = reference_rng;
+                        let expected = copying_verification(
+                            &mut Draw {
+                                sampler,
+                                history: &history,
+                                random: &mut reference_rng,
+                            },
+                            proposals,
+                            laws,
+                            &values,
+                            vocab,
+                        )?;
+                        let mut flat = values.clone();
+                        let actual = Draw {
+                            sampler,
+                            history: &history,
+                            random: &mut actual_rng,
+                        }
+                        .accept_full_rows(proposals, laws, &mut flat, vocab)?;
+                        assert_eq!(expected.accepted_draft_tokens, stop);
+                        assert_eq!((actual, actual_rng), (expected, reference_rng));
+                        let tail = (stop + 1) * vocab;
+                        assert_eq!(flat[tail..], values[tail..]);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn verification_rows_reject_invalid_shapes_and_visit_only_needed_rows() -> Result<()> {
+        let history = History::from_tokens(&[0, 0]);
+        let seed = seeded_state(3);
+        let mut random = seed;
+        let mut draw = Draw {
+            sampler: Sampler::new(1., 2, 0.95, 1.1, 0.2)?,
+            history: &history,
+            random: &mut random,
+        };
+        for (len, vocab) in [
+            (0, 0),
+            (0, 2),
+            (4, 0),
+            (2, 2),
+            (3, 2),
+            (5, 2),
+            (6, 2),
+            (4, usize::MAX),
+        ] {
+            let mut values = vec![-1.; len];
+            assert!(
+                draw.accept_full_rows(&[1], None, &mut values, vocab)
+                    .is_err()
+            );
+            assert_eq!(values, vec![-1.; len]);
+            assert_eq!(*draw.random, seed);
+        }
+        assert!(verification_rows(&mut [], 1, usize::MAX).is_none());
+        assert!(
+            draw.accept_full_rows(&[1], Some(&[]), &mut [-1.; 4], 2)
+                .is_err()
+        );
+        assert!(
+            draw.accept_full_rows(&[1], None, &mut [f32::NAN; 4], 2)
+                .is_err()
+        );
+        assert_eq!(*draw.random, seed);
+        let mut values = [-1., f32::NEG_INFINITY, f32::NAN, f32::NAN];
+        let accepted = draw.accept_full_rows(&[1], None, &mut values, 2)?;
+        assert_eq!(
+            accepted,
+            GreedyAcceptance {
+                accepted_draft_tokens: 0,
+                target_token: 0
+            }
+        );
+        assert_eq!(values[0], -1.1_f32 * 1.1 - 0.2);
+        // The same invalid second row is an error after accepting the first.
+        assert!(draw.accept_full_rows(&[0], None, &mut values, 2).is_err());
+        Ok(())
+    }
+
+    /// CPU only. Excludes GPU normalization and the common device transfer.
+    #[test]
+    #[ignore = "timing only"]
+    fn verification_rows_mtp1_timing() -> Result<()> {
+        use std::{hint::black_box, time::Instant};
+
+        const VOCAB: usize = 248_320;
+        const REPS: usize = 24;
+        let sampler = Sampler::new(1., 20, 0.95, 1., 0.)?;
+        let history = History::default();
+        let mut state = seeded_state(20261212);
+        let mut values: Vec<_> = (0..2 * VOCAB)
+            .map(|_| -4.7 - 14. * unit(xorshift(&mut state)) as f32)
+            .collect();
+        values[17] = -1.;
+        assert!(values.iter().all(|v| v.is_finite()));
+        // With neutral penalties both algorithms can reuse these same input rows.
+        let mut verify = |flat: bool, seed: u64| -> Result<_> {
+            let mut random = seeded_state(seed);
+            let mut draw = Draw {
+                sampler,
+                history: &history,
+                random: &mut random,
+            };
+            let outcome = if flat {
+                draw.accept_full_rows(&[17], None, black_box(&mut values), VOCAB)?
+            } else {
+                copying_verification(&mut draw, &[17], None, black_box(&values), VOCAB)?
+            };
+            Ok((outcome, random))
+        };
+        let mut expected = Vec::with_capacity(REPS);
+        for seed in 0..REPS as u64 {
+            let reference = verify(false, seed)?;
+            assert_eq!(verify(true, seed)?, reference);
+            expected.push(reference);
+        }
+        let accepted: usize = expected
+            .iter()
+            .map(|(outcome, _)| outcome.accepted_draft_tokens)
+            .sum();
+        assert!((1..REPS).contains(&accepted));
+        for order in ["ABBA", "BAAB"] {
+            for (block, arm) in order.chars().enumerate() {
+                let mut results = Vec::with_capacity(REPS);
+                let started = Instant::now();
+                for seed in 0..REPS as u64 {
+                    results.push(black_box(verify(arm == 'B', seed)?));
+                }
+                let elapsed = started.elapsed();
+                assert_eq!(results, expected);
+                eprintln!(
+                    "MTP1 CPU {order} block={block} arm={arm} (A=copy B=flat) rows=2x{VOCAB} k=20 p=0.95 accepted={accepted}/{REPS} us/cycle={:.3}",
+                    elapsed.as_secs_f64() * 1e6 / REPS as f64,
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn seeded_state_is_reproducible_nonzero_and_spreads_seeds() {

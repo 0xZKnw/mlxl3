@@ -3513,25 +3513,27 @@
   "native/src/qwen4_moe/mtp.rs": {
     ".add": 1,
     ".argmax": 1,
-    ".astype": 10,
+    ".astype": 13,
     ".chat_greedy_ids": 3,
     ".compact_exact_for_cache": 1,
+    ".dtype": 1,
     ".eval": 3,
     ".log_probs": 1,
     ".reshape": 7,
-    ".shape": 6,
-    ".slice": 3,
+    ".shape": 8,
+    ".slice": 4,
     ".take": 6,
     ".to_bytes": 1,
-    ".to_f32": 2,
-    ".to_u32": 4,
+    ".to_f32": 5,
+    ".to_u32": 5,
     ".transpose": 1,
     ".try_clone": 7,
     ".view": 1,
     "Array::concatenate": 1,
     "Array::from_u32": 1,
     "config MLXL3_QWEN4_MTP_COMPACT": 1,
-    "config MLXL3_QWEN4_MTP_EVICT": 1
+    "config MLXL3_QWEN4_MTP_EVICT": 1,
+    "config MLXL3_QWEN4_TEST_MODEL": 1
   },
   "native/src/qwen4_moe/store.rs": {
     ".dtype": 5,
@@ -3676,15 +3678,15 @@
     ".pow": 2,
     ".shape": 1,
     ".sqrt": 4,
-    ".sum": 13,
+    ".sum": 14,
     ".take": 2,
-    ".to_f32": 1,
+    ".to_f32": 2,
     ".transpose": 1,
-    "array::Array": 4,
+    "array::Array": 5,
     "config MLXL3_MTP_SAMPLED_DRAFT": 1,
     "config MLXL3_SAMPLER_ROWS": 1,
     "config MLXL3_SAMPLER_VOCAB": 1,
-    "mlx": 2
+    "mlx": 5
   },
   "native/src/speculation_plan.rs": {
     ".take": 2,
@@ -3693,7 +3695,8 @@
   "native/src/speculative.rs": {
     ".exp": 1,
     ".sqrt": 2,
-    ".sum": 1
+    ".sum": 1,
+    "mlx": 1
   },
   "native/src/ssd_moe.rs": {
     ".add": 1,
