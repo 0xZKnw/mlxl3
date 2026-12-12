@@ -276,6 +276,7 @@ def test_required_obligations_preserve_baseline_and_complete_partitions():
         "agent_turn::queued_guidance_never_overrides_stop_or_starts_a_tool",
         "live_cache::flash_agent_cache_requires_route_request_and_every_safety_gate",
         "live_cache::flash_draft_live_offset_requires_both_committed_states",
+        "sampling::verification_rows_require_exact_shape_and_disjoint_offsets",
         "mtp_projection::compact_projection_chunks_and_offsets_are_bounded",
         "lfm3::lfm3_reconstruction_grid_and_trellis_bounds_are_checked",
         "lfm3::lfm3_grouped_prefill_keeps_all_groups_tiles_and_padding_in_bounds",

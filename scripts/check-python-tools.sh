@@ -29,6 +29,7 @@ formatted=(
     benchmarks/benchmark_smallm_tensor.py
     benchmarks/compare_native.py
     benchmarks/eval_lfm25_quality.py
+    benchmarks/qwen4_mtp_compare.py
     benchmarks/v2_snapshot.py
     docs/measurements/adaptive-memory-20261009/bridge-boundaries-capture.py
     docs/measurements/decode-profile-20261031/capture.py
@@ -160,6 +161,7 @@ formatted=(
     tests/test_kani_manifest.py
     tests/test_lfm25_quality.py
     tests/test_mtp_model_switch.py
+    tests/test_qwen4_mtp_compare.py
     tests/test_native_ar_profile.py
     tests/test_native_ar_profile_analysis.py
     tests/test_native_capture.py

@@ -1,0 +1,200 @@
+839a523805b84d194331d0d4a7f5d4e8c824717b
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+Python 3.12.16
+ProductName:		macOS
+ProductVersion:		27.3
+BuildVersion:		26C60
+Rust CPU
+test sampling::tests::verification_rows_mtp1_timing ... ignored, timing only
+test sampling::tests::verification_rows_reject_invalid_shapes_and_visit_only_needed_rows ... ok
+test sampling::tests::verification_rows_match_copying_sampler_and_rng ... ok
+test speculative::tests::chain_embeddings_follow_actual_width_and_retry_after_error ... ok
+test result: ok. 770 passed; 0 failed; 20 ignored; 0 measured; 0 filtered out; finished in 34.72s
+test result: ok. 80 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.64s
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+test result: ok. 78 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.63s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+Kani
+kani-adaptive_work_never_exceeds_the_existing_budget.log
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+CBMC 6.11.0 (cbmc-6.11.0)
+ ** 0 of 34 failed
+ ** 2 of 2 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.848823s
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
+real 5.88
+kani-greedy_acceptance_is_the_maximal_matching_prefix.log
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+             - caller_location (1)
+             - foreign function (1)
+CBMC 6.11.0 (cbmc-6.11.0)
+ ** 0 of 216 failed (1 unreachable)
+ ** 2 of 2 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Verification Time: 3.4449592s
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
+real 11.01
+Check 49: std::fmt::Arguments::<'_>::from_str.assertion.1
+	 - Status: UNREACHABLE
+	 - Description: "attempt to shift left with overflow"
+kani-mtp_all_depths_commit_target_prefix_within_budgets.log
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+             - caller_location (1)
+             - foreign function (1)
+CBMC 6.11.0 (cbmc-6.11.0)
+ ** 0 of 343 failed (1 unreachable)
+ ** 9 of 9 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Verification Time: 4.9487333s
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
+real 12.59
+Check 14: std::fmt::Arguments::<'_>::from_str.assertion.1
+	 - Status: UNREACHABLE
+	 - Description: "attempt to shift left with overflow"
+kani-mtp_cache_append_cannot_wrap_or_accept_empty_rows.log
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+CBMC 6.11.0 (cbmc-6.11.0)
+ ** 0 of 12 failed
+ ** 4 of 4 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.05782604s
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
+real 4.17
+kani-mtp_depth_one_commits_only_target_tokens_inside_budgets.log
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+             - caller_location (1)
+             - foreign function (1)
+CBMC 6.11.0 (cbmc-6.11.0)
+ ** 0 of 220 failed (1 unreachable)
+ ** 4 of 4 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.64889205s
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
+real 7.20
+Check 39: std::fmt::Arguments::<'_>::from_str.assertion.1
+	 - Status: UNREACHABLE
+	 - Description: "attempt to shift left with overflow"
+kani-speculative_work_reserves_target_within_both_budgets.log
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+CBMC 6.11.0 (cbmc-6.11.0)
+ ** 0 of 28 failed
+ ** 3 of 3 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.13066587s
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
+real 5.19
+kani-verification_rows_require_exact_shape_and_disjoint_offsets.log
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+warning: stripping debug info with `rust-objcopy` failed: signal: 6 (SIGABRT)
+             - caller_location (1)
+             - foreign function (1)
+CBMC 6.11.0 (cbmc-6.11.0)
+ ** 0 of 188 failed (3 unreachable)
+ ** 3 of 3 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Verification Time: 1.8798282s
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
+real 10.53
+Check 8: core::ub_checks::is_valid_allocation_size.assertion.1
+	 - Status: UNREACHABLE
+	 - Description: "attempt to divide by zero"
+--
+Check 42: std::fmt::Arguments::<'_>::from_str.assertion.1
+	 - Status: UNREACHABLE
+	 - Description: "attempt to shift left with overflow"
+--
+Check 60: std::ptr::const_ptr::<impl *const ()>::is_aligned_to.assertion.1
+	 - Status: UNREACHABLE
+	 - Description: "attempt to subtract with overflow"
+Python
+Python 3.12.16
+ruff 0.17.6
+2 files already formatted
+All checks passed!
+All checks passed!
+f0ac9854d0fe43f6e945c3f6bc0c25e9daf6b88af0997cc00db918d4b12e74d3  benchmarks/qwen4_mtp_compare.py
+161852c9b5c3221e010edfd317549b85e6effbde7727e1fe3c2b065cddae4dad  tests/test_qwen4_mtp_compare.py
+benchmarks/qwen4_mtp_compare.py:209: info: Confirmed over all paths.
+benchmarks/qwen4_mtp_compare.py:210: info: Confirmed over all paths.
+benchmarks/qwen4_mtp_compare.py:211: info: Confirmed over all paths.
+benchmarks/qwen4_mtp_compare.py:212: info: Confirmed over all paths.
+benchmarks/qwen4_mtp_compare.py:213: info: Confirmed over all paths.
+test_bench_balances_order_and_excludes_cold_load (test_qwen4_mtp_compare.ComparisonTests.test_bench_balances_order_and_excludes_cold_load) ... ok
+test_bench_does_not_publish_partial_results (test_qwen4_mtp_compare.ComparisonTests.test_bench_does_not_publish_partial_results) ... ok
+test_check_boundaries_and_transitions (test_qwen4_mtp_compare.ComparisonTests.test_check_boundaries_and_transitions) ... ok
+test_check_detects_divergence_and_ill_formed_stats (test_qwen4_mtp_compare.ComparisonTests.test_check_detects_divergence_and_ill_formed_stats) ... ok
+test_small_cycle_counts_against_enumerated_chains (test_qwen4_mtp_compare.ComparisonTests.test_small_cycle_counts_against_enumerated_chains) ... ok
+test_strict_mtp_protocol (test_qwen4_mtp_compare.ComparisonTests.test_strict_mtp_protocol) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 6.452s
+
+OK
+Mutation ignoring actual sampling detected: (<class 'ValueError'>, <class 'KeyError'>, <class 'RuntimeError'>, <class 'TimeoutError'>) not raised
+Restored originals reject a mismatched sampling policy despite matching text, counts and hashes.
+61 passed, 94 skipped, 42 subtests passed in 13.88s
+165 files already formatted
+All checks passed!
+153 passed, 94 skipped in 3.09s
+MLX source inventory matches 334 files
+Python tool checks passed
+Release
+    Finished `release` profile [optimized] target(s) in 1m 46s
+    Finished `release` profile [optimized] target(s) in 2m 01s
+    Finished `release` profile [optimized] target(s) in 3m 20s
+lib-suite
+test result: ok. 893 passed; 0 failed; 503 ignored; 0 measured; 0 filtered out; finished in 36.83s
+
+bin-suite
+test result: ok. 115 passed; 0 failed; 21 ignored; 0 measured; 0 filtered out; finished in 3.47s
+
+
+running 1 test
+test qwen4_moe::mtp::tests::lazy_chain_matches_host_and_preserves_cache ... compact embeddings [79616, 2048] BFloat16
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1395 filtered out; finished in 10.69s
+
+
+running 1 test
+test qwen4_moe::tests::verify_rows_match_serial_decode ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1395 filtered out; finished in 46.57s
+
+
+running 1 test
+test qwen4_moe::tests::mtp_prefix_resume_matches_cold_prefill ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1395 filtered out; finished in 18.42s
+
+
+running 1 test
+test sampling::tests::verification_rows_mtp1_timing ... MTP1 CPU ABBA block=0 arm=A (A=copy B=flat) rows=2x248320 k=20 p=0.95 accepted=18/24 us/cycle=675.851
+MTP1 CPU ABBA block=1 arm=B (A=copy B=flat) rows=2x248320 k=20 p=0.95 accepted=18/24 us/cycle=596.389
+MTP1 CPU ABBA block=2 arm=B (A=copy B=flat) rows=2x248320 k=20 p=0.95 accepted=18/24 us/cycle=595.059
+MTP1 CPU ABBA block=3 arm=A (A=copy B=flat) rows=2x248320 k=20 p=0.95 accepted=18/24 us/cycle=709.486
+MTP1 CPU BAAB block=0 arm=B (A=copy B=flat) rows=2x248320 k=20 p=0.95 accepted=18/24 us/cycle=697.847
+MTP1 CPU BAAB block=1 arm=A (A=copy B=flat) rows=2x248320 k=20 p=0.95 accepted=18/24 us/cycle=717.924
+MTP1 CPU BAAB block=2 arm=A (A=copy B=flat) rows=2x248320 k=20 p=0.95 accepted=18/24 us/cycle=709.964
+MTP1 CPU BAAB block=3 arm=B (A=copy B=flat) rows=2x248320 k=20 p=0.95 accepted=18/24 us/cycle=740.036
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1395 filtered out; finished in 0.17s

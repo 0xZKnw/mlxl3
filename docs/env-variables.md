@@ -497,8 +497,8 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_RETAINED_TEST_ROOT` | `native/src/hub/install_transaction_tests.rs:515`, `native/src/hub/install_transaction_tests.rs:585` |
 | `MLXL3_ROUTED_SCRATCH_FIXTURES` | `native/src/gpu/ar20_finish_mix_tests.rs:24`, `native/src/gpu/ar20_projection_tests.rs:25`, `native/src/gpu/ar34_indirect_hot_tests.rs:8`, `native/src/gpu/routed_nt2_tests.rs:14` (+3) |
 | `MLXL3_R_OUT` | `native/src/inkling2.rs:9708` |
-| `MLXL3_SAMPLER_ROWS` | `native/src/sampling.rs:1182` |
-| `MLXL3_SAMPLER_VOCAB` | `native/src/sampling.rs:1177` |
+| `MLXL3_SAMPLER_ROWS` | `native/src/sampling.rs:1459` |
+| `MLXL3_SAMPLER_VOCAB` | `native/src/sampling.rs:1454` |
 | `MLXL3_SHARED_MICRO_OUTPUT` | `native/src/ssd_moe/shared_tests.rs:227` |
 | `MLXL3_SMALLM_REPORT` | `native/src/qwen35.rs:5499` |
 | `MLXL3_TEMPLATE_DIRS` | `native/src/tokenizer.rs:1227`, `native/src/tokenizer.rs:1227` |
