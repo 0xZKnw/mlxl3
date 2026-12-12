@@ -6939,6 +6939,24 @@ fn bridge_generate_round(
     #[cfg(feature = "mlx")]
     let gpu_capture = mlxl3_native::array::capture_for_request(request_id)?;
     let mut decoder = tokenizer.tokenizer().decode_stream(false);
+    // A literal marker in a code example, a continuation or a tool call must
+    // retain normal delimiter handling. Never search decoded output for tags.
+    #[cfg(feature = "mlx")]
+    let closed_lfm3 = matches!(model, NativeChatModel::Lfm3(_))
+        && tools.is_empty()
+        && continuation.is_empty()
+        && REASONING_REQUESTED.with(|v| v.borrow().as_deref() == Some("none"))
+        && rendered
+            .trim_end()
+            .strip_suffix("<think></think>")
+            .is_some_and(|prefix| {
+                prefix.ends_with("<|im_start|>assistant\n")
+                    && !prefix
+                        .rsplit("<|im_start|>user")
+                        .next()
+                        .unwrap_or(prefix)
+                        .contains("</think>")
+            });
     let mut splitter = ThinkingSplitter::new(&rendered);
     if !continuation.is_empty() {
         splitter.resume_answer();
@@ -7038,6 +7056,11 @@ fn bridge_generate_round(
             {
                 end_token = Some(next);
             }
+            break;
+        }
+        #[cfg(feature = "mlx")]
+        if closed_lfm3 && splitter.ends_disabled_lfm3_answer(tokenizer.control_marker(next)) {
+            stop_observed = true;
             break;
         }
         first_token.get_or_insert_with(|| started.elapsed().as_secs_f64());
