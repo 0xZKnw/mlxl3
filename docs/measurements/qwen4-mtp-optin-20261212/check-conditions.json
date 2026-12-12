@@ -1,0 +1,146 @@
+[
+  {
+    "i": 0,
+    "arm": "ar",
+    "env": {
+      "MLXL3_QWEN4_PREFIX_STORE": "0",
+      "MLXL3_QWEN4_MTP_COMPACT": "1",
+      "MLXL3_QWEN4_MTP_EVICT": "1",
+      "MLXL3_QWEN4_MTP_VOCAB": "legacy",
+      "MLXL3_MTP_ADAPTIVE": "0",
+      "MLXL3_MTP_LOOKUP": "0",
+      "MLXL3_QWEN4_MTP_COPY": "0"
+    },
+    "tuning_key_sha": "cf37c654eeab1676ddf0132c44ac335ad0e26a7ecdd22ceddc6a1573944be3fc",
+    "before": {
+      "battery": "Now drawing from 'AC Power'\n -InternalBattery-0\t64%; charging; 1:16 remaining present: true",
+      "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+      "swap": "total = 3072.00M  used = 1818.69M  free = 1253.31M  (encrypted)"
+    },
+    "after": {
+      "battery": "Now drawing from 'AC Power'\n -InternalBattery-0\t65%; charging; 1:14 remaining present: true",
+      "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+      "swap": "total = 3072.00M  used = 1818.69M  free = 1253.31M  (encrypted)"
+    }
+  },
+  {
+    "i": 1,
+    "arm": "base",
+    "env": {
+      "MLXL3_QWEN4_PREFIX_STORE": "0",
+      "MLXL3_QWEN4_MTP_COMPACT": "1",
+      "MLXL3_QWEN4_MTP_EVICT": "1",
+      "MLXL3_QWEN4_MTP_VOCAB": "legacy",
+      "MLXL3_MTP_ADAPTIVE": "0",
+      "MLXL3_MTP_LOOKUP": "0",
+      "MLXL3_QWEN4_MTP_COPY": "0"
+    },
+    "tuning_key_sha": "cf37c654eeab1676ddf0132c44ac335ad0e26a7ecdd22ceddc6a1573944be3fc",
+    "before": {
+      "battery": "Now drawing from 'AC Power'\n -InternalBattery-0\t65%; charging; 1:14 remaining present: true",
+      "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+      "swap": "total = 3072.00M  used = 1818.69M  free = 1253.31M  (encrypted)"
+    },
+    "after": {
+      "battery": "Now drawing from 'AC Power'\n -InternalBattery-0\t66%; charging; 1:09 remaining present: true",
+      "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+      "swap": "total = 3072.00M  used = 1802.69M  free = 1269.31M  (encrypted)"
+    }
+  },
+  {
+    "i": 2,
+    "arm": "vocab",
+    "env": {
+      "MLXL3_QWEN4_PREFIX_STORE": "0",
+      "MLXL3_QWEN4_MTP_COMPACT": "1",
+      "MLXL3_QWEN4_MTP_EVICT": "1",
+      "MLXL3_QWEN4_MTP_VOCAB": "balanced",
+      "MLXL3_MTP_ADAPTIVE": "0",
+      "MLXL3_MTP_LOOKUP": "0",
+      "MLXL3_QWEN4_MTP_COPY": "0"
+    },
+    "tuning_key_sha": "d91052d84044e4e2086245c27aed4749ea47d7310a40121f61c402c70f023ccd",
+    "before": {
+      "battery": "Now drawing from 'AC Power'\n -InternalBattery-0\t66%; charging; 1:09 remaining present: true",
+      "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+      "swap": "total = 3072.00M  used = 1802.69M  free = 1269.31M  (encrypted)"
+    },
+    "after": {
+      "battery": "Now drawing from 'AC Power'\n -InternalBattery-0\t67%; charging; 1:07 remaining present: true",
+      "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+      "swap": "total = 3072.00M  used = 1922.31M  free = 1149.69M  (encrypted)"
+    }
+  },
+  {
+    "i": 3,
+    "arm": "lookup",
+    "env": {
+      "MLXL3_QWEN4_PREFIX_STORE": "0",
+      "MLXL3_QWEN4_MTP_COMPACT": "1",
+      "MLXL3_QWEN4_MTP_EVICT": "1",
+      "MLXL3_QWEN4_MTP_VOCAB": "legacy",
+      "MLXL3_MTP_ADAPTIVE": "0",
+      "MLXL3_MTP_LOOKUP": "1",
+      "MLXL3_QWEN4_MTP_COPY": "0"
+    },
+    "tuning_key_sha": "50839d866e4c383cbea0dd15f568917521eaf73c698444e87ae74e958513492b",
+    "before": {
+      "battery": "Now drawing from 'AC Power'\n -InternalBattery-0\t67%; charging; 1:07 remaining present: true",
+      "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+      "swap": "total = 3072.00M  used = 1922.31M  free = 1149.69M  (encrypted)"
+    },
+    "after": {
+      "battery": "Now drawing from 'AC Power'\n -InternalBattery-0\t69%; charging; 1:04 remaining present: true",
+      "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+      "swap": "total = 3072.00M  used = 1898.31M  free = 1173.69M  (encrypted)"
+    }
+  },
+  {
+    "i": 4,
+    "arm": "copy",
+    "env": {
+      "MLXL3_QWEN4_PREFIX_STORE": "0",
+      "MLXL3_QWEN4_MTP_COMPACT": "1",
+      "MLXL3_QWEN4_MTP_EVICT": "1",
+      "MLXL3_QWEN4_MTP_VOCAB": "legacy",
+      "MLXL3_MTP_ADAPTIVE": "0",
+      "MLXL3_MTP_LOOKUP": "1",
+      "MLXL3_QWEN4_MTP_COPY": "1"
+    },
+    "tuning_key_sha": "f5d3669edf5ed40279a98ca8e31d446701f98ca863000c6388c552015e161013",
+    "before": {
+      "battery": "Now drawing from 'AC Power'\n -InternalBattery-0\t69%; charging; 1:04 remaining present: true",
+      "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+      "swap": "total = 3072.00M  used = 1898.31M  free = 1173.69M  (encrypted)"
+    },
+    "after": {
+      "battery": "Now drawing from 'AC Power'\n -InternalBattery-0\t70%; charging; 1:01 remaining present: true",
+      "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+      "swap": "total = 3072.00M  used = 1874.31M  free = 1197.69M  (encrypted)"
+    }
+  },
+  {
+    "i": 5,
+    "arm": "both",
+    "env": {
+      "MLXL3_QWEN4_PREFIX_STORE": "0",
+      "MLXL3_QWEN4_MTP_COMPACT": "1",
+      "MLXL3_QWEN4_MTP_EVICT": "1",
+      "MLXL3_QWEN4_MTP_VOCAB": "balanced",
+      "MLXL3_MTP_ADAPTIVE": "0",
+      "MLXL3_MTP_LOOKUP": "1",
+      "MLXL3_QWEN4_MTP_COPY": "1"
+    },
+    "tuning_key_sha": "046c665e86c7b924d8260b54ff6587ca344002049729b95441470bc943e3fdb3",
+    "before": {
+      "battery": "Now drawing from 'AC Power'\n -InternalBattery-0\t70%; charging; 1:01 remaining present: true",
+      "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+      "swap": "total = 3072.00M  used = 1874.31M  free = 1197.69M  (encrypted)"
+    },
+    "after": {
+      "battery": "Now drawing from 'AC Power'\n -InternalBattery-0\t72%; charging; 0:57 remaining present: true",
+      "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+      "swap": "total = 3072.00M  used = 1842.25M  free = 1229.75M  (encrypted)"
+    }
+  }
+]

@@ -2039,6 +2039,99 @@ fn mtp_greedy_session_matches_greedy_decode() -> Result<()> {
     Ok(())
 }
 
+/// Serial one-token steps are an independent oracle for both committed states.
+#[test]
+#[ignore = "needs MLXL3_QWEN4_MTP_COPY=1, MLXL3_QWEN4_TEST_MODEL and a physical Apple GPU"]
+fn widened_copy_rejects_and_rejoins_serial_decode() -> Result<()> {
+    let mut model = test_model().context("missing Qwen4 test checkpoint")?;
+    let mut head = Qwen4MtpHead::load(model.checkpoint_path(), &model)?;
+    assert!(head.compact() && !model.embeddings_resident());
+    let tokens = prompt_tokens(128);
+    let initial = mtp_prefill(&mut model, &mut head, &tokens)?;
+    let mut emitted = vec![greedy(&initial)?];
+    let steps = 41;
+    for i in 0..steps {
+        let anchor = emitted[i];
+        head.extend_cache(&model, model.mtp_hidden()?, &[anchor])?;
+        let logits = model.forward(anchor)?;
+        assert_eq!(last_row(&logits)?.len(), model.dims.vocab as usize);
+        emitted.push(greedy(&logits)?);
+    }
+    let trunk = state_bytes(&model)?;
+    let cache = head.cache_bytes()?;
+    assert!(!trunk.is_empty() && cache.iter().skip(1).any(|b| !b.is_empty()));
+    let hidden = model.mtp_hidden()?.to_bytes()?;
+    let after = model.forward(emitted[steps])?;
+    last_row(&after)?;
+    let expected = after.to_bytes()?;
+    model.reset();
+    head.reset();
+    let mut anchor = greedy(&mtp_prefill(&mut model, &mut head, &tokens)?)?;
+    assert_eq!(anchor, emitted[0]);
+    // Seed only the lookup index. Unique markers keep the first three sites
+    // unambiguous even if the serial continuation is itself periodic.
+    let markers: Vec<_> = (0..model.dims.vocab as u32)
+        .filter(|id| !emitted.contains(id))
+        .take(7)
+        .collect();
+    assert_eq!(markers.len(), 7);
+    let mut history = emitted.clone();
+    history.extend_from_slice(&markers);
+    history.extend_from_slice(&emitted[..6]);
+    // The first two windows consume 2 + 3 tokens including their bonuses.
+    // Reject the very first proposal of the third window, then rejoin.
+    let wrong = (emitted[6] + 1) % model.dims.vocab as u32;
+    history.extend_from_slice(&[wrong, emitted[7], emitted[8]]);
+    history.extend_from_slice(&markers);
+    let mut session = Qwen4MtpSession::new(1)?;
+    session.enable_prompt_lookup(&history);
+    for (i, &expected_id) in emitted.iter().enumerate().skip(1) {
+        if i == 6 {
+            assert_eq!(session.lookup_blocks, 2);
+            assert_eq!(model.position() as usize, tokens.len() + 5);
+        }
+        anchor = session.advance_sampled(
+            &mut model,
+            &mut head,
+            anchor,
+            tokens.len() + steps,
+            steps + 1 - i,
+            |_| true,
+            None,
+        )?;
+        assert_eq!(anchor, expected_id, "output {i}");
+        if i == 6 {
+            assert_ne!(anchor, wrong);
+            assert_eq!(session.lookup_accept_histogram.counts()[3][0], 1);
+            assert_eq!(model.position() as usize, tokens.len() + 6);
+        }
+        assert_eq!(head.position(), model.position() - 1);
+    }
+    let counts = session.lookup_accept_histogram.counts();
+    assert!(
+        counts[1][1] > 0 && counts[2][2] > 0 && counts[3][3] > 0,
+        "{counts:?}"
+    );
+    assert!(counts[3][0] > 0, "missing rejection: {counts:?}");
+    assert!(
+        session.lookup_blocks > 4,
+        "copy must resume after the rejection"
+    );
+    assert_eq!(model.position() as usize, tokens.len() + steps);
+    assert_eq!(first_difference(&state_bytes(&model)?, &trunk), None);
+    assert_eq!(first_difference(&head.cache_bytes()?, &cache), None);
+    assert!(model.mtp_hidden()?.to_bytes()? == hidden);
+    let next = model.forward(anchor)?;
+    last_row(&next)?;
+    assert!(next.to_bytes()? == expected);
+    eprintln!(
+        "copy windows {counts:?}, {} cycles, {} IDs",
+        session.blocks,
+        emitted.len()
+    );
+    Ok(())
+}
+
 /// ENGINE-2026-12-04-QWEN4-MTP with the prompt cache: a trunk prefix that carries the head's
 /// position brings both back, and the next turn then drafts and decodes as after a cold
 /// prefill; a prefix without the head, or of a head that was reset, is refused by the head.

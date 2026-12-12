@@ -259,6 +259,106 @@ pub fn mtp_width(depth: usize, context: usize, output: usize) -> Option<usize> {
     bounded_proposals(context, output).map(|n| n.min(depth))
 }
 
+/// Qwen4 copy bursts are independent of neural depth. After a total
+/// rejection, give the head a turn before looking again in the retained
+/// history. Only a fully accepted window can widen the next copy.
+#[cfg(any(feature = "mlx", test, kani))]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Qwen4Copy {
+    streak: u8,
+    skip: bool,
+}
+
+#[cfg(any(feature = "mlx", test, kani))]
+impl Qwen4Copy {
+    pub(crate) fn width(self, context: usize, output: usize) -> Option<usize> {
+        let limit = if self.skip {
+            0
+        } else {
+            1 + usize::from(self.streak.min(2))
+        };
+        bounded_proposals(context, output).map(|budget| budget.min(limit))
+    }
+
+    /// `copied == 0` means the head drafted instead. A short continuation
+    /// cannot widen a longer requested window.
+    pub(crate) fn observe(&mut self, copied: usize, accepted: usize) {
+        self.skip = copied != 0 && accepted == 0;
+        self.streak = if copied != 0 && copied == accepted {
+            copied.min(2) as u8
+        } else {
+            0
+        };
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn qwen4_copy_reserves_correction_and_rearms_after_rejection() {
+    let (context, output): (usize, usize) = (kani::any(), kani::any());
+    let mut policy = Qwen4Copy {
+        streak: kani::any(),
+        skip: kani::any(),
+    };
+    let Some(width) = policy.width(context, output) else {
+        assert!(context == 0 || output == 0);
+        return;
+    };
+    assert!(width <= 3 && width < context && width < output);
+    let accepted: usize = kani::any();
+    // The accepted prefix of a copy cannot exceed its actual length. A head
+    // cycle reports zero copied tokens and can accept its own proposals.
+    let copied: usize = kani::any();
+    kani::assume(copied <= width && (copied == 0 || accepted <= copied));
+    policy.observe(copied, accepted);
+    let next = policy.width(4, 4);
+    if copied == 0 {
+        assert_eq!(next, Some(1));
+        kani::cover!(accepted > 0 && policy.width(4, 4) == Some(1));
+    } else if accepted == 0 {
+        assert_eq!(next, Some(0));
+        policy.observe(0, 0);
+        assert_eq!(policy.width(4, 4), Some(1));
+    } else if accepted < copied {
+        assert_eq!(next, Some(1));
+    } else {
+        assert_eq!(next, Some((copied + 1).min(3)));
+    }
+    kani::cover!(width == 3 && copied == 3 && accepted == 3);
+    kani::cover!(accepted > 0 && accepted < copied);
+    kani::cover!(copied > 0 && accepted == 0);
+    kani::cover!(width == 0 && context == 1);
+    kani::cover!(width == 0 && output == 1);
+}
+
+#[test]
+fn qwen4_copy_requires_contiguous_success_and_rearms() {
+    let mut policy = Qwen4Copy::default();
+    for (copied, accepted, expected) in [
+        (0, 1, 1),
+        (1, 1, 2),
+        (2, 2, 3),
+        (3, 3, 3),
+        (3, 2, 1),
+        (1, 1, 2),
+        (2, 0, 0),
+        (0, 1, 1),
+        (1, 1, 2),
+        (2, 2, 3),
+        (1, 1, 2),
+        (0, 0, 1),
+    ] {
+        policy.observe(copied, accepted);
+        for context in 0..=5 {
+            for output in 0..=5 {
+                let budget = context.min(output);
+                let want = (budget != 0).then(|| (budget - 1).min(expected));
+                assert_eq!(policy.width(context, output), want);
+            }
+        }
+    }
+}
+
 pub const LOOKUP_WINDOW: usize = 1024;
 
 /// Continue the latest earlier occurrence of seven committed IDs plus the anchor.

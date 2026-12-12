@@ -8384,13 +8384,7 @@ fn native_bridge(
     let executable = std::env::current_exe()?.display().to_string();
     let mut tuning_key = mtp_tune::runtime_key(&path, context_limit)?;
     if qwen4_mtp {
-        // DECISION-2026-12-06-QWEN4-MTP-EVICT-ON: EVICT changes every verify width of Qwen4.
-        let evict = mlxl3_native::binary_setting(
-            std::env::var("MLXL3_QWEN4_MTP_EVICT").ok().as_deref(),
-            true,
-        )
-        .context("MLXL3_QWEN4_MTP_EVICT must be 0 or 1")?;
-        tuning_key.push_str(&format!(":q4mtpevict-v1={}", u8::from(evict)));
+        tuning_key.push_str(&mlxl3_native::qwen4_moe::Qwen4MtpHead::policy_key()?);
     }
     let tuning_key = tuning_key;
     let dflash_tuning_key = dflash_runtime_key(

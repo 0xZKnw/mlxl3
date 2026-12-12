@@ -254,6 +254,8 @@ def test_required_obligations_preserve_baseline_and_complete_partitions():
         ]
     )
     added = {
+        "mtp_projection::qwen4_balanced_pairs_preserve_reserved_rows",
+        "speculative::qwen4_copy_reserves_correction_and_rearms_after_rejection",
         "trellis::exlr8::qwen4::proofs::exlr8_grouped_routes_cover_the_tail",
         "convert_qwen_flash::ngrams::packed_rows::nf4_wire_indices_are_lossless_and_in_bounds",
         "convert_qwen_flash::ngrams::packed_rows::fitq_row_offsets_are_bounded_and_aligned",

@@ -1,0 +1,137 @@
+{
+  "check": {
+    "phase": "check",
+    "status": "complete",
+    "parity": true,
+    "reaped": true,
+    "error": null,
+    "arms": [
+      "base",
+      "vocab",
+      "lookup",
+      "copy",
+      "both"
+    ],
+    "prompts": [
+      "fr",
+      "python",
+      "exact",
+      "edit",
+      "f_fr",
+      "f_code"
+    ],
+    "tokens": 96,
+    "seed": 20261212,
+    "binary_sha256": "fe4eb49dfff5447697e3b4fca43b6eb30ffcb946b0910571da810fb42cda2120",
+    "driver_sha256": "15b9fb4c993ae82f53ffc0feb79635edb1a34b89ede1aed38c1a450eb157098e",
+    "qualification_sha256": null,
+    "check_count": 366,
+    "max_gap_seconds": 2,
+    "start_local": "Sat Dec 12 20:10:17 CET 2026",
+    "end_local": "Sat Dec 12 20:17:13 CET 2026",
+    "guard_exit": 0,
+    "responses": [
+      10,
+      12,
+      12,
+      12,
+      12,
+      12
+    ],
+    "process_exit_codes": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "report_sha256": "5ae9e8238908329855813258f2f6a2de27bd5982fdb6537e128f268c145ea7bf"
+  },
+  "file": {
+    "phase": "bench",
+    "status": "complete",
+    "parity": true,
+    "reaped": true,
+    "error": null,
+    "arms": [
+      "base",
+      "lookup",
+      "copy",
+      "copy",
+      "lookup",
+      "base"
+    ],
+    "prompts": [
+      "exact",
+      "edit"
+    ],
+    "tokens": 96,
+    "seed": 20261212,
+    "binary_sha256": "fe4eb49dfff5447697e3b4fca43b6eb30ffcb946b0910571da810fb42cda2120",
+    "driver_sha256": "15b9fb4c993ae82f53ffc0feb79635edb1a34b89ede1aed38c1a450eb157098e",
+    "qualification_sha256": "5ae9e8238908329855813258f2f6a2de27bd5982fdb6537e128f268c145ea7bf",
+    "check_count": 127,
+    "max_gap_seconds": 2,
+    "start_local": "Sat Dec 12 20:21:33 CET 2026",
+    "end_local": "Sat Dec 12 20:23:54 CET 2026",
+    "guard_exit": 0,
+    "responses": [
+      3,
+      3,
+      3,
+      3,
+      3,
+      3
+    ],
+    "process_exit_codes": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "report_sha256": "ac69769a5a3c22ef60adf254aa4b970608e8434c3058dc24209cd30478f96218"
+  },
+  "french": {
+    "phase": "bench",
+    "status": "complete",
+    "parity": true,
+    "reaped": true,
+    "error": null,
+    "arms": [
+      "base",
+      "vocab",
+      "vocab",
+      "base"
+    ],
+    "prompts": [
+      "fr",
+      "f_fr"
+    ],
+    "tokens": 96,
+    "seed": 20261212,
+    "binary_sha256": "fe4eb49dfff5447697e3b4fca43b6eb30ffcb946b0910571da810fb42cda2120",
+    "driver_sha256": "15b9fb4c993ae82f53ffc0feb79635edb1a34b89ede1aed38c1a450eb157098e",
+    "qualification_sha256": "5ae9e8238908329855813258f2f6a2de27bd5982fdb6537e128f268c145ea7bf",
+    "check_count": 86,
+    "max_gap_seconds": 2,
+    "start_local": "Sat Dec 12 20:23:59 CET 2026",
+    "end_local": "Sat Dec 12 20:25:33 CET 2026",
+    "guard_exit": 0,
+    "responses": [
+      3,
+      3,
+      3,
+      3
+    ],
+    "process_exit_codes": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "report_sha256": "ba66a0e7403cf1487cb3efcd56bdec42d0f63ee47b20fc34bdeaed561aedf46e"
+  }
+}

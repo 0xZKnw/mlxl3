@@ -217,6 +217,21 @@ pub struct Qwen4MtpHead {
 }
 
 impl Qwen4MtpHead {
+    /// Keep a previous Tune result from being used with different proposal
+    /// IDs, verification widths or copy policy.
+    pub fn policy_key() -> Result<String> {
+        let evict = switch("MLXL3_QWEN4_MTP_EVICT", true)?;
+        let compact = switch("MLXL3_QWEN4_MTP_COMPACT", true)?;
+        let copy = switch("MLXL3_QWEN4_MTP_COPY", false)?;
+        Ok(format!(
+            ":q4mtpevict-v1={}:q4mtpvocab-v1={}:q4mtpcopy-v1={}:q4mtpcompact={}",
+            u8::from(evict),
+            mtp_projection::qwen4_vocabulary_key()?,
+            u8::from(copy),
+            u8::from(compact),
+        ))
+    }
+
     /// The head of the checkpoint `target` was loaded from; `path` must be that checkpoint.
     pub fn load(path: &Path, target: &Qwen4Moe) -> Result<Self> {
         ensure!(
@@ -243,6 +258,8 @@ impl Qwen4MtpHead {
         );
         let width = d.hidden * STREAMS;
         let evict = switch("MLXL3_QWEN4_MTP_EVICT", true)?;
+        // Invalid settings must not be mistaken for an unavailable projection.
+        mtp_projection::qwen4_vocabulary_key()?;
         let draft = if switch("MLXL3_QWEN4_MTP_COMPACT", true)? {
             compact_projection(&c, d.hidden, d.vocab)
         } else {
@@ -760,6 +777,7 @@ impl Qwen4MtpHead {
 /// committed token and the trunk verifies them in one pass.
 pub struct Qwen4MtpSession {
     depth: usize,
+    copy: Option<crate::speculative::Qwen4Copy>,
     /// Verified tokens not handed out yet.
     pending: VecDeque<u32>,
     /// Q4M-LOOKUP: the last committed tokens (at most [`crate::speculative::LOOKUP_WINDOW`]);
@@ -771,7 +789,8 @@ pub struct Qwen4MtpSession {
     pub blocks: usize,
     /// Q4M-LOOKUP cycles.
     pub lookup_blocks: usize,
-    /// Cycles by configured depth, target-only steps included.
+    /// Configured depth including target-only steps. With widened lookup,
+    /// copies count toward their actual width independently of neural depth.
     pub depth_blocks: [usize; 4],
     /// Head-drafted cycles and target-only steps by draft width and accepted prefix.
     pub accept_histogram: AcceptHistogram,
@@ -787,6 +806,7 @@ impl Qwen4MtpSession {
         );
         Ok(Self {
             depth,
+            copy: switch("MLXL3_QWEN4_MTP_COPY", false)?.then(Default::default),
             pending: VecDeque::new(),
             history: Vec::new(),
             proposed: 0,
@@ -802,6 +822,9 @@ impl Qwen4MtpSession {
     /// Q4M-LOOKUP: drafts may come from the last [`crate::speculative::LOOKUP_WINDOW`] tokens
     /// of `prompt` and of the committed output. Seed once, after the prefill.
     pub fn enable_prompt_lookup(&mut self, prompt: &[u32]) {
+        if let Some(copy) = &mut self.copy {
+            *copy = Default::default();
+        }
         self.history = prompt[prompt
             .len()
             .saturating_sub(crate::speculative::LOOKUP_WINDOW)..]
@@ -818,6 +841,16 @@ impl Qwen4MtpSession {
                 .saturating_sub(crate::speculative::LOOKUP_WINDOW);
             self.history.drain(..excess);
         }
+    }
+
+    fn finish_lookup(&mut self, copied: usize, accepted: usize, committed: &[u32]) {
+        if let Some(copy) = &mut self.copy {
+            copy.observe(copied, accepted);
+        } else if copied > 0 && accepted == 0 {
+            self.history.clear();
+            return;
+        }
+        self.remember(committed);
     }
 
     /// The token after `anchor`, which is the last token handed out (or the token sampled from
@@ -907,8 +940,16 @@ impl Qwen4MtpSession {
             cycle_trace::mark("target_step_end");
             return Ok(next);
         }
-        let lookup = crate::speculative::prompt_lookup(&self.history, anchor, width, allow_lookup)
-            .map(<[u32]>::to_vec);
+        // A copy may exceed the neural depth. Keep one slot for correction.
+        let copy_width = match self.copy {
+            Some(copy) => copy
+                .width(remaining, output_remaining)
+                .context("invalid copy budget")?,
+            None => width,
+        };
+        let lookup =
+            crate::speculative::prompt_lookup(&self.history, anchor, copy_width, allow_lookup)
+                .map(<[u32]>::to_vec);
         let is_lookup = lookup.is_some();
         let mut proposals = match lookup {
             // the head drafts nothing; its row for the anchor joins the commit's extension
@@ -963,11 +1004,11 @@ impl Qwen4MtpSession {
             head.eval_cache()?;
         }
         proposals.truncate(accepted);
-        if is_lookup && accepted == 0 {
-            self.history.clear();
-        } else {
-            self.remember(&verification[..=accepted]);
-        }
+        self.finish_lookup(
+            if is_lookup { width } else { 0 },
+            accepted,
+            &verification[..=accepted],
+        );
         self.pending.extend(proposals.iter().copied());
         self.pending.push_back(acceptance.target_token);
         if is_lookup {
@@ -979,7 +1020,12 @@ impl Qwen4MtpSession {
         self.accepted += accepted;
         self.blocks += 1;
         self.lookup_blocks += usize::from(is_lookup);
-        self.depth_blocks[self.depth] = self.depth_blocks[self.depth].saturating_add(1);
+        let depth = if is_lookup && self.copy.is_some() {
+            width
+        } else {
+            self.depth
+        };
+        self.depth_blocks[depth] = self.depth_blocks[depth].saturating_add(1);
         #[cfg(test)]
         cycle_trace::mark("cycle_end");
         self.pending
@@ -1213,6 +1259,32 @@ mod tests {
         assert_eq!(session.history.len(), window);
         assert_eq!(&session.history[window - 2..], &[7, 8]);
         assert_eq!(session.history[0], 12);
+    }
+
+    #[test]
+    fn widened_copy_rearms_without_discarding_committed_inputs() -> Result<()> {
+        let mut session = Qwen4MtpSession::new(1)?;
+        session.copy = Some(Default::default());
+        let history: Vec<u32> = (1..=14).chain(1..=7).collect();
+        session.enable_prompt_lookup(&history);
+        let candidates = |s: &Qwen4MtpSession, anchor, allow| {
+            let width = s.copy.unwrap().width(5, 5).unwrap();
+            crate::speculative::prompt_lookup(&s.history, anchor, width, |_| allow)
+                .map(<[u32]>::to_vec)
+        };
+        assert_eq!(candidates(&session, 8, false), None);
+        assert_eq!(candidates(&session, 8, true), Some(vec![9]));
+        session.finish_lookup(1, 1, &[8, 9]);
+        assert_eq!(candidates(&session, 10, true), Some(vec![11, 12]));
+        session.finish_lookup(2, 0, &[10]);
+        assert_eq!(candidates(&session, 11, true), None);
+        session.finish_lookup(0, 0, &[11]);
+        assert_eq!(candidates(&session, 12, true), Some(vec![13]));
+        assert!(session.history.ends_with(&[8, 9, 10, 11]));
+        session.copy = None;
+        session.finish_lookup(1, 0, &[12]);
+        assert!(session.history.is_empty());
+        Ok(())
     }
 
     #[test]
