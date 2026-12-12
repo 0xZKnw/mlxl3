@@ -8,7 +8,7 @@ pub(crate) mod exlr8;
 pub(crate) mod fitq;
 mod q4_dense;
 #[cfg(feature = "mlx")]
-pub(crate) use q4_dense::{Q8, row_batch};
+pub(crate) use q4_dense::{Q8, q4_decode, row_batch};
 #[cfg(feature = "mlx")]
 pub(crate) mod linear;
 #[cfg(feature = "mlx")]
@@ -429,6 +429,13 @@ mod tests;
 pub(crate) fn q4_fast_path() -> bool {
     static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FAST.get_or_init(|| std::env::var("TRELLIS_Q4_REFERENCE").as_deref() != Ok("1"))
+}
+
+/// Roll back both the direct uploads and the single-row head to G6.
+#[cfg(feature = "mlx")]
+pub(crate) fn head_enabled() -> bool {
+    static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FAST.get_or_init(|| std::env::var("TRELLIS_Q4_HEAD").as_deref() != Ok("0"))
 }
 
 mod q4_prefill;

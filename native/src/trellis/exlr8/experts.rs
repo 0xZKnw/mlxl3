@@ -12,6 +12,7 @@ use anyhow::{Context, Result, ensure};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Routing {
     Single,
+    Decode4,
     Group4,
     Segmented16,
     Panel16,
@@ -178,8 +179,14 @@ impl Experts {
     }
 
     pub(crate) fn forward(&self, x: &Array, ids: &Array, scores: &Array) -> Result<Array> {
-        let grouped = self.kernel.fast && x.shape().first().is_some_and(|&n| n >= 16);
-        let mode = if !grouped {
+        let k = &self.kernel;
+        let rows = x.shape().first().copied().unwrap_or(0);
+        let mode = if k.fast
+            && crate::trellis::q4_decode(rows, k.input, k.hidden)
+            && crate::array::is_m5_gpu()?
+        {
+            Routing::Decode4
+        } else if !k.fast || rows < 16 {
             Routing::Single
         } else if crate::trellis::p0_enabled() && crate::array::is_m5_gpu()? {
             if crate::trellis::p1_enabled() {
@@ -220,7 +227,7 @@ impl Experts {
             .context("EXLR8 route count overflow")?;
         let x = rotated(&x.astype(Dtype::Float32)?.mul(&self.input_sign)?)?;
         let (permutation, tiles) = match mode {
-            Routing::Single => (None, None),
+            Routing::Single | Routing::Decode4 => (None, None),
             Routing::Group4 => (Some(ids.reshape(&[routes])?.argsort()?), None),
             Routing::Segmented16 | Routing::Panel16 => {
                 let flat = ids.reshape(&[routes])?.view(Dtype::UInt32)?;
@@ -240,6 +247,17 @@ impl Experts {
                 include_str!("../../../shaders/q4_exlr8_gate_up.metal"),
                 include_str!("../../../shaders/q4_exlr8_down.metal"),
             ),
+            Routing::Decode4 => {
+                let src = include_str!("../../../shaders/q4_exlr8_decode.metal");
+                (
+                    routes,
+                    4,
+                    "q4_exlr8_gate_up_decode4",
+                    "q4_exlr8_down_decode4",
+                    src,
+                    src,
+                )
+            }
             Routing::Group4 => {
                 let src = include_str!("../../../shaders/q4_exlr8_grouped.metal");
                 (
@@ -274,10 +292,10 @@ impl Experts {
                 )
             }
         };
-        let (threads, gu_header, down_header) = if mode == Routing::Panel16 {
-            (128, &k.panel_gu, &k.panel_down)
-        } else {
-            (32, &k.gu, &k.down)
+        let (threads, gu_header, down_header) = match mode {
+            Routing::Panel16 => (128, &k.panel_gu, &k.panel_down),
+            Routing::Decode4 => (32, &k.panel_gu, &k.panel_down),
+            _ => (32, &k.gu, &k.down),
         };
         let gu = metal_kernel(
             gate_name,

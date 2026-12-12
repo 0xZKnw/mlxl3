@@ -254,7 +254,43 @@ impl Matrix {
         let expanded;
         let mut inputs = [v, &self.streams];
         let mut names = ["x", "packed"];
-        let (name, body, grid) = if let Some(grid) = tile
+        let mut threads = [32, 1, 1];
+        let (name, body, grid) = if enabled
+            && crate::trellis::q4_decode(rows, s.input as i32, s.output as i32)
+            && crate::array::is_m5_gpu()?
+        {
+            header.push_str("\n#define G32 0\n#define CHANNELS 4u\n");
+            threads = [32, 2, 1];
+            // Plain8's unit is exactly one. With no output rotation, its row scale
+            // and the final FP16 rounding are the only remaining operations.
+            if s.kind == Kind::Plain8
+                && s.rot_out == 1
+                && self.sign_out.is_none()
+                && s.unit == 1.0
+                && crate::trellis::q4_dense::fused_head(s.input as i32, s.output as i32, x.dtype())
+            {
+                header.push_str("#define FITQ_HEAD_SCALE 1\n");
+                return metal_kernel(
+                    "trellis_q4_fitq_head",
+                    &["x", "packed", "head_scale"],
+                    &["y"],
+                    &header,
+                    crate::trellis::q4_dense::DECODE,
+                    &[v, &self.streams, &self.scale],
+                    &[vec![1, s.output as i32]],
+                    &[Dtype::Float16],
+                    [32, s.output as i32 / 4, 1],
+                    threads,
+                )?
+                .remove(0)
+                .reshape(&shape);
+            }
+            (
+                "trellis_q4_fitq_decode",
+                crate::trellis::q4_dense::DECODE,
+                [32, s.output as i32 / 4, 1],
+            )
+        } else if let Some(grid) = tile
             && crate::array::is_m5_gpu()?
         {
             use crate::trellis::q4_dense;
@@ -309,7 +345,7 @@ impl Matrix {
             &[vec![rows, s.output as i32]],
             &[Dtype::Float32],
             grid,
-            [32, 1, 1],
+            threads,
         )?
         .remove(0)
         .scalar_mul(s.unit)?

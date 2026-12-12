@@ -1,6 +1,9 @@
 {
- "source": "GitHub Actions run 46622388884 (Native Rust checks, origin/main 33428f6a4, 2026-12-01), Kani 0.68.0 on ubuntu-22.04; seconds per harness as printed by kani_ci.py, compilation included; the eight Inkling and Flash Next conversion proofs added 2026-12-03 from PR runs 46956056552 (0xZKnw/mlxl3#250) and 46978174215 (0xZKnw/mlxl3#251), same Kani version and runner; Qwen4 template selection measured on run 48691721167 (PR #282), same Kani version and runner; the nine Qwen4 packed and prefill proofs added 2026-12-11/12 were timed locally with Kani 0.68.0 on Apple M5, compilation included",
+ "source": "GitHub Actions run 46622388884 (Native Rust checks, origin/main 33428f6a4, 2026-12-01), Kani 0.68.0 on ubuntu-22.04; seconds per harness as printed by kani_ci.py, compilation included; the eight Inkling and Flash Next conversion proofs added 2026-12-03 from PR runs 46956056552 (0xZKnw/mlxl3#250) and 46978174215 (0xZKnw/mlxl3#251), same Kani version and runner; Qwen4 template selection measured on run 48691721167 (PR #282), same Kani version and runner; the twelve Qwen4 packed, prefill, decode and loading proofs added 2026-12-11/12 were timed locally with Kani 0.68.0 on Apple M5, compilation included",
  "seconds": {
+  "trellis::exlr8::checksums::q8_head_chunks_partition_checksum_words": 5.41,
+  "trellis::fitq::proofs::fitq_stream_bank_appends_exactly_the_source_span": 3.80,
+  "trellis::q4_dense::q4_decode_covers_aligned_channels": 5.16,
   "trellis::q4_dense::q4_vectors_fit_projection_budget": 11.40,
   "trellis::q4_prefill::q4_segment_capacity_covers_every_expert": 4.25,
   "trellis::q4_dense::q4_g32_prefill_tiles_cover_matrix_bounds": 3.86,

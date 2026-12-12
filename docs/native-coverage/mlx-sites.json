@@ -4008,14 +4008,17 @@
   },
   "native/src/trellis.rs": {
     ".transpose": 1,
-    "mlx": 5
+    "mlx": 6
   },
   "native/src/trellis/exlr8.rs": {
     ".transpose": 2,
     "mlx": 3
   },
   "native/src/trellis/exlr8/checksums.rs": {
-    "mlx": 4
+    ".slice": 2,
+    ".to_bytes": 4,
+    "Array::from_file": 2,
+    "mlx": 12
   },
   "native/src/trellis/exlr8/experts.rs": {
     ".argsort": 2,
@@ -4029,7 +4032,8 @@
     ".view": 1,
     "Array::from_bytes": 1,
     "Array::from_f32": 1,
-    "array::is_m5_gpu": 1,
+    "array::is_m5_gpu": 2,
+    "shader ../../../shaders/q4_exlr8_decode.metal": 1,
     "shader ../../../shaders/q4_exlr8_down.metal": 1,
     "shader ../../../shaders/q4_exlr8_gate_up.metal": 1,
     "shader ../../../shaders/q4_exlr8_grouped.metal": 1,
@@ -4045,13 +4049,14 @@
   "native/src/trellis/exlr8/experts/tests.rs": {
     ".astype": 1,
     ".exp": 2,
+    ".slice": 5,
     ".sqrt": 1,
     ".sum": 1,
-    ".to_f16_bits": 7,
-    ".to_f32": 10,
+    ".to_f16_bits": 9,
+    ".to_f32": 13,
     "Array::from_bytes": 1,
     "Array::from_f32": 5,
-    "Array::from_i32": 2,
+    "Array::from_i32": 3,
     "Array::from_u32": 2,
     "shader ../../../../shaders/q4_exlr8_pair.h": 1
   },
@@ -4060,7 +4065,7 @@
   },
   "native/src/trellis/fitq.rs": {
     ".to_f32": 1,
-    "mlx": 4
+    "mlx": 5
   },
   "native/src/trellis/fitq/container.rs": {
     ".to_f32": 1,
@@ -4069,24 +4074,26 @@
   "native/src/trellis/fitq/experts.rs": {
     ".argsort": 2,
     ".astype": 11,
-    ".dtype": 3,
+    ".dtype": 4,
     ".hadamard_transform": 2,
     ".item_size": 1,
     ".mul": 2,
     ".pow": 1,
     ".reshape": 7,
-    ".shape": 12,
+    ".shape": 13,
     ".silu": 1,
     ".slice": 2,
     ".sqrt": 2,
     ".sum": 3,
+    ".to_bytes": 1,
     ".to_f32": 6,
     ".view": 1,
     "Array::from_bytes": 2,
     "Array::from_f32": 8,
     "Array::from_i32": 1,
     "Array::from_u32": 7,
-    "Array::zeros_dtype": 2,
+    "Array::read_records": 1,
+    "Array::zeros_dtype": 3,
     "array::is_m5_gpu": 1,
     "array::supports_packed_dflash_q4": 1,
     "array::with_metal_os_for_test": 1,
@@ -4100,10 +4107,10 @@
   },
   "native/src/trellis/fitq/gpu.rs": {
     ".astype": 4,
-    ".dtype": 2,
+    ".dtype": 3,
     ".hadamard_transform": 2,
     ".mul": 3,
-    ".reshape": 8,
+    ".reshape": 9,
     ".scalar_mul": 1,
     ".shape": 9,
     ".take": 2,
@@ -4113,7 +4120,7 @@
     ".view": 3,
     "Array::from_f32": 2,
     "Array::from_u32": 2,
-    "array::is_m5_gpu": 1,
+    "array::is_m5_gpu": 2,
     "shader ../../../shaders/fitq.h": 2,
     "shader ../../../shaders/q4_fitq_dense_tile.metal": 1,
     "shader ../../../shaders/q4_fitq_expand.metal": 1
@@ -4168,18 +4175,21 @@
   },
   "native/src/trellis/q4_dense.rs": {
     ".apply": 2,
-    ".astype": 4,
-    ".dtype": 5,
-    ".reshape": 4,
-    ".shape": 7,
+    ".astype": 6,
+    ".dtype": 8,
+    ".eval": 1,
+    ".reshape": 5,
+    ".shape": 8,
     ".slice": 3,
     ".to_bytes": 6,
+    ".to_f16_bits": 2,
     ".to_f32": 4,
     ".transpose": 1,
     "Array::from_bytes": 2,
-    "Array::from_f32": 2,
-    "array::is_m5_gpu": 1,
-    "mlx": 10,
+    "Array::from_f32": 3,
+    "array::is_m5_gpu": 2,
+    "mlx": 15,
+    "shader ../../shaders/q4_decode_dense.metal": 1,
     "shader ../../shaders/q4_dense_g32_tile.metal": 1,
     "shader ../../shaders/q4_prefill_vectors.metal": 1
   },

@@ -427,6 +427,50 @@ fn qwen4_k2_checkpoint_routed_experts_match_scalar() -> Result<()> {
     }
     let as_bits = |x: Vec<f32>| x.into_iter().map(f32::to_bits).collect::<Vec<_>>();
     let raw = as_bits(raw);
+    // Test the production M=1 entry and the four-column kernel against the
+    // two independently expanded rows, including the final FP16 conversion.
+    for row in 0..2 {
+        let input = x.slice(0, row, row + 1)?;
+        let picks = ids.slice(0, row, row + 1)?;
+        let weights = scores.slice(0, row, row + 1)?;
+        let start = row as usize * H;
+        assert_eq!(
+            as_bits(
+                bank.routed_as(&input, &picks, &weights, Routing::Decode4, Dtype::Float32)?
+                    .to_f32()?
+            ),
+            raw[start..start + H],
+        );
+        assert_eq!(
+            bank.routed_as(&input, &picks, &weights, Routing::Decode4, Dtype::Float16)?
+                .to_f16_bits()?,
+            got[start..start + H],
+        );
+        assert_eq!(
+            bank.forward(&input, &picks, &weights)?.to_f16_bits()?,
+            got[start..start + H]
+        );
+    }
+    let input = x.slice(0, 0, 1)?;
+    let weights = scores.slice(0, 0, 1)?;
+    for picks in [
+        [0, 1, 2, 3, 5, 37, 128, 255],
+        [-1, 256, 255, 0, 37, 0, 37, i32::MAX],
+        [-1; 8],
+    ] {
+        let invalid = picks == [-1; 8];
+        let picks = Array::from_i32(&picks, &[1, 8])?;
+        let baseline = bank
+            .routed_as(&input, &picks, &weights, Routing::Single, Dtype::Float32)?
+            .to_f32()?;
+        let candidate = bank
+            .routed_as(&input, &picks, &weights, Routing::Decode4, Dtype::Float32)?
+            .to_f32()?;
+        assert_eq!(candidate.len(), H);
+        assert!(candidate.iter().all(|v| v.is_finite()));
+        assert_eq!(candidate.iter().all(|&v| v == 0.), invalid);
+        assert_eq!(as_bits(candidate), as_bits(baseline));
+    }
     for mode in [Routing::Group4, Routing::Segmented16, Routing::Panel16] {
         assert_eq!(
             got,

@@ -13,7 +13,7 @@ use std::{
 mod checksums;
 mod qwen4;
 #[cfg(feature = "mlx")]
-pub(crate) use checksums::verify_q8;
+pub(crate) use checksums::{load_q8_head, valid_q8_values, verify_q8};
 #[cfg(feature = "mlx")]
 mod experts;
 #[cfg(feature = "mlx")]
