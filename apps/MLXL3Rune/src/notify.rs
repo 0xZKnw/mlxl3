@@ -8,13 +8,16 @@ type Deliver = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 use std::sync::Arc;
 
+use crate::State;
 use crate::engine::Event;
 use crate::i18n::l;
-use crate::State;
 
 /// What the system answered: allowed, refused, or an error's text.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Answer { Allowed(bool), Failed(String) }
+pub enum Answer {
+    Allowed(bool),
+    Failed(String),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Msg {
@@ -39,15 +42,40 @@ impl Client {
             request: Arc::new(|done| {
                 if !rune_notify::available() {
                     // Outside the app bundle macOS has no permission to give.
-                    return done(Answer::Failed(l("Les notifications ne sont disponibles que dans Trellis Desktop.app.", "Notifications are only available in Trellis Desktop.app.").into()));
+                    return done(Answer::Failed(
+                        l(
+                            "Les notifications ne sont disponibles que dans Trellis Desktop.app.",
+                            "Notifications are only available in Trellis Desktop.app.",
+                        )
+                        .into(),
+                    ));
                 }
-                rune_notify::request_permission(move |p| done(Answer::Allowed(matches!(p, rune_notify::Permission::Allowed | rune_notify::Permission::Provisional))));
+                rune_notify::request_permission(move |p| {
+                    done(Answer::Allowed(matches!(
+                        p,
+                        rune_notify::Permission::Allowed | rune_notify::Permission::Provisional
+                    )))
+                });
             }),
             deliver: Arc::new(|request_id| {
-                let n = rune_notify::Notification::new(format!("generation-{request_id}"), l("Réponse terminée", "Response complete"))
-                    .body(l("Trellis a terminé de générer sa réponse.", "Trellis has finished generating its response."))
-                    .sound(true);
-                if rune_notify::post(&n) { Ok(()) } else { Err(l("La notification n’a pas pu être envoyée.", "The notification could not be sent.").into()) }
+                let n = rune_notify::Notification::new(
+                    format!("generation-{request_id}"),
+                    l("Réponse terminée", "Response complete"),
+                )
+                .body(l(
+                    "Trellis a terminé de générer sa réponse.",
+                    "Trellis has finished generating its response.",
+                ))
+                .sound(true);
+                if rune_notify::post(&n) {
+                    Ok(())
+                } else {
+                    Err(l(
+                        "La notification n’a pas pu être envoyée.",
+                        "The notification could not be sent.",
+                    )
+                    .into())
+                }
             }),
             active: Arc::new(application_is_active),
         }
@@ -65,7 +93,9 @@ fn application_is_active() -> bool {
     }
 }
 #[cfg(not(target_os = "macos"))]
-fn application_is_active() -> bool { true }
+fn application_is_active() -> bool {
+    true
+}
 
 #[derive(Default)]
 pub struct Notifications {
@@ -77,7 +107,9 @@ pub struct Notifications {
 }
 
 impl Notifications {
-    fn client(&mut self) -> Client { self.client.get_or_insert_with(Client::system).clone() }
+    fn client(&mut self) -> Client {
+        self.client.get_or_insert_with(Client::system).clone()
+    }
 }
 
 impl State {
@@ -89,17 +121,25 @@ impl State {
             self.prefs.notify = false;
             return;
         }
-        if self.accel.dry_run { return }
-        let Some(inbox) = self.inbox.clone() else { return };
+        if self.accel.dry_run {
+            return;
+        }
+        let Some(inbox) = self.inbox.clone() else {
+            return;
+        };
         let ticket = self.notifications.ticket;
         let client = self.notifications.client();
-        (client.request)(Box::new(move |answer| inbox.push(Event::Notify(Msg::Permission { ticket, answer }))));
+        (client.request)(Box::new(move |answer| {
+            inbox.push(Event::Notify(Msg::Permission { ticket, answer }))
+        }));
     }
 
     pub fn notify_receive(&mut self, m: Msg) {
         match m {
             Msg::Permission { ticket, answer } => {
-                if ticket != self.notifications.ticket { return }
+                if ticket != self.notifications.ticket {
+                    return;
+                }
                 match answer {
                     Answer::Allowed(allowed) => {
                         self.prefs.notify = allowed;
@@ -119,11 +159,21 @@ impl State {
 
     /// `notifyGenerationFinished`: only in the background, never for a reply the user stopped.
     pub fn notify_generation_finished(&mut self, request_id: &str, cancelled: bool) {
-        if !self.prefs.notify || self.accel.dry_run || cancelled { return }
+        if !self.prefs.notify || self.accel.dry_run || cancelled {
+            return;
+        }
         let client = self.notifications.client();
-        if (client.active)() { return }
-        let (Some(inbox), id) = (self.inbox.clone(), request_id.to_string()) else { return };
-        std::thread::spawn(move || if let Err(e) = (client.deliver)(&id) { inbox.push(Event::Notify(Msg::Delivery(e))) });
+        if (client.active)() {
+            return;
+        }
+        let (Some(inbox), id) = (self.inbox.clone(), request_id.to_string()) else {
+            return;
+        };
+        std::thread::spawn(move || {
+            if let Err(e) = (client.deliver)(&id) {
+                inbox.push(Event::Notify(Msg::Delivery(e)))
+            }
+        });
     }
 }
 
@@ -136,8 +186,14 @@ pub(crate) mod tests {
 
     pub(crate) fn fake(allowed: Answer, active: bool, posted: Arc<Mutex<Vec<String>>>) -> Client {
         Client {
-            request: Arc::new(move |done| { let a = allowed.clone(); std::thread::spawn(move || done(a)); }),
-            deliver: Arc::new(move |id| { posted.lock().unwrap().push(id.to_string()); Ok(()) }),
+            request: Arc::new(move |done| {
+                let a = allowed.clone();
+                std::thread::spawn(move || done(a));
+            }),
+            deliver: Arc::new(move |id| {
+                posted.lock().unwrap().push(id.to_string());
+                Ok(())
+            }),
             active: Arc::new(move || active),
         }
     }
@@ -146,7 +202,9 @@ pub(crate) mod tests {
         let start = Instant::now();
         while !until(s) {
             assert!(start.elapsed() < Duration::from_secs(5));
-            for e in s.inbox.as_ref().unwrap().drain() { s.apply(e) }
+            for e in s.inbox.as_ref().unwrap().drain() {
+                s.apply(e)
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -161,19 +219,35 @@ pub(crate) mod tests {
         assert!(!s.prefs.notify, "nothing is on before macOS answers");
         pump(&mut s, |s| s.notifications.status.is_some());
         assert!(!s.prefs.notify);
-        assert_eq!(s.notifications.status.as_deref(), Some(l("Autorise les notifications de Trellis dans les Réglages Système de macOS.", "Allow Trellis notifications in macOS System Settings.")));
+        assert_eq!(
+            s.notifications.status.as_deref(),
+            Some(l(
+                "Autorise les notifications de Trellis dans les Réglages Système de macOS.",
+                "Allow Trellis notifications in macOS System Settings."
+            ))
+        );
         // Allowed: on. A late answer to an older request is ignored.
         s.notifications.client = Some(fake(Answer::Allowed(true), false, posted.clone()));
         s.set_completion_notifications(true);
         pump(&mut s, |s| s.prefs.notify);
         assert_eq!(s.notifications.status, None);
-        s.notify_receive(Msg::Permission { ticket: s.notifications.ticket - 1, answer: Answer::Allowed(false) });
+        s.notify_receive(Msg::Permission {
+            ticket: s.notifications.ticket - 1,
+            answer: Answer::Allowed(false),
+        });
         assert!(s.prefs.notify);
         s.notify_generation_finished("r1", true);
         s.notify_generation_finished("r2", false);
         let start = Instant::now();
-        while posted.lock().unwrap().is_empty() { assert!(start.elapsed() < Duration::from_secs(5)); std::thread::sleep(Duration::from_millis(5)) }
-        assert_eq!(*posted.lock().unwrap(), vec!["r2".to_string()], "a stopped reply does not notify");
+        while posted.lock().unwrap().is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5))
+        }
+        assert_eq!(
+            *posted.lock().unwrap(),
+            vec!["r2".to_string()],
+            "a stopped reply does not notify"
+        );
         // In the foreground nothing is posted; turning it off needs no answer.
         s.notifications.client = Some(fake(Answer::Allowed(true), true, posted.clone()));
         s.notify_generation_finished("r3", false);
@@ -186,6 +260,9 @@ pub(crate) mod tests {
         s.notifications.client = Some(fake(Answer::Failed("no bundle".into()), false, posted));
         s.set_completion_notifications(true);
         pump(&mut s, |s| s.notifications.status.is_some());
-        assert_eq!((s.prefs.notify, s.notifications.status.as_deref()), (false, Some("no bundle")));
+        assert_eq!(
+            (s.prefs.notify, s.notifications.status.as_deref()),
+            (false, Some("no bundle"))
+        );
     }
 }

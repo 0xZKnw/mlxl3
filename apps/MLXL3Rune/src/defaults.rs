@@ -18,7 +18,10 @@ unsafe extern "C" {
     fn CFBooleanGetTypeID() -> usize;
 }
 
-pub struct Defaults { obj: Retained<AnyObject>, pub domain: String }
+pub struct Defaults {
+    obj: Retained<AnyObject>,
+    pub domain: String,
+}
 
 impl Defaults {
     /// A suite (`initWithSuiteName:`), or the standard defaults when this process is the
@@ -27,20 +30,30 @@ impl Defaults {
         // SAFETY: Foundation calls with valid objects; the result is retained.
         unsafe {
             let bundle: *mut AnyObject = msg_send![class!(NSBundle), mainBundle];
-            let id: *mut AnyObject = if bundle.is_null() { std::ptr::null_mut() } else { msg_send![bundle, bundleIdentifier] };
+            let id: *mut AnyObject = if bundle.is_null() {
+                std::ptr::null_mut()
+            } else {
+                msg_send![bundle, bundleIdentifier]
+            };
             let obj: Option<Retained<AnyObject>> = if rust_string(id).as_deref() == Some(domain) {
                 msg_send![class!(NSUserDefaults), standardUserDefaults]
             } else {
                 let alloc: Allocated<AnyObject> = msg_send![class!(NSUserDefaults), alloc];
                 msg_send![alloc, initWithSuiteName: &*ns_string(domain)]
             };
-            obj.map(|obj| Defaults { obj, domain: domain.to_string() })
+            obj.map(|obj| Defaults {
+                obj,
+                domain: domain.to_string(),
+            })
         }
     }
 
     /// The app's domain, or `MLXL3_PREFERENCES_DOMAIN`.
     pub fn app() -> Option<Defaults> {
-        let domain = std::env::var("MLXL3_PREFERENCES_DOMAIN").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| APP_DOMAIN.into());
+        let domain = std::env::var("MLXL3_PREFERENCES_DOMAIN")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(|| APP_DOMAIN.into());
         Defaults::open(&domain)
     }
 
@@ -61,30 +74,41 @@ impl Defaults {
     }
 
     /// `object(forKey:) != nil`.
-    pub fn has(&self, key: &str) -> bool { self.object(key).is_some() }
+    pub fn has(&self, key: &str) -> bool {
+        self.object(key).is_some()
+    }
 
     pub fn string(&self, key: &str) -> Option<String> {
         let o = self.object(key)?;
-        if Self::is(o, class!(NSString)) { rust_string(o) } else { None }
+        if Self::is(o, class!(NSString)) {
+            rust_string(o)
+        } else {
+            None
+        }
     }
 
     /// A stored boolean only (`as? NSNumber` that is a CFBoolean).
     pub fn bool(&self, key: &str) -> Option<bool> {
         let o = self.object(key)?;
-        if !Self::is(o, class!(NSNumber)) || !Self::is_bool(o) { return None }
+        if !Self::is(o, class!(NSNumber)) || !Self::is_bool(o) {
+            return None;
+        }
         // SAFETY: an NSNumber.
         Some(unsafe { msg_send![o, boolValue] })
     }
 
     /// `UserDefaults.bool(forKey:)`: false when absent or not a number.
     pub fn flag(&self, key: &str) -> bool {
-        self.object(key).is_some_and(|o| Self::is(o, class!(NSNumber)) && unsafe { msg_send![o, boolValue] })
+        self.object(key)
+            .is_some_and(|o| Self::is(o, class!(NSNumber)) && unsafe { msg_send![o, boolValue] })
     }
 
     /// A stored number that is not a boolean.
     pub fn number(&self, key: &str) -> Option<f64> {
         let o = self.object(key)?;
-        if !Self::is(o, class!(NSNumber)) || Self::is_bool(o) { return None }
+        if !Self::is(o, class!(NSNumber)) || Self::is_bool(o) {
+            return None;
+        }
         // SAFETY: an NSNumber.
         Some(unsafe { msg_send![o, doubleValue] })
     }
@@ -92,19 +116,32 @@ impl Defaults {
     /// `stringArray(forKey:)`: none unless every element is a string.
     pub fn strings(&self, key: &str) -> Option<Vec<String>> {
         let o = self.object(key)?;
-        if !Self::is(o, class!(NSArray)) { return None }
+        if !Self::is(o, class!(NSArray)) {
+            return None;
+        }
         // SAFETY: an NSArray; indices below its count.
         let n: usize = unsafe { msg_send![o, count] };
-        (0..n).map(|i| {
-            let e: *mut AnyObject = unsafe { msg_send![o, objectAtIndex: i] };
-            if Self::is(e, class!(NSString)) { rust_string(e) } else { None }
-        }).collect()
+        (0..n)
+            .map(|i| {
+                let e: *mut AnyObject = unsafe { msg_send![o, objectAtIndex: i] };
+                if Self::is(e, class!(NSString)) {
+                    rust_string(e)
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     /// A dictionary's whole-number values (`[String: Int]`), other entries skipped.
     pub fn int_map(&self, key: &str) -> HashMap<String, i64> {
         let mut out = HashMap::new();
-        let Some(o) = self.object(key).filter(|o| Self::is(*o, class!(NSDictionary))) else { return out };
+        let Some(o) = self
+            .object(key)
+            .filter(|o| Self::is(*o, class!(NSDictionary)))
+        else {
+            return out;
+        };
         // SAFETY: an NSDictionary; its keys array lives while we read it.
         unsafe {
             let keys: *mut AnyObject = msg_send![o, allKeys];
@@ -112,10 +149,20 @@ impl Defaults {
             for i in 0..n {
                 let k: *mut AnyObject = msg_send![keys, objectAtIndex: i];
                 let v: *mut AnyObject = msg_send![o, objectForKey: k];
-                if !Self::is(k, class!(NSString)) || v.is_null() || !Self::is(v, class!(NSNumber)) || Self::is_bool(v) { continue }
+                if !Self::is(k, class!(NSString))
+                    || v.is_null()
+                    || !Self::is(v, class!(NSNumber))
+                    || Self::is_bool(v)
+                {
+                    continue;
+                }
                 let d: f64 = msg_send![v, doubleValue];
-                if d.fract() != 0.0 || !d.is_finite() { continue }
-                if let Some(k) = rust_string(k) { out.insert(k, msg_send![v, longLongValue]); }
+                if d.fract() != 0.0 || !d.is_finite() {
+                    continue;
+                }
+                if let Some(k) = rust_string(k) {
+                    out.insert(k, msg_send![v, longLongValue]);
+                }
             }
         }
         out
@@ -124,27 +171,39 @@ impl Defaults {
     /// `data(forKey:)`.
     pub fn data(&self, key: &str) -> Option<Vec<u8>> {
         let o = self.object(key)?;
-        if !Self::is(o, class!(NSData)) { return None }
+        if !Self::is(o, class!(NSData)) {
+            return None;
+        }
         // SAFETY: an NSData; its bytes live while we copy them.
         unsafe {
             let n: usize = msg_send![o, length];
             let bytes: *const std::ffi::c_void = msg_send![o, bytes];
-            Some(if n == 0 || bytes.is_null() { Vec::new() } else { std::slice::from_raw_parts(bytes.cast::<u8>(), n).to_vec() })
+            Some(if n == 0 || bytes.is_null() {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(bytes.cast::<u8>(), n).to_vec()
+            })
         }
     }
 
     pub fn set_data(&self, key: &str, value: &[u8]) {
         // SAFETY: NSData copies the bytes.
-        let d: Retained<AnyObject> = unsafe { msg_send![class!(NSData), dataWithBytes: value.as_ptr().cast::<std::ffi::c_void>(), length: value.len()] };
+        let d: Retained<AnyObject> = unsafe {
+            msg_send![class!(NSData), dataWithBytes: value.as_ptr().cast::<std::ffi::c_void>(), length: value.len()]
+        };
         self.set(key, &d)
     }
 
     /// `dictionary(forKey:)?[entry]` when it is a stored boolean (`ModelMTPPreference.load`).
     pub fn bool_entry(&self, key: &str, entry: &str) -> Option<bool> {
-        let o = self.object(key).filter(|o| Self::is(*o, class!(NSDictionary)))?;
+        let o = self
+            .object(key)
+            .filter(|o| Self::is(*o, class!(NSDictionary)))?;
         // SAFETY: an NSDictionary.
         let v: *mut AnyObject = unsafe { msg_send![o, objectForKey: &*ns_string(entry)] };
-        if v.is_null() || !Self::is(v, class!(NSNumber)) || !Self::is_bool(v) { return None }
+        if v.is_null() || !Self::is(v, class!(NSNumber)) || !Self::is_bool(v) {
+            return None;
+        }
         Some(unsafe { msg_send![v, boolValue] })
     }
 
@@ -153,7 +212,10 @@ impl Defaults {
     pub fn set_bool_entry(&self, key: &str, entry: &str, value: bool) {
         // SAFETY: a mutable copy of a dictionary, or a new one.
         unsafe {
-            let d: Retained<AnyObject> = match self.object(key).filter(|o| Self::is(*o, class!(NSDictionary))) {
+            let d: Retained<AnyObject> = match self
+                .object(key)
+                .filter(|o| Self::is(*o, class!(NSDictionary)))
+            {
                 Some(o) => msg_send![o, mutableCopy],
                 None => msg_send![class!(NSMutableDictionary), dictionary],
             };
@@ -168,7 +230,9 @@ impl Defaults {
         let _: () = unsafe { msg_send![&*self.obj, setObject: value, forKey: &*ns_string(key)] };
     }
 
-    pub fn set_string(&self, key: &str, value: &str) { self.set(key, &ns_string(value)) }
+    pub fn set_string(&self, key: &str, value: &str) {
+        self.set(key, &ns_string(value))
+    }
 
     pub fn set_bool(&self, key: &str, value: bool) {
         let n: Retained<AnyObject> = unsafe { msg_send![class!(NSNumber), numberWithBool: value] };
@@ -176,7 +240,8 @@ impl Defaults {
     }
 
     pub fn set_f64(&self, key: &str, value: f64) {
-        let n: Retained<AnyObject> = unsafe { msg_send![class!(NSNumber), numberWithDouble: value] };
+        let n: Retained<AnyObject> =
+            unsafe { msg_send![class!(NSNumber), numberWithDouble: value] };
         self.set(key, &n)
     }
 
@@ -184,7 +249,9 @@ impl Defaults {
         // SAFETY: a mutable array of strings.
         unsafe {
             let a: Retained<AnyObject> = msg_send![class!(NSMutableArray), array];
-            for v in values { let _: () = msg_send![&*a, addObject: &*ns_string(v)]; }
+            for v in values {
+                let _: () = msg_send![&*a, addObject: &*ns_string(v)];
+            }
             self.set(key, &a)
         }
     }
@@ -208,12 +275,18 @@ impl Defaults {
     /// Tests only: drops a disposable domain.
     #[cfg(test)]
     pub fn remove_domain(&self) {
-        let _: () = unsafe { msg_send![&*self.obj, removePersistentDomainForName: &*ns_string(&self.domain)] };
+        let _: () = unsafe {
+            msg_send![&*self.obj, removePersistentDomainForName: &*ns_string(&self.domain)]
+        };
         // cfprefsd keeps an empty file behind; only disposable test domains get here.
         assert!(self.domain.starts_with("io.mlxl3.rune."));
         let _: bool = unsafe { msg_send![&*self.obj, synchronize] };
         if let Some(home) = std::env::var_os("HOME") {
-            let _ = std::fs::remove_file(std::path::Path::new(&home).join("Library/Preferences").join(format!("{}.plist", self.domain)));
+            let _ = std::fs::remove_file(
+                std::path::Path::new(&home)
+                    .join("Library/Preferences")
+                    .join(format!("{}.plist", self.domain)),
+            );
         }
     }
 }
@@ -224,12 +297,19 @@ mod tests {
 
     #[test]
     fn values_round_trip_with_the_apps_types() {
-        let d = Defaults::open(&format!("io.mlxl3.rune.test.{}.defaults", std::process::id())).unwrap();
+        let d = Defaults::open(&format!(
+            "io.mlxl3.rune.test.{}.defaults",
+            std::process::id()
+        ))
+        .unwrap();
         d.set_string("s", "Français ✓");
         d.set_bool("b", true);
         d.set_f64("n", 17.0);
         d.set_strings("a", &["/x".into(), "/y é".into()]);
-        d.set_int_map("m", &HashMap::from([("Qwen".into(), 8192), ("LFM".into(), 0)]));
+        d.set_int_map(
+            "m",
+            &HashMap::from([("Qwen".into(), 8192), ("LFM".into(), 0)]),
+        );
         assert_eq!(d.string("s").as_deref(), Some("Français ✓"));
         assert_eq!((d.bool("b"), d.flag("b")), (Some(true), true));
         assert_eq!(d.number("n"), Some(17.0));
@@ -237,9 +317,15 @@ mod tests {
         assert_eq!((d.number("b"), d.bool("n")), (None, None));
         assert_eq!(d.string("n"), None);
         assert_eq!(d.strings("a"), Some(vec!["/x".into(), "/y é".into()]));
-        assert_eq!(d.int_map("m"), HashMap::from([("Qwen".into(), 8192), ("LFM".into(), 0)]));
+        assert_eq!(
+            d.int_map("m"),
+            HashMap::from([("Qwen".into(), 8192), ("LFM".into(), 0)])
+        );
         d.remove("s");
-        assert_eq!((d.string("s"), d.bool("absent"), d.flag("absent")), (None, None, false));
+        assert_eq!(
+            (d.string("s"), d.bool("absent"), d.flag("absent")),
+            (None, None, false)
+        );
         d.set_data("d", b"[{\"k\":1}]");
         assert_eq!(d.data("d").as_deref(), Some(&b"[{\"k\":1}]"[..]));
         assert_eq!((d.data("s"), d.data("n")), (None, None));
@@ -247,11 +333,17 @@ mod tests {
         d.set_int_map("map", &HashMap::from([("other".into(), 3)]));
         d.set_bool_entry("map", "/m", true);
         d.set_bool_entry("map", "/n", false);
-        assert_eq!((d.bool_entry("map", "/m"), d.bool_entry("map", "/n"), d.bool_entry("map", "other")), (Some(true), Some(false), None));
+        assert_eq!(
+            (
+                d.bool_entry("map", "/m"),
+                d.bool_entry("map", "/n"),
+                d.bool_entry("map", "other")
+            ),
+            (Some(true), Some(false), None)
+        );
         assert_eq!(d.int_map("map"), HashMap::from([("other".into(), 3)]));
         d.set_bool_entry("s2", "/m", true);
         assert_eq!(d.bool_entry("s2", "/m"), Some(true));
         d.remove_domain();
     }
 }
-

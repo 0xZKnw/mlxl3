@@ -24,32 +24,56 @@ impl ContextMemory {
     /// `bytes(tokens:)`: each layer allocates whole steps, up to its own maximum; a negative
     /// size makes the estimate infinite.
     pub fn bytes(&self, tokens: i64) -> f64 {
-        if tokens <= 0 { return 0.0 }
-        if self.fixed_bytes < 0 { return f64::INFINITY }
-        self.layers.iter().fold(self.fixed_bytes as f64, |total, layer| {
-            if layer.bytes_per_token < 0 || layer.max_tokens.is_some_and(|m| m < 0) { return f64::INFINITY }
-            let step = layer.step.max(1);
-            let blocks = tokens / step + i64::from(tokens % step != 0);
-            let allocated = blocks as f64 * step as f64;
-            total + allocated.min(layer.max_tokens.map_or(allocated, |m| m as f64)) * layer.bytes_per_token as f64
-        })
+        if tokens <= 0 {
+            return 0.0;
+        }
+        if self.fixed_bytes < 0 {
+            return f64::INFINITY;
+        }
+        self.layers
+            .iter()
+            .fold(self.fixed_bytes as f64, |total, layer| {
+                if layer.bytes_per_token < 0 || layer.max_tokens.is_some_and(|m| m < 0) {
+                    return f64::INFINITY;
+                }
+                let step = layer.step.max(1);
+                let blocks = tokens / step + i64::from(tokens % step != 0);
+                let allocated = blocks as f64 * step as f64;
+                total
+                    + allocated.min(layer.max_tokens.map_or(allocated, |m| m as f64))
+                        * layer.bytes_per_token as f64
+            })
     }
 
     /// `recommendedTokens`: the longest context whose cache (and draft cache) fits what is left
     /// of the physical RAM after a reserve (4 GiB or a quarter, whichever is larger), the
     /// resident model and 512 MiB; none when nothing fits.
     pub fn recommended_tokens(&self, maximum: i64, physical: f64, resident: f64) -> Option<i64> {
-        if maximum <= 0 || !physical.is_finite() || physical <= 0.0 || !resident.is_finite() || resident < 0.0
-            || self.draft_bytes_per_token.is_some_and(|d| d < 0) { return None }
+        if maximum <= 0
+            || !physical.is_finite()
+            || physical <= 0.0
+            || !resident.is_finite()
+            || resident < 0.0
+            || self.draft_bytes_per_token.is_some_and(|d| d < 0)
+        {
+            return None;
+        }
         let reserve = (4.0 * 1_073_741_824.0f64).max(physical * 0.25);
         let budget = physical - reserve - resident - 512.0 * 1_048_576.0;
-        if budget < 0.0 || !self.bytes(1).is_finite() { return None }
+        if budget < 0.0 || !self.bytes(1).is_finite() {
+            return None;
+        }
         let (mut low, mut high) = (0i64, maximum);
         while low < high {
             let delta = high - low;
             let mid = low + delta / 2 + delta % 2;
-            let required = self.bytes(mid) + mid as f64 * self.draft_bytes_per_token.unwrap_or(0) as f64;
-            if required <= budget { low = mid } else { high = mid - 1 }
+            let required =
+                self.bytes(mid) + mid as f64 * self.draft_bytes_per_token.unwrap_or(0) as f64;
+            if required <= budget {
+                low = mid
+            } else {
+                high = mid - 1
+            }
         }
         (low > 0).then_some(low)
     }
@@ -60,7 +84,15 @@ pub fn physical_memory() -> f64 {
     let mut size: u64 = 0;
     let mut len = std::mem::size_of::<u64>();
     // SAFETY: `hw.memsize` is a u64; `len` holds its size.
-    let ok = unsafe { libc::sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut size).cast(), &raw mut len, std::ptr::null_mut(), 0) } == 0;
+    let ok = unsafe {
+        libc::sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            (&raw mut size).cast(),
+            &raw mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == 0;
     if ok { size as f64 } else { 0.0 }
 }
 
@@ -69,7 +101,8 @@ pub fn physical_memory() -> f64 {
 pub fn footprint(pid: u32) -> Option<u64> {
     let mut info: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
     // SAFETY: `info` is a rusage_info_v0, the flavour requested.
-    let r = unsafe { libc::proc_pid_rusage(pid as i32, libc::RUSAGE_INFO_V0, (&raw mut info).cast()) };
+    let r =
+        unsafe { libc::proc_pid_rusage(pid as i32, libc::RUSAGE_INFO_V0, (&raw mut info).cast()) };
     (r == 0).then_some(info.ri_phys_footprint)
 }
 
@@ -78,10 +111,22 @@ mod tests {
     use super::*;
 
     fn profile() -> ContextMemory {
-        ContextMemory { layers: vec![
-            Layer { bytes_per_token: 1000, max_tokens: None, step: 256 },
-            Layer { bytes_per_token: 500, max_tokens: Some(1024), step: 1 },
-        ], fixed_bytes: 10_000, draft_bytes_per_token: None }
+        ContextMemory {
+            layers: vec![
+                Layer {
+                    bytes_per_token: 1000,
+                    max_tokens: None,
+                    step: 256,
+                },
+                Layer {
+                    bytes_per_token: 500,
+                    max_tokens: Some(1024),
+                    step: 1,
+                },
+            ],
+            fixed_bytes: 10_000,
+            draft_bytes_per_token: None,
+        }
     }
 
     /// Differential check against `ContextMemoryProfile.swift`: one line per case of the JSON
@@ -90,11 +135,27 @@ mod tests {
     #[ignore = "needs MLXL3_PROFILE_CASES and the Swift oracle's output to compare"]
     fn print_profile_cases() {
         #[derive(Deserialize)]
-        struct Case { profile: ContextMemory, tokens: Vec<i64>, maximum: i64, physical: f64, resident: f64 }
-        for line in std::fs::read_to_string(std::env::var("MLXL3_PROFILE_CASES").unwrap()).unwrap().lines() {
+        struct Case {
+            profile: ContextMemory,
+            tokens: Vec<i64>,
+            maximum: i64,
+            physical: f64,
+            resident: f64,
+        }
+        for line in std::fs::read_to_string(std::env::var("MLXL3_PROFILE_CASES").unwrap())
+            .unwrap()
+            .lines()
+        {
             let c: Case = serde_json::from_str(line).unwrap();
-            let b: Vec<String> = c.tokens.iter().map(|t| format!("{:?}", c.profile.bytes(*t))).collect();
-            let r = c.profile.recommended_tokens(c.maximum, c.physical, c.resident).map_or("nil".into(), |v| v.to_string());
+            let b: Vec<String> = c
+                .tokens
+                .iter()
+                .map(|t| format!("{:?}", c.profile.bytes(*t)))
+                .collect();
+            let r = c
+                .profile
+                .recommended_tokens(c.maximum, c.physical, c.resident)
+                .map_or("nil".into(), |v| v.to_string());
             println!("PROFILE {} | {r}", b.join(","));
         }
     }
@@ -119,7 +180,10 @@ mod tests {
         let physical = 64.0 * 1_073_741_824.0;
         let resident = 20e9;
         let n = p.recommended_tokens(1 << 20, physical, resident).unwrap();
-        let budget = physical - (4.0 * 1_073_741_824.0f64).max(physical * 0.25) - resident - 512.0 * 1_048_576.0;
+        let budget = physical
+            - (4.0 * 1_073_741_824.0f64).max(physical * 0.25)
+            - resident
+            - 512.0 * 1_048_576.0;
         assert!(p.bytes(n) <= budget);
         assert!(n == 1 << 20 || p.bytes(n + 1) > budget);
         // The model's maximum caps it; no room or bad inputs give none.

@@ -190,29 +190,53 @@ const ALIASES: &[(&str, &str)] = &[
 ];
 
 fn kind(key: &str) -> Option<Glyph> {
-    KINDS.iter().find(|(k, ..)| *k == key).and_then(|&(_, c, rgb)| char::from_u32(c).map(|c| (c, rgb)))
+    KINDS
+        .iter()
+        .find(|(k, ..)| *k == key)
+        .and_then(|&(_, c, rgb)| char::from_u32(c).map(|c| (c, rgb)))
 }
 
 /// `NerdIcons.language`: a fence's language ("rust", "py", "shell-session", "python title=a.py").
 pub fn language(name: Option<&str>) -> Option<Glyph> {
     let raw = name?.trim().to_lowercase();
-    if raw.is_empty() { return None }
-    let key: String = raw.chars().take_while(|c| !c.is_whitespace() && *c != '{' && *c != ',').collect();
-    let key = ALIASES.iter().find(|(a, _)| *a == key).map_or(key.as_str(), |(_, k)| k);
+    if raw.is_empty() {
+        return None;
+    }
+    let key: String = raw
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '{' && *c != ',')
+        .collect();
+    let key = ALIASES
+        .iter()
+        .find(|(a, _)| *a == key)
+        .map_or(key.as_str(), |(_, k)| k);
     kind(key)
 }
 
 /// `NerdIcons.kinds[name]`.
-pub fn named(name: &str) -> Option<Glyph> { kind(name) }
+pub fn named(name: &str) -> Option<Glyph> {
+    kind(name)
+}
 
 /// `NerdIcons.file`: a file name or path's icon, by whole name or extension.
 pub fn file(path: &str) -> Option<Glyph> {
     let trimmed = path.trim_matches(|c| " “”\"'`".contains(c));
     let name = crate::svg::last_path_component(trimmed).to_lowercase();
-    if name.is_empty() { return None }
-    let alias = |k: &str| ALIASES.iter().find(|(a, _)| *a == k).map_or(k.to_string(), |(_, v)| v.to_string());
-    if let Some(whole) = kind(&alias(&name)) { return Some(whole) }
-    if name.ends_with(".lock") || name == "package-lock.json" { return kind("lock") }
+    if name.is_empty() {
+        return None;
+    }
+    let alias = |k: &str| {
+        ALIASES
+            .iter()
+            .find(|(a, _)| *a == k)
+            .map_or(k.to_string(), |(_, v)| v.to_string())
+    };
+    if let Some(whole) = kind(&alias(&name)) {
+        return Some(whole);
+    }
+    if name.ends_with(".lock") || name == "package-lock.json" {
+        return kind("lock");
+    }
     let dot = name.rfind('.')?;
     kind(&alias(&name[dot + 1..]))
 }
@@ -220,7 +244,11 @@ pub fn file(path: &str) -> Option<Glyph> {
 /// The brand colour, darkened by 32 % towards black in the light appearance (as the app).
 pub fn color(rgb: u32, dark: bool) -> [f32; 3] {
     let [r, g, b] = crate::view::components(rgb);
-    if dark { [r, g, b] } else { [r * 0.68, g * 0.68, b * 0.68] }
+    if dark {
+        [r, g, b]
+    } else {
+        [r * 0.68, g * 0.68, b * 0.68]
+    }
 }
 
 #[cfg(test)]
@@ -231,7 +259,10 @@ mod tests {
     fn fences_resolve_through_aliases_and_attributes() {
         assert_eq!(language(Some("rust")), Some(('\u{E68B}', 0xDEA584)));
         assert_eq!(language(Some("rs")), language(Some("rust")));
-        assert_eq!(language(Some(" Python title=a.py")), language(Some("python")));
+        assert_eq!(
+            language(Some(" Python title=a.py")),
+            language(Some("python"))
+        );
         assert_eq!(language(Some("shell-session")), language(Some("shell")));
         assert_eq!(language(Some("unknown")), None);
         assert_eq!(language(Some("")), None);

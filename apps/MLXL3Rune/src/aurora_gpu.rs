@@ -109,80 +109,227 @@ pub(crate) struct Engine {
     pub(crate) halo: Option<(wgpu::BindGroup, Look, [u32; 2])>,
 }
 
-fn texture(device: &wgpu::Device, queue: &wgpu::Queue, size: (usize, usize), format: wgpu::TextureFormat, bytes: &[u8]) -> wgpu::TextureView {
-    let extent = wgpu::Extent3d { width: size.0 as u32, height: size.1 as u32, depth_or_array_layers: 1 };
+fn texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    size: (usize, usize),
+    format: wgpu::TextureFormat,
+    bytes: &[u8],
+) -> wgpu::TextureView {
+    let extent = wgpu::Extent3d {
+        width: size.0 as u32,
+        height: size.1 as u32,
+        depth_or_array_layers: 1,
+    };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("aurora"), size: extent, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
-        format, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[],
+        label: Some("aurora"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
     });
     let texel = bytes.len() / (size.0 * size.1);
     queue.write_texture(
-        wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
         bytes,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((size.0 * texel) as u32), rows_per_image: Some(size.1 as u32) },
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some((size.0 * texel) as u32),
+            rows_per_image: Some(size.1 as u32),
+        },
         extent,
     );
     texture.create_view(&Default::default())
 }
 
 impl Engine {
-    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, key: Option<DeviceKey>) -> Engine {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("aurora"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
-        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
-        let tex = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("aurora"), entries: &[
-            // The vertex stage reads `mode` too (Graphite draws the lower half only).
-            wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
-            entry(1, tex), entry(2, tex),
-            entry(3, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-        ] });
-        let params = device.create_buffer(&wgpu::BufferDescriptor { label: Some("aurora"), size: 32,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let alphabet = texture(device, queue, (ATLAS_W, ATLAS_H), wgpu::TextureFormat::R8Unorm, &aurora::alphabet_atlas());
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: Option<DeviceKey>,
+    ) -> Engine {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("aurora"),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        });
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty,
+            count: None,
+        };
+        let tex = wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("aurora"),
+            entries: &[
+                // The vertex stage reads `mode` too (Graphite draws the lower half only).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                entry(1, tex),
+                entry(2, tex),
+                entry(
+                    3,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+            ],
+        });
+        let params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("aurora"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let alphabet = texture(
+            device,
+            queue,
+            (ATLAS_W, ATLAS_H),
+            wgpu::TextureFormat::R8Unorm,
+            &aurora::alphabet_atlas(),
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-        Engine { key, module, layout, pipelines: HashMap::new(), params, alphabet, sampler, halo: None }
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Engine {
+            key,
+            module,
+            layout,
+            pipelines: HashMap::new(),
+            params,
+            alphabet,
+            sampler,
+            halo: None,
+        }
     }
 
-    pub(crate) fn pipeline(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) -> &wgpu::RenderPipeline {
+    pub(crate) fn pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+    ) -> &wgpu::RenderPipeline {
         let (module, layout) = (&self.module, &self.layout);
         self.pipelines.entry(format).or_insert_with(|| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("aurora"), bind_group_layouts: &[Some(layout)], immediate_size: 32 });
+                label: Some("aurora"),
+                bind_group_layouts: &[Some(layout)],
+                immediate_size: 32,
+            });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("aurora"), layout: Some(&layout),
-                vertex: wgpu::VertexState { module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
-                fragment: Some(wgpu::FragmentState { module, entry_point: Some("fs"), compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL })] }),
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
-                depth_stencil: None, multisample: Default::default(), multiview_mask: None, cache: None,
+                label: Some("aurora"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
             })
         })
     }
 
     /// Recomputes the halo when the view's size in points changes.
-    pub(crate) fn halo_for(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, look: Look, points: [u32; 2]) {
-        if self.halo.as_ref().is_some_and(|(_, l, at)| *l == look && *at == points) { return }
+    pub(crate) fn halo_for(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        look: Look,
+        points: [u32; 2],
+    ) {
+        if self
+            .halo
+            .as_ref()
+            .is_some_and(|(_, l, at)| *l == look && *at == points)
+        {
+            return;
+        }
         // Half a texel per point, like the web port at 1×; the light is smooth and sampled linearly.
         let longest = points[0].max(points[1]).max(1) as f32;
         let scale = (1536.0 / longest).min(0.5);
-        let texels = (((points[0] as f32 * scale).round() as usize).max(1), ((points[1] as f32 * scale).round() as usize).max(1));
+        let texels = (
+            ((points[0] as f32 * scale).round() as usize).max(1),
+            ((points[1] as f32 * scale).round() as usize).max(1),
+        );
         let started = std::time::Instant::now();
         let (w, h) = (points[0] as f32, points[1] as f32);
         let bytes = aurora::halo(w, h, texels, &aurora::frames(look, w, h));
         if std::env::var_os("MLXL3_RUNE_STATS").is_some() {
-            eprintln!("aurora: halo {}x{} texels for {}x{} pt in {:.1} ms", texels.0, texels.1, points[0], points[1], started.elapsed().as_secs_f64() * 1e3);
+            eprintln!(
+                "aurora: halo {}x{} texels for {}x{} pt in {:.1} ms",
+                texels.0,
+                texels.1,
+                points[0],
+                points[1],
+                started.elapsed().as_secs_f64() * 1e3
+            );
         }
-        let view = texture(device, queue, texels, wgpu::TextureFormat::Rgba8Unorm, &bytes);
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("aurora"), layout: &self.layout, entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: self.params.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.alphabet) },
-            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-        ] });
+        let view = texture(
+            device,
+            queue,
+            texels,
+            wgpu::TextureFormat::Rgba8Unorm,
+            &bytes,
+        );
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("aurora"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.alphabet),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
         self.halo = Some((group, look, points));
     }
 }
@@ -203,7 +350,11 @@ pub trait AuroraState {
 /// The light's clock after one frame: it follows the display link's `dt` while animated, each
 /// step at most 50 ms (a window shown again resumes where it stopped), never backwards.
 pub fn step(elapsed: f64, animated: bool, dt: f64) -> f64 {
-    if animated { elapsed + dt.clamp(0.0, 0.05) } else { elapsed }
+    if animated {
+        elapsed + dt.clamp(0.0, 0.05)
+    } else {
+        elapsed
+    }
 }
 
 pub struct Aurora {
@@ -217,34 +368,58 @@ pub struct Aurora {
 }
 
 impl Default for Aurora {
-    fn default() -> Self { Aurora { animate: true, engine: None, playback: Playback::default(), elapsed: 0.0, busy: false, home: Default::default() } }
+    fn default() -> Self {
+        Aurora {
+            animate: true,
+            engine: None,
+            playback: Playback::default(),
+            elapsed: 0.0,
+            busy: false,
+            home: Default::default(),
+        }
+    }
 }
 
 impl<S: AuroraState + 'static> Compositor<S> for Aurora {
-    fn features(&self) -> wgpu::Features { wgpu::Features::IMMEDIATES }
+    fn features(&self) -> wgpu::Features {
+        wgpu::Features::IMMEDIATES
+    }
 
     fn render(&mut self, f: &mut Frame<'_, S>) {
         if self.engine.as_ref().and_then(|e| e.key) != Some(f.device_key()) {
             self.engine = Some(Engine::new(f.device, f.queue, Some(f.device_key())));
         }
         let state = &f.rt.state;
-        let (busy, opacity, animated) = (state.generating(), state.aurora_opacity(), state.animated());
+        let (busy, opacity, animated) =
+            (state.generating(), state.aurora_opacity(), state.animated());
         let (look, tint) = (state.look(), state.tint());
         // Both looks follow the display link, paced by `App::ambient_fps`: a moving texture
         // redraws the frame without rebuilding the app's view.
         self.elapsed = step(self.elapsed, animated, f.dt);
-        if busy != self.busy { self.busy = busy; self.playback.set_generating(busy, self.elapsed) }
+        if busy != self.busy {
+            self.busy = busy;
+            self.playback.set_generating(busy, self.elapsed)
+        }
         // Graphite: the native layer under Rune's draws the texture; Rune only places it, and
         // draws no frame while it moves. The slot paints nothing here, every frame alike.
         if look == Look::GraphiteHome && crate::home_layer::available() {
             self.animate = false;
             match f.effect_slot(SLOT) {
                 Some(slot) => {
-                    let shown = self.home.show(crate::home_layer::HomeLook { rect: slot.rect, scale: slot.scale,
-                        srgb_blend: f.srgb_blend(), tint, opacity, canvas: state.canvas() });
+                    let shown = self.home.show(crate::home_layer::HomeLook {
+                        rect: slot.rect,
+                        scale: slot.scale,
+                        srgb_blend: f.srgb_blend(),
+                        tint,
+                        opacity,
+                        canvas: state.canvas(),
+                    });
                     // No window (headless): the root just went transparent; build the view again
                     // (now with its fill, as `available()` is false) and draw it.
-                    if !shown { f.rt.invalidate(); f.request_redraw() }
+                    if !shown {
+                        f.rt.invalidate();
+                        f.request_redraw()
+                    }
                 }
                 None => self.home.hide(),
             }
@@ -253,17 +428,31 @@ impl<S: AuroraState + 'static> Compositor<S> for Aurora {
         }
         self.home.hide();
         // No slot on screen (Graphite draws nothing behind a conversation): no frames for it.
-        let Some(slot) = f.effect_slot(SLOT) else { self.animate = false; return f.draw_ui() };
+        let Some(slot) = f.effect_slot(SLOT) else {
+            self.animate = false;
+            return f.draw_ui();
+        };
         self.animate = animated;
-        let points = [(slot.rect[2] / slot.scale).round() as u32, (slot.rect[3] / slot.scale).round() as u32];
-        let cells = [points[0] as f32 / aurora::CELL_W, points[1] as f32 / aurora::CELL_H];
+        let points = [
+            (slot.rect[2] / slot.scale).round() as u32,
+            (slot.rect[3] / slot.scale).round() as u32,
+        ];
+        let cells = [
+            points[0] as f32 / aurora::CELL_W,
+            points[1] as f32 / aurora::CELL_H,
+        ];
         let time = self.playback.phase(self.elapsed) as f32;
         let (device, queue) = (f.device, f.queue);
         let engine = self.engine.as_mut().unwrap();
         engine.halo_for(device, queue, look, points);
         let mode = if look == Look::AuroraAscii { 1.0 } else { 0.0 };
         let mut params = [0u8; 32];
-        for (i, v) in [cells[0], cells[1], 0.0, opacity, tint[0], tint[1], tint[2], mode].into_iter().enumerate() {
+        for (i, v) in [
+            cells[0], cells[1], 0.0, opacity, tint[0], tint[1], tint[2], mode,
+        ]
+        .into_iter()
+        .enumerate()
+        {
             params[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes())
         }
         f.write_buffer(&engine.params, 0, &params);
@@ -271,13 +460,27 @@ impl<S: AuroraState + 'static> Compositor<S> for Aurora {
         f.ui.set_fade_stops(f.rt.fade_stops());
         f.ui.prepare(device, queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
-            if site.mark != SLOT { return }
+            if site.mark != SLOT {
+                return;
+            }
             let [x, y, w, h] = site.instance.rect;
-            let place = [x - site.origin[0], y - site.origin[1], w, h, site.size[0] as f32, site.size[1] as f32,
-                if site.srgb_blend { 1.0 } else { 0.0 }, time];
+            let place = [
+                x - site.origin[0],
+                y - site.origin[1],
+                w,
+                h,
+                site.size[0] as f32,
+                site.size[1] as f32,
+                if site.srgb_blend { 1.0 } else { 0.0 },
+                time,
+            ];
             let mut bytes = [0u8; 32];
-            for (i, v) in place.into_iter().enumerate() { bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes()) }
-            let Some((group, _, _)) = engine.halo.as_ref() else { return };
+            for (i, v) in place.into_iter().enumerate() {
+                bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes())
+            }
+            let Some((group, _, _)) = engine.halo.as_ref() else {
+                return;
+            };
             let group = group.clone();
             pass.set_pipeline(engine.pipeline(device, site.format));
             pass.set_bind_group(0, &group, &[]);
@@ -286,16 +489,22 @@ impl<S: AuroraState + 'static> Compositor<S> for Aurora {
         });
     }
 
-    fn release_gpu(&mut self) { self.engine = None }
+    fn release_gpu(&mut self) {
+        self.engine = None
+    }
 
     /// Frames keep coming while the light moves; a still aurora (reduced motion) costs none.
-    fn animating(&self) -> bool { self.animate }
+    fn animating(&self) -> bool {
+        self.animate
+    }
 
     /// Everything goes through `draw_ui` / `draw_with`, and the hook keeps to the scissor Rune
     /// sets for the slot. A frame with the texture on screen never calls `effects_unchanged`,
     /// so it draws whole; a conversation (no slot in Graphite) redraws only what changed, such
     /// as the composer's blinking caret (UI-RUNE-FIX F2).
-    fn partial_frames(&self) -> bool { true }
+    fn partial_frames(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
@@ -305,10 +514,12 @@ mod tests {
     #[test]
     fn the_light_follows_the_display_link_in_bounded_steps() {
         let mut t = 0.0;
-        for _ in 0..60 { t = step(t, true, 1.0 / 60.0) }
+        for _ in 0..60 {
+            t = step(t, true, 1.0 / 60.0)
+        }
         assert!((t - 1.0).abs() < 1e-9, "{t}");
-        assert_eq!(step(1.0, true, 0.5), 1.05);   // window hidden, then shown
-        assert_eq!(step(1.0, true, -0.1), 1.0);   // never backwards
-        assert_eq!(step(1.0, false, 0.5), 1.0);   // still texture
+        assert_eq!(step(1.0, true, 0.5), 1.05); // window hidden, then shown
+        assert_eq!(step(1.0, true, -0.1), 1.0); // never backwards
+        assert_eq!(step(1.0, false, 0.5), 1.0); // still texture
     }
 }
