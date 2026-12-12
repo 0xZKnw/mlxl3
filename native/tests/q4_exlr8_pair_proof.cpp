@@ -25,6 +25,9 @@ uint mulhi(uint, uint);
 float abs(float), exp2(float), rint(float), copysign(float, float), fma(float, float, float);
 #include "../shaders/trellis_packed.h"
 #include "../shaders/q4_exlr8_pair.h"
+// The panel geometry and table index are reachable. Floating-point/Metal
+// vector code is checked separately by the exhaustive physical test.
+#include "../shaders/q4_exlr8_panel.h"
 extern "C" uint nondet_uint();
 extern "C" void __CPROVER_assume(bool);
 extern "C" void __CPROVER_assert(bool, const char*);
@@ -42,6 +45,21 @@ int main() {
                      "first state equals the reference ring reader");
     __CPROVER_assert((both & 65535u) == trellis_state(bytes, o + 8, i, component),
                      "second state equals the reference ring reader");
+    uint group = nondet_uint();
+    __CPROVER_assume(group < 4);
+    uint c = q4_panel_column(group);
+    __CPROVER_assert(c == group * 2 && c + 9 < 16,
+                     "the four groups partition sixteen output columns");
+    Q4Exlr8Window panel = q4_panel_next_column(q4_exlr8_window(c, i));
+    Q4Exlr8Window target = q4_exlr8_window(c+1, i);
+    __CPROVER_assert(panel.first == target.first && panel.next == target.next
+                     && panel.shift == target.shift,
+                     "second column pair uses precisely the next column's reader");
+    uint state = nondet_uint();
+    __CPROVER_assume(state <= 65535u);
+    __CPROVER_assert(q4_panel_lut_index(state) == trellis_bsum(state * 0x83dcd12du)
+                     && q4_panel_lut_index(state) <= 1020u,
+                     "MUL1 index is the scalar unsigned byte sum within the table");
 #ifdef EXLR8_COVER
     __CPROVER_cover(window.shift <= 8);
     __CPROVER_cover(window.shift > 8 && window.next != 0);

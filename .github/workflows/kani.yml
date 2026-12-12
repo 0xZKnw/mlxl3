@@ -81,6 +81,11 @@ jobs:
             "$cbmc" native/tests/q4_exlr8_pair_proof.cpp -DTRELLIS_LAYOUT="$layout" --function main --unwind 17 --unwinding-assertions --bounds-check --pointer-check
           done
           "$cbmc" native/tests/q4_fitq_mpp_proof.cpp --function main --unwind 1 --unwinding-assertions --bounds-check --pointer-check --signed-overflow-check
+          for shape in "4096 2048 5" "4096 2048 6" "2048 4096 4" "2048 4096 5" "2048 8192 4" "2048 8192 5" "2048 8192 6"; do
+            read -r input output code <<< "$shape"
+            "$cbmc" native/tests/q4_fitq_expand_proof.cpp -DIN="${input}u" -DOUT="${output}u" -DCODE="${code}u" \
+              --function main --unwind 5 --unwinding-assertions --bounds-check --pointer-check --unsigned-overflow-check
+          done
       - name: Preserve each proof verdict and log
         if: always()
         uses: actions/upload-artifact@v7

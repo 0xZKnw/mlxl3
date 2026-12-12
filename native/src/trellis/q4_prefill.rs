@@ -11,6 +11,13 @@ pub(crate) fn p0_enabled() -> bool {
     *FAST.get_or_init(|| std::env::var("TRELLIS_Q4_P0").as_deref() != Ok("0"))
 }
 
+/// Only consulted inside the existing P0 M5 paths.
+#[cfg(feature = "mlx")]
+pub(crate) fn p1_enabled() -> bool {
+    static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FAST.get_or_init(|| std::env::var("TRELLIS_Q4_P1").as_deref() != Ok("0"))
+}
+
 // The tile for sorted row r of expert e lives at floor(first/16) + e
 // + floor((r-first)/16). Expert 256 holds the (unsigned) invalid tail.
 #[cfg(any(feature = "mlx", test, kani))]

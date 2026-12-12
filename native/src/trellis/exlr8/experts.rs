@@ -14,6 +14,7 @@ enum Routing {
     Single,
     Group4,
     Segmented16,
+    Panel16,
 }
 
 struct KernelShape {
@@ -23,6 +24,35 @@ struct KernelShape {
     fast: bool,
     gu: String,
     down: String,
+    panel_gu: String,
+    panel_down: String,
+}
+
+// MUL1 indexes this table by the sum of four bytes. Generate it once from the
+// format's two rounding steps (half, then nearest-even E4M3).
+fn panel_header(base: &str) -> String {
+    static LUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let table = LUT.get_or_init(|| {
+        let bits = (0..=1020)
+            .map(|sum| {
+                let raw = half::f16::from_f32(((1024 + sum) as f32).mul_add(
+                    half::f16::from_bits(0x1eee).to_f32(),
+                    half::f16::from_bits(0xc931).to_f32(),
+                ))
+                .to_f32();
+                let exponent = ((raw.abs().to_bits() >> 23) as i32 - 127 - 3).max(-9);
+                let step = 2.0_f32.powi(exponent);
+                let value = ((raw.abs() / step).round_ties_even() * step).copysign(raw);
+                half::f16::from_f32(value).to_bits().to_string()
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("constant ushort q4_mul1_lut[1021] = {{{bits}}};")
+    });
+    format!(
+        "{base}\n{table}\n{}",
+        include_str!("../../../shaders/q4_exlr8_panel.h")
+    )
 }
 
 impl KernelShape {
@@ -36,13 +66,17 @@ impl KernelShape {
                 include_str!("../../../shaders/q4_exlr8_pair.h")
             )
         };
+        let gu = header(input, hidden, 2);
+        let down = header(hidden, input, 3);
         Self {
             input,
             hidden,
             picks,
             fast: !reference,
-            gu: header(input, hidden, 2),
-            down: header(hidden, input, 3),
+            panel_gu: panel_header(&gu),
+            panel_down: panel_header(&down),
+            gu,
+            down,
         }
     }
 }
@@ -148,7 +182,11 @@ impl Experts {
         let mode = if !grouped {
             Routing::Single
         } else if crate::trellis::p0_enabled() && crate::array::is_m5_gpu()? {
-            Routing::Segmented16
+            if crate::trellis::p1_enabled() {
+                Routing::Panel16
+            } else {
+                Routing::Segmented16
+            }
         } else {
             Routing::Group4
         };
@@ -184,7 +222,7 @@ impl Experts {
         let (permutation, tiles) = match mode {
             Routing::Single => (None, None),
             Routing::Group4 => (Some(ids.reshape(&[routes])?.argsort()?), None),
-            Routing::Segmented16 => {
+            Routing::Segmented16 | Routing::Panel16 => {
                 let flat = ids.reshape(&[routes])?.view(Dtype::UInt32)?;
                 let order = flat.argsort()?;
                 let tiles = crate::trellis::route_tiles_16(&flat, &order)?;
@@ -224,12 +262,28 @@ impl Experts {
                     src,
                 )
             }
+            Routing::Panel16 => {
+                let src = include_str!("../../../shaders/q4_exlr8_panel.metal");
+                (
+                    meta.shape()[0],
+                    4,
+                    "q4_exlr8_gate_up_panel16",
+                    "q4_exlr8_down_panel16",
+                    src,
+                    src,
+                )
+            }
+        };
+        let (threads, gu_header, down_header) = if mode == Routing::Panel16 {
+            (128, &k.panel_gu, &k.panel_down)
+        } else {
+            (32, &k.gu, &k.down)
         };
         let gu = metal_kernel(
             gate_name,
             &["x", "ids", "order", "gate", "up", "gs", "us"],
             &["g_out", "u_out"],
-            &k.gu,
+            gu_header,
             gate_body,
             &[
                 &x,
@@ -242,8 +296,8 @@ impl Experts {
             ],
             &[vec![routes, k.hidden], vec![routes, k.hidden]],
             &[Dtype::Float32, Dtype::Float32],
-            [32, k.hidden / columns, blocks],
-            [32, 1, 1],
+            [threads, k.hidden / columns, blocks],
+            [threads, 1, 1],
         )?;
         let [gate, up] = gu.as_slice() else {
             anyhow::bail!("incomplete EXLR8 gate/up outputs")
@@ -277,13 +331,13 @@ impl Experts {
             down_name,
             &["x", "ids", "order", "packed"],
             &["result"],
-            &k.down,
+            down_header,
             down_body,
             &[&mid, meta, order, &self.weights[2]],
             &[vec![routes, k.input]],
             &[Dtype::Float32],
-            [32, k.input / columns, blocks],
-            [32, 1, 1],
+            [threads, k.input / columns, blocks],
+            [threads, 1, 1],
         )?
         .pop()
         .context("missing EXLR8 down")?;

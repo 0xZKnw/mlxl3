@@ -230,7 +230,7 @@ fn qwen4_k2_routed_experts_match_independent_scalar() -> Result<()> {
             "routed output {i}: {actual} vs {want}"
         );
     }
-    for mode in [Routing::Group4, Routing::Segmented16] {
+    for mode in [Routing::Group4, Routing::Segmented16, Routing::Panel16] {
         assert_eq!(
             got,
             bank.routed_as(&x, &ids, &scores, mode, Dtype::Float16)?
@@ -271,6 +271,7 @@ fn qwen4_k2_routed_experts_match_independent_scalar() -> Result<()> {
     assert!(scalar.iter().any(|&b| f32::from_bits(b).abs() > 0.0002));
     assert_eq!(scalar, raw(Routing::Group4)?);
     assert_eq!(scalar, raw(Routing::Segmented16)?);
+    assert_eq!(scalar, raw(Routing::Panel16)?);
     assert_eq!(
         bank.forward(&many_x, &many_ids, &many_scores)?
             .to_f16_bits()?,
@@ -426,7 +427,7 @@ fn qwen4_k2_checkpoint_routed_experts_match_scalar() -> Result<()> {
     }
     let as_bits = |x: Vec<f32>| x.into_iter().map(f32::to_bits).collect::<Vec<_>>();
     let raw = as_bits(raw);
-    for mode in [Routing::Group4, Routing::Segmented16] {
+    for mode in [Routing::Group4, Routing::Segmented16, Routing::Panel16] {
         assert_eq!(
             got,
             bank.routed_as(&x, &ids, &scores, mode, Dtype::Float16)?
@@ -461,26 +462,29 @@ fn qwen4_k2_checkpoint_routed_experts_match_scalar() -> Result<()> {
 fn qwen4_k2_p0_mul1_all_states_match_e4m3() -> Result<()> {
     let states = Array::from_u32(&(0..65536).collect::<Vec<_>>(), &[65536])?;
     let mut outputs = metal_kernel(
-        "q4_exlr8_check_mul1_all_states",
+        "q4_exlr8_check_mul1_and_table_all_states",
         &["states"],
-        &["out"],
-        include_str!("../../../../shaders/q4_exlr8_pair.h"),
-        "uint i = thread_position_in_grid.x; out[i] = q4_exlr8_mul1(states[i]);",
+        &["out", "table"],
+        &panel_header(include_str!("../../../../shaders/q4_exlr8_pair.h")),
+        "uint i = thread_position_in_grid.x; out[i] = q4_exlr8_mul1(states[i]); table[i] = float(q4_panel_value(states[i]));",
         &[&states],
-        &[vec![65536]],
-        &[Dtype::Float32],
+        &[vec![65536], vec![65536]],
+        &[Dtype::Float32, Dtype::Float32],
         [65536, 1, 1],
         [128, 1, 1],
     )?;
-    let actual = outputs.remove(0).to_f32()?;
     let expected = codebook();
-    assert_eq!(actual.len(), 65536);
-    for (state, (actual, expected)) in actual.into_iter().zip(expected).enumerate() {
-        assert_eq!(
-            actual.to_bits(),
-            (expected as f32).to_bits(),
-            "state {state}"
-        );
+    assert_eq!(outputs.len(), 2);
+    for output in outputs.drain(..) {
+        let actual = output.to_f32()?;
+        assert_eq!(actual.len(), 65536);
+        for (state, (actual, &expected)) in actual.into_iter().zip(&expected).enumerate() {
+            assert_eq!(
+                actual.to_bits(),
+                (expected as f32).to_bits(),
+                "state {state}"
+            );
+        }
     }
     Ok(())
 }

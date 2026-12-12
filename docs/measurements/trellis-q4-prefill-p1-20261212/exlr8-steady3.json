@@ -1,0 +1,852 @@
+{
+  "mode": "qualify",
+  "status": "complete",
+  "parity": true,
+  "baseline": "p0",
+  "order": "AB",
+  "repeat": 6,
+  "max_tokens": 4,
+  "preset": {
+    "mtp": false,
+    "dspark": false,
+    "dflash2": false,
+    "lookup": false,
+    "prefix_store": false,
+    "prompt_reuse": false,
+    "thinking": false,
+    "temperature": 0,
+    "top_k": 1,
+    "repetition_penalty": 1,
+    "seed": 37,
+    "arm_A_TRELLIS_Q4_REFERENCE": "0",
+    "arm_A_TRELLIS_Q4_P0": "1",
+    "arm_A_TRELLIS_Q4_P1": "0",
+    "arm_B_TRELLIS_Q4_REFERENCE": "0",
+    "arm_B_TRELLIS_Q4_P0": "1",
+    "arm_B_TRELLIS_Q4_P1": "1"
+  },
+  "tokenizer_sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e",
+  "binary_sha256": "af466736983ea5731e0601c86846724d0fce1b52de4fd3b39655ef4a2e9d5ea6",
+  "model_manifest_sha256": "e7f511177c1f4ef3cf353828873992c08a1c4dbe0585a383b683b230c068e457",
+  "runs": [
+    {
+      "arm": "A",
+      "flags": {
+        "TRELLIS_Q4_REFERENCE": "0",
+        "TRELLIS_Q4_P0": "1",
+        "TRELLIS_Q4_P1": "0"
+      },
+      "pair": 0,
+      "serial": 1,
+      "finished": true,
+      "load_wall_seconds": 3.644434457997704,
+      "exit": 0,
+      "power": [
+        {
+          "power": "Now drawing from 'Battery Power'",
+          "battery": "70%; discharging",
+          "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+          "swap": "total = 3072.00M  used = 2098.75M  free = 973.25M  (encrypted)"
+        },
+        {
+          "power": "Now drawing from 'Battery Power'",
+          "battery": "70%; discharging",
+          "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+          "swap": "total = 3072.00M  used = 2042.75M  free = 1029.25M  (encrypted)"
+        }
+      ],
+      "requests": [
+        {
+          "request_id": "01-A-warmup-512-0",
+          "target": 512,
+          "kind": "warmup",
+          "prompt_sha256": "60d6ee179a452dc33e7db7d0d0603b86314e0be71222d2da71e6ddcb1c93bc17",
+          "elapsed_wall": 10.919856874999823,
+          "token_hash": "58a4f791d2e51c03",
+          "generated_ids": [
+            760,
+            17593,
+            369,
+            264
+          ],
+          "answer": "The archive is a",
+          "stop_reason": "max_tokens",
+          "stats": {
+            "prompt_tokens": 512,
+            "evaluated_prompt_tokens": 512,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 4,
+            "decode_tokens": 3,
+            "prefill_tps": 49.84913638379298,
+            "prefill_seconds": 10.270990375,
+            "ttft_seconds": 10.273201208,
+            "end_to_end_ttft_seconds": 10.273229333,
+            "decode_tps": 4.64147147022864,
+            "decode_seconds": 0.6463467499999993
+          },
+          "memory": {
+            "mlx_peak_bytes": 11560017396,
+            "process_footprint_bytes": 11790738336,
+            "process_lifetime_peak_bytes": 12590375840,
+            "mlx_active_bytes": 10823527712,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "01-A-smoke-96-1",
+          "target": 96,
+          "kind": "smoke",
+          "prompt_sha256": "0f13e36c263e9e24458a5c08c89877c3b7e7c01ff5590907b78305fe44f1a9f5",
+          "elapsed_wall": 3.053289040999516,
+          "token_hash": "f457042999546923",
+          "generated_ids": [
+            57590
+          ],
+          "answer": "Paris",
+          "stop_reason": "eos",
+          "stats": {
+            "prompt_tokens": 96,
+            "evaluated_prompt_tokens": 96,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 1,
+            "decode_tokens": 0,
+            "prefill_tps": 32.84030868913169,
+            "prefill_seconds": 2.923236834,
+            "ttft_seconds": 2.925345042,
+            "end_to_end_ttft_seconds": 2.9253711669999998,
+            "decode_tps": 0,
+            "decode_seconds": 0.12765820800000016
+          },
+          "memory": {
+            "mlx_peak_bytes": 11060292188,
+            "process_footprint_bytes": 11726398392,
+            "process_lifetime_peak_bytes": 12590375840,
+            "mlx_active_bytes": 10789446994,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "01-A-timed-512-2",
+          "target": 512,
+          "kind": "timed",
+          "prompt_sha256": "b21e69eeb6a6fea9c97b42957be1fb6694529447e5724fe185530568dc890f41",
+          "elapsed_wall": 10.578569334000349,
+          "token_hash": "58a4f791d2e51c03",
+          "generated_ids": [
+            760,
+            17593,
+            369,
+            264
+          ],
+          "answer": "The archive is a",
+          "stop_reason": "max_tokens",
+          "stats": {
+            "prompt_tokens": 512,
+            "evaluated_prompt_tokens": 512,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 4,
+            "decode_tokens": 3,
+            "prefill_tps": 50.08689922450411,
+            "prefill_seconds": 10.222233916,
+            "ttft_seconds": 10.223504208,
+            "end_to_end_ttft_seconds": 10.223512874999999,
+            "decode_tps": 8.457583456966773,
+            "decode_seconds": 0.35471124999999937
+          },
+          "memory": {
+            "mlx_peak_bytes": 11559921224,
+            "process_footprint_bytes": 11788723128,
+            "process_lifetime_peak_bytes": 12678259664,
+            "mlx_active_bytes": 10823445836,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "01-A-timed-512-3",
+          "target": 512,
+          "kind": "timed",
+          "prompt_sha256": "30ddb17c2578be0909dbd2f67c3bec9315d828a24fe56f55bb39da5d60c1dcf9",
+          "elapsed_wall": 10.488138500000787,
+          "token_hash": "58a4f791d2e51c03",
+          "generated_ids": [
+            760,
+            17593,
+            369,
+            264
+          ],
+          "answer": "The archive is a",
+          "stop_reason": "max_tokens",
+          "stats": {
+            "prompt_tokens": 512,
+            "evaluated_prompt_tokens": 512,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 4,
+            "decode_tokens": 3,
+            "prefill_tps": 50.63290012618421,
+            "prefill_seconds": 10.11200225,
+            "ttft_seconds": 10.114341417,
+            "end_to_end_ttft_seconds": 10.114352917,
+            "decode_tps": 8.032692157419165,
+            "decode_seconds": 0.3734737920000004
+          },
+          "memory": {
+            "mlx_peak_bytes": 11559904840,
+            "process_footprint_bytes": 11755135904,
+            "process_lifetime_peak_bytes": 12678259664,
+            "mlx_active_bytes": 10823429452,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "01-A-timed-512-4",
+          "target": 512,
+          "kind": "timed",
+          "prompt_sha256": "c9afc7752ee5d481154335985ea6c8f3b48df0e9345418f1351aeb24d057bbf1",
+          "elapsed_wall": 11.085432791998755,
+          "token_hash": "58a4f791d2e51c03",
+          "generated_ids": [
+            760,
+            17593,
+            369,
+            264
+          ],
+          "answer": "The archive is a",
+          "stop_reason": "max_tokens",
+          "stats": {
+            "prompt_tokens": 512,
+            "evaluated_prompt_tokens": 512,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 4,
+            "decode_tokens": 3,
+            "prefill_tps": 48.076386993787985,
+            "prefill_seconds": 10.64971875,
+            "ttft_seconds": 10.651761375,
+            "end_to_end_ttft_seconds": 10.651768082999999,
+            "decode_tps": 6.9236474582569,
+            "decode_seconds": 0.4332976249999998
+          },
+          "memory": {
+            "mlx_peak_bytes": 11559904840,
+            "process_footprint_bytes": 11712979872,
+            "process_lifetime_peak_bytes": 12678259664,
+            "mlx_active_bytes": 10823429452,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "01-A-timed-512-5",
+          "target": 512,
+          "kind": "timed",
+          "prompt_sha256": "4bea88c79e4d46ede4e1903f0e2e9bc32bf30b931b85ed1269b362510e192eaa",
+          "elapsed_wall": 10.628215582997655,
+          "token_hash": "58a4f791d2e51c03",
+          "generated_ids": [
+            760,
+            17593,
+            369,
+            264
+          ],
+          "answer": "The archive is a",
+          "stop_reason": "max_tokens",
+          "stats": {
+            "prompt_tokens": 512,
+            "evaluated_prompt_tokens": 512,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 4,
+            "decode_tokens": 3,
+            "prefill_tps": 49.82129771927927,
+            "prefill_seconds": 10.2767295,
+            "ttft_seconds": 10.278506709,
+            "end_to_end_ttft_seconds": 10.278512833999999,
+            "decode_tps": 8.588074099334676,
+            "decode_seconds": 0.34932162499999997
+          },
+          "memory": {
+            "mlx_peak_bytes": 11559904840,
+            "process_footprint_bytes": 11807564704,
+            "process_lifetime_peak_bytes": 12678259664,
+            "mlx_active_bytes": 10823429452,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "01-A-timed-512-6",
+          "target": 512,
+          "kind": "timed",
+          "prompt_sha256": "e91b89ebd49fe3b773fcb65ed86032f910720c19d1d3cfc9162afd7da291ea43",
+          "elapsed_wall": 9.470378165999136,
+          "token_hash": "58a4f791d2e51c03",
+          "generated_ids": [
+            760,
+            17593,
+            369,
+            264
+          ],
+          "answer": "The archive is a",
+          "stop_reason": "max_tokens",
+          "stats": {
+            "prompt_tokens": 512,
+            "evaluated_prompt_tokens": 512,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 4,
+            "decode_tokens": 3,
+            "prefill_tps": 56.01902827480811,
+            "prefill_seconds": 9.139751541,
+            "ttft_seconds": 9.142211292,
+            "end_to_end_ttft_seconds": 9.14221925,
+            "decode_tps": 9.14926219800682,
+            "decode_seconds": 0.3278952919999991
+          },
+          "memory": {
+            "mlx_peak_bytes": 11559904840,
+            "process_footprint_bytes": 11788690336,
+            "process_lifetime_peak_bytes": 12678259664,
+            "mlx_active_bytes": 10823429452,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "01-A-timed-512-7",
+          "target": 512,
+          "kind": "timed",
+          "prompt_sha256": "ff2a0ff9101641b150c33eef478e7230e0e45117caeb1681cfbf346443eff4c0",
+          "elapsed_wall": 9.188044124999578,
+          "token_hash": "58a4f791d2e51c03",
+          "generated_ids": [
+            760,
+            17593,
+            369,
+            264
+          ],
+          "answer": "The archive is a",
+          "stop_reason": "max_tokens",
+          "stats": {
+            "prompt_tokens": 512,
+            "evaluated_prompt_tokens": 512,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 4,
+            "decode_tokens": 3,
+            "prefill_tps": 57.75827499881331,
+            "prefill_seconds": 8.864530667,
+            "ttft_seconds": 8.866509959,
+            "end_to_end_ttft_seconds": 8.866517709,
+            "decode_tps": 9.336826007559557,
+            "decode_seconds": 0.3213083329999993
+          },
+          "memory": {
+            "mlx_peak_bytes": 11559904840,
+            "process_footprint_bytes": 11794899896,
+            "process_lifetime_peak_bytes": 12678259664,
+            "mlx_active_bytes": 10823429452,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        }
+      ]
+    },
+    {
+      "arm": "B",
+      "flags": {
+        "TRELLIS_Q4_REFERENCE": "0",
+        "TRELLIS_Q4_P0": "1",
+        "TRELLIS_Q4_P1": "1"
+      },
+      "pair": 0,
+      "serial": 2,
+      "finished": true,
+      "load_wall_seconds": 3.703330749998713,
+      "exit": 0,
+      "power": [
+        {
+          "power": "Now drawing from 'Battery Power'",
+          "battery": "70%; discharging",
+          "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+          "swap": "total = 3072.00M  used = 2042.75M  free = 1029.25M  (encrypted)"
+        },
+        {
+          "power": "Now drawing from 'Battery Power'",
+          "battery": "69%; discharging",
+          "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+          "swap": "total = 3072.00M  used = 2034.75M  free = 1037.25M  (encrypted)"
+        }
+      ],
+      "requests": [
+        {
+          "request_id": "02-B-warmup-512-0",
+          "target": 512,
+          "kind": "warmup",
+          "prompt_sha256": "60d6ee179a452dc33e7db7d0d0603b86314e0be71222d2da71e6ddcb1c93bc17",
+          "elapsed_wall": 6.056043958000373,
+          "token_hash": "58a4f791d2e51c03",
+          "generated_ids": [
+            760,
+            17593,
+            369,
+            264
+          ],
+          "answer": "The archive is a",
+          "stop_reason": "max_tokens",
+          "stats": {
+            "prompt_tokens": 512,
+            "evaluated_prompt_tokens": 512,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 4,
+            "decode_tokens": 3,
+            "prefill_tps": 90.60766063529583,
+            "prefill_seconds": 5.650736333,
+            "ttft_seconds": 5.657234334,
+            "end_to_end_ttft_seconds": 5.657294,
+            "decode_tps": 7.527440663926483,
+            "decode_seconds": 0.39854183300000035
+          },
+          "memory": {
+            "mlx_peak_bytes": 11587788276,
+            "process_footprint_bytes": 11707540624,
+            "process_lifetime_peak_bytes": 12604531856,
+            "mlx_active_bytes": 10823494944,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "02-B-smoke-96-1",
+          "target": 96,
+          "kind": "smoke",
+          "prompt_sha256": "0f13e36c263e9e24458a5c08c89877c3b7e7c01ff5590907b78305fe44f1a9f5",
+          "elapsed_wall": 1.5925632920007047,
+          "token_hash": "f457042999546923",
+          "generated_ids": [
+            57590
+          ],
+          "answer": "Paris",
+          "stop_reason": "eos",
+          "stats": {
+            "prompt_tokens": 96,
+            "evaluated_prompt_tokens": 96,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 1,
+            "decode_tokens": 0,
+            "prefill_tps": 65.48113597471377,
+            "prefill_seconds": 1.466071084,
+            "ttft_seconds": 1.467205833,
+            "end_to_end_ttft_seconds": 1.4672213749999998,
+            "decode_tps": 0,
+            "decode_seconds": 0.12496124999999991
+          },
+          "memory": {
+            "mlx_peak_bytes": 11064512668,
+            "process_footprint_bytes": 11697300624,
+            "process_lifetime_peak_bytes": 12604531856,
+            "mlx_active_bytes": 10788938060,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "02-B-timed-512-2",
+          "target": 512,
+          "kind": "timed",
+          "prompt_sha256": "b21e69eeb6a6fea9c97b42957be1fb6694529447e5724fe185530568dc890f41",
+          "elapsed_wall": 5.319278082999517,
+          "token_hash": "58a4f791d2e51c03",
+          "generated_ids": [
+            760,
+            17593,
+            369,
+            264
+          ],
+          "answer": "The archive is a",
+          "stop_reason": "max_tokens",
+          "stats": {
+            "prompt_tokens": 512,
+            "evaluated_prompt_tokens": 512,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 4,
+            "decode_tokens": 3,
+            "prefill_tps": 104.15707428581834,
+            "prefill_seconds": 4.915652667,
+            "ttft_seconds": 4.917908917,
+            "end_to_end_ttft_seconds": 4.917919708,
+            "decode_tps": 7.480499273456504,
+            "decode_seconds": 0.4010427500000002
+          },
+          "memory": {
+            "mlx_peak_bytes": 11587708488,
+            "process_footprint_bytes": 11792622760,
+            "process_lifetime_peak_bytes": 12675474600,
+            "mlx_active_bytes": 10823445836,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "02-B-timed-512-3",
+          "target": 512,
+          "kind": "timed",
+          "prompt_sha256": "30ddb17c2578be0909dbd2f67c3bec9315d828a24fe56f55bb39da5d60c1dcf9",
+          "elapsed_wall": 5.4067939999986265,
+          "token_hash": "58a4f791d2e51c03",
+          "generated_ids": [
+            760,
+            17593,
+            369,
+            264
+          ],
+          "answer": "The archive is a",
+          "stop_reason": "max_tokens",
+          "stats": {
+            "prompt_tokens": 512,
+            "evaluated_prompt_tokens": 512,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 4,
+            "decode_tokens": 3,
+            "prefill_tps": 102.04108493276661,
+            "prefill_seconds": 5.017586792,
+            "ttft_seconds": 5.021327583000001,
+            "end_to_end_ttft_seconds": 5.0213417080000005,
+            "decode_tps": 7.792921299937203,
+            "decode_seconds": 0.38496474999999997
+          },
+          "memory": {
+            "mlx_peak_bytes": 11587692104,
+            "process_footprint_bytes": 11806401704,
+            "process_lifetime_peak_bytes": 12675474600,
+            "mlx_active_bytes": 10823429452,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "02-B-timed-512-4",
+          "target": 512,
+          "kind": "timed",
+          "prompt_sha256": "c9afc7752ee5d481154335985ea6c8f3b48df0e9345418f1351aeb24d057bbf1",
+          "elapsed_wall": 5.394784375002928,
+          "token_hash": "58a4f791d2e51c03",
+          "generated_ids": [
+            760,
+            17593,
+            369,
+            264
+          ],
+          "answer": "The archive is a",
+          "stop_reason": "max_tokens",
+          "stats": {
+            "prompt_tokens": 512,
+            "evaluated_prompt_tokens": 512,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 4,
+            "decode_tokens": 3,
+            "prefill_tps": 102.53536548742944,
+            "prefill_seconds": 4.993399083,
+            "ttft_seconds": 4.994897416,
+            "end_to_end_ttft_seconds": 4.994905833,
+            "decode_tps": 7.50804455064411,
+            "decode_seconds": 0.39957141700000065
+          },
+          "memory": {
+            "mlx_peak_bytes": 11587692104,
+            "process_footprint_bytes": 11793720464,
+            "process_lifetime_peak_bytes": 12675474600,
+            "mlx_active_bytes": 10823429452,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "02-B-timed-512-5",
+          "target": 512,
+          "kind": "timed",
+          "prompt_sha256": "4bea88c79e4d46ede4e1903f0e2e9bc32bf30b931b85ed1269b362510e192eaa",
+          "elapsed_wall": 5.588886042001832,
+          "token_hash": "58a4f791d2e51c03",
+          "generated_ids": [
+            760,
+            17593,
+            369,
+            264
+          ],
+          "answer": "The archive is a",
+          "stop_reason": "max_tokens",
+          "stats": {
+            "prompt_tokens": 512,
+            "evaluated_prompt_tokens": 512,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 4,
+            "decode_tokens": 3,
+            "prefill_tps": 99.11065767202321,
+            "prefill_seconds": 5.165942917,
+            "ttft_seconds": 5.170736333,
+            "end_to_end_ttft_seconds": 5.170750625,
+            "decode_tps": 7.181628669954081,
+            "decode_seconds": 0.41773254200000043
+          },
+          "memory": {
+            "mlx_peak_bytes": 11587692104,
+            "process_footprint_bytes": 11802092736,
+            "process_lifetime_peak_bytes": 12675474600,
+            "mlx_active_bytes": 10823429452,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "02-B-timed-512-6",
+          "target": 512,
+          "kind": "timed",
+          "prompt_sha256": "e91b89ebd49fe3b773fcb65ed86032f910720c19d1d3cfc9162afd7da291ea43",
+          "elapsed_wall": 5.447300749998249,
+          "token_hash": "58a4f791d2e51c03",
+          "generated_ids": [
+            760,
+            17593,
+            369,
+            264
+          ],
+          "answer": "The archive is a",
+          "stop_reason": "max_tokens",
+          "stats": {
+            "prompt_tokens": 512,
+            "evaluated_prompt_tokens": 512,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 4,
+            "decode_tokens": 3,
+            "prefill_tps": 101.09446606523358,
+            "prefill_seconds": 5.06457,
+            "ttft_seconds": 5.065985125,
+            "end_to_end_ttft_seconds": 5.06599375,
+            "decode_tps": 7.875000123046884,
+            "decode_seconds": 0.3809523749999997
+          },
+          "memory": {
+            "mlx_peak_bytes": 11587692104,
+            "process_footprint_bytes": 11792639144,
+            "process_lifetime_peak_bytes": 12675474600,
+            "mlx_active_bytes": 10823429452,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "02-B-timed-512-7",
+          "target": 512,
+          "kind": "timed",
+          "prompt_sha256": "ff2a0ff9101641b150c33eef478e7230e0e45117caeb1681cfbf346443eff4c0",
+          "elapsed_wall": 5.8352387079976324,
+          "token_hash": "58a4f791d2e51c03",
+          "generated_ids": [
+            760,
+            17593,
+            369,
+            264
+          ],
+          "answer": "The archive is a",
+          "stop_reason": "max_tokens",
+          "stats": {
+            "prompt_tokens": 512,
+            "evaluated_prompt_tokens": 512,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 4,
+            "decode_tokens": 3,
+            "prefill_tps": 96.97773712205023,
+            "prefill_seconds": 5.27956225,
+            "ttft_seconds": 5.281894875,
+            "end_to_end_ttft_seconds": 5.281905375,
+            "decode_tps": 5.424717311064405,
+            "decode_seconds": 0.5530242090000002
+          },
+          "memory": {
+            "mlx_peak_bytes": 11587692104,
+            "process_footprint_bytes": 11806336192,
+            "process_lifetime_peak_bytes": 12675474600,
+            "mlx_active_bytes": 10823413068,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        }
+      ]
+    }
+  ],
+  "metrics": {
+    "prefill_tps": {
+      "A": [
+        50.08689922450411,
+        50.63290012618421,
+        48.076386993787985,
+        49.82129771927927,
+        56.01902827480811,
+        57.75827499881331
+      ],
+      "B": [
+        104.15707428581834,
+        102.04108493276661,
+        102.53536548742944,
+        99.11065767202321,
+        101.09446606523358,
+        96.97773712205023
+      ],
+      "median_A": 50.35989967534416,
+      "median_B": 101.56777549900009,
+      "paired_pct": [
+        107.95272995230931,
+        101.53118758448771,
+        113.27593835343363,
+        98.93230848876607,
+        80.46451211060368,
+        67.90275873724192
+      ],
+      "median_paired_pct": 100.2317480366269
+    },
+    "prefill_seconds": {
+      "A": [
+        10.222233916,
+        10.11200225,
+        10.64971875,
+        10.2767295,
+        9.139751541,
+        8.864530667
+      ],
+      "B": [
+        4.915652667,
+        5.017586792,
+        4.993399083,
+        5.165942917,
+        5.06457,
+        5.27956225
+      ],
+      "median_A": 10.167118083,
+      "median_B": 5.041078396,
+      "paired_pct": [
+        -51.91214848541136,
+        -50.379888493399015,
+        -53.11238540454413,
+        -49.731644517840046,
+        -44.58744335356546,
+        -40.44171712717704
+      ],
+      "median_paired_pct": -50.05576650561953
+    },
+    "ttft_seconds": {
+      "A": [
+        10.223504208,
+        10.114341417,
+        10.651761375,
+        10.278506709,
+        9.142211292,
+        8.866509959
+      ],
+      "B": [
+        4.917908917,
+        5.021327583000001,
+        4.994897416,
+        5.170736333,
+        5.065985125,
+        5.281894875
+      ],
+      "median_A": 10.1689228125,
+      "median_B": 5.043656354,
+      "paired_pct": [
+        -51.89605425944184,
+        -50.35437923263847,
+        -53.10731023581534,
+        -49.69370085177419,
+        -44.586873315506836,
+        -40.42870419788359
+      ],
+      "median_paired_pct": -50.02404004220633
+    },
+    "load_wall_seconds": {
+      "A": [
+        3.644434457997704
+      ],
+      "B": [
+        3.703330749998713
+      ],
+      "median_A": 3.644434457997704,
+      "median_B": 3.703330749998713,
+      "paired_pct": [
+        1.616061221014986
+      ],
+      "median_paired_pct": 1.616061221014986
+    },
+    "mlx_peak_bytes": {
+      "A": [
+        11559921224,
+        11559904840,
+        11559904840,
+        11559904840,
+        11559904840,
+        11559904840
+      ],
+      "B": [
+        11587708488,
+        11587692104,
+        11587692104,
+        11587692104,
+        11587692104,
+        11587692104
+      ],
+      "median_A": 11559904840,
+      "median_B": 11587692104,
+      "paired_pct": [
+        0.24037589410479399,
+        0.24037623479260528,
+        0.24037623479260528,
+        0.24037623479260528,
+        0.24037623479260528,
+        0.24037623479260528
+      ],
+      "median_paired_pct": 0.24037623479260528
+    },
+    "process_footprint_bytes": {
+      "A": [
+        11788723128,
+        11755135904,
+        11712979872,
+        11807564704,
+        11788690336,
+        11794899896
+      ],
+      "B": [
+        11792622760,
+        11806401704,
+        11793720464,
+        11802092736,
+        11792639144,
+        11806336192
+      ],
+      "median_A": 11788706732,
+      "median_B": 11797906600,
+      "paired_pct": [
+        0.033079341652686445,
+        0.43611405617653975,
+        0.6893257982369727,
+        -0.04634290081972914,
+        0.03349657924207605,
+        0.09695966986442706
+      ],
+      "median_paired_pct": 0.06522812455325155
+    },
+    "process_lifetime_peak_bytes": {
+      "A": [
+        12678259664,
+        12678259664,
+        12678259664,
+        12678259664,
+        12678259664,
+        12678259664
+      ],
+      "B": [
+        12675474600,
+        12675474600,
+        12675474600,
+        12675474600,
+        12675474600,
+        12675474600
+      ],
+      "median_A": 12678259664,
+      "median_B": 12675474600,
+      "paired_pct": [
+        -0.021967242143716703,
+        -0.021967242143716703,
+        -0.021967242143716703,
+        -0.021967242143716703,
+        -0.021967242143716703,
+        -0.021967242143716703
+      ],
+      "median_paired_pct": -0.021967242143716703
+    }
+  },
+  "raw_report_sha256": "7683a88f64cf97ac07830f0e7157e95e8c085a11222d7a5a7c6d0836d5b4c0f4"
+}

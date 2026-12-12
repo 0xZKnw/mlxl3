@@ -433,4 +433,4 @@ pub(crate) fn q4_fast_path() -> bool {
 
 mod q4_prefill;
 #[cfg(feature = "mlx")]
-pub(crate) use q4_prefill::{p0_enabled, route_tiles_16};
+pub(crate) use q4_prefill::{p0_enabled, p1_enabled, route_tiles_16};

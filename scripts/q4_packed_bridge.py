@@ -378,7 +378,8 @@ def arm_flags(baseline, arm):
     """Use one independent switch per comparison, irrespective of the parent environment."""
     return {
         "TRELLIS_Q4_REFERENCE": "1" if baseline == "reference" and arm == "A" else "0",
-        "TRELLIS_Q4_P0": "1" if baseline == "packed" and arm == "B" else "0",
+        "TRELLIS_Q4_P0": "1" if baseline == "p0" or (baseline == "packed" and arm == "B") else "0",
+        "TRELLIS_Q4_P1": "1" if baseline == "p0" and arm == "B" else "0",
     }
 
 
@@ -418,10 +419,11 @@ def run_arm(args, tokenizer, arm, serial, pair, run, reference, persist):
                 [("smoke", 96)]
                 if args.mode == "smoke"
                 else [("warmup", max(args.lengths)), ("smoke", 96)]
-                + [("timed", n) for n in args.lengths]
+                + [("timed", n) for n in args.lengths] * args.repeat
             )
             for i, (kind, target) in enumerate(todo):
-                body = prompt(tokenizer, target, kind, pair)
+                repetition = (i - 2) // len(args.lengths) if kind == "timed" else 0
+                body = prompt(tokenizer, target, kind, pair * args.repeat + repetition)
                 req_id = f"{name}-{kind}-{target}-{i}"
                 wire.record("begin", {"request_id": req_id, "kind": kind, "target": target})
                 row = request(
@@ -437,7 +439,7 @@ def run_arm(args, tokenizer, arm, serial, pair, run, reference, persist):
                 row["kind"] = kind
                 run["requests"].append(row)
                 persist()
-                key = (pair, kind, target)
+                key = (pair, kind, target, repetition)
                 s = row["stats"]
                 identity = (
                     row["prompt_sha256"],
@@ -488,9 +490,9 @@ def main():
     p.add_argument("--mode", choices=("smoke", "qualify", "time"), required=True)
     p.add_argument(
         "--baseline",
-        choices=("reference", "packed"),
+        choices=("reference", "packed", "p0"),
         default="reference",
-        help="reference compares the original scalar and packed paths; packed compares packed and P0",
+        help="reference: scalar vs packed, packed: packed vs P0, p0: P0 vs P1",
     )
     p.add_argument(
         "--order", help="A=baseline, B=candidate; each consecutive pair must be AB or BA"
@@ -499,6 +501,13 @@ def main():
         "--lengths",
         default="128,512",
         help="comma-separated target prompt lengths; actual count recorded",
+    )
+    p.add_argument(
+        "--repeat",
+        type=int,
+        default=1,
+        choices=range(1, 17),
+        help="consecutive prompt sets per process, with distinct text and a single warm-up",
     )
     p.add_argument("--tokens", type=int, choices=range(4, 13), default=8)
     p.add_argument("--timeout", type=float, default=300)
@@ -523,6 +532,8 @@ def main():
     ):
         p.error("--lengths must be unique integers in [48,131072]")
     if a.mode == "smoke":
+        if a.repeat != 1:
+            p.error("smoke does not contain measured prompts")
         if a.order not in ("A", "B", "AB", "BA"):
             p.error("smoke order must be A, B, AB or BA")
     elif re.fullmatch("(?:AB|BA)+", a.order) is None or (a.mode == "time" and len(a.order) != 8):
@@ -533,6 +544,7 @@ def main():
         "parity": None if len(a.order) == 1 else False,
         "mode": a.mode,
         "baseline": a.baseline,
+        "repeat": a.repeat,
         "order": a.order,
         "target_prompt_lengths": a.lengths,
         "max_tokens": a.tokens,
@@ -565,6 +577,7 @@ def main():
                 "DYLD_LIBRARY_PATH",
                 "TRELLIS_Q4_REFERENCE",
                 "TRELLIS_Q4_P0",
+                "TRELLIS_Q4_P1",
             )
             if key in os.environ
         },
@@ -619,24 +632,32 @@ def main():
                 pairs = []
                 for i in range(0, len(a.order), 2):
                     rows = {
-                        r["arm"]: next(
-                            q
+                        r["arm"]: [
+                            q["stats"]
                             for q in r["requests"]
                             if q["kind"] == "timed" and q["target"] == target
-                        )
+                        ]
                         for r in report["runs"][i : i + 2]
                     }
-                    baseline = rows["A"]["stats"]
-                    candidate = rows["B"]["stats"]
-                    pairs.append(
-                        {
-                            "pair": i // 2,
-                            "prompt_tokens": baseline["prompt_tokens"],
-                            "prefill_tps_gain_pct": change_pct(baseline, candidate, "prefill_tps"),
-                            "decode_tps_gain_pct": change_pct(baseline, candidate, "decode_tps"),
-                            "ttft_change_pct": change_pct(baseline, candidate, "ttft_seconds"),
-                        }
-                    )
+                    if len(rows["A"]) != a.repeat or len(rows["B"]) != a.repeat:
+                        raise ValueError(f"incomplete comparison at {target}")
+                    for j, (baseline, candidate) in enumerate(
+                        zip(rows["A"], rows["B"], strict=True)
+                    ):
+                        pairs.append(
+                            {
+                                "pair": i // 2,
+                                "repetition": j,
+                                "prompt_tokens": baseline["prompt_tokens"],
+                                "prefill_tps_gain_pct": change_pct(
+                                    baseline, candidate, "prefill_tps"
+                                ),
+                                "decode_tps_gain_pct": change_pct(
+                                    baseline, candidate, "decode_tps"
+                                ),
+                                "ttft_change_pct": change_pct(baseline, candidate, "ttft_seconds"),
+                            }
+                        )
                 summary[str(target)] = {
                     "pairs": pairs,
                     **{
