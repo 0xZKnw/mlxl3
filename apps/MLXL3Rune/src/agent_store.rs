@@ -132,6 +132,7 @@ impl CommandSummary { pub fn is_empty(&self) -> bool { self.commands.is_empty() 
 /// decoder requires them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub struct ProjectState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
@@ -152,13 +153,6 @@ pub struct ProjectState {
     pub unversioned_files: Option<i64>,
 }
 
-impl Default for ProjectState {
-    fn default() -> Self {
-        ProjectState { source: None, baseline: None, original_hashes: BTreeMap::new(), message_checkpoints: None,
-            messages_before_attachment: None, active_command_turn: None, command_receipts: None,
-            permissions: Permissions::default(), skipped_files: 0, unversioned_files: None }
-    }
-}
 
 /// `UUID(uuidString:)`: 8-4-4-4-12 hexadecimal digits, either case.
 pub fn is_uuid(s: &str) -> bool {
@@ -537,7 +531,7 @@ impl Store {
         if before != after {
             let raw = text(&self.git(&["diff", "--name-status", "--no-renames", "-z", &before, &after, "--"])?);
             let fields: Vec<&str> = raw.split('\0').filter(|f| !f.is_empty()).collect();
-            if fields.len() % 2 != 0 || fields.len() > 4 * MAX_FILES { return Err(corrupt()) }
+            if !fields.len().is_multiple_of(2) || fields.len() > 4 * MAX_FILES { return Err(corrupt()) }
             for pair in fields.chunks(2) {
                 if !valid_path(pair[1]) { return Err(corrupt()) }
                 files.push(TurnFile { path: pair[1].into(), added: pair[0] == "A", deleted: pair[0] == "D" });
@@ -998,9 +992,8 @@ impl Store {
         if paths.len() > MAX_FILES { return Err(self::too_large()) }
         for path in paths { write(&self.contents(path, revision)?, path, &staging, None, true, |_| {})? }
         std::fs::write(staging.join(".mlxl3-preview-complete"), revision).map_err(|e| e.to_string())?;
-        if destination.exists() || std::fs::rename(&staging, &destination).is_err() {
-            if std::fs::read_to_string(&marker).ok().as_deref() != Some(revision) { return Err(exists()) }
-        }
+        if (destination.exists() || std::fs::rename(&staging, &destination).is_err())
+            && std::fs::read_to_string(&marker).ok().as_deref() != Some(revision) { return Err(exists()) }
         Ok(destination)
     }
 }

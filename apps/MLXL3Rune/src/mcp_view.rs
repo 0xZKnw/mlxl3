@@ -300,7 +300,7 @@ impl State {
 
 // MARK: - The page
 
-fn field(edit: &TextEdit, key: &str, label: &str, placeholder: &str, mono: bool, single: bool, at: fn(&mut State) -> &mut TextEdit, width: f32, p: &Palette) -> El {
+fn field(edit: &TextEdit, key: &str, label: &str, placeholder: &str, (mono, single, width): (bool, bool, f32), at: fn(&mut State) -> &mut TextEdit, p: &Palette) -> El {
     let ts = if mono { TextStyle::new(12.5, 400.0).family(Family::Named("OpenMono")) } else { style(13.0, 400.0) };
     let mut t = text_input(edit, ts).key(key.to_string()).label(label.to_string()).placeholder(placeholder.to_string(), p.quiet())
         .color(p.ink).w(width).px(10.0).py(6.0).radius(8.0).fill(p.c(0.04)).border(0.5, p.edge()).on_edit(at);
@@ -371,7 +371,7 @@ fn column(s: &State, p: &Palette) -> El {
     }
     let saved = !s.mcp.selected.is_empty();
     let name_field = field(&s.mcp.name, "mcp-name", l("Nom du serveur", "Server name"), l("Un nom unique pour ce serveur", "A unique name for this server"),
-        false, true, |s| &mut s.mcp.name, 280.0, p);
+        (false, true, 280.0), |s| &mut s.mcp.name, p);
     let transport = row().key("mcp-transport").gap(2.0).padding(2.0).radius(8.0).fill(p.c(0.06))
         .child(seg("mcp-https", "HTTPS", remote, |s| s.mcp_set_transport(true), p))
         .child(seg("mcp-local", l("Processus local", "Local process"), !remote, |s| s.mcp_set_transport(false), p));
@@ -381,12 +381,12 @@ fn column(s: &State, p: &Palette) -> El {
         setting(l("Transport", "Transport"), None, None, transport, p),
     ];
     if remote {
-        rows.push(setting("URL", None, None, field(&s.mcp.url, "mcp-url", "URL", "https://…", true, true, |s| &mut s.mcp.url, 360.0, p), p));
+        rows.push(setting("URL", None, None, field(&s.mcp.url, "mcp-url", "URL", "https://…", (true, true, 360.0), |s| &mut s.mcp.url, p), p));
     } else {
         rows.push(setting(l("Exécutable", "Executable"), None, None, field(&s.mcp.command, "mcp-command", l("Exécutable", "Executable"),
-            l("Chemin ou nom de l’exécutable", "Executable path or name"), true, true, |s| &mut s.mcp.command, 360.0, p), p));
+            l("Chemin ou nom de l’exécutable", "Executable path or name"), (true, true, 360.0), |s| &mut s.mcp.command, p), p));
         rows.push(setting(l("Arguments", "Arguments"), Some(l("Un par ligne.", "One per line.")), None, field(&s.mcp.args, "mcp-args", l("Arguments", "Arguments"),
-            l("Arguments : un par ligne", "Arguments: one per line"), true, false, |s| &mut s.mcp.args, 360.0, p), p));
+            l("Arguments : un par ligne", "Arguments: one per line"), (true, false, 360.0), |s| &mut s.mcp.args, p), p));
     }
     let enabled = o.as_ref().and_then(|o| o.get("enabled")).and_then(Value::as_bool).unwrap_or(true);
     rows.push(setting(l("Serveur activé", "Server enabled"), None, None,

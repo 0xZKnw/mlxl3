@@ -101,7 +101,7 @@ pub fn grouped(n: i64) -> String {
     let sep = if crate::i18n::french() { '\u{202F}' } else { ',' };
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(sep) }
+        if i > 0 && (digits.len() - i).is_multiple_of(3) { out.push(sep) }
         out.push(c);
     }
     if n < 0 { format!("-{out}") } else { out }

@@ -243,7 +243,7 @@ pub fn quality_line(metrics: &Value) -> Option<String> {
 
 /// The excluded prefixes typed in Expert mode: one per line or comma separated.
 pub fn exclusions(text: &str) -> Vec<String> {
-    text.split(|c: char| c == ',' || matches!(c, '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}'))
+    text.split([',', '\n', '\r', '\u{0B}', '\u{0C}', '\u{85}', '\u{2028}', '\u{2029}'])
         .map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
 }
 

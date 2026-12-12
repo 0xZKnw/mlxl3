@@ -731,7 +731,7 @@ fn updates(s: &State, p: &Palette) -> El {
         Phase::Failed(m) => m.clone(),
     };
     let mut engine_row = col().w_full().gap(8.0).child(setting(l("Moteur", "Engine"), Some(&engine_detail), None,
-        text(u.engine_version.clone()).font(mono.clone()).color(p.secondary()).selectable(true), p));
+        text(u.engine_version.clone()).font(mono).color(p.secondary()).selectable(true), p));
     if let (Phase::Downloading(_), Some(progress)) = (&u.engine_state, &u.engine_progress) { engine_row = engine_row.child(transfer(progress, p)) }
     let mut page = col().w_full().gap(22.0).child(status);
     if let Some(release) = u.latest.as_ref().filter(|r| u.has_app_update() && !r.notes.trim().is_empty()) {
@@ -747,7 +747,7 @@ fn updates(s: &State, p: &Palette) -> El {
         .child(section(l("Versions", "Versions"), icon::PACKAGE,
             Some(l("L’app et le moteur peuvent être mis à jour séparément. Les téléchargements sont vérifiés avant installation.",
                 "The app and engine can update separately. Downloads are verified before installation.")), vec![
-            setting("Trellis Desktop", Some(l("L’interface.", "The interface.")), None, text(crate::macos::bundle_info("MLXL3ReleaseVersion").unwrap_or_else(|| u.current_version.clone())).font(mono.clone()).color(p.secondary()).selectable(true), p),
+            setting("Trellis Desktop", Some(l("L’interface.", "The interface.")), None, text(crate::macos::bundle_info("MLXL3ReleaseVersion").unwrap_or_else(|| u.current_version.clone())).font(mono).color(p.secondary()).selectable(true), p),
             engine_row,
             setting(l("Canal des mises à jour", "Update channel"), Some(l("Utilise Rechercher pour vérifier les versions du canal choisi.", "Use Search to check versions from the selected channel.")),
                 None, segmented("channel", s.prefs.channel, 150.0, |s, v: Channel| s.set_update_channel(v), p), p),

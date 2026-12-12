@@ -48,8 +48,8 @@ pub struct Item {
 }
 
 impl Item {
-    fn new(id: String, name: String, path: String, kind: Kind, registry_name: Option<String>, download_id: Option<String>,
-        can_remove_files: bool, complete: bool, installation_id: Option<String>) -> Item {
+    fn new(id: String, name: String, path: String, kind: Kind, (registry_name, download_id): (Option<String>, Option<String>),
+        (can_remove_files, complete): (bool, bool), installation_id: Option<String>) -> Item {
         Item { id, name, path, kind, registry_name, download_id, allocated_bytes: 0, reclaimable_bytes: 0, shared_bytes: 0,
             other_owners: Vec::new(), can_remove_files, complete, identity: None, installation_id }
     }
@@ -59,9 +59,9 @@ impl Item {
 pub struct Inventory { pub items: Vec<Item>, pub total_bytes: i64, pub shared_bytes: i64 }
 
 /// Demo scenes: an item as a scan would report it.
-pub fn demo_item(name: &str, path: &str, kind: Kind, registry: Option<&str>, download: Option<&str>, allocated: i64, shared: i64, owners: &[&str]) -> Item {
+pub fn demo_item(name: &str, path: &str, kind: Kind, registry: Option<&str>, download: Option<&str>, (allocated, shared): (i64, i64), owners: &[&str]) -> Item {
     let removable = !matches!(kind, Kind::ExternalModel | Kind::SharedCache);
-    let mut item = Item::new(format!("{kind:?}:{path}"), name.into(), path.into(), kind, registry.map(Into::into), download.map(Into::into), removable, true, None);
+    let mut item = Item::new(format!("{kind:?}:{path}"), name.into(), path.into(), kind, (registry.map(Into::into), download.map(Into::into)), (removable, true), None);
     item.allocated_bytes = allocated;
     item.shared_bytes = shared;
     item.reclaimable_bytes = allocated - shared;
@@ -170,7 +170,7 @@ fn owned_installation(model: &LocalModel, path: &str, root: &str) -> bool {
     let Some(id) = &model.installation_id else {
         // Older hub installations used the repository name and eight hex characters from the download ID.
         if !absent(&receipt) || model.name != last { return false }
-        let Some(suffix) = model.name.split('-').filter(|s| !s.is_empty()).next_back() else { return false };
+        let Some(suffix) = model.name.split('-').rfind(|s| !s.is_empty()) else { return false };
         if suffix.len() != 8 || !model.name.ends_with(&format!("-{suffix}")) || !suffix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { return false }
         #[derive(Deserialize)]
         struct Config { model_type: String }
@@ -270,12 +270,12 @@ impl Inventory {
             let path = resolve(&model.path);
             let owned = valid_root && owned_installation(model, &path, &managed);
             rows.push(Item::new(format!("model:{}", model.name), model.name.clone(), path, if owned { Kind::ManagedModel } else { Kind::ExternalModel },
-                Some(model.name.clone()), None, owned, true, model.installation_id.clone()));
+                (Some(model.name.clone()), None), (owned, true), model.installation_id.clone()));
         }
         if let Some(image) = image_model_path.filter(|p| p.starts_with('/')) {
             let path = resolve(image);
             if Path::new(&path).exists() {
-                rows.push(Item::new(format!("image:{path}"), "Qwen-Image-2.1".into(), path, Kind::ExternalModel, None, None, false, true, None));
+                rows.push(Item::new(format!("image:{path}"), "Qwen-Image-2.1".into(), path, Kind::ExternalModel, (None, None), (false, true), None));
             }
         }
         for row in &rows {
@@ -287,28 +287,27 @@ impl Inventory {
         for repo in &cache_repos {
             let root = format!("{hub}/{repo}");
             if !lstat(&root).is_some_and(|d| mode(&d) == libc::S_IFDIR) { continue }
-            rows.push(Item::new(format!("cache:{repo}"), repo["models--".len()..].replace("--", "/"), root, Kind::SharedCache, None, None, false, true, None));
+            rows.push(Item::new(format!("cache:{repo}"), repo["models--".len()..].replace("--", "/"), root, Kind::SharedCache, (None, None), (false, true), None));
         }
         for job in pending {
             if job.id.len() != 12 || !job.id.bytes().all(|b| b.is_ascii_hexdigit()) { continue }
             let stage = format!("{downloads}/{}", job.id);
             let regular = valid_root && lstat(&downloads).is_some_and(|d| mode(&d) == libc::S_IFDIR)
                 && lstat(&stage).is_some_and(|d| mode(&d) == libc::S_IFDIR);
-            rows.push(Item::new(format!("download:{}", job.id), job.repo.clone(), stage, Kind::PartialDownload, None, Some(job.id.clone()), regular, regular, None));
+            rows.push(Item::new(format!("download:{}", job.id), job.repo.clone(), stage, Kind::PartialDownload, (None, Some(job.id.clone())), (regular, regular), None));
         }
 
         let mut files: HashMap<FileId, StorageFile> = HashMap::new();
         // A symlink into another model must survive removing its owner's folder.
         let mut references: HashMap<String, HashSet<String>> = HashMap::new();
-        for index in 0..rows.len() {
-            let row = rows[index].clone();
+        for row in &mut rows {
             let root_data = lstat(&row.path);
             if !row.complete || !safe_to_scan(&row.path) || !root_data.is_some_and(|d| mode(&d) == libc::S_IFDIR) {
-                rows[index].complete = false;
-                rows[index].can_remove_files = false;
+                row.complete = false;
+                row.can_remove_files = false;
                 continue;
             }
-            rows[index].identity = root_data.map(|d| FileId::of(&d));
+            row.identity = root_data.map(|d| FileId::of(&d));
             let mut complete = true;
             let mut entries = Vec::new();
             walk(&row.path, &mut entries, &mut complete);
@@ -331,8 +330,8 @@ impl Inventory {
                 file.owners.insert(row.id.clone());
                 if direct { file.direct_paths.insert(standardize(&entry)); }
             }
-            rows[index].complete = complete;
-            if !complete { rows[index].can_remove_files = false }
+            row.complete = complete;
+            if !complete { row.can_remove_files = false }
         }
         // Both directions of nesting, same-directory aliases and symlinks from another registration.
         let roots = rows.clone();
@@ -590,13 +589,12 @@ impl State {
     }
 
     fn removal_failed(&mut self, error: String) {
-        if let Some((source, trashed)) = self.storage.trashed.take() && !Path::new(&source).exists() {
-            if std::fs::rename(&trashed, &source).is_err() {
+        if let Some((source, trashed)) = self.storage.trashed.take() && !Path::new(&source).exists()
+            && std::fs::rename(&trashed, &source).is_err() {
                 self.lib.install = Install::Failed(format!("{}{trashed}", l("Échec du retrait. Le dossier reste récupérable dans la Corbeille : ", "Removal failed. The folder can still be recovered from Trash: ")));
                 self.storage.error = match &self.lib.install { Install::Failed(m) => Some(m.clone()), _ => None };
                 return;
             }
-        }
         self.storage.error = Some(error.clone());
         self.lib.install = Install::Failed(error);
     }
@@ -739,7 +737,7 @@ mod tests {
         let mut s = state();
         let m = model("m", "/nowhere/m");
         s.models = vec![m.clone()];
-        s.storage.removing = Some((m, false, demo_item("m", "/nowhere/m", Kind::ExternalModel, Some("m"), None, 0, 0, &[])));
+        s.storage.removing = Some((m, false, demo_item("m", "/nowhere/m", Kind::ExternalModel, Some("m"), None, (0, 0), &[])));
         s.lib.downloading = Some("a/b".into());
         s.apply(Event::Storage(Report::RemovalChecked(Ok(()))));
         assert!(s.storage.unregistering.is_none(), "nothing was removed");
@@ -747,7 +745,7 @@ mod tests {
         assert!(matches!(&s.lib.install, Install::Failed(e) if *e == in_use()));
         // A failed check is the check's message.
         s.lib.downloading = None;
-        s.storage.removing = Some((model("m", "/nowhere/m"), true, demo_item("m", "/nowhere/m", Kind::ManagedModel, Some("m"), None, 0, 0, &[])));
+        s.storage.removing = Some((model("m", "/nowhere/m"), true, demo_item("m", "/nowhere/m", Kind::ManagedModel, Some("m"), None, (0, 0), &[])));
         s.apply(Event::Storage(Report::RemovalChecked(Err("changed".into()))));
         assert_eq!(s.storage.error.as_deref(), Some("changed"));
         assert!(s.storage.trashed.is_none());
@@ -763,7 +761,7 @@ mod tests {
         s.models = vec![m.clone()];
         s.ws.model = Some("m".into());
         s.engine = crate::EngineState::Loading("m".into());
-        s.storage.removing = Some((m, false, demo_item("m", &path, Kind::ExternalModel, Some("m"), None, 0, 0, &[])));
+        s.storage.removing = Some((m, false, demo_item("m", &path, Kind::ExternalModel, Some("m"), None, (0, 0), &[])));
         s.apply(Event::Storage(Report::RemovalChecked(Ok(()))));
         assert_eq!(s.storage.unregistering, Some(false));
         assert!(matches!(s.engine, crate::EngineState::Idle), "the selected model was unloaded");
@@ -810,7 +808,7 @@ mod tests {
     fn discarding_partial_files_follows_its_own_answers() {
         let mut s = state();
         s.lib.pending = vec![PendingDownload { id: "0123456789ab".into(), repo: "a/b".into(), size_bytes: 1, retained_bytes: 1 }];
-        let item = demo_item("a/b", "/nowhere/.downloads/0123456789ab", Kind::PartialDownload, None, Some("0123456789ab"), 10, 0, &[]);
+        let item = demo_item("a/b", "/nowhere/.downloads/0123456789ab", Kind::PartialDownload, None, Some("0123456789ab"), (10, 0), &[]);
         s.storage.inventory = Some(Inventory { items: vec![item.clone()], total_bytes: 10, shared_bytes: 0 });
         s.storage_remove(Removal { item: item.clone(), files: true });
         assert_eq!(s.lib.discarding.as_deref(), Some("0123456789ab"));
@@ -839,7 +837,7 @@ mod tests {
         let mut s = state();
         let m = model("m", "/nowhere/m");
         s.models = vec![m];
-        let item = demo_item("m", "/nowhere/m", Kind::ExternalModel, Some("m"), None, 10, 0, &[]);
+        let item = demo_item("m", "/nowhere/m", Kind::ExternalModel, Some("m"), None, (10, 0), &[]);
         s.storage.inventory = Some(Inventory { items: vec![item.clone()], total_bytes: 10, shared_bytes: 0 });
         s.storage_remove(Removal { item: item.clone(), files: true });
         assert!(s.storage.removing.is_none(), "an external folder's files stay");

@@ -110,8 +110,7 @@ fn a_file_that_cannot_be_read_or_merged_changes_nothing() {
     assert!(s.warning.as_deref().is_some_and(|w| w.starts_with("Import")));
     assert_eq!(s.ws, before);
     // Valid alone, refused merged: 129 drafts in all.
-    let mut theirs = Workspace::default();
-    theirs.conversations = (0..128).map(|i| Conversation::new(format!("t{i}"))).collect();
+    let mut theirs = Workspace { conversations: (0..128).map(|i| Conversation::new(format!("t{i}"))).collect(), ..Workspace::default() };
     theirs.extra.insert("drafts".into(), Value::Array(theirs.conversations.iter().map(|c| json!({"conversationID": c.id, "text": "x", "attachments": []})).collect()));
     std::fs::write(&bad, serde_json::to_vec(&theirs).unwrap()).unwrap();
     s.warning = None;

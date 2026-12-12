@@ -134,7 +134,7 @@ fn int64<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
     let n = serde_json::Number::deserialize(d)?;
     if let Some(v) = n.as_i64() { return Ok(v) }
     match n.as_f64() {
-        Some(f) if f.fract() == 0.0 && f >= -9.223372036854776e18 && f < 9.223372036854776e18 => Ok(f as i64),
+        Some(f) if f.fract() == 0.0 && (-9.223372036854776e18..9.223372036854776e18).contains(&f) => Ok(f as i64),
         _ => Err(serde::de::Error::custom("not an Int64")),
     }
 }

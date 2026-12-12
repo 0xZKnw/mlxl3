@@ -24,7 +24,7 @@ fn swift_oracle() {
         for c in s.bytes().filter(|c| *c != b'=') {
             acc = acc << 6 | table.iter().position(|t| *t == c).unwrap() as u32;
             bits += 6;
-            if bits >= 8 { bits -= 8; out.push((acc >> bits) as u8 & 0xff) }
+            if bits >= 8 { bits -= 8; out.push((acc >> bits) as u8) }
         }
         out
     };
@@ -185,7 +185,7 @@ fn a_run_streams_the_drawing_and_keeps_the_result() {
     let path = image(&t.0, "ok");
     std::fs::remove_file(path.parent().unwrap().join("shown")).unwrap();
     s.svg.style = Style::Photo;
-    assert!(s.svg_accept(&[path.clone()]));
+    assert!(s.svg_accept(std::slice::from_ref(&path)));
     s.svg_run();
     assert_eq!(s.svg.status, "Chargement du modèle…");
     // The status moves on, the drawing is redrawn as shapes complete.
@@ -224,7 +224,7 @@ fn a_run_streams_the_drawing_and_keeps_the_result() {
     assert_eq!(std::fs::read_to_string(path.parent().unwrap().join("cwd")).unwrap(), std::fs::canonicalize(home).unwrap().display().to_string());
     // A new image clears the result; the style decodes greedily by default.
     let other = image(&t.0, "repeat");
-    assert!(s.svg_accept(&[other.clone()]));
+    assert!(s.svg_accept(std::slice::from_ref(&other)));
     assert!(s.svg.result.is_none() && s.svg.result_preview.is_none() && s.svg.live_text.is_empty() && s.svg.generated_tokens == 0);
     s.svg.style = Style::Graphic;
     s.svg_run();
@@ -271,7 +271,7 @@ fn cancel_keeps_what_was_drawn() {
     let t = Temp::new("cancel");
     let mut s = state(&t.0);
     let path = image(&t.0, "pause");
-    assert!(s.svg_accept(&[path.clone()]));
+    assert!(s.svg_accept(std::slice::from_ref(&path)));
     s.svg_run();
     let pid_file = path.parent().unwrap().join("pid");
     pump(&mut s, |s| pid_file.exists() && s.svg.generated_tokens == 41 && s.svg.live_preview.is_some());
@@ -328,7 +328,7 @@ fn accepts_one_image_while_idle() {
         assert!(s.svg_accept(&[t.0.join(name)]), "{name}");
     }
     assert!(!s.svg_accept(&[t.0.join("noext")]) && !s.svg_accept(&[t.0.join(".png")]));
-    assert!(s.svg_accept(&[png.clone()]));
+    assert!(s.svg_accept(std::slice::from_ref(&png)));
     assert_eq!(s.svg.source, Some(png));
     // Without a model, nothing runs.
     s.svg.availability = Availability::Missing;
@@ -499,7 +499,7 @@ fn real_vectorization() {
     assert!(s.svg.executable.is_none() && crate::engine::executable().is_some(), "the app's runtime");
     let image = t.0.join("logo.png");
     std::fs::copy(PathBuf::from(picture), &image).unwrap();
-    assert!(s.svg_accept(&[image.clone()]));
+    assert!(s.svg_accept(std::slice::from_ref(&image)));
     let start = Instant::now();
     s.svg_run();
     let mut last = String::new();

@@ -333,7 +333,7 @@ pub fn normalized_audio(path: &str, ext: &str, dest: impl FnOnce() -> Result<std
         if !(1..=8).contains(&channels) { return Err(l("Audio : 1 à 8 canaux.", "Audio: 1 to 8 channels.").into()) }
         let rate: f64 = msg_send![format, sampleRate];
         let length: i64 = msg_send![&*input, length];
-        if !(length as f64 / rate <= 300.0) {
+        if !matches!((length as f64 / rate).partial_cmp(&300.0),Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)) {
             return Err(l("Un clip audio dure au plus 5 minutes.", "An audio clip is at most five minutes long.").into());
         }
         let file_format: *mut AnyObject = msg_send![&*input, fileFormat];

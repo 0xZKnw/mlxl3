@@ -100,7 +100,7 @@ pub struct Recommended {
     pub choices: &'static [Choice],
 }
 
-const fn rec(id: &'static str, title: &'static str, parameters: &'static str, quantization: &'static str, symbol: &'static str,
+const fn rec(id: &'static str, title: &'static str, (parameters, quantization): (&'static str, &'static str), symbol: &'static str,
     revision: &'static str, preferred_variant: Option<&'static str>, choices: &'static [Choice]) -> Recommended {
     Recommended { id, title, parameters, quantization, format: "EXL3", symbol, revision, preferred_variant, choices }
 }
@@ -109,25 +109,25 @@ const fn ch(id: &'static str, label: &'static str, revision: &'static str) -> Ch
 /// `ModelLibrary.recommendedFamilies`, in the app's order and with its pinned revisions.
 pub static FAMILIES: &[(&str, &[Recommended])] = &[
     ("LFM", &[
-        rec("0xzknw/LFM3-1.7B-Heretic-NX-EXL3-8bpw", "LFM3", "1.7B · Heretic NX", "8 bpw", "waveform.path", "25511dcbc1f7c099509361cf1e2e9de034c56e22", Some(""), &[]),
-        rec("0xzknw/LFM3-1.7B-EXL3-8bpw", "LFM3", "1.7B · Original", "4 · 4.49 · 8 bpw", "waveform.path", "19aa14c461813d7a5abc462bdf2af2d90f7b771f", Some(""), &[
+        rec("0xzknw/LFM3-1.7B-Heretic-NX-EXL3-8bpw", "LFM3", ("1.7B · Heretic NX", "8 bpw"), "waveform.path", "25511dcbc1f7c099509361cf1e2e9de034c56e22", Some(""), &[]),
+        rec("0xzknw/LFM3-1.7B-EXL3-8bpw", "LFM3", ("1.7B · Original", "4 · 4.49 · 8 bpw"), "waveform.path", "19aa14c461813d7a5abc462bdf2af2d90f7b771f", Some(""), &[
             ch("0xzknw/LFM3-1.7B-EXL3-8bpw", "8 bpw", "19aa14c461813d7a5abc462bdf2af2d90f7b771f"),
             ch("0xzknw/LFM3-1.7B-EXL3-4.49bpw", "4.49 bpw", "783640451c6b960b0db8c79b066c9416d3a782dc"),
             ch("0xzknw/LFM3-1.7B-EXL3-4bpw", "4 bpw", "26f5e42026aab68cd0797207f655748fe760c68c"),
         ]),
-        rec("0xzknw/LFM3-VL-2B-EXL3-8bpw", "LFM3-VL", "2B · Vision", "4 · 4.49 · 8 bpw", "photo", "1e634d4bf8d3ede00988c1405121e8030b8bcde6", Some(""), &[
+        rec("0xzknw/LFM3-VL-2B-EXL3-8bpw", "LFM3-VL", ("2B · Vision", "4 · 4.49 · 8 bpw"), "photo", "1e634d4bf8d3ede00988c1405121e8030b8bcde6", Some(""), &[
             ch("0xzknw/LFM3-VL-2B-EXL3-8bpw", "8 bpw", "1e634d4bf8d3ede00988c1405121e8030b8bcde6"),
             ch("0xzknw/LFM3-VL-2B-EXL3-4.49bpw", "4.49 bpw", "00f0e5078ad49f1ca1afabd7459bcaf07ea85cd3"),
             ch("0xzknw/LFM3-VL-2B-EXL3-4bpw", "4 bpw", "112c47cddfa6929d9c266bc45ed0154ed7665fab"),
         ]),
-        rec("0xzknw/LFM2.5-24B-A2B-EXL3-4bpw", "LFM2.5", "24B · A2B", "4 bpw · v2", "waveform.path", "649b501fcc29910453eea313a763b7f7a12f4b41", None, &[]),
+        rec("0xzknw/LFM2.5-24B-A2B-EXL3-4bpw", "LFM2.5", ("24B · A2B", "4 bpw · v2"), "waveform.path", "649b501fcc29910453eea313a763b7f7a12f4b41", None, &[]),
     ]),
     ("Decision", &[
-        rec("0xzknw/d1-2B-EXL3-8bpw", "d1", "2B · Decision · Vision", "8 bpw", "checklist.checked", "0e99f8d8d54789a7dd022814e8844bdf14960d06", Some(""), &[]),
-        rec("0xzknw/d1-Omni-2B-EXL3-8bpw", "d1-Omni", "2B · Decision · Vision · Audio", "8 bpw", "waveform", "54ded3cfde24661248600f19e713e15f935144c9", Some(""), &[]),
+        rec("0xzknw/d1-2B-EXL3-8bpw", "d1", ("2B · Decision · Vision", "8 bpw"), "checklist.checked", "0e99f8d8d54789a7dd022814e8844bdf14960d06", Some(""), &[]),
+        rec("0xzknw/d1-Omni-2B-EXL3-8bpw", "d1-Omni", ("2B · Decision · Vision · Audio", "8 bpw"), "waveform", "54ded3cfde24661248600f19e713e15f935144c9", Some(""), &[]),
     ]),
     ("Qwen", &[
-        rec("Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-12GB", "Qwen4", "35B · A3B", "2.0 bpw v2 · Engram SSD", "sparkle", "9dbd905998147feb5f9ffb3bb1f794cbd6d842a1", Some(""), &[
+        rec("Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-12GB", "Qwen4", ("35B · A3B", "2.0 bpw v2 · Engram SSD"), "sparkle", "9dbd905998147feb5f9ffb3bb1f794cbd6d842a1", Some(""), &[
             ch("Mia-AiLab/Qwen4-35B-A3B-EXL3-v2-12GB", "2.0 bpw · v2", "9dbd905998147feb5f9ffb3bb1f794cbd6d842a1"),
             ch("Mia-AiLab/Qwen4-35B-A3B-EXL3-2.5bpw", "2.5 bpw", "4b07b1e7bfd866da9dfba015050ce1fc77465528"),
             ch("Mia-AiLab/Qwen4-35B-A3B-EXL3-16GB", "16 GB", "7bcdef51fda6862f8fbf13c7f3f2928d0b5c5ad5"),
@@ -135,7 +135,7 @@ pub static FAMILIES: &[(&str, &[Recommended])] = &[
             ch("Mia-AiLab/Qwen4-35B-A3B-EXL3-3.5bpw", "3.5 bpw", "df3d72290f7ea7bacfc71d673806552536b80e21"),
             ch("Mia-AiLab/Qwen4-35B-A3B-EXL3-24GB", "24 GB", "9db95bc0262e15e2eb0d1efe5330fbe5aebd86b1"),
         ]),
-        rec("Mia-AiLab/Cyber-Frost-35B-EXL3-v2-12GB", "Cyber-Frost", "35B · A3B · Qwen4", "2.0 bpw v2 · Engram SSD", "shield.lefthalf.filled", "148b467512ca5fe8b8704c3901cf480af968c8d0", Some(""), &[
+        rec("Mia-AiLab/Cyber-Frost-35B-EXL3-v2-12GB", "Cyber-Frost", ("35B · A3B · Qwen4", "2.0 bpw v2 · Engram SSD"), "shield.lefthalf.filled", "148b467512ca5fe8b8704c3901cf480af968c8d0", Some(""), &[
             ch("Mia-AiLab/Cyber-Frost-35B-EXL3-v2-12GB", "2.0 bpw · v2", "148b467512ca5fe8b8704c3901cf480af968c8d0"),
             ch("Mia-AiLab/Cyber-Frost-35B-EXL3-2.5bpw", "2.5 bpw", "e1fb9eb2832f265483b9be4dab2a3588058ab8e3"),
             ch("Mia-AiLab/Cyber-Frost-35B-EXL3-16GB", "16 GB", "914f7cdc0c3fb365809c3186b3d2234442fe4e6c"),
@@ -143,21 +143,21 @@ pub static FAMILIES: &[(&str, &[Recommended])] = &[
             ch("Mia-AiLab/Cyber-Frost-35B-EXL3-3.5bpw", "3.5 bpw", "297ce0b3b9ee94b34f59fe441c65da8cc33548f6"),
             ch("Mia-AiLab/Cyber-Frost-35B-EXL3-24GB", "24 GB", "a6926b7e733dc832dd752a706078f3545ac72f99"),
         ]),
-        rec("UnstableLlama/Qwen3.6-35B-A3B-exl3-2.49bpw", "Qwen3.6", "35B · A3B", "2.49 bpw", "sparkles", "91a4efc46c1fece6426ece167f127d29d075f392", None, &[]),
-        rec("turboderp/Qwen3.8-27B-exl3", "Qwen3.8", "27B", "2.00 bpw", "square.stack.3d.up", "e5e1f4b37c77641e465e24adf5f44d01bdd48de2", None, &[]),
-        rec("turboderp/Qwen3.8-Flash-Next-exl3", "Qwen3.8", "Flash Next", "2.05 bpw · SSD", "bolt", "65c895314393431c09050b2e04e250836b3a6eb4", None, &[]),
+        rec("UnstableLlama/Qwen3.6-35B-A3B-exl3-2.49bpw", "Qwen3.6", ("35B · A3B", "2.49 bpw"), "sparkles", "91a4efc46c1fece6426ece167f127d29d075f392", None, &[]),
+        rec("turboderp/Qwen3.8-27B-exl3", "Qwen3.8", ("27B", "2.00 bpw"), "square.stack.3d.up", "e5e1f4b37c77641e465e24adf5f44d01bdd48de2", None, &[]),
+        rec("turboderp/Qwen3.8-Flash-Next-exl3", "Qwen3.8", ("Flash Next", "2.05 bpw · SSD"), "bolt", "65c895314393431c09050b2e04e250836b3a6eb4", None, &[]),
     ]),
     ("Inkling", &[
-        rec("0xzknw/Inkling-2-Mini-EXL3-3.33bpw", "Inkling 2 Mini", "26B · A3.4B · Loop", "3.33 bpw · DFlash2 · Vision", "repeat", "deac6c50ece340a4096a0e26f86664ed50cf0274", Some(""), &[]),
+        rec("0xzknw/Inkling-2-Mini-EXL3-3.33bpw", "Inkling 2 Mini", ("26B · A3.4B · Loop", "3.33 bpw · DFlash2 · Vision"), "repeat", "deac6c50ece340a4096a0e26f86664ed50cf0274", Some(""), &[]),
     ]),
     ("MiniCPM", &[
-        rec("0xzknw/MiniCPM5-15B-A2.5B-EXL3-4.55bpw", "MiniCPM5", "15B · A2.5B", "4.55 bpw", "cpu", "abdd8e725185ac63e04c74388adab657aa088679", Some(""), &[]),
+        rec("0xzknw/MiniCPM5-15B-A2.5B-EXL3-4.55bpw", "MiniCPM5", ("15B · A2.5B", "4.55 bpw"), "cpu", "abdd8e725185ac63e04c74388adab657aa088679", Some(""), &[]),
     ]),
     ("QTIP · GLQ · EXLR8 · FITQ", &[
-        Recommended { format: "QTIP", ..rec("relaxml/Llama-2-7b-QTIP-2Bit", "Llama 2", "7B · Base", "2 bpw", "square.stack.3d.up", "392a351a81d19c2af0ab0da9203e641cd8e441f9", Some(""), &[]) },
-        Recommended { format: "GLQ", ..rec("xv0y5ncu/SmolLM2-360M-Instruct-GLQ-trellis-3inst-6bpw", "SmolLM2", "360M · Instruct", "6 bpw · 3inst", "square.stack.3d.up", "533a7d32edc76fb99ea6dcad6beeca08c1c863b4", Some(""), &[]) },
-        Recommended { format: "EXLR8", ..rec("kindlingai/qwen3.8-27b-exlr8-bit235", "Qwen3.8", "27B", "bit235", "square.stack.3d.up", "f107b46b49451e785425f5bc4eee62289b5d5a1e", Some("manifests/exlr8-manifest-bit235.json"), &[]) },
-        Recommended { format: "FITQ", ..rec("needmorevramog/LFM3-1.7B-FITQ-4.0bpw", "LFM3", "1.7B", "4 bpw", "waveform.path", "a2b4aa06efc6cc295d91a09062fb2ba54291fbfc", Some(""), &[]) },
+        Recommended { format: "QTIP", ..rec("relaxml/Llama-2-7b-QTIP-2Bit", "Llama 2", ("7B · Base", "2 bpw"), "square.stack.3d.up", "392a351a81d19c2af0ab0da9203e641cd8e441f9", Some(""), &[]) },
+        Recommended { format: "GLQ", ..rec("xv0y5ncu/SmolLM2-360M-Instruct-GLQ-trellis-3inst-6bpw", "SmolLM2", ("360M · Instruct", "6 bpw · 3inst"), "square.stack.3d.up", "533a7d32edc76fb99ea6dcad6beeca08c1c863b4", Some(""), &[]) },
+        Recommended { format: "EXLR8", ..rec("kindlingai/qwen3.8-27b-exlr8-bit235", "Qwen3.8", ("27B", "bit235"), "square.stack.3d.up", "f107b46b49451e785425f5bc4eee62289b5d5a1e", Some("manifests/exlr8-manifest-bit235.json"), &[]) },
+        Recommended { format: "FITQ", ..rec("needmorevramog/LFM3-1.7B-FITQ-4.0bpw", "LFM3", ("1.7B", "4 bpw"), "waveform.path", "a2b4aa06efc6cc295d91a09062fb2ba54291fbfc", Some(""), &[]) },
     ]),
 ];
 

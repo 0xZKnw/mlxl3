@@ -115,7 +115,7 @@ impl ChatAttachment {
 /// `Data(base64Encoded:)`: standard alphabet, padding required, no whitespace.
 pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let b = text.as_bytes();
-    if b.len() % 4 != 0 { return None }
+    if !b.len().is_multiple_of(4) { return None }
     let value = |c: u8| -> Option<u32> {
         Some(match c { b'A'..=b'Z' => c - b'A', b'a'..=b'z' => c - b'a' + 26, b'0'..=b'9' => c - b'0' + 52, b'+' => 62, b'/' => 63, _ => return None } as u32)
     };
@@ -422,7 +422,7 @@ pub fn decode_text(data: &[u8]) -> Result<String, ImportError> {
 }
 
 fn utf16(payload: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
-    if payload.len() % 2 != 0 { return None }
+    if !payload.len().is_multiple_of(2) { return None }
     let units: Vec<u16> = payload.chunks(2).map(|c| unit([c[0], c[1]])).collect();
     String::from_utf16(&units).ok()
 }

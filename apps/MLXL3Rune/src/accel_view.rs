@@ -140,7 +140,7 @@ pub fn sampling_lock(s: &State, p: &Palette) -> Option<El> {
 
 // MARK: shared pieces
 
-fn toggle(key: &str, title: &str, on: bool, disabled: bool, help: &str, flip: fn(&mut State, bool), p: &Palette, k: &Kit) -> El {
+fn toggle(key: &str, title: &str, on: bool, disabled: bool, help: &str, flip: fn(&mut State, bool), (p, k): (&Palette, &Kit)) -> El {
     let switch = Switch::new(on).label(title.to_string()).hide_label().on_toggle(move |s: &mut State| flip(s, !on)).build(k).key(key.to_string());
     dim(row().w_full().gap(12.0).center_y().help(help.to_string())
         .child(text(title.to_string()).font(style(13.0, 600.0)).color(p.ink).grow(1.0))
@@ -205,7 +205,7 @@ fn mtp_settings(s: &State, p: &Palette, k: &Kit) -> El {
             "Remembered per model. With this engine, MTP uses deterministic decoding and verifies proposals with the target model.")
     };
     let mut c = col().w_full().gap(12.0)
-        .child(toggle("mtp-switch", l("Activer MTP", "Enable MTP"), a.mtp_remembered, s.generating() || !ready, help, |s, on| s.set_mtp_enabled(on), p, k))
+        .child(toggle("mtp-switch", l("Activer MTP", "Enable MTP"), a.mtp_remembered, s.generating() || !ready, help, |s, on| s.set_mtp_enabled(on), (p, k)))
         .child(status("mtp-state", s.mtp_status(), p));
     if a.mtp_downloading { c = c.child(progress(a.mtp_progress.0, a.mtp_progress.1, p, k).key("mtp-progress")) }
     if let Some(error) = &a.mtp_error {
@@ -235,7 +235,7 @@ fn dspark_settings(s: &State, p: &Palette, k: &Kit) -> El {
         .child(toggle("dspark-switch", l("Activer DFlash2", "Enable DFlash2"), a.dspark_enabled || a.dspark_downloading, s.generating(),
             l("Choix mémorisé. Le modèle cible vérifie chaque proposition du brouillon : le texte suit exactement sa loi d'échantillonnage.",
                 "Remembered. The target model verifies every draft proposal, so the text follows its sampling law exactly."),
-            |s, on| s.set_dspark_enabled(on), p, k))
+            |s, on| s.set_dspark_enabled(on), (p, k)))
         .child(status("dspark-state", s.dspark_status(), p));
     if let Some(latest) = s.dspark_latest_text() { c = c.child(small(latest, 11.0, p.secondary()).key("dspark-latest")) }
     if a.dspark_downloading {
@@ -270,7 +270,7 @@ fn dflash_settings(s: &State, p: &Palette, k: &Kit) -> El {
         .child(toggle("dflash-switch", l("Activer DFlash2", "Enable DFlash2"), on, s.generating() || (!on && (!available || !ready)),
             l("Choix mémorisé. DFlash2 utilise le décodage déterministe et vérifie chaque proposition avec le modèle cible.",
                 "Remembered. DFlash2 uses deterministic decoding and verifies every proposal with the target model."),
-            |s, on| s.set_dflash_enabled(on, false), p, k))
+            |s, on| s.set_dflash_enabled(on, false), (p, k)))
         .child(status("dflash-state", s.dflash_status(), p));
     if a.dflash_downloading {
         c = c.child(progress(a.dflash_progress.0, a.dflash_progress.1, p, k).key("dflash-progress"))

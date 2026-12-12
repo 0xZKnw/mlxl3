@@ -1,5 +1,7 @@
 //! The Decision page (`DecisionWorkspaceView` and its parts in `DecisionStudio.swift`).
 
+type SecretToggle = (bool, fn(&mut State));
+
 use rune::tok::TextStyle;
 use rune::{El, Family, Pixels, PopupItem, PopupMenu, ScrollSpec, Span, TextEdit, Tx, col, el, row, text, text_input};
 use rune_kit::{SegmentedControl, Spinner};
@@ -528,7 +530,7 @@ fn server(s: &State, p: &Palette) -> El {
 
 /// `StudioCopyField`: a value shown (or `shown` in its place) or masked when `secret` gives
 /// whether it is revealed and how to flip it; Copy always copies `value` (Copied for 1.4 s).
-pub(crate) fn copy_field(s: &State, prefix: &str, label: &str, value: &str, shown: Option<&str>, secret: Option<(bool, fn(&mut State))>, p: &Palette) -> El {
+pub(crate) fn copy_field(s: &State, prefix: &str, label: &str, value: &str, shown: Option<&str>, secret: Option<SecretToggle>, p: &Palette) -> El {
     let key = format!("{prefix}.copy.{label}");
     let copied = s.copied.as_ref().is_some_and(|(k, until)| *k == key && s.clock < *until);
     let printed = match secret {

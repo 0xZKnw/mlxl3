@@ -42,7 +42,7 @@ pub enum Then { Open { turn: Option<TurnResult>, file: bool }, Reload, Mutation 
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
-    Snapshot { doc: u64, result: R<(ProjectState, Vec<Checkpoint>)>, then: Then },
+    Snapshot { doc: u64, result: Box<R<(ProjectState, Vec<Checkpoint>)>>, then: Then },
     Selection { doc: u64, ticket: u64, result: R<Loaded> },
     Mutated { doc: u64, result: R<()>, save: bool },
     Permissions { doc: u64, result: R<()>, value: Permissions },
@@ -263,7 +263,7 @@ impl State {
         match turn {
             // Read the pinned pair even when it is older than the latest hundred history entries.
             Some(t) => spawn(self, move || value.state().and_then(|s| Ok((s, value.versions()?))),
-                move |result| Message::Snapshot { doc, result, then: Then::Open { turn: Some(t), file: given } }),
+                move |result| Message::Snapshot { doc, result: Box::new(result), then: Then::Open { turn: Some(t), file: given } }),
             None => self.refresh_snapshot(Then::Open { turn: None, file: given }),
         }
     }
@@ -281,7 +281,7 @@ impl State {
             value.ensure_state()?;
             value.checkpoint("Workspace snapshot", false)?;
             Ok((value.state()?, value.versions()?))
-        }, move |result| Message::Snapshot { doc, result, then });
+        }, move |result| Message::Snapshot { doc, result: Box::new(result), then });
     }
 
     /// `loadSelection`; `busy` ends with it when it is part of a busy action.
@@ -322,7 +322,7 @@ impl State {
         // `.task { await model.open(…); if showPermissions, model.error == nil { permissions = true } }`
         if std::mem::take(&mut st.opening) && st.document.show_permissions && st.error.is_none() {
             st.permissions_open = true;
-            st.hosts_draft = rune::TextEdit::new(&st.state.permissions.internet_hosts.join(", "));
+            st.hosts_draft = rune::TextEdit::new(st.state.permissions.internet_hosts.join(", "));
         }
         if std::mem::take(&mut st.saving) && let Some(nav) = st.after_save.take() { self.studio_perform(nav) }
     }
@@ -336,7 +336,7 @@ impl State {
         // A closed or reopened studio drops what its predecessor asked for.
         if self.studio.as_ref().is_none_or(|s| s.doc != doc) { return }
         match m {
-            Message::Snapshot { result, then, .. } => self.snapshot_done(result, then),
+            Message::Snapshot { result, then, .. } => self.snapshot_done(*result, then),
             Message::Selection { ticket, result, .. } => self.selection_done(ticket, result),
             Message::Mutated { result, save, .. } => match result {
                 Ok(()) => self.refresh_snapshot(Then::Mutation { save }),
@@ -550,7 +550,7 @@ impl State {
         st.hosts_editing = false;
         let hosts = parse_hosts(&st.hosts_draft.text);
         if hosts == st.state.permissions.internet_hosts { return }
-        st.hosts_draft = rune::TextEdit::new(&hosts.join(", "));
+        st.hosts_draft = rune::TextEdit::new(hosts.join(", "));
         self.studio_permissions(move |p| p.internet_hosts = hosts);
     }
 

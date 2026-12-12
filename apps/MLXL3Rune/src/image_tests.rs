@@ -180,7 +180,7 @@ fn renders_are_previewed_saved_and_counted() {
     autosave(&s, true);
     let prompt = "Lune 🌙, lignes ‘bleues’.\nDeuxième ligne.";
     render(&mut s, &model, prompt, Size::square(512), 2, 0, false);
-    let first = s.image.history.first().cloned().expect(s.image.error.as_deref().unwrap_or("no history"));
+    let first = s.image.history.first().cloned().unwrap_or_else(|| panic!("{}", s.image.error.as_deref().unwrap_or("no history")));
     assert_eq!(s.image.result.as_ref().unwrap().saved.as_ref(), Some(&first.file));
     assert!(first.prompt.as_deref() == Some(prompt) && first.steps == Some(2) && first.seed == Some(0));
     assert!(first.model_name.as_deref() == Some("Qwen-Image-fixture") && first.variant == Some(Variant::Base) && first.width == 512 && first.height == 512);
@@ -311,7 +311,7 @@ fn edits_use_turbo_at_512_with_the_reference() {
     render(&mut s, &turbo, "missing reference", Size::square(512), 8, 12, false);
     assert_eq!(s.image.error.as_deref(), Some("Ajoute l’image à retoucher."));
     s.image_select_variant(Variant::Base);
-    assert!(!s.image_accept_drop(&[invalid.clone()]), "Base does not import references");
+    assert!(!s.image_accept_drop(std::slice::from_ref(&invalid)), "Base does not import references");
     render(&mut s, &base, "incompatible variant", Size::square(512), 8, 12, false);
     assert_eq!(s.image.error.as_deref(), Some("La retouche utilise Turbo."));
     assert_eq!(s.image.history.len(), 1);

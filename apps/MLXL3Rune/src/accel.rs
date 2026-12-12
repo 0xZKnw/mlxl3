@@ -121,7 +121,7 @@ impl Row {
             && (self.depth == 0 || self.accepted_tokens > 0);
         if !sound { return None }
         let scaled = self.decode_tps * 1000.0;
-        if !(scaled < u64::MAX as f64) { return None }
+        if scaled.partial_cmp(&(u64::MAX as f64)) != Some(std::cmp::Ordering::Less) { return None }
         let score = scaled as u64;
         (score > 0).then_some(score)
     }

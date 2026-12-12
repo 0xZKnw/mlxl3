@@ -100,7 +100,7 @@ pub enum Theme { System, Light, Dark }
 pub enum Page { Agent, Decision, Server, Image, Models, Settings, Lab, Projects, Mcp }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum EngineState { Idle, Loading(String), Ready { model: String, context_limit: Option<u64>, info: engine::ReadyInfo }, Failed(String) }
+pub enum EngineState { Idle, Loading(String), Ready { model: String, context_limit: Option<u64>, info: Box<engine::ReadyInfo> }, Failed(String) }
 
 /// The generation in flight: where its text goes.
 #[derive(Clone, Debug, PartialEq)]
@@ -1032,7 +1032,7 @@ impl State {
             Event::Loading(model) => self.engine = EngineState::Loading(if model.is_empty() { self.ws.model.clone().unwrap_or_default() } else { model }),
             Event::Ready { model, context_limit, info, .. } => {
                 let caps = info.accel.clone();
-                self.engine = EngineState::Ready { model, context_limit, info };
+                self.engine = EngineState::Ready { model, context_limit, info: Box::new(info) };
                 self.context_draft = TextEdit::new(self.saved_context_length().to_string());
                 self.accel_ready(caps);
                 if self.prefs.mcp && !self.pi.active { self.mcp_update() }
@@ -1418,12 +1418,12 @@ fn demo_workspace(s: &mut State) {
     s.models = vec![LocalModel { name: "Qwen3.6-35B-A3B-EXL3-4bpw".into(), path: "/m".into(), model_type: "qwen3_5_moe".into(),
         format: "exl3".into(), bits: Some(4.0), size_bytes: 19_600_000_000, size: "19.6 GB".into(), modules: 40, installation_id: None }];
     s.ws.model = Some(s.models[0].name.clone());
-    s.engine = EngineState::Ready { model: s.models[0].name.clone(), context_limit: Some(32768), info: engine::ReadyInfo {
+    s.engine = EngineState::Ready { model: s.models[0].name.clone(), context_limit: Some(32768), info: Box::new(engine::ReadyInfo {
         model_context_limit: Some(262_144), resident_gb: Some(19.2), modules: Some(40),
         runtime: "mlxl3 · 2.5.20 · MLX 0.31.0".into(),
         context_memory: Some(context::ContextMemory { layers: vec![context::Layer { bytes_per_token: 20_480, max_tokens: None, step: 256 }],
             fixed_bytes: 0, draft_bytes_per_token: None }), reasoning_supported: true, reasoning_levels: None, memory_saver_supported: true, images_supported: false,
-            accel: demo_caps(), version: Some("2.5.20".into()), agent_loop: true } };
+            accel: demo_caps(), version: Some("2.5.20".into()), agent_loop: true }) };
     s.accel = accel::Accel::new();
     s.accel.caps = demo_caps();
     s.accel.dry_run = true;
@@ -1942,11 +1942,11 @@ fn scene_models_storage(s: &mut State) {
     s.lib.tab = models::Tab::Storage;
     use storage::{Kind, demo_item};
     let items = vec![
-        demo_item("Qwen3.6-35B-A3B-EXL3-4bpw", "/demo/models/Qwen3.6-35B-A3B-EXL3-4bpw", Kind::ManagedModel, Some("Qwen3.6-35B-A3B-EXL3-4bpw"), None, 19_600_000_000, 0, &[]),
-        demo_item("LFM3-1.7B-EXL3-8bpw", "/demo/models/LFM3-1.7B-EXL3-8bpw", Kind::ManagedModel, Some("LFM3-1.7B-EXL3-8bpw"), None, 1_840_000_000, 410_000_000, &["d1-2B-EXL3-8bpw"]),
-        demo_item("d1-2B-EXL3-8bpw", "/Volumes/Models/d1-2B-EXL3-8bpw", Kind::ExternalModel, Some("d1-2B-EXL3-8bpw"), None, 2_310_000_000, 410_000_000, &["LFM3-1.7B-EXL3-8bpw"]),
-        demo_item("Mia-AiLab/Qwen4-35B-A3B-EXL3-3.0bpw", "/demo/downloads/p1", Kind::PartialDownload, None, Some("p1"), 6_480_000_000, 0, &[]),
-        demo_item("Cache Hugging Face", "/demo/hub", Kind::SharedCache, None, None, 912_000_000, 0, &[]),
+        demo_item("Qwen3.6-35B-A3B-EXL3-4bpw", "/demo/models/Qwen3.6-35B-A3B-EXL3-4bpw", Kind::ManagedModel, Some("Qwen3.6-35B-A3B-EXL3-4bpw"), None, (19_600_000_000, 0), &[]),
+        demo_item("LFM3-1.7B-EXL3-8bpw", "/demo/models/LFM3-1.7B-EXL3-8bpw", Kind::ManagedModel, Some("LFM3-1.7B-EXL3-8bpw"), None, (1_840_000_000, 410_000_000), &["d1-2B-EXL3-8bpw"]),
+        demo_item("d1-2B-EXL3-8bpw", "/Volumes/Models/d1-2B-EXL3-8bpw", Kind::ExternalModel, Some("d1-2B-EXL3-8bpw"), None, (2_310_000_000, 410_000_000), &["LFM3-1.7B-EXL3-8bpw"]),
+        demo_item("Mia-AiLab/Qwen4-35B-A3B-EXL3-3.0bpw", "/demo/downloads/p1", Kind::PartialDownload, None, Some("p1"), (6_480_000_000, 0), &[]),
+        demo_item("Cache Hugging Face", "/demo/hub", Kind::SharedCache, None, None, (912_000_000, 0), &[]),
     ];
     let selected = items[1].id.clone();
     s.storage.inventory = Some(storage::Inventory { total_bytes: items.iter().map(|i| i.allocated_bytes).sum::<i64>() - 410_000_000, shared_bytes: 410_000_000, items });
@@ -1970,7 +1970,7 @@ fn scene_code_preview(s: &mut State) {
     demo_workspace(s);
     let source = "<!doctype html>\n<html>\n  <body>\n    <h1>Bonjour</h1>\n  </body>\n</html>";
     let c = s.ws.conversations.iter_mut().find(|c| Some(&c.id) == s.selected.as_ref()).unwrap();
-    let mut a = Message::new("assistant", &format!("Voici une page :\n\n```html\n{source}\n```\n\nEt la même en code :\n\n```html\n{source}\n```"));
+    let mut a = Message::new("assistant", format!("Voici une page :\n\n```html\n{source}\n```\n\nEt la même en code :\n\n```html\n{source}\n```"));
     a.id = "page-demo".into();
     c.messages.push(Message::new("user", "Une page HTML minimale ?"));
     c.messages.push(a);
@@ -3049,7 +3049,7 @@ mod tests {
         assert_eq!((s.accel.mtp_error.as_deref(), s.warning.as_deref(), s.tuning()), (Some("engine panic"), None, false));
         // The test's own request is what failed to reach the engine.
         s.bridge = None;
-        s.engine = EngineState::Ready { model: s.models[0].name.clone(), context_limit: None, info: engine::ReadyInfo { accel: demo_caps(), ..Default::default() } };
+        s.engine = EngineState::Ready { model: s.models[0].name.clone(), context_limit: None, info: Box::new(engine::ReadyInfo { accel: demo_caps(), ..Default::default() }) };
         s.tune_mtp();
         assert_eq!((s.tuning(), s.accel.mtp_error.as_deref()), (false, Some("Le moteur Trellis n’est pas prêt.")));
         let _ = std::fs::remove_file(file);
@@ -3222,7 +3222,7 @@ mod tests {
         // A pending automatic Tune belongs to its load.
         s.ws.model = Some(s.models[0].name.clone());
         s.accel_model_load();
-        s.engine = EngineState::Ready { model: s.models[0].name.clone(), context_limit: None, info: engine::ReadyInfo { accel: demo_caps(), ..Default::default() } };
+        s.engine = EngineState::Ready { model: s.models[0].name.clone(), context_limit: None, info: Box::new(engine::ReadyInfo { accel: demo_caps(), ..Default::default() }) };
         s.accel_ready(demo_caps());
         s.accel.mtp_enabled = true;
         s.accel.mtp_head_path = "/heads/q".into();

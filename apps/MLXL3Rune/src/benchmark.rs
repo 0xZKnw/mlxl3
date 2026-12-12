@@ -67,7 +67,7 @@ fn control(c: char) -> bool {
 /// suffix, printable characters only, at most 48 of them.
 pub fn display_name(name: &str) -> String {
     use unicode_segmentation::UnicodeSegmentation;
-    let mut value: String = name.split('/').filter(|p| !p.is_empty()).next_back().unwrap_or("").chars().filter(|c| !control(*c)).collect();
+    let mut value: String = name.split('/').rfind(|p| !p.is_empty()).unwrap_or("").chars().filter(|c| !control(*c)).collect();
     if let Some(dash) = value.rfind('-') && dash > 0 {
         let tail = &value[dash + 1..];
         if value[dash..].graphemes(true).count() == 9 && tail.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) { value.truncate(dash) }
@@ -127,7 +127,7 @@ pub fn integer(v: i64) -> String {
     let digits = v.unsigned_abs().to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(',') }
+        if i > 0 && (digits.len() - i).is_multiple_of(3) { out.push(',') }
         out.push(c);
     }
     if v < 0 { format!("-{out}") } else { out }

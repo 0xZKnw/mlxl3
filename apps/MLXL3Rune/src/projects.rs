@@ -3,6 +3,8 @@
 //! `deleteProfile`, `chooseLibraryFiles`, `removeLibraryDocument`). Everything lives in the
 //! workspace file's `projects`, `profiles` and `documents`, as the SwiftUI app writes them.
 
+type ImportReceiver = Receiver<(Vec<Document>, Vec<String>)>;
+
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -29,7 +31,7 @@ pub struct Manager {
     /// The excerpt shown in the source sheet (`DocumentSourceView`).
     pub source: Option<Excerpt>,
     /// A library import running for this project.
-    pub importing: Option<(String, Receiver<(Vec<Document>, Vec<String>)>)>,
+    pub importing: Option<(String, ImportReceiver)>,
 }
 
 fn trimmed(s: &str) -> &str { s.trim_matches(|c: char| c.is_whitespace() || c == '\u{200B}') }

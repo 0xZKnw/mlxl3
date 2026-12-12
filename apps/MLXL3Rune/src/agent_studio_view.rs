@@ -216,7 +216,7 @@ fn document(s: &State, p: &Palette) -> El {
 fn versions_menu(s: &State, then: fn(String) -> Nav) -> PopupMenu {
     let mut menu = PopupMenu::new();
     for v in &st(s).versions {
-        menu = menu.item(PopupItem::new(&v.id, &format!("{} · {}", v.title, prefix(&v.id))));
+        menu = menu.item(PopupItem::new(&v.id, format!("{} · {}", v.title, prefix(&v.id))));
     }
     let _ = then;
     menu
@@ -527,7 +527,7 @@ impl State {
         let Some(m) = &mut self.studio else { return };
         if m.permissions_open { return self.studio_close_permissions() }
         m.permissions_open = true;
-        m.hosts_draft = rune::TextEdit::new(&m.state.permissions.internet_hosts.join(", "));
+        m.hosts_draft = rune::TextEdit::new(m.state.permissions.internet_hosts.join(", "));
     }
 
     /// The popover closing ends the host field's editing (`onDisappear(perform: commitHosts)`).

@@ -70,7 +70,8 @@ impl LocalServer {
     pub fn active(&self) -> bool { self.process.is_some() || self.scene }
 
     /// `start(model:port:context:host:)` for chat: `mlxl3 serve`, 180 s to become ready.
-    pub fn start_chat(&mut self, model: &str, port: i64, context: i64, host: &str, exe: Option<PathBuf>, inbox: &Inbox, now: f64) {
+    pub fn start_chat(&mut self, launch: &Launch, exe: Option<PathBuf>, inbox: &Inbox, now: f64) {
+        let Launch { ref model, port, context, host } = *launch;
         let args = vec!["serve".into(), model.into(), "--host".into(), host.into(), "--port".into(), port.to_string(), "--api-key-stdin".into(),
             "--context-length".into(), context.to_string()];
         self.start(port, context, host, exe, args, inbox, now, 180)
@@ -349,7 +350,7 @@ impl State {
         let Some(launch) = self.serve.starting.take() else { return false };
         let exe = self.serve.executable.clone().or_else(crate::engine::executable);
         let (inbox, now) = (self.inbox.clone(), self.clock);
-        if let Some(inbox) = inbox { self.serve.server.start_chat(&launch.model, launch.port, launch.context, launch.host, exe, &inbox, now) }
+        if let Some(inbox) = inbox { self.serve.server.start_chat(&launch, exe, &inbox, now) }
         true
     }
 
@@ -445,7 +446,7 @@ mod tests {
         s.serve.executable = Some(fake());
         s.serve.port = TextEdit::new(free_port().to_string());
         s.bridge = Some(Bridge::launch(Path::new("/bin/sleep"), &["30".into()], &inbox).unwrap());
-        s.engine = EngineState::Ready { model: name.into(), context_limit: Some(8192), info: ReadyInfo { model_context_limit: Some(32_768), ..ReadyInfo::default() } };
+        s.engine = EngineState::Ready { model: name.into(), context_limit: Some(8192), info: Box::new(ReadyInfo { model_context_limit: Some(32_768), ..ReadyInfo::default() }) };
         s
     }
     /// What the window does each frame, until `done` holds; fails after 10 s.

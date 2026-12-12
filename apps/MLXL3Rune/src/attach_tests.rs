@@ -31,7 +31,7 @@ fn state(vision: bool) -> State {
     s.voice.demo = true;
     if let Some(m) = s.models.first_mut() { m.model_type = if vision { "lfm3_vl" } else { "qwen3_5_moe" }.into() }
     s.engine = EngineState::Ready { model: s.models[0].name.clone(), context_limit: None,
-        info: crate::engine::ReadyInfo { images_supported: vision, ..Default::default() } };
+        info: Box::new(crate::engine::ReadyInfo { images_supported: vision, ..Default::default() }) };
     s
 }
 

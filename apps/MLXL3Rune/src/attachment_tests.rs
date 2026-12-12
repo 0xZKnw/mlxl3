@@ -183,7 +183,7 @@ fn transcripts() {
     let long = vec![(0.0, "y".repeat(MAX_TEXT_BYTES))];
     assert_eq!(audio::transcript(&long), Err(ImportError::TextTooLarge));
     assert!(audio::supports("/a/b.MP3") && audio::supports("x.m4a") && !audio::supports("x.aac") && !audio::supports(".wav"));
-    assert!(audio::supports("..x.m4a") && audio::supports("x.wav\0") && !audio::supports("..m4a") && !audio::supports("x.m\04a"));
+    assert!(audio::supports("..x.m4a") && audio::supports("x.wav\0") && !audio::supports("..m4a") && !audio::supports("x.m\x004a"));
     assert!(audio::supports("x\0.m4a") && audio::supports("x.mp3\0\0") && !audio::supports("x\0.m4a\0"));
 }
 
@@ -250,11 +250,11 @@ fn audio_files_and_batches() {
     assert_eq!(batch.attachments.iter().map(|a| a.file_name.as_str()).collect::<Vec<_>>(), ["notes.txt", "memo.wav"]);
     assert_eq!(batch.errors, ["broken.mp3: Fichier audio illisible. Choisissez un fichier M4A, WAV ou MP3."]);
     let full: Vec<ChatAttachment> = (0..MAX_FILES).map(|i| doc(&format!("{i}"), "x")).collect();
-    let batch = load_chat_files(&[short.clone()], &full, false, &never, &|_: &Path| panic!("not transcribed past the limit"));
+    let batch = load_chat_files(std::slice::from_ref(&short), &full, false, &never, &|_: &Path| panic!("not transcribed past the limit"));
     assert_eq!(batch.errors, ["memo.wav: Vous pouvez joindre jusqu’à 8 fichiers par message."]);
     // Cancelled: nothing more is read.
     let cancelled = AtomicBool::new(true);
-    assert_eq!(load_chat_files(&[notes.clone()], &[], false, &cancelled, &transcribe), Batch::default());
+    assert_eq!(load_chat_files(std::slice::from_ref(&notes), &[], false, &cancelled, &transcribe), Batch::default());
     assert_eq!(load(&[notes.clone(), notes.clone()], &[], false, &never).attachments.len(), 1, "the same file twice");
     assert_eq!(read_file(&notes, false, 0, &cancelled), Err(ImportError::Cancelled));
     assert!(matches!(read_file(&t.0.join("missing.txt"), false, 0, &never), Err(ImportError::Other(m)) if m.contains("missing.txt")));

@@ -105,7 +105,7 @@ impl State {
     /// attachment cases), in the app's order.
     pub fn attachment_block_reason(&self) -> Option<String> {
         if self.importing_files() { return Some(l("Import de fichiers en cours", "Importing files").into()) }
-        if self.ready_info().is_none() { return None }
+        self.ready_info()?;
         if !self.conversation_images().is_empty() && !self.can_import_images() {
             let kind = self.selected_model().map(|m| m.model_type.clone()).unwrap_or_default();
             return Some(match kind.as_str() {

@@ -26,34 +26,34 @@ impl Preset {
     }
 }
 
-const fn p(id: &'static str, french: &'static str, english: &'static str, temperature: f64, top_k: i64, top_p: f64, repetition_penalty: f64, presence_penalty: f64) -> Preset {
+const fn p(id: &'static str, (french, english): (&'static str, &'static str), temperature: f64, top_k: i64, top_p: f64, repetition_penalty: f64, presence_penalty: f64) -> Preset {
     Preset { id, french, english, temperature, top_k, top_p, repetition_penalty, presence_penalty }
 }
 
 // Qwen3.6 model card: thinking general / precise coding / instruct.
 const QWEN36: &[Preset] = &[
-    p("thinking", "Réflexion · général", "Thinking · general", 1.0, 20, 0.95, 1.0, 1.5),
-    p("thinking-coding", "Réflexion · code précis", "Thinking · precise coding", 0.6, 20, 0.95, 1.0, 0.0),
-    p("instruct", "Instruct · sans réflexion", "Instruct · non-thinking", 0.7, 20, 0.8, 1.0, 1.5),
+    p("thinking", ("Réflexion · général", "Thinking · general"), 1.0, 20, 0.95, 1.0, 1.5),
+    p("thinking-coding", ("Réflexion · code précis", "Thinking · precise coding"), 0.6, 20, 0.95, 1.0, 0.0),
+    p("instruct", ("Instruct · sans réflexion", "Instruct · non-thinking"), 0.7, 20, 0.8, 1.0, 1.5),
 ];
 // Qwen3.8 cards (27B and Flash Next); the Qwen4-35B-A3B card publishes the same settings.
 const QWEN38: &[Preset] = &[
-    p("thinking", "Réflexion", "Thinking", 1.0, 20, 0.95, 1.0, 0.0),
-    p("instruct", "Instruct · sans réflexion", "Instruct · non-thinking", 0.7, 20, 0.8, 1.0, 1.5),
+    p("thinking", ("Réflexion", "Thinking"), 1.0, 20, 0.95, 1.0, 0.0),
+    p("instruct", ("Instruct · sans réflexion", "Instruct · non-thinking"), 0.7, 20, 0.8, 1.0, 1.5),
 ];
 const LFM3: &[Preset] = &[
-    p("general", "Général", "General", 0.1, 50, 1.0, 1.1, 0.0),
-    p("math", "Maths et sciences", "Math & STEM", 1.0, 20, 0.95, 1.0, 0.0),
+    p("general", ("Général", "General"), 0.1, 50, 1.0, 1.1, 0.0),
+    p("math", ("Maths et sciences", "Math & STEM"), 1.0, 20, 0.95, 1.0, 0.0),
 ];
-const LFM3_RECOMMENDED: &[Preset] = &[p("general", "Recommandé", "Recommended", 0.1, 50, 1.0, 1.1, 0.0)];
-const LFM25: &[Preset] = &[p("general", "Recommandé", "Recommended", 0.1, 50, 1.0, 1.05, 0.0)];
+const LFM3_RECOMMENDED: &[Preset] = &[p("general", ("Recommandé", "Recommended"), 0.1, 50, 1.0, 1.1, 0.0)];
+const LFM25: &[Preset] = &[p("general", ("Recommandé", "Recommended"), 0.1, 50, 1.0, 1.05, 0.0)];
 // Inkling 2 Mini generation_config.json: temperature 1 over the whole vocabulary.
-const INKLING2: &[Preset] = &[p("general", "Recommandé", "Recommended", 1.0, 0, 1.0, 1.0, 0.0)];
+const INKLING2: &[Preset] = &[p("general", ("Recommandé", "Recommended"), 1.0, 0, 1.0, 1.0, 0.0)];
 // MiniCPM5 card: general thinking, non-thinking, creative writing with thinking.
 const MINICPM5: &[Preset] = &[
-    p("thinking", "Réflexion · général", "Thinking · general", 1.0, 0, 0.95, 1.0, 0.0),
-    p("instruct", "Instruct · sans réflexion", "Instruct · non-thinking", 0.7, 20, 0.8, 1.0, 1.5),
-    p("creative", "Réflexion · écriture créative", "Thinking · creative writing", 0.7, 0, 0.95, 1.05, 0.0),
+    p("thinking", ("Réflexion · général", "Thinking · general"), 1.0, 0, 0.95, 1.0, 0.0),
+    p("instruct", ("Instruct · sans réflexion", "Instruct · non-thinking"), 0.7, 20, 0.8, 1.0, 1.5),
+    p("creative", ("Réflexion · écriture créative", "Thinking · creative writing"), 0.7, 0, 0.95, 1.05, 0.0),
 ];
 
 /// Every catalog repository, alternative quantizations included.

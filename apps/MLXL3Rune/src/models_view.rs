@@ -532,28 +532,28 @@ fn advice(s: &State, size: i64, preview: Option<&models::HubModelPreview>, p: &P
     let label = row().key("advice").role("button").focusable(true).checked(open).label(l("Estimation mémoire", "Memory estimate")).w_full().gap(10.0).center_y()
         .child(glyph(if open { icon::DOWN } else { icon::RIGHT }, 8.0, p.secondary()))
         .child(row().gap(5.0).center_y().child(glyph(mark, 10.0, p.ink))
-            .child(text(preview.and_then(|v| v.model_type.clone()).unwrap_or_else(|| l("Architecture inconnue", "Unknown architecture").into())).font(font.clone()).color(p.ink)))
-        .child(text(support).font(font.clone()).color(p.secondary()))
+            .child(text(preview.and_then(|v| v.model_type.clone()).unwrap_or_else(|| l("Architecture inconnue", "Unknown architecture").into())).font(font).color(p.ink)))
+        .child(text(support).font(font).color(p.secondary()))
         .child(el().grow(1.0))
-        .child(text(l("Estimation mémoire", "Memory estimate")).font(font.clone()).color(p.secondary()))
+        .child(text(l("Estimation mémoire", "Memory estimate")).font(font).color(p.secondary()))
         .on_press(|s: &mut State| s.lib.advice_open = !s.lib.advice_open);
     let mut body = col().w_full().padding(10.0).radius(8.0).fill(p.c(0.045)).child(label);
     if open {
         let cap = (i64::MAX / 2) as f64;
         let mut lines = col().w_full().gap(7.0).pt(10.0)
             .child(row().gap(8.0).center_y()
-                .child(text(ls(format!("Contexte prévu : {} tokens", a.tokens), format!("Planned context: {} tokens", a.tokens))).font(font.clone()).color(p.ink))
+                .child(text(ls(format!("Contexte prévu : {} tokens", a.tokens), format!("Planned context: {} tokens", a.tokens))).font(font).color(p.ink))
                 .child(step("advice-less", icon::MINUS, s.lib.advice_context <= 512, |s| s.lib.advice_context = s.lib.advice_context.saturating_sub(512).max(512), p))
                 .child(step("advice-more", icon::PLUS, s.lib.advice_context >= 131_072, |s| s.lib.advice_context = (s.lib.advice_context + 512).min(131_072), p)));
         match a.cache {
             Some(cache) => {
-                if size > 0 { lines = lines.child(text(format!("{}{}", l("Poids + cache théorique : ", "Weights + theoretical cache: "), models::byte_count(a.estimate.min(cap) as i64))).font(font.clone()).color(p.ink)) }
-                lines = lines.child(text(format!("{}{}", l("Cache KV FP16 et état récurrent : ", "FP16 KV cache and recurrent state: "), models::byte_count(cache.min(cap) as i64))).font(font.clone()).color(p.ink));
+                if size > 0 { lines = lines.child(text(format!("{}{}", l("Poids + cache théorique : ", "Weights + theoretical cache: "), models::byte_count(a.estimate.min(cap) as i64))).font(font).color(p.ink)) }
+                lines = lines.child(text(format!("{}{}", l("Cache KV FP16 et état récurrent : ", "FP16 KV cache and recurrent state: "), models::byte_count(cache.min(cap) as i64))).font(font).color(p.ink));
             }
-            None => lines = lines.child(text(l("Cache pour cette architecture : non estimé avant chargement.", "Cache for this architecture: not estimated before loading.")).font(font.clone()).color(p.ink)),
+            None => lines = lines.child(text(l("Cache pour cette architecture : non estimé avant chargement.", "Cache for this architecture: not estimated before loading.")).font(font).color(p.ink)),
         }
         lines = lines.child(row().gap(5.0).child(glyph(if fit == models::Fit::Comfortable { icon::PASS } else { icon::INFO }, 10.0, p.ink))
-                .child(text(models::fit_message(fit)).font(font.clone()).color(p.ink).wrap().grow(1.0)))
+                .child(text(models::fit_message(fit)).font(font).color(p.ink).wrap().grow(1.0)))
             .child(text(l(
                 "Estimation, pas une garantie : buffers, cache de préfixe, MTP, arrondis d’allocation et macOS s’ajoutent. La disposition exacte des poids sera vérifiée au chargement. Comparez la taille et le BPW des variantes ; leur qualité n’est pas mesurée ici.",
                 "Estimate, not a guarantee: buffers, prefix cache, MTP, allocation rounding and macOS add memory. Exact weight layout is checked on load. Compare variant sizes and BPW; quality is not measured here.")).font(font).color(p.secondary()).wrap());
@@ -745,7 +745,7 @@ fn storage_details(s: &State, item: &Item, p: &Palette) -> El {
             .child(glyph(icon::FOLDER, 12.0, p.secondary())).child(text(shown).font(style(12.0, 400.0)).color(p.secondary()).truncate_middle().shrink())
             .child(glyph(icon::EXTERNAL, 9.0, p.secondary()))
             .on_press(move |_: &mut State| reveal(&path)));
-    let line = |w: String| text(w).font(font.clone()).color(p.secondary()).wrap();
+    let line = |w: String| text(w).font(font).color(p.secondary()).wrap();
     if item.can_remove_files { d = d.child(line(ls(format!("{} sur le disque", bytes(item.allocated_bytes)), format!("{} on disk", bytes(item.allocated_bytes))))) }
     if item.shared_bytes > 0 {
         let owners = item.other_owners.join(", ");

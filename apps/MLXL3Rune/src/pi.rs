@@ -4,6 +4,8 @@
 //! loop, its tools, compaction and sessions, and its events become the bridge events the chat
 //! already shows.
 
+type FetchCapabilities = Arc<dyn Fn(u16, &str) -> Result<Value, String> + Send + Sync>;
+
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -96,13 +98,13 @@ impl Configuration {
 
     pub fn settings_json(&self) -> Value {
         // Compaction leaves room for one answer; small windows keep proportionally less.
-        let reserve = (self.context_window / 4).max(2_048).min(16_384);
+        let reserve = (self.context_window / 4).clamp(2_048, 16_384);
         json!({
             "defaultProvider": PROVIDER, "defaultModel": MODEL_ID,
             "defaultTools": ["+grep", "+find", "+ls"],
             "cacheWarming": "off", "httpIdleTimeoutMs": "disabled",
             "retry": {"enabled": true, "maxRetries": 1},
-            "compaction": {"enabled": true, "reserveTokens": reserve, "keepRecentTokens": (self.context_window / 4).max(4_096).min(20_000)},
+            "compaction": {"enabled": true, "reserveTokens": reserve, "keepRecentTokens": (self.context_window / 4).clamp(4_096, 20_000)},
             "quietStartup": true, "enableAnalytics": false, "defaultProjectTrust": "never",
         })
     }
@@ -171,7 +173,7 @@ fn int(v: Option<&Value>) -> Option<i64> {
 fn boolean(v: Option<&Value>) -> Option<bool> {
     match v? {
         Value::Bool(b) => Some(*b),
-        Value::Number(n) => match n.as_f64()? { x if x == 0.0 => Some(false), x if x == 1.0 => Some(true), _ => None },
+        Value::Number(n) => match n.as_f64()? { 0.0 => Some(false), 1.0 => Some(true), _ => None },
         _ => None,
     }
 }
@@ -580,7 +582,7 @@ pub struct Pi {
     op: u64,
     /// Tests: the executable instead of the bundled one, and no capabilities request.
     pub executable_override: Option<PathBuf>,
-    pub fetch_override: Option<Arc<dyn Fn(u16, &str) -> Result<Value, String> + Send + Sync>>,
+    pub fetch_override: Option<FetchCapabilities>,
 }
 
 fn not_ready_history() -> String {
@@ -918,7 +920,7 @@ impl State {
 
     /// pi's private configuration folder; tests keep theirs beside the history.
     fn pi_agent_directory(&self) -> PathBuf {
-        if cfg!(test) || self.pi.executable_override.is_some() { if let Some(p) = &self.path { return p.with_file_name("pi").join("agent") } }
+        if (cfg!(test) || self.pi.executable_override.is_some()) && let Some(p) = &self.path { return p.with_file_name("pi").join("agent") }
         agent_directory()
     }
 

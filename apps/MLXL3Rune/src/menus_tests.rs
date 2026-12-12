@@ -109,7 +109,7 @@ fn the_menu_bar_shows_the_engine_the_model_the_last_speeds_and_memory() {
     assert!(!s.can_eject());
     assert_eq!(s.tray_menu().len(), 9);
     let info = crate::engine::ReadyInfo::default();
-    s.engine = EngineState::Ready { model: "Qwen3.5-9B".into(), context_limit: None, info };
+    s.engine = EngineState::Ready { model: "Qwen3.5-9B".into(), context_limit: None, info: Box::new(info) };
     let mut c = conversation("c");
     c.context_usage = Some(crate::store::ContextUsage { used: 1, limit: 10, model: "Qwen3.5-9B".into() });
     let mut m = crate::store::Message::new("assistant", "");

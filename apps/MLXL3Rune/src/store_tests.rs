@@ -23,9 +23,7 @@ fn conversation(id: &str, messages: &[(&str, &str)]) -> Conversation {
 }
 
 fn workspace() -> Workspace {
-    let mut w = Workspace::default();
-    w.conversations = vec![conversation("A0000000-0000-4000-8000-000000000001", &[("M1", "user"), ("M2", "assistant")])];
-    w
+    Workspace { conversations: vec![conversation("A0000000-0000-4000-8000-000000000001", &[("M1", "user"), ("M2", "assistant")])], ..Workspace::default() }
 }
 
 fn with(mut w: Workspace, key: &str, v: Value) -> Workspace { w.extra.insert(key.into(), v); w }

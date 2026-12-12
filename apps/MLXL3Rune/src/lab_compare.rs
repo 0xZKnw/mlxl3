@@ -215,14 +215,13 @@ impl State {
     pub fn compare_sync_draft(&mut self) {
         let names: Vec<String> = self.comparison_models().into_iter().map(|m| m.name).collect();
         let c = &mut self.lab.compare;
-        if c.draft.left.is_empty() && c.draft.right.is_empty() {
-            if let (Some(first), Some(last)) = (c.runs.first(), c.runs.last()) {
+        if c.draft.left.is_empty() && c.draft.right.is_empty()
+            && let (Some(first), Some(last)) = (c.runs.first(), c.runs.last()) {
                 c.draft.left = first.model.name.clone();
                 c.draft.right = last.model.name.clone();
                 c.draft.prompt = rune::TextEdit::new(&c.prompt);
                 if let (Some(a), Some(b)) = (first.target, last.target) { c.draft.compare_thinking = true; c.draft.left_target = a; c.draft.right_target = b } else { c.draft.budget = c.budget }
             }
-        }
         if !names.contains(&c.draft.left) {
             c.draft.left = names.iter().find(|n| **n != c.draft.right).or(names.first()).cloned().unwrap_or_default();
         }
@@ -459,12 +458,11 @@ impl State {
                 let (budget, c) = (self.lab.compare.budget, &mut self.lab.compare);
                 let live = c.live.as_mut().unwrap();
                 if live.sent.is_none() || live.saw_prompt_context { return true }
-                if let Some(tokens) = c.runs[i].target.and_then(Target::tokens) {
-                    if *used >= 0 && *limit >= *used {
+                if let Some(tokens) = c.runs[i].target.and_then(Target::tokens)
+                    && *used >= 0 && *limit >= *used {
                         c.runs[i].target_reduced_by_context = budget.min(limit - used) / 2 < tokens;
                         live.saw_prompt_context = true;
                     }
-                }
             }
             Event::Delta { phase, text, .. } => {
                 let c = &mut self.lab.compare;
@@ -499,12 +497,11 @@ impl State {
                     run.decode_tps = parsed.as_ref().and_then(crate::lab_usage::Decode::measurement).map(|d| d.average);
                     run.generated_tokens = parsed.map(|s| s.generated_tokens).filter(|t| *t >= 0);
                 }
-                if run.first_text_seconds.is_none() {
-                    if let Some(a) = answer.as_ref().filter(|a| !a.trim().is_empty()) {
+                if run.first_text_seconds.is_none()
+                    && let Some(a) = answer.as_ref().filter(|a| !a.trim().is_empty()) {
                         run.answer = a.clone();
                         run.first_text_seconds = Some(at);
                     }
-                }
                 if run.first_text_seconds.is_none() {
                     run.answer.clear();
                     if *context_full || run.stop_reason == Some(StopReason::ContextFull) {

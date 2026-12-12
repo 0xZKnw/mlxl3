@@ -1078,7 +1078,7 @@ pub(crate) fn markdown_block(source: &str, live: bool, id: &str, s: &State, p: &
 fn markdown(source: &str, live: bool, html: bool, id: &str, message: &str, s: &State, p: &Palette, md: &MarkdownStyle, k: &Kit) -> El {
     let link_message = message.to_string();
     let copied = s.copied.as_ref().filter(|(key, until)| key.starts_with(&format!("code-{id}-")) && s.clock < *until).map(|(key, _)| key.clone());
-    let (pc, pd, mid, cp) = (p.clone(), p.clone(), id.to_string(), copied.clone());
+    let (pc, pd, mid, cp) = (*p, *p, id.to_string(), copied.clone());
     let mid2 = mid.clone();
     let cp2 = copied.clone();
     // The block showing its page, unless the studio runs its own (`studioDocument == nil`).

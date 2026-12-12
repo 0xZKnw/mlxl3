@@ -177,7 +177,7 @@ pub fn j_int(v: &J) -> Result<i64, ()> {
     if let Ok(i) = t.parse::<i64>() { return Ok(i) }
     if !t.contains(['.', 'e', 'E']) { return Err(()) }
     let d: f64 = t.parse().map_err(|_| ())?;
-    (d.is_finite() && d.fract() == 0.0 && d >= -9.223_372_036_854_775_808e18 && d < 9.223_372_036_854_775_808e18).then_some(d as i64).ok_or(())
+    (d.is_finite() && d.fract() == 0.0 && (-9.223_372_036_854_776e18..9.223_372_036_854_776e18).contains(&d)).then_some(d as i64).ok_or(())
 }
 fn j_f64(v: &J) -> Result<f64, ()> {
     let J::Num(t) = v else { return Err(()) };
@@ -565,7 +565,7 @@ pub fn civil_day(since_2001: f64) -> Option<i64> {
     if !t1970.is_finite() { return None }
     let local = t1970 + crate::macos::seconds_from_gmt(t1970) as f64;
     let d = (local / 86_400.0).floor();
-    (d >= -9.223_372_036_854_775_808e18 && d < 9.223_372_036_854_775_808e18).then_some(d as i64)
+    (-9.223_372_036_854_776e18..9.223_372_036_854_776e18).contains(&d).then_some(d as i64)
 }
 
 impl Usage {

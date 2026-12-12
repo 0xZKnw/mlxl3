@@ -35,7 +35,7 @@ fn versions_and_engine_identities_order_as_the_app() {
     assert!(e("1.2.3-beta.1") < e("1.2.3-beta.2") && e("1.2.3-beta.9") < e("1.2.3") && e("1.2.3") < e("1.2.4-beta.1"));
     // Legacy: newer than a beta of its base, older than its stable.
     assert!(e("1.2.3-beta.5") < e("1.2.3-legacy") && e("1.2.3-legacy") < e("1.2.3"));
-    assert!(!(e("1.2.3-legacy") < e("1.2.3-legacy")) && e("1.2.3") == e("engine-v1.2.3"));
+    assert!(e("1.2.3-legacy").partial_cmp(&e("1.2.3-legacy")) == Some(std::cmp::Ordering::Equal) && e("1.2.3") == e("engine-v1.2.3"));
 }
 
 const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -285,7 +285,7 @@ fn a_stale_check_cannot_overwrite_a_newer_one() {
     h.s.check_for_updates();
     let first = h.s.updates.op;
     h.s.set_update_channel(crate::prefs::Channel::Beta);
-    assert!(h.s.updates.cancel.load(AtomicOrdering::Relaxed) == false && h.s.updates.op == first + 1);
+    assert!(!h.s.updates.cancel.load(AtomicOrdering::Relaxed) && h.s.updates.op == first + 1);
     // Whatever the first thread still reports belongs to an operation that no longer exists.
     h.s.update_receive(Msg::App { op: first, phase: Phase::Failed("late".into()), latest: None });
     h.s.update_receive(Msg::Progress { op: first, engine: false, progress: Progress { completed: 1, total: 2, verifying: false, rate: None } });

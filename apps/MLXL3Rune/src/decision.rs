@@ -2,6 +2,8 @@
 //! pass of a Liquid d1 model, with no generated text. The Playground drives
 //! `mlxl3 decide-bridge`; the Server tab runs `mlxl3 decide-serve` ([`crate::server`]).
 
+type Example = (&'static str, fn() -> Draft);
+
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -174,8 +176,8 @@ impl Question {
             }
             Kind::Estimate => {
                 let range = (swift_double(&self.low.text.replace(',', ".")), swift_double(&self.high.text.replace(',', ".")));
-                let (Some(low), Some(high)) = range else { return Err(range_error(&key)) };
-                if !(low < high) { return Err(range_error(&key)) }
+                let (Some(low), Some(high)) = range else { return Err(range_error(key)) };
+                if low.partial_cmp(&high) != Some(std::cmp::Ordering::Less) { return Err(range_error(key)) }
                 out.insert("type", "number".into());
                 out.insert("range", Value::Array(vec![number(low), number(high)]));
                 let mut finite = low.is_finite() && high.is_finite();
@@ -187,7 +189,7 @@ impl Question {
                 }
                 // The app raises writing an infinite value (JSONSerialization), right after this
                 // question's checks: refused here at that point, with the range message.
-                if !finite { return Err(range_error(&key)) }
+                if !finite { return Err(range_error(key)) }
                 if !self.unit.text.is_empty() { out.insert("unit", self.unit.text.as_str().into()); }
             }
             Kind::Box => { out.insert("type", "box".into()); }
@@ -325,7 +327,7 @@ impl Draft {
         }
     }
 
-    pub fn examples() -> [(&'static str, fn() -> Draft); 3] {
+    pub fn examples() -> [Example; 3] {
         [(l("Ticket de support", "Support ticket"), Draft::example), (l("Facture (lectures)", "Invoice (reads)"), Draft::invoice),
             (l("Commande en JSON", "Order as JSON"), Draft::order)]
     }
@@ -358,7 +360,7 @@ impl Draft {
                 if json::parse(trimmed.as_bytes(), true).is_err() { return Err(l("L’état n’est pas du JSON valide.", "The state is not valid JSON.").into()) }
                 // The text as written: d1 reads object keys in their order. Valid JSON has no raw
                 // line break inside a string, so joining lines keeps one bridge line.
-                state = trimmed.replace('\r', " ").replace('\n', " ");
+                state = trimmed.replace(['\r', '\n'], " ");
             } else {
                 state = encode(&Value::from(self.state.text.as_str()));
             }
@@ -423,7 +425,7 @@ pub fn double(v: &Value) -> Option<f64> {
 pub fn int(v: &Value) -> Option<i64> {
     match v {
         Value::Bool(b) => Some(i64::from(*b)),
-        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().filter(|f| f.fract() == 0.0 && (-9.223_372_036_854_775_808e18..9.223_372_036_854_775_808e18).contains(f)).map(|f| f as i64)),
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().filter(|f| f.fract() == 0.0 && (-9.223_372_036_854_776e18..9.223_372_036_854_776e18).contains(f)).map(|f| f as i64)),
         _ => None,
     }
 }
@@ -881,8 +883,7 @@ impl Studio {
         std::thread::Builder::new().name("mlxl3-decide".into()).spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut line = Vec::new();
-            loop {
-                let Ok(buf) = reader.fill_buf() else { break };
+            while let Ok(buf) = reader.fill_buf() {
                 if buf.is_empty() { break }
                 let (chunk, used) = match buf.iter().position(|&b| b == b'\n') { Some(i) => (&buf[..i], i + 1), None => (buf, buf.len()) };
                 let ended = used > chunk.len();
@@ -946,8 +947,6 @@ pub fn base64(bytes: &[u8]) -> String {
     }
     out
 }
-
-/// `DecisionJSON.encode` on decoded JSON: object keys sorted at every level.
 
 impl Draft {
     /// `serverBody()`: the draft as an HTTP request body, media inlined as `data:` URLs.
@@ -1867,7 +1866,7 @@ mod tests {
                             let want: Vec<(String, f64)> = row["p"].as_array().unwrap().iter().map(|x| (x[0].as_str().unwrap().to_string(), x[1].as_f64().unwrap())).collect();
                             if p != want { fail(&format!("probabilities {name}"), format!("{p:?}"), format!("{want:?}")) }
                             let mut chosen: Vec<String> = chosen(a).into_iter().collect();
-                            chosen.sort_by(|x, y| x.cmp(y));
+                            chosen.sort();
                             if serde_json::json!(chosen) != row["c"] { fail(&format!("chosen {name}"), format!("{chosen:?}"), row["c"].to_string()) }
                             *counts.entry("answer rows").or_default() += 1;
                         }

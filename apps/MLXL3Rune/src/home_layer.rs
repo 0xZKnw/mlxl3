@@ -12,7 +12,7 @@
 //! only renders into the layer's drawables. If the layer cannot be made (no window: headless
 //! snapshots), `available()` turns false and the compositor draws the texture itself again.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -78,8 +78,6 @@ struct Shared {
     wake: Condvar,
     /// The window is on screen (`NSWindowOcclusionStateVisible`) and the app active, read on the main thread.
     visible: AtomicBool,
-    /// Frames presented, for tests and the bench log.
-    frames: AtomicUsize,
 }
 
 /// Main-thread handle: the layer, the window it lives in, and the render thread.
@@ -151,8 +149,6 @@ impl HomeLayer {
         m.shared.params.lock().unwrap().active = false;
     }
 
-    #[cfg(test)]
-    pub fn frames(&self) -> usize { self.made.as_ref().map_or(0, |m| m.shared.frames.load(Ordering::Relaxed)) }
 }
 
 impl Drop for HomeLayer {
@@ -220,7 +216,7 @@ fn make() -> Option<Made> {
             let shared = Arc::new(Shared {
                 params: Mutex::new(Params { look: HomeLook { rect: [0.0; 4], scale: 1.0, srgb_blend: true, tint: [1.0; 3], opacity: 0.0, canvas: [0.0; 3] },
                     drawable: [1, 1], active: false, quit: false }),
-                wake: Condvar::new(), visible: AtomicBool::new(true), frames: AtomicUsize::new(0),
+                wake: Condvar::new(), visible: AtomicBool::new(true),
             });
             let s = shared.clone();
             let window_ptr = Retained::as_ptr(&window) as usize;
@@ -334,7 +330,6 @@ fn render_thread(instance: wgpu::Instance, surface: wgpu::Surface<'static>, shar
         }
         queue.submit([encoder.finish()]);
         queue.present(frame);
-        shared.frames.fetch_add(1, Ordering::Relaxed);
         if let Some(rest) = PERIOD.checked_sub(started.elapsed()) { std::thread::sleep(rest) }
     }
 }

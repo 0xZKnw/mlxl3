@@ -3,6 +3,9 @@
 //! is in the background posts « Réponse terminée ». No prompt, response, model path or conversation
 //! title leaves the app.
 
+type RequestPermission = Arc<dyn Fn(Box<dyn FnOnce(Answer) + Send>) + Send + Sync>;
+type Deliver = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
 use std::sync::Arc;
 
 use crate::engine::Event;
@@ -24,8 +27,8 @@ pub enum Msg {
 /// Injected in tests; the system one asks macOS (`UNUserNotificationCenter`) through `rune-notify`.
 #[derive(Clone)]
 pub struct Client {
-    pub request: Arc<dyn Fn(Box<dyn FnOnce(Answer) + Send>) + Send + Sync>,
-    pub deliver: Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>,
+    pub request: RequestPermission,
+    pub deliver: Deliver,
     /// `NSApplication.isActive`.
     pub active: Arc<dyn Fn() -> bool + Send + Sync>,
 }

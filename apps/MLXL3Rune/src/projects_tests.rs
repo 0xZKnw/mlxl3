@@ -50,7 +50,7 @@ fn removing_a_project_drops_its_documents_and_keeps_its_conversations() {
     s.ws.conversations.push(c);
     s.project = Some(a.clone());
     s.delete_project(&a.to_lowercase());
-    assert_eq!(ids(&s.project_objects()), [b.clone()]);
+    assert_eq!(ids(&s.project_objects()), std::slice::from_ref(&b));
     assert_eq!(s.library().iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["D2"]);
     assert_eq!(s.ws.conversations[0].project_id, None);
     assert_eq!(s.project, None, "the open project closes");
@@ -176,7 +176,7 @@ fn a_question_in_a_project_carries_its_instructions_and_passages() {
     assert_eq!(crate::projects_view::message_sources(&c.messages[1]), sources, "the reply keeps them too");
     let m = s.request_messages();
     assert_eq!(m[0], ("system".into(), format!("Be brief.\n\nCite tes sources.\n\n{}", crate::documents::INSTRUCTION)));
-    assert_eq!(m[1].1, format!("De quelle couleur sont les aurores ?\n\n<document_excerpts>\n[D1-0] notes.txt\nLes aurores boréales sont vertes.\n\n</document_excerpts>"));
+    assert_eq!(m[1].1, "De quelle couleur sont les aurores ?\n\n<document_excerpts>\n[D1-0] notes.txt\nLes aurores boréales sont vertes.\n\n</document_excerpts>".to_string());
     // Nothing matches: no passages, no citation rule.
     s.stop();
     s.draft = TextEdit::new("zzz");

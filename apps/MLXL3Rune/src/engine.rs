@@ -809,7 +809,7 @@ mod tests {
             let t = Instant::now();
             while t.elapsed() < Duration::from_secs(10) {
                 seen.extend(inbox.drain());
-                if seen.iter().any(|e| pred(e)) { return true }
+                if seen.iter().any(pred) { return true }
                 std::thread::sleep(Duration::from_millis(10));
             }
             false
