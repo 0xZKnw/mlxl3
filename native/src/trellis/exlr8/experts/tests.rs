@@ -230,7 +230,56 @@ fn qwen4_k2_routed_experts_match_independent_scalar() -> Result<()> {
             "routed output {i}: {actual} vs {want}"
         );
     }
-    assert_eq!(got, bank.routed(&x, &ids, &scores, true)?.to_f16_bits()?);
+    for mode in [Routing::Group4, Routing::Segmented16, Routing::Panel16] {
+        assert_eq!(
+            got,
+            bank.routed_as(&x, &ids, &scores, mode, Dtype::Float16)?
+                .to_f16_bits()?
+        );
+    }
+    // Cross both a full 16-route descriptor and a short tail. Signed and
+    // oversized IDs must contribute zero, even when sorted at the end.
+    let rows = 21;
+    let many_x = Array::from_f32(
+        &(0..rows * N)
+            .map(|i| ((i * 3 % 67) as f32 - 33.) / 64.)
+            .collect::<Vec<_>>(),
+        &[rows as i32, N as i32],
+    )?;
+    let mut many_ids = vec![0i32; rows * 2];
+    for (i, id) in many_ids.iter_mut().enumerate() {
+        *id = match i % 13 {
+            7 => -1,
+            10 => 256,
+            2 | 4 => 1,
+            _ => 0,
+        };
+    }
+    let many_ids = Array::from_i32(&many_ids, &[rows as i32, 2])?;
+    let many_scores = Array::from_f32(&vec![0.5; rows * 2], &[rows as i32, 2])?;
+    let raw = |mode| -> Result<Vec<u32>> {
+        Ok(bank
+            .routed_as(&many_x, &many_ids, &many_scores, mode, Dtype::Float32)?
+            .to_f32()?
+            .into_iter()
+            .map(f32::to_bits)
+            .collect())
+    };
+    let scalar = raw(Routing::Single)?;
+    assert_eq!(scalar.len(), rows * N);
+    assert!(scalar.iter().all(|&b| f32::from_bits(b).is_finite()));
+    assert!(scalar.iter().any(|&b| f32::from_bits(b).abs() > 0.0002));
+    assert_eq!(scalar, raw(Routing::Group4)?);
+    assert_eq!(scalar, raw(Routing::Segmented16)?);
+    assert_eq!(scalar, raw(Routing::Panel16)?);
+    assert_eq!(
+        bank.forward(&many_x, &many_ids, &many_scores)?
+            .to_f16_bits()?,
+        scalar
+            .iter()
+            .map(|&b| f16::from_f32(f32::from_bits(b)).to_bits())
+            .collect::<Vec<_>>()
+    );
     bank.kernel = KernelShape::new(N as i32, N as i32, NE as i32, 2, true);
     assert_eq!(got, bank.forward(&x, &ids, &scores)?.to_f16_bits()?);
     Ok(())
@@ -357,7 +406,7 @@ fn qwen4_k2_checkpoint_routed_experts_match_scalar() -> Result<()> {
     assert_eq!(got.len(), 2 * H);
     assert!(expected.iter().all(|v| v.is_finite()) && expected.iter().any(|v| v.abs() > 1e-4));
     let raw = bank
-        .routed_as(&x, &ids, &scores, false, Dtype::Float32)?
+        .routed_as(&x, &ids, &scores, Routing::Single, Dtype::Float32)?
         .to_f32()?;
     assert_eq!(raw.len(), expected.len());
     let mut max_error = 0f64;
@@ -376,22 +425,28 @@ fn qwen4_k2_checkpoint_routed_experts_match_scalar() -> Result<()> {
         half_differences += usize::from(bits != f16::from_f64(want).to_bits());
         max_error = max_error.max(error);
     }
-    assert_eq!(got, bank.routed(&x, &ids, &scores, true)?.to_f16_bits()?);
     let as_bits = |x: Vec<f32>| x.into_iter().map(f32::to_bits).collect::<Vec<_>>();
     let raw = as_bits(raw);
-    assert_eq!(
-        raw,
-        as_bits(
-            bank.routed_as(&x, &ids, &scores, true, Dtype::Float32)?
-                .to_f32()?
-        )
-    );
+    for mode in [Routing::Group4, Routing::Segmented16, Routing::Panel16] {
+        assert_eq!(
+            got,
+            bank.routed_as(&x, &ids, &scores, mode, Dtype::Float16)?
+                .to_f16_bits()?
+        );
+        assert_eq!(
+            raw,
+            as_bits(
+                bank.routed_as(&x, &ids, &scores, mode, Dtype::Float32)?
+                    .to_f32()?
+            )
+        );
+    }
     bank.kernel = KernelShape::new(H as i32, I as i32, E as i32, 8, true);
     assert_eq!(got, bank.forward(&x, &ids, &scores)?.to_f16_bits()?);
     assert_eq!(
         raw,
         as_bits(
-            bank.routed_as(&x, &ids, &scores, false, Dtype::Float32)?
+            bank.routed_as(&x, &ids, &scores, Routing::Single, Dtype::Float32)?
                 .to_f32()?
         )
     );
@@ -399,5 +454,37 @@ fn qwen4_k2_checkpoint_routed_experts_match_scalar() -> Result<()> {
         "Qwen4 K2 L0, 3 experts and 2x8 routes, {} finite outputs, max abs error {max_error} before FP16 vs FP64, {half_differences} final half-rounding differences vs FP64",
         got.len()
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a physical Apple GPU"]
+fn qwen4_k2_p0_mul1_all_states_match_e4m3() -> Result<()> {
+    let states = Array::from_u32(&(0..65536).collect::<Vec<_>>(), &[65536])?;
+    let mut outputs = metal_kernel(
+        "q4_exlr8_check_mul1_and_table_all_states",
+        &["states"],
+        &["out", "table"],
+        &panel_header(include_str!("../../../../shaders/q4_exlr8_pair.h")),
+        "uint i = thread_position_in_grid.x; out[i] = q4_exlr8_mul1(states[i]); table[i] = float(q4_panel_value(states[i]));",
+        &[&states],
+        &[vec![65536], vec![65536]],
+        &[Dtype::Float32, Dtype::Float32],
+        [65536, 1, 1],
+        [128, 1, 1],
+    )?;
+    let expected = codebook();
+    assert_eq!(outputs.len(), 2);
+    for output in outputs.drain(..) {
+        let actual = output.to_f32()?;
+        assert_eq!(actual.len(), 65536);
+        for (state, (actual, &expected)) in actual.into_iter().zip(&expected).enumerate() {
+            assert_eq!(
+                actual.to_bits(),
+                (expected as f32).to_bits(),
+                "state {state}"
+            );
+        }
+    }
     Ok(())
 }

@@ -15,6 +15,8 @@ const CODEC: &str = include_str!("../../../shaders/fitq.h");
 const INDEX: &str = include_str!("../../../shaders/q4_fitq_index.h");
 const DOT_HEADER: &str = include_str!("../../../shaders/q4_fitq_experts.h");
 const DOT: &str = include_str!("../../../shaders/q4_fitq_experts.metal");
+const MPP_HEADER: &str = include_str!("../../../shaders/q4_fitq_experts_mpp.h");
+const MPP: &str = include_str!("../../../shaders/q4_fitq_experts_mpp.metal");
 const A8: &str = include_str!("../../../shaders/q4_fitq_a8.metal");
 const SIGNS: &str = r#"
     uint k=thread_position_in_grid.x, row=thread_position_in_grid.y;
@@ -199,15 +201,14 @@ impl Bank {
         Ok(Activation { quant, scale, sums })
     }
 
-    fn project(
+    fn dot_simd(
         &self,
-        x: &Array,
+        a: &Activation,
         ids: &Array,
         order: &Array,
         group: i32,
         tiles: i32,
     ) -> Result<Array> {
-        let a = self.prepare(x, ids)?;
         let n = ids.shape()[0];
         let width = self.output as i32;
         let repeat = if self.shared_input { TOP } else { 1 };
@@ -215,7 +216,7 @@ impl Bank {
             "#define IN {}u\n#define OUT {width}u\n#define EXPERTS {EXPERTS}u\n#define GROUP {group}\n#define X_REPEAT {repeat}u\n#define FITQ_ONLY_QUADS\n{CODEC}\n{INDEX}\n{DOT_HEADER}",
             self.input
         );
-        let y = metal_kernel(
+        Ok(metal_kernel(
             &format!("trellis_q4_fitq_routed_k{}_g{group}", self.input),
             &[
                 "x", "xscale", "xsum", "ids", "order", "packed", "desc", "scale",
@@ -238,13 +239,70 @@ impl Bank {
             [32, width, tiles],
             [32, 1, 1],
         )?
-        .remove(0);
+        .remove(0))
+    }
+
+    fn dot_mpp(&self, a: &Activation, order: &Array, plan: &Array) -> Result<Array> {
+        let width = self.output as i32;
+        let repeat = if self.shared_input { TOP } else { 1 };
+        let header = format!(
+            "#define IN {}u\n#define OUT {width}u\n#define EXPERTS {EXPERTS}u\n#define X_REPEAT {repeat}u\n#define FITQ_ONLY_QUADS\n{CODEC}\n{INDEX}\n{DOT_HEADER}\n{MPP_HEADER}",
+            self.input
+        );
+        Ok(metal_kernel(
+            &format!("trellis_q4_fitq_mpp_k{}_n{width}_r{repeat}", self.input),
+            &[
+                "x", "xscale", "xsum", "order", "plan", "packed", "desc", "scale",
+            ],
+            &["y"],
+            &header,
+            MPP,
+            &[
+                &a.quant,
+                &a.scale,
+                &a.sums,
+                order,
+                plan,
+                &self.streams,
+                &self.descriptors,
+                &self.scales,
+            ],
+            &[vec![order.shape()[0], width]],
+            &[Dtype::Float32],
+            [128, width / 64, plan.shape()[0]],
+            [128, 1, 1],
+        )?
+        .remove(0))
+    }
+
+    fn project(
+        &self,
+        x: &Array,
+        ids: &Array,
+        order: &Array,
+        group: i32,
+        tiles: i32,
+        plan: Option<&Array>,
+    ) -> Result<Array> {
+        let a = self.prepare(x, ids)?;
+        let n = ids.shape()[0];
+        let width = self.output as i32;
+        let y = match plan {
+            Some(plan) => self.dot_mpp(&a, order, plan)?,
+            None => self.dot_simd(&a, ids, order, group, tiles)?,
+        };
         let y = y
             .reshape(&[-1, 128])?
             .hadamard_transform(None)?
             .reshape(&[n, width])?;
         self.signs(&y, ids, false)
     }
+}
+
+// Native int8 and int4 tensors arrived together in macOS 26.4.
+// M5 alone (or the 26.3 cooperative-input bit) does not guarantee this API.
+fn supports_integer_mpp() -> Result<bool> {
+    Ok(crate::array::supports_packed_dflash_q4()? && crate::array::is_m5_gpu()?)
 }
 
 impl Experts {
@@ -281,9 +339,14 @@ impl Experts {
         } else {
             ids.clone()
         };
+        let plan = if group > 1 && crate::trellis::p0_enabled() && supports_integer_mpp()? {
+            Some(crate::trellis::route_tiles_16(&ids, &order)?)
+        } else {
+            None
+        };
         let gu = self
             .gate_up
-            .project(x, &ids, &order, group, tiles)?
+            .project(x, &ids, &order, group, tiles, plan.as_ref())?
             .astype(Dtype::BFloat16)?;
         let gate = gu
             .slice(1, 0, INNER as i32)?
@@ -293,7 +356,7 @@ impl Experts {
         let inner = gate.mul(&gu.slice(1, INNER as i32, 2 * INNER as i32)?)?;
         let down = self
             .down
-            .project(&inner, &ids, &order, group, tiles)?
+            .project(&inner, &ids, &order, group, tiles, plan.as_ref())?
             .astype(Dtype::BFloat16)?;
         down.reshape(&[rows, TOP, MODEL as i32])?
             .astype(Dtype::Float32)?
@@ -306,6 +369,115 @@ impl Experts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fitq_mpp_rejects_older_metal_runtimes() -> Result<()> {
+        for flags in [0, crate::metal_capabilities::COOPERATIVE_INPUTS, !3u32] {
+            assert!(!crate::array::with_metal_os_for_test(
+                flags,
+                supports_integer_mpp
+            )?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an Apple M5 for integer Metal tensor operations"]
+    fn fitq_mpp_all_codes_route_tails_match_legacy() -> Result<()> {
+        ensure!(supports_integer_mpp()?, "M5 and macOS 26.4+ required");
+        // Two K panels, two N panels and both gate/up and down indexing. The
+        // eight segment lengths include empty descriptor padding and invalid IDs.
+        const WIDTH: usize = 128;
+        let counts = [1, 3, 7, 15, 16, 17, 31, 6];
+        let sorted: Vec<u32> = counts
+            .into_iter()
+            .enumerate()
+            .flat_map(|(e, count)| {
+                std::iter::repeat_n(if e == 7 { u32::MAX } else { e as u32 }, count)
+            })
+            .collect();
+        let routes: Vec<_> = (0..sorted.len())
+            .map(|i| sorted[(35 * i) % sorted.len()])
+            .collect();
+        let slots = routes.len() as i32;
+        let ids = Array::from_u32(&routes, &[slots])?;
+        let order = ids.argsort()?;
+        let plan = crate::trellis::route_tiles_16(&ids, &order)?;
+
+        // Random-looking independent packed words, including ring wrap and refinement bits.
+        // For expert 0 every decoded byte is zero (t2) so its dot has a second, closed-form oracle.
+        let mut streams = vec![0x4a9d_27b5u32];
+        let mut desc = vec![0u32; EXPERTS * 3];
+        let mut word = 0x1524_7577u32;
+        for (code, words) in [16, 20, 24, 28, 32, 40, 48].into_iter().enumerate() {
+            desc[3 * code] = streams.len() as u32;
+            desc[3 * code + 1] = code as u32;
+            desc[3 * code + 2] = 0.125f32.to_bits();
+            for _ in 0..(WIDTH / 16).pow(2) * words {
+                word ^= word << 13;
+                word ^= word >> 17;
+                word ^= word << 5;
+                streams.push(if code == 0 { 0 } else { word });
+            }
+        }
+        let scales: Vec<_> = (0..EXPERTS * WIDTH)
+            .map(|i| 1.0 + (i % 7) as f32 * 0.25)
+            .collect();
+        let mut bank = Bank {
+            input: WIDTH,
+            output: WIDTH,
+            input_block: WIDTH as i32,
+            shared_input: false,
+            streams: Array::from_u32(&streams, &[streams.len() as i32])?,
+            descriptors: Array::from_u32(&desc, &[EXPERTS as i32, 3])?,
+            scales: Array::from_f32(&scales, &[scales.len() as i32])?.astype(Dtype::Float16)?,
+            input_signs: Array::zeros_dtype(&[1], Dtype::UInt32)?,
+            output_signs: Array::zeros_dtype(&[1], Dtype::UInt32)?,
+        };
+        for shared in [false, true] {
+            bank.shared_input = shared;
+            let repeat = if shared { TOP as usize } else { 1 };
+            let rows = routes.len() / repeat;
+            let values: Vec<_> = (0..rows * WIDTH)
+                .map(|i| (((i * 43 + i / WIDTH * 13 + 19) % 255) as i32 - 127) as i8 as u8)
+                .collect();
+            let sums: Vec<i32> = values
+                .as_chunks::<WIDTH>()
+                .0
+                .iter()
+                .map(|row| row.iter().map(|&v| i32::from(v as i8)).sum())
+                .collect();
+            let a = Activation {
+                quant: Array::from_bytes(&values, &[rows as i32, WIDTH as i32], Dtype::Int8)?,
+                sums: Array::from_i32(&sums, &[rows as i32])?,
+                scale: Array::from_f32(&vec![0.25; rows], &[rows as i32])?,
+            };
+            let reference = bank.dot_simd(&a, &ids, &order, 4, slots / 4)?.to_f32()?;
+            let actual = bank.dot_mpp(&a, &order, &plan)?.to_f32()?;
+            assert_eq!(actual.len(), routes.len() * WIDTH);
+            assert_eq!(actual.len(), reference.len());
+            assert!(actual.iter().any(|&v| v.abs() > 0.5));
+            for (i, (&x, &y)) in actual.iter().zip(&reference).enumerate() {
+                assert!(x.is_finite());
+                assert_eq!(
+                    x.to_bits(),
+                    y.to_bits(),
+                    "MPP raw dot at {i}, shared={shared}"
+                );
+                match routes[i / WIDTH] {
+                    u32::MAX => assert_eq!(x, 0.0),
+                    0 => {
+                        let sum = sums[i / WIDTH / repeat] as f32;
+                        let expected =
+                            ((-sum * (32347.0 / 256.0)) * 0.25 * 0.125) * scales[i % WIDTH];
+                        assert_eq!(x, expected, "zero-stream t2 oracle");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires M5, Morrowmake 3.20 v1.0.2 and native/tests/fitq_expert_oracle.py output"]

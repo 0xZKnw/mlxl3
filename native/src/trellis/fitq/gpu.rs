@@ -247,20 +247,68 @@ impl Matrix {
             crate::trellis::row_batch(rows, enabled && s.input.is_multiple_of(128))
                 .context("empty FITQ activation")?;
         let header = format!("#define BATCH {batch}u\n{}", self.header);
-        let mut y = metal_kernel(
-            if batch == 1 {
-                "trellis_fitq_matmul"
+        let tile = crate::trellis::q4_dense::g32_tile_grid(rows, s.output as i32)
+            .filter(|_| enabled && batch == 4 && crate::trellis::p0_enabled());
+        let mut header = header;
+        let vectors;
+        let expanded;
+        let mut inputs = [v, &self.streams];
+        let mut names = ["x", "packed"];
+        let (name, body, grid) = if let Some(grid) = tile
+            && crate::array::is_m5_gpu()?
+        {
+            use crate::trellis::q4_dense;
+            if crate::trellis::p1_enabled()
+                && q4_dense::vector_tile(rows, s.input as i32, s.output as i32)
+            {
+                vectors = q4_dense::interleave(v)?;
+                inputs[0] = &vectors;
+                names[1] = "q";
+                if s.kind == Kind::Packed {
+                    // Expand exactly once per call, without changing the FITQ centre.
+                    expanded = metal_kernel(
+                        "trellis_fitq_expand_quads",
+                        &["packed"],
+                        &["y"],
+                        &header,
+                        include_str!("../../../shaders/q4_fitq_expand.metal"),
+                        &[&self.streams],
+                        &[vec![s.output as i32 / 4, s.input as i32, 4]],
+                        &[Dtype::UInt8],
+                        [(s.input * s.output / 4) as i32, 1, 1],
+                        [256, 1, 1],
+                    )?
+                    .remove(0);
+                    inputs[1] = &expanded;
+                }
+                header.push_str("\n#define Q4_G32 0\n#define ACT4 float4\n");
+                ("trellis_fitq_vectors", q4_dense::VECTORS, grid)
             } else {
-                "trellis_fitq_q4_rows"
-            },
-            &["x", "packed"],
+                (
+                    "trellis_fitq_tile_8x4",
+                    include_str!("../../../shaders/q4_fitq_dense_tile.metal"),
+                    grid,
+                )
+            }
+        } else if batch == 1 {
+            ("trellis_fitq_matmul", DOT, [32, s.output as i32, groups])
+        } else {
+            (
+                "trellis_fitq_q4_rows",
+                DOT_ROWS,
+                [32, s.output as i32, groups],
+            )
+        };
+        let mut y = metal_kernel(
+            name,
+            &names,
             &["y"],
             &header,
-            if batch == 1 { DOT } else { DOT_ROWS },
-            &[v, &self.streams],
+            body,
+            &inputs,
             &[vec![rows, s.output as i32]],
             &[Dtype::Float32],
-            [32, s.output as i32, groups],
+            grid,
             [32, 1, 1],
         )?
         .remove(0)
