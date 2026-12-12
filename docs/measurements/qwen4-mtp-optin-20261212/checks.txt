@@ -1,0 +1,116 @@
+832743b449bae93c8fa954ab3bbfef043f6ec6ff
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+Python 3.12.16
+ProductName:		macOS
+ProductVersion:		27.3
+BuildVersion:		26C60
+ruff 0.17.6
+Kani
+kani-compact_projection_chunks_and_offsets_are_bounded.log
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+ ** 0 of 83 failed
+ ** 3 of 3 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
+real 6.01
+kani-greedy_acceptance_is_the_maximal_matching_prefix.log
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+ ** 0 of 216 failed (1 unreachable)
+ ** 2 of 2 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
+real 8.80
+kani-mtp_all_depths_commit_target_prefix_within_budgets.log
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+ ** 0 of 274 failed (1 unreachable)
+ ** 4 of 4 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
+real 10.07
+kani-mtp_cache_append_cannot_wrap_or_accept_empty_rows.log
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+ ** 0 of 12 failed
+ ** 4 of 4 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
+real 4.98
+kani-qwen4_balanced_pairs_preserve_reserved_rows.log
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+ ** 0 of 63 failed
+ ** 4 of 4 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
+real 4.37
+kani-qwen4_copy_reserves_correction_and_rearms_after_rejection.log
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+ ** 0 of 86 failed
+ ** 6 of 6 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
+real 24.01
+kani-speculative_work_reserves_target_within_both_budgets.log
+Kani Rust Verifier 0.68.0 (cargo plugin)
+CBMC 6.11.0
+ ** 0 of 28 failed
+ ** 3 of 3 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
+real 6.28
+CrossHair
+scripts/qwen4_mtp_vocab.py:73: info: Not confirmed.
+scripts/qwen4_mtp_vocab.py:74: info: Not confirmed.
+scripts/qwen4_mtp_vocab.py:75: info: Not confirmed.
+benchmarks/qwen4_mtp_policies.py:281: info: Confirmed over all paths.
+benchmarks/qwen4_mtp_policies.py:282: info: Confirmed over all paths.
+benchmarks/qwen4_mtp_policies.py:283: info: Confirmed over all paths.
+benchmarks/qwen4_mtp_policies.py:284: info: Confirmed over all paths.
+benchmarks/qwen4_mtp_policies.py:285: info: Confirmed over all paths.
+Validation
+cpu
+test result: ok. 722 passed; 0 failed; 13 ignored; 0 measured; 0 filtered out; finished in 42.39s
+suite-lib
+test result: ok. 895 passed; 0 failed; 502 ignored; 0 measured; 0 filtered out; finished in 37.62s
+suite-bin
+test result: ok. 115 passed; 0 failed; 21 ignored; 0 measured; 0 filtered out; finished in 3.46s
+widened_copy_rejects_and_rejoins_serial_decode
+copy windows [[0, 0, 0, 0], [0, 2, 0, 0], [0, 0, 2, 0], [1, 0, 0, 7]], 13 cycles, 42 IDs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1396 filtered out; finished in 12.26s
+mtp_compact_scores_follow_the_full_head
+test qwen4_moe::tests::mtp_compact_scores_follow_the_full_head ... qwen4 compact head: worst relative error 0.0952, argmax agreement 27/32
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1396 filtered out; finished in 11.92s
+mtp_prefix_resume_matches_cold_prefill
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1396 filtered out; finished in 22.10s
+{"all_depths_parity": true, "prefix_parity": true, "cancel_recovery": true, "tuner_verified": true}
+py
+..............................   [100%]
+30 passed, 40 subtests passed in 7.16s
+tools
+SKIPPED [9] tests/test_kani_ci.py:1088: Linux proof runner only
+153 passed, 94 skipped in 3.78s
+MLX source inventory matches 334 files
+Python tool checks passed
+driver/test-final
+----------------------------------------------------------------------
+Ran 6 tests in 2.978s
+
+OK
+vocab/pytest
+....                                                                     [100%]
+4 passed in 0.16s
+clippy-chat
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.01s
+clippy-direct-metal,chat
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 14.81s
+clippy-mlx,chat
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 58.76s
+build
+    Finished `release` profile [optimized] target(s) in 2m 42s
+libbin
+    Finished `release` profile [optimized] target(s) in 3m 45s
