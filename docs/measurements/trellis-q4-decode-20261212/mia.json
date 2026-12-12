@@ -1,0 +1,632 @@
+{
+  "status": "complete",
+  "parity": true,
+  "order": "ABBA",
+  "repeat": 2,
+  "baseline": "p1",
+  "timed_identity": "engine_token_hash_and_text",
+  "tokenizer_sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e",
+  "binary_sha256": "1d95de5f48da8281195c8fa2cfb55a9249e53e5f3a3a9f9bc9b9f0355223236f",
+  "summary": {
+    "128": {
+      "pairs": [
+        {
+          "pair": 0,
+          "repetition": 0,
+          "prompt_tokens": 128,
+          "prefill_tps_gain_pct": 16.752533517980005,
+          "decode_tps_gain_pct": -0.013739805286150375,
+          "ttft_change_pct": -14.448843451162574
+        },
+        {
+          "pair": 0,
+          "repetition": 1,
+          "prompt_tokens": 128,
+          "prefill_tps_gain_pct": -3.6655830993504224,
+          "decode_tps_gain_pct": -4.830412353620139,
+          "ttft_change_pct": 3.7292329639774024
+        },
+        {
+          "pair": 1,
+          "repetition": 0,
+          "prompt_tokens": 128,
+          "prefill_tps_gain_pct": 16.000246124140705,
+          "decode_tps_gain_pct": 3.998383041084197,
+          "ttft_change_pct": -13.703622838113072
+        },
+        {
+          "pair": 1,
+          "repetition": 1,
+          "prompt_tokens": 128,
+          "prefill_tps_gain_pct": 6.155434674371163,
+          "decode_tps_gain_pct": 3.1569330735894185,
+          "ttft_change_pct": -5.626931547309056
+        }
+      ],
+      "median_prefill_tps_gain_pct": 11.077840399255933,
+      "median_decode_tps_gain_pct": 1.571596634151634,
+      "median_ttft_change_pct": -9.665277192711063,
+      "decode_by_arm": {
+        "A": {
+          "requests": 4,
+          "decode_tokens": 508,
+          "decode_seconds": 18.431733416,
+          "median_decode_tps": 27.289654103822873,
+          "weighted_decode_tps": 27.561162508948907
+        },
+        "B": {
+          "requests": 4,
+          "decode_tokens": 508,
+          "decode_seconds": 18.311271751,
+          "median_decode_tps": 27.7081999678591,
+          "weighted_decode_tps": 27.74247506715406
+        }
+      }
+    }
+  },
+  "preset": {
+    "mtp": false,
+    "dspark": false,
+    "dflash2": false,
+    "lookup": false,
+    "prefix_store": false,
+    "prompt_reuse": false,
+    "thinking": false,
+    "temperature": 0,
+    "top_k": 1,
+    "repetition_penalty": 1,
+    "seed": 37,
+    "arm_A_TRELLIS_Q4_REFERENCE": "0",
+    "arm_A_TRELLIS_Q4_P0": "1",
+    "arm_A_TRELLIS_Q4_P1": "1",
+    "arm_A_TRELLIS_Q4_DECODE": "0",
+    "arm_B_TRELLIS_Q4_REFERENCE": "0",
+    "arm_B_TRELLIS_Q4_P0": "1",
+    "arm_B_TRELLIS_Q4_P1": "1",
+    "arm_B_TRELLIS_Q4_DECODE": "1"
+  },
+  "raw_report_sha256": "1e360c0c816f4e1e414d5cf2436d74c76b30d0dd395f0a6dd3bdaf77e7117210",
+  "profile": "mia",
+  "runs": [
+    {
+      "serial": 1,
+      "pair": 0,
+      "arm": "A",
+      "flags": {
+        "TRELLIS_Q4_REFERENCE": "0",
+        "TRELLIS_Q4_P0": "1",
+        "TRELLIS_Q4_P1": "1",
+        "TRELLIS_Q4_DECODE": "0"
+      },
+      "finished": true,
+      "load_wall_seconds": 3.3923843749944353,
+      "requests": [
+        {
+          "request_id": "01-A-warmup-128-0",
+          "target": 128,
+          "kind": "warmup",
+          "prompt_sha256": "189400eaa3ec8940289365ad948358b26c0d87bb00206106ca026c9452990867",
+          "stop_reason": "max_tokens",
+          "token_hash": "9499e8c537e35593",
+          "answer_sha256": "a70b0be02178abfad31e3234b150b4d452859224af847ccce365fdf09ce8dbe3",
+          "stats": {
+            "prompt_tokens": 128,
+            "evaluated_prompt_tokens": 128,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 8,
+            "decode_tokens": 7,
+            "decode_seconds": 0.6925140829999998,
+            "decode_tps": 10.108097686152039,
+            "prefill_tps": 37.95018452721315,
+            "ttft_seconds": 3.374260959,
+            "elapsed_seconds": 4.0667985
+          },
+          "memory": {
+            "mlx_active_bytes": 10362309776,
+            "mlx_peak_bytes": 10797371728,
+            "process_footprint_bytes": 10854223688,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "01-A-smoke-96-1",
+          "target": 96,
+          "kind": "smoke",
+          "prompt_sha256": "0f13e36c263e9e24458a5c08c89877c3b7e7c01ff5590907b78305fe44f1a9f5",
+          "stop_reason": "eos",
+          "token_hash": "f457042999546923",
+          "answer_sha256": "5dd272b4f316b776a7b8e3d0894b37e1e42be3d5d3b204b8a5836cc50597a6b1",
+          "stats": {
+            "prompt_tokens": 96,
+            "evaluated_prompt_tokens": 96,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 1,
+            "decode_tokens": 0,
+            "decode_seconds": 0.03719258300000017,
+            "decode_tps": 0.0,
+            "prefill_tps": 67.47839108379003,
+            "ttft_seconds": 1.4234653739999998,
+            "elapsed_seconds": 1.460676791
+          },
+          "memory": {
+            "mlx_active_bytes": 10359702130,
+            "mlx_peak_bytes": 10745008448,
+            "process_footprint_bytes": 10835136328,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "01-A-timed-128-2",
+          "target": 128,
+          "kind": "timed",
+          "prompt_sha256": "c1d48dab3edb74fe3780e22e85e6a1ec6e796fa18003b846098703da1b441f52",
+          "stop_reason": "max_tokens",
+          "token_hash": "231ff06a45d6d17e",
+          "answer_sha256": "b6d31fa125b92c5a510c30e10bd876f8cbe59decc43358bff5e9debd5ff7a6d7",
+          "stats": {
+            "prompt_tokens": 128,
+            "evaluated_prompt_tokens": 128,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 128,
+            "decode_tokens": 127,
+            "decode_seconds": 4.545174916000001,
+            "decode_tps": 27.941718932077286,
+            "prefill_tps": 232.84498306323795,
+            "ttft_seconds": 0.55169525,
+            "elapsed_seconds": 5.096900916
+          },
+          "memory": {
+            "mlx_active_bytes": 10372170268,
+            "mlx_peak_bytes": 10797397056,
+            "process_footprint_bytes": 10898771832,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "01-A-timed-128-3",
+          "target": 128,
+          "kind": "timed",
+          "prompt_sha256": "eed623c23e2105a9da5d7fc4ed48b70fd55ee3b68930b305f449dc6c4b221958",
+          "stop_reason": "max_tokens",
+          "token_hash": "ba508b4c293f16e8",
+          "answer_sha256": "53c87cf9066596171eaba7fc651b892bf6b0b08272a17663e6aed94c84dc5bd0",
+          "stats": {
+            "prompt_tokens": 128,
+            "evaluated_prompt_tokens": 128,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 128,
+            "decode_tokens": 127,
+            "decode_seconds": 4.208514083,
+            "decode_tps": 30.176921710445896,
+            "prefill_tps": 224.6875766203287,
+            "ttft_seconds": 0.570862459,
+            "elapsed_seconds": 4.779397291
+          },
+          "memory": {
+            "mlx_active_bytes": 10372219420,
+            "mlx_peak_bytes": 10797397056,
+            "process_footprint_bytes": 10901606264,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        }
+      ],
+      "conditions_before": {
+        "power": "battery",
+        "battery_percent": 57,
+        "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+        "swap": "total = 4096.00M  used = 2879.44M  free = 1216.56M  (encrypted)"
+      },
+      "conditions_after": {
+        "power": "battery",
+        "battery_percent": 56,
+        "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+        "swap": "total = 4096.00M  used = 2799.44M  free = 1296.56M  (encrypted)"
+      }
+    },
+    {
+      "serial": 2,
+      "pair": 0,
+      "arm": "B",
+      "flags": {
+        "TRELLIS_Q4_REFERENCE": "0",
+        "TRELLIS_Q4_P0": "1",
+        "TRELLIS_Q4_P1": "1",
+        "TRELLIS_Q4_DECODE": "1"
+      },
+      "finished": true,
+      "load_wall_seconds": 2.8874311659965315,
+      "requests": [
+        {
+          "request_id": "02-B-warmup-128-0",
+          "target": 128,
+          "kind": "warmup",
+          "prompt_sha256": "189400eaa3ec8940289365ad948358b26c0d87bb00206106ca026c9452990867",
+          "stop_reason": "max_tokens",
+          "token_hash": "9499e8c537e35593",
+          "answer_sha256": "a70b0be02178abfad31e3234b150b4d452859224af847ccce365fdf09ce8dbe3",
+          "stats": {
+            "prompt_tokens": 128,
+            "evaluated_prompt_tokens": 128,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 8,
+            "decode_tokens": 7,
+            "decode_seconds": 0.21594237500000002,
+            "decode_tps": 32.416055440716534,
+            "prefill_tps": 264.78392005150727,
+            "ttft_seconds": 0.484768458,
+            "elapsed_seconds": 0.700733
+          },
+          "memory": {
+            "mlx_active_bytes": 10362309776,
+            "mlx_peak_bytes": 10797375312,
+            "process_footprint_bytes": 10852880248,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "02-B-smoke-96-1",
+          "target": 96,
+          "kind": "smoke",
+          "prompt_sha256": "0f13e36c263e9e24458a5c08c89877c3b7e7c01ff5590907b78305fe44f1a9f5",
+          "stop_reason": "eos",
+          "token_hash": "f457042999546923",
+          "answer_sha256": "5dd272b4f316b776a7b8e3d0894b37e1e42be3d5d3b204b8a5836cc50597a6b1",
+          "stats": {
+            "prompt_tokens": 96,
+            "evaluated_prompt_tokens": 96,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 1,
+            "decode_tokens": 0,
+            "decode_seconds": 0.03587891700000001,
+            "decode_tps": 0.0,
+            "prefill_tps": 235.92025057030833,
+            "ttft_seconds": 0.407867375,
+            "elapsed_seconds": 0.443766709
+          },
+          "memory": {
+            "mlx_active_bytes": 10359702130,
+            "mlx_peak_bytes": 10745008448,
+            "process_footprint_bytes": 10833317728,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "02-B-timed-128-2",
+          "target": 128,
+          "kind": "timed",
+          "prompt_sha256": "c1d48dab3edb74fe3780e22e85e6a1ec6e796fa18003b846098703da1b441f52",
+          "stop_reason": "max_tokens",
+          "token_hash": "231ff06a45d6d17e",
+          "answer_sha256": "b6d31fa125b92c5a510c30e10bd876f8cbe59decc43358bff5e9debd5ff7a6d7",
+          "stats": {
+            "prompt_tokens": 128,
+            "evaluated_prompt_tokens": 128,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 128,
+            "decode_tokens": 127,
+            "decode_seconds": 4.545799499999999,
+            "decode_tps": 27.937879794302415,
+            "prefill_tps": 271.85241689584177,
+            "ttft_seconds": 0.471981667,
+            "elapsed_seconds": 5.017800709
+          },
+          "memory": {
+            "mlx_active_bytes": 10372219420,
+            "mlx_peak_bytes": 10797397056,
+            "process_footprint_bytes": 10899181432,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "02-B-timed-128-3",
+          "target": 128,
+          "kind": "timed",
+          "prompt_sha256": "eed623c23e2105a9da5d7fc4ed48b70fd55ee3b68930b305f449dc6c4b221958",
+          "stop_reason": "max_tokens",
+          "token_hash": "ba508b4c293f16e8",
+          "answer_sha256": "53c87cf9066596171eaba7fc651b892bf6b0b08272a17663e6aed94c84dc5bd0",
+          "stats": {
+            "prompt_tokens": 128,
+            "evaluated_prompt_tokens": 128,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 128,
+            "decode_tokens": 127,
+            "decode_seconds": 4.4221207499999995,
+            "decode_tps": 28.71925195620224,
+            "prefill_tps": 216.4514667853939,
+            "ttft_seconds": 0.59215125,
+            "elapsed_seconds": 5.014292875
+          },
+          "memory": {
+            "mlx_active_bytes": 10372153884,
+            "mlx_peak_bytes": 10797397056,
+            "process_footprint_bytes": 10900033400,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        }
+      ],
+      "conditions_before": {
+        "power": "battery",
+        "battery_percent": 56,
+        "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+        "swap": "total = 4096.00M  used = 2799.44M  free = 1296.56M  (encrypted)"
+      },
+      "conditions_after": {
+        "power": "battery",
+        "battery_percent": 56,
+        "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+        "swap": "total = 4096.00M  used = 2783.44M  free = 1312.56M  (encrypted)"
+      }
+    },
+    {
+      "serial": 3,
+      "pair": 1,
+      "arm": "B",
+      "flags": {
+        "TRELLIS_Q4_REFERENCE": "0",
+        "TRELLIS_Q4_P0": "1",
+        "TRELLIS_Q4_P1": "1",
+        "TRELLIS_Q4_DECODE": "1"
+      },
+      "finished": true,
+      "load_wall_seconds": 2.905613084003562,
+      "requests": [
+        {
+          "request_id": "03-B-warmup-128-0",
+          "target": 128,
+          "kind": "warmup",
+          "prompt_sha256": "cf2af813a92a41a8c121abb091a58b0070af071a47f6d2a2afc4f4745c4ec83a",
+          "stop_reason": "max_tokens",
+          "token_hash": "9499e8c537e35593",
+          "answer_sha256": "a70b0be02178abfad31e3234b150b4d452859224af847ccce365fdf09ce8dbe3",
+          "stats": {
+            "prompt_tokens": 128,
+            "evaluated_prompt_tokens": 128,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 8,
+            "decode_tokens": 7,
+            "decode_seconds": 0.21484833400000003,
+            "decode_tps": 32.58112301676027,
+            "prefill_tps": 248.4050566288134,
+            "ttft_seconds": 0.516919458,
+            "elapsed_seconds": 0.731790292
+          },
+          "memory": {
+            "mlx_active_bytes": 10362326160,
+            "mlx_peak_bytes": 10797375312,
+            "process_footprint_bytes": 10846375704,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "03-B-smoke-96-1",
+          "target": 96,
+          "kind": "smoke",
+          "prompt_sha256": "437a18a57fbfe35f86afa3ab35b4357833ceda6163efe8ae490531e1d2487ca1",
+          "stop_reason": "eos",
+          "token_hash": "f457042999546923",
+          "answer_sha256": "5dd272b4f316b776a7b8e3d0894b37e1e42be3d5d3b204b8a5836cc50597a6b1",
+          "stats": {
+            "prompt_tokens": 96,
+            "evaluated_prompt_tokens": 96,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 1,
+            "decode_tokens": 0,
+            "decode_seconds": 0.03378166699999996,
+            "decode_tps": 0.0,
+            "prefill_tps": 241.08874168942307,
+            "ttft_seconds": 0.398898083,
+            "elapsed_seconds": 0.432695791
+          },
+          "memory": {
+            "mlx_active_bytes": 10359718514,
+            "mlx_peak_bytes": 10745008448,
+            "process_footprint_bytes": 10826796824,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "03-B-timed-128-2",
+          "target": 128,
+          "kind": "timed",
+          "prompt_sha256": "139923d047a541a162942063a4cce1a47ccd7748da84f182f029d03f7b829352",
+          "stop_reason": "max_tokens",
+          "token_hash": "3fea5d32f228b3bf",
+          "answer_sha256": "1ce523d687d0cf9946ba8d4a1254f1f17c1f87e9b51b72b6eb1ea125d4292cb4",
+          "stats": {
+            "prompt_tokens": 128,
+            "evaluated_prompt_tokens": 128,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 128,
+            "decode_tokens": 127,
+            "decode_seconds": 4.721559667,
+            "decode_tps": 26.89789157757137,
+            "prefill_tps": 254.26868452705526,
+            "ttft_seconds": 0.504983207,
+            "elapsed_seconds": 5.226565541
+          },
+          "memory": {
+            "mlx_active_bytes": 10372235804,
+            "mlx_peak_bytes": 10797397056,
+            "process_footprint_bytes": 10890825544,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "03-B-timed-128-3",
+          "target": 128,
+          "kind": "timed",
+          "prompt_sha256": "f0679ca32fda2a25920154a60a545a56002e59bfa013dc3a60f0caeca8c91c68",
+          "stop_reason": "max_tokens",
+          "token_hash": "1628a7a28687bf2e",
+          "answer_sha256": "6ee366df94cdeaef4aa1697cd90d7ad78be7b7a7895fc03aa5d72d53a42cf956",
+          "stats": {
+            "prompt_tokens": 128,
+            "evaluated_prompt_tokens": 128,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 128,
+            "decode_tokens": 127,
+            "decode_seconds": 4.621791834,
+            "decode_tps": 27.478520141415785,
+            "prefill_tps": 207.77313651187555,
+            "ttft_seconds": 0.618331833,
+            "elapsed_seconds": 5.240144125
+          },
+          "memory": {
+            "mlx_active_bytes": 10372186652,
+            "mlx_peak_bytes": 10797397056,
+            "process_footprint_bytes": 10891349832,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        }
+      ],
+      "conditions_before": {
+        "power": "battery",
+        "battery_percent": 56,
+        "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+        "swap": "total = 4096.00M  used = 2783.44M  free = 1312.56M  (encrypted)"
+      },
+      "conditions_after": {
+        "power": "battery",
+        "battery_percent": 56,
+        "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+        "swap": "total = 4096.00M  used = 2759.44M  free = 1336.56M  (encrypted)"
+      }
+    },
+    {
+      "serial": 4,
+      "pair": 1,
+      "arm": "A",
+      "flags": {
+        "TRELLIS_Q4_REFERENCE": "0",
+        "TRELLIS_Q4_P0": "1",
+        "TRELLIS_Q4_P1": "1",
+        "TRELLIS_Q4_DECODE": "0"
+      },
+      "finished": true,
+      "load_wall_seconds": 2.922493083002337,
+      "requests": [
+        {
+          "request_id": "04-A-warmup-128-0",
+          "target": 128,
+          "kind": "warmup",
+          "prompt_sha256": "cf2af813a92a41a8c121abb091a58b0070af071a47f6d2a2afc4f4745c4ec83a",
+          "stop_reason": "max_tokens",
+          "token_hash": "9499e8c537e35593",
+          "answer_sha256": "a70b0be02178abfad31e3234b150b4d452859224af847ccce365fdf09ce8dbe3",
+          "stats": {
+            "prompt_tokens": 128,
+            "evaluated_prompt_tokens": 128,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 8,
+            "decode_tokens": 7,
+            "decode_seconds": 0.22310462499999995,
+            "decode_tps": 31.37541411344566,
+            "prefill_tps": 268.3079803672679,
+            "ttft_seconds": 0.481669542,
+            "elapsed_seconds": 0.704795042
+          },
+          "memory": {
+            "mlx_active_bytes": 10362391696,
+            "mlx_peak_bytes": 10797379152,
+            "process_footprint_bytes": 10844524528,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "04-A-smoke-96-1",
+          "target": 96,
+          "kind": "smoke",
+          "prompt_sha256": "437a18a57fbfe35f86afa3ab35b4357833ceda6163efe8ae490531e1d2487ca1",
+          "stop_reason": "eos",
+          "token_hash": "f457042999546923",
+          "answer_sha256": "5dd272b4f316b776a7b8e3d0894b37e1e42be3d5d3b204b8a5836cc50597a6b1",
+          "stats": {
+            "prompt_tokens": 96,
+            "evaluated_prompt_tokens": 96,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 1,
+            "decode_tokens": 0,
+            "decode_seconds": 0.03831741700000002,
+            "decode_tps": 0.0,
+            "prefill_tps": 218.39821010654916,
+            "ttft_seconds": 0.440250374,
+            "elapsed_seconds": 0.478585625
+          },
+          "memory": {
+            "mlx_active_bytes": 10359734898,
+            "mlx_peak_bytes": 10745008448,
+            "process_footprint_bytes": 10825109488,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "04-A-timed-128-2",
+          "target": 128,
+          "kind": "timed",
+          "prompt_sha256": "139923d047a541a162942063a4cce1a47ccd7748da84f182f029d03f7b829352",
+          "stop_reason": "max_tokens",
+          "token_hash": "3fea5d32f228b3bf",
+          "answer_sha256": "1ce523d687d0cf9946ba8d4a1254f1f17c1f87e9b51b72b6eb1ea125d4292cb4",
+          "stats": {
+            "prompt_tokens": 128,
+            "evaluated_prompt_tokens": 128,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 128,
+            "decode_tokens": 127,
+            "decode_seconds": 4.9103457079999995,
+            "decode_tps": 25.863759407629882,
+            "prefill_tps": 219.19667675096392,
+            "ttft_seconds": 0.585173125,
+            "elapsed_seconds": 5.495548542
+          },
+          "memory": {
+            "mlx_active_bytes": 10372235804,
+            "mlx_peak_bytes": 10797397056,
+            "process_footprint_bytes": 10889334816,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        },
+        {
+          "request_id": "04-A-timed-128-3",
+          "target": 128,
+          "kind": "timed",
+          "prompt_sha256": "f0679ca32fda2a25920154a60a545a56002e59bfa013dc3a60f0caeca8c91c68",
+          "stop_reason": "max_tokens",
+          "token_hash": "1628a7a28687bf2e",
+          "answer_sha256": "6ee366df94cdeaef4aa1697cd90d7ad78be7b7a7895fc03aa5d72d53a42cf956",
+          "stats": {
+            "prompt_tokens": 128,
+            "evaluated_prompt_tokens": 128,
+            "cached_prompt_tokens": 0,
+            "generated_tokens": 128,
+            "decode_tokens": 127,
+            "decode_seconds": 4.767698709,
+            "decode_tps": 26.63758927556846,
+            "prefill_tps": 195.7253881058599,
+            "ttft_seconds": 0.655199458,
+            "elapsed_seconds": 5.422922625
+          },
+          "memory": {
+            "mlx_active_bytes": 10372219420,
+            "mlx_peak_bytes": 10797397056,
+            "process_footprint_bytes": 10889859104,
+            "process_ledger_swapins_logical_bytes": 0
+          }
+        }
+      ],
+      "conditions_before": {
+        "power": "battery",
+        "battery_percent": 56,
+        "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+        "swap": "total = 4096.00M  used = 2759.44M  free = 1336.56M  (encrypted)"
+      },
+      "conditions_after": {
+        "power": "battery",
+        "battery_percent": 56,
+        "thermal": "Note: No thermal warning level has been recorded\nNote: No performance warning level has been recorded\nNote: No CPU power status has been recorded",
+        "swap": "total = 4096.00M  used = 2679.44M  free = 1416.56M  (encrypted)"
+      }
+    }
+  ]
+}

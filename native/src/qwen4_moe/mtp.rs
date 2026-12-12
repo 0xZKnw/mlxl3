@@ -209,8 +209,8 @@ pub struct Qwen4MtpHead {
     /// Q4M-HEAD: draft scores over a vocabulary subset; `None` uses the trunk's `lm_head`.
     draft: Option<Compact>,
     /// ENGINE-2026-12-05-QWEN4-MTP-DRAFT-EMBED: the embedding rows `[R, H]` of the compact
-    /// vocabulary, kept when the trunk reads its embeddings on demand, so that the draft chain
-    /// reads its next rows on the device (the bytes the on-demand reader gives).
+    /// vocabulary. Built once on the first multi-level chain with on-demand trunk embeddings.
+    /// A width-one chain needs only the anchor and never reads this table.
     draft_rows: Option<Array>,
     /// Q4M-EVICT: return each level's top-1 log-probability with the proposals.
     evict: bool,
@@ -248,14 +248,6 @@ impl Qwen4MtpHead {
         } else {
             None
         };
-        let draft_rows = match &draft {
-            Some(draft) if !target.embeddings_resident() => {
-                let rows = target.embedding_rows(&draft.ids.to_u32()?)?;
-                rows.eval()?;
-                Some(rows)
-            }
-            _ => None,
-        };
         Ok(Self {
             embedding_norm: Norm::load(
                 &c,
@@ -274,7 +266,7 @@ impl Qwen4MtpHead {
             hidden: d.hidden,
             epoch: next_epoch(),
             draft,
-            draft_rows,
+            draft_rows: None,
             evict,
         })
     }
@@ -394,6 +386,22 @@ impl Qwen4MtpHead {
             (1..=MAX_DEPTH).contains(&width),
             "invalid Qwen4-MoE MTP draft width"
         );
+        ensure!(
+            anchor < target.dims.vocab as u32,
+            "Qwen4-MoE token batch is empty or outside vocabulary"
+        );
+        if let Some(draft) = &self.draft {
+            crate::speculative::prepare_chain_embeddings(
+                &mut self.draft_rows,
+                width,
+                target.embeddings_resident(),
+                || -> Result<_> {
+                    let rows = target.embedding_rows(&draft.ids.to_u32()?)?;
+                    rows.eval()?;
+                    Ok(rows)
+                },
+            )?;
+        }
         let (proposals, first) = crate::lfm2::with_mixed_gemv(|| -> Result<_> {
             let mut token = Array::from_u32(&[anchor], &[1])?;
             let mut hidden = hidden.try_clone()?;
@@ -613,10 +621,8 @@ impl Qwen4MtpHead {
         })
     }
 
-    /// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP: [`Self::prefill_chunk`] of a span `tokens[start..end]`
-    /// of two or more whole chunks whose trunk MoE rows run together; the head caches each chunk's
-    /// pairs with the same calls and widths as the per-chunk path. A span of one chunk or a tail
-    /// is a plain [`Self::prefill_chunk`].
+    /// Prefill a span. The trunk may merge the MoE of a final partial chunk.
+    /// The head always consumes the original chunk widths, including the carried anchor.
     pub fn prefill_span(
         &mut self,
         target: &mut Qwen4Moe,
@@ -625,7 +631,7 @@ impl Qwen4MtpHead {
         end: usize,
     ) -> Result<Array> {
         let chunk = super::PREFILL_CHUNK;
-        if end.saturating_sub(start) <= chunk || !(end - start).is_multiple_of(chunk) {
+        if end.saturating_sub(start) <= chunk {
             return self.prefill_chunk(target, tokens, start, end);
         }
         ensure!(
@@ -641,10 +647,13 @@ impl Qwen4MtpHead {
             None
         };
         let (logits, hidden) = target.forward_group_hidden(&tokens[start..end])?;
-        let width = i32::try_from(chunk)?;
         for (index, rows) in hidden.iter().enumerate() {
-            let first = start + index * chunk;
-            let (_, inside) = prefill_pairs(first, chunk).context("empty prefill chunk")?;
+            let (lo, hi) = crate::contracts::mia_prefill::chunk_bounds(index, end - start)
+                .context("invalid MTP group index")?;
+            let first = start + lo;
+            let width = i32::try_from(hi - lo)?;
+            ensure!(rows.shape()[0] == width, "invalid MTP group width");
+            let (_, inside) = prefill_pairs(first, hi - lo).context("empty prefill chunk")?;
             if let Some(last) = carried.take() {
                 self.extend_cache(target, &last, &tokens[first..=first])?;
             }
@@ -652,7 +661,7 @@ impl Qwen4MtpHead {
                 self.extend_cache(
                     target,
                     &rows.slice(0, 0, i32::try_from(inside)?)?,
-                    &tokens[first + 1..first + chunk],
+                    &tokens[first + 1..start + hi],
                 )?;
             }
             self.eval_cache()?;
@@ -1052,6 +1061,79 @@ pub(super) mod cycle_trace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "needs MLXL3_QWEN4_TEST_MODEL with on-demand embeddings and a physical Apple GPU"]
+    fn lazy_chain_matches_host_and_preserves_cache() -> Result<()> {
+        let path = std::env::var_os("MLXL3_QWEN4_TEST_MODEL").context("missing model")?;
+        let mut target = Qwen4Moe::load(Path::new(&path))?;
+        let mut head = Qwen4MtpHead::load(Path::new(&path), &target)?;
+        assert!(head.compact() && !target.embeddings_resident() && head.draft_rows.is_none());
+        head.set_evict(true);
+        let tokens: Vec<u32> = (1..=128).collect();
+        let logits = head.prefill_chunk(&mut target, &tokens, 0, tokens.len())?;
+        let values = logits.astype(Dtype::Float32)?.to_f32()?;
+        assert_eq!(values.len(), target.dims.vocab as usize);
+        assert!(values.iter().all(|v| v.is_finite()));
+        let start = head.cache_bytes()?;
+        for (anchor, width) in [(1, 0), (1, 4), (target.dims.vocab as u32, 2)] {
+            assert!(
+                head.draft_chain(&target, target.mtp_hidden()?, anchor, width)
+                    .is_err()
+            );
+            assert!(head.draft_rows.is_none() && head.cache_bytes()? == start);
+        }
+        for (anchor, width, cached) in [
+            (129, 1, false),
+            (130, 1, false),
+            (131, 2, true),
+            (132, 1, true),
+            (133, 3, true),
+        ] {
+            let hidden = target.mtp_hidden()?;
+            let mark = head.qsa()?.mark()?;
+            let expected = head.host_draft_chain(&target, hidden, anchor, width)?;
+            let bytes = head.cache_bytes()?;
+            assert!(bytes.iter().skip(1).any(|b| !b.is_empty()));
+            head.qsa_mut()?.restore(&mark)?;
+            let (actual, tops) = head.draft_chain(&target, hidden, anchor, width)?;
+            assert_eq!(actual.len(), width);
+            assert_eq!(actual, expected);
+            let tops = tops.context("missing confidence")?;
+            assert_eq!(tops.len(), width);
+            assert!(tops.iter().all(|v| v.is_finite()));
+            assert!(head.cache_bytes()? == bytes);
+            assert_eq!(head.draft_rows.is_some(), cached);
+            target.forward(anchor)?;
+            assert_eq!(head.position(), target.position() - 1);
+        }
+        head.reset();
+        let ids = head.draft.as_ref().unwrap().ids.to_u32()?;
+        let rows = head.draft_rows.as_ref().unwrap();
+        assert_eq!(
+            rows.shape(),
+            &[i32::try_from(ids.len())?, target.dims.hidden]
+        );
+        assert!(!ids.is_empty());
+        eprintln!("compact embeddings {:?} {:?}", rows.shape(), rows.dtype());
+        for i in [0, ids.len() / 2, ids.len() - 1] {
+            let at = i32::try_from(i)?;
+            let row = rows
+                .slice(0, at, at + 1)?
+                .astype(Dtype::Float32)?
+                .to_f32()?;
+            let direct = target
+                .embedding_rows(&[ids[i]])?
+                .astype(Dtype::Float32)?
+                .to_f32()?;
+            assert_eq!(row.len(), target.dims.hidden as usize);
+            assert!(row.iter().all(|v| v.is_finite()));
+            assert_eq!(row, direct);
+        }
+        head.use_full_head();
+        assert!(!head.compact() && head.draft_rows.is_none());
+        Ok(())
+    }
 
     fn text(value: serde_json::Value) -> MtpText {
         serde_json::from_value(value).unwrap()

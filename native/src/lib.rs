@@ -14,6 +14,8 @@ pub mod checkpoint;
 pub mod codec;
 #[cfg(any(feature = "mlx", test, kani))]
 pub(crate) mod cold_ready;
+#[cfg(any(feature = "mlx", test, kani))]
+mod compact_hc;
 mod contracts;
 #[cfg(target_os = "macos")]
 pub mod convert_basis;
