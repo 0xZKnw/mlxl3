@@ -3975,7 +3975,36 @@ fn expert_mapped_layout(
         split_count(tiles_k, local_tiles)
     };
     let m5 = array::is_m5_gpu()?;
-    let use_nt4 = m5 && rows >= 64 && output_tiles % 4 == 0;
+    // The Qwen4 MUL1 lane producers write four contiguous inputs per lane.
+    // Keep the four K partitions of the original reduction and amortize the
+    // input load over four adjacent output tiles.
+    let stream = m5
+        && lane_order
+        && k == 2
+        && cb == Codebook::Mul1
+        && !half
+        && input_pretransformed
+        && return_raw
+        && !slot_major
+        && !bank_major
+        && !stable_shapes
+        && !masked
+        && groups.is_none()
+        && skip.is_none()
+        && plan.is_none()
+        && matches!(
+            (
+                rows,
+                input_dims,
+                output_dims,
+                projections_per_route,
+                projection_stride_tiles,
+                shape
+            ),
+            (16 | 32, 2048, 512, 2, 8192, [128, 16384, 32])
+                | (8 | 16, 512, 2048, 1, 0, [32, 32768, 32])
+        );
+    let use_nt4 = stream || (m5 && rows >= 64 && output_tiles % 4 == 0);
     let mut nt = if slot_major {
         1
     } else if use_nt4 {
@@ -4125,6 +4154,16 @@ fn expert_mapped_layout(
         // not share a cached kernel
         if lane_order { "_lane" } else { "" },
     ) + if half { "_half" } else { "" };
+    let (name, header) = if stream {
+        #[cfg(test)]
+        MIA_STREAM_CALLS.with(|c| c.set(c.get() + 1));
+        (
+            format!("{name}_stream"),
+            header + "\n#define MLXL3_MIA_STREAM 1\n",
+        )
+    } else {
+        (name, header)
+    };
     let name = if bank_major || reader || shared {
         format!(
             "{name}_b{}_p{}_s{}",
@@ -4345,6 +4384,11 @@ fn expert_mapped_layout(
 fn split_count(input_tiles: i32, output_tiles: i32) -> i32 {
     crate::contracts::exl3_projection_splits((input_tiles as u32) * 16, (output_tiles as u32) * 16)
         .expect("validated EXL3 widths") as i32
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MIA_STREAM_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 pub(crate) fn codebook_header(cb: Codebook) -> String {

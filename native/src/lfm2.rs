@@ -13,6 +13,8 @@ use half::f16;
 use serde::Deserialize;
 use std::{collections::BTreeSet, fs::File, path::Path};
 
+mod hc12;
+
 #[derive(Deserialize)]
 pub(crate) struct Config {
     model_type: String,
@@ -230,6 +232,7 @@ fn load_embeddings(
 }
 
 enum ProjectionWeights {
+    Hc12(hc12::Weights),
     Q8(Box<crate::trellis::Q8>),
     Trellis(Box<crate::trellis::linear::PackedLinear>),
     Fitq(Box<crate::trellis::fitq::gpu::Matrix>),
@@ -420,6 +423,7 @@ pub(crate) struct Projection {
 impl Projection {
     pub(crate) fn collect_weights<'a>(&'a self, out: &mut Vec<&'a Array>) {
         match &self.weights {
+            ProjectionWeights::Hc12(w) => out.extend([&w.payload, &w.meta]),
             ProjectionWeights::Q8(w) => w.collect(out),
             ProjectionWeights::Trellis(w) => w.collect(out),
             ProjectionWeights::Fitq(w) => w.collect(out),
@@ -561,7 +565,9 @@ impl Projection {
                 checkpoint, prefix, input, output, None,
             )?)
         } else {
-            if matches!(checkpoint.model_type.as_str(), "llama" | "qwen3") {
+            if let Some(weight) = hc12::Weights::load(checkpoint, prefix, input, output, bias)? {
+                ProjectionWeights::Hc12(weight)
+            } else if matches!(checkpoint.model_type.as_str(), "llama" | "qwen3") {
                 let weight = checkpoint_array(checkpoint, &format!("{prefix}.weight"))?;
                 ensure!(
                     weight.shape() == [output, input]
@@ -607,6 +613,7 @@ impl Projection {
         );
         crate::calibration_capture::observe(&self.name, x)?;
         let value = match &self.weights {
+            ProjectionWeights::Hc12(weight) => weight.forward(x)?,
             ProjectionWeights::Q8(linear) => linear.forward(x)?,
             ProjectionWeights::Trellis(linear) => linear.forward(x)?,
             ProjectionWeights::Fitq(linear) => linear.forward(x)?,
@@ -665,6 +672,16 @@ impl Projection {
             (0..count).map(|row| batch.slice(0, row, row + 1)).collect()
         };
         match &self.weights {
+            ProjectionWeights::Hc12(weight)
+                if count <= MIXED_GEMV_MAX_ROWS
+                    && rows_gemv_enabled()
+                    && MIXED_GEMV.with(std::cell::Cell::get)
+                    && rows.iter().all(|row| row.dtype() == Dtype::Float32) =>
+            {
+                let batch = Array::concatenate(&rows.iter().collect::<Vec<_>>(), 0)?;
+                crate::calibration_capture::observe(&self.name, &batch)?;
+                split(weight.verify(&batch, count)?)
+            }
             ProjectionWeights::Exl3(_) => {
                 split(self.forward(&Array::concatenate(&rows.iter().collect::<Vec<_>>(), 0)?)?)
             }

@@ -4266,6 +4266,64 @@ fn hc_pair_up_admission_and_offsets() {
     }
 }
 
+/// Only the integer K2 banks from the 8-of-256 Qwen4 trunk.
+#[cfg(any(feature = "mlx", test, kani))]
+pub(crate) fn mia_stream_bank(shape: [i32; 5], k: [usize; 2], mul1: bool, m5: bool) -> bool {
+    matches!(shape, [1..=2, 2048, 512, 256, 8]) && k == [2, 2] && mul1 && m5
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn mia_stream_bank_is_full_and_aligned() {
+    let shape: [i32; 5] = kani::any();
+    let rates: [usize; 2] = kani::any();
+    let mul1: bool = kani::any();
+    let m5: bool = kani::any();
+    let enabled = mia_stream_bank(shape, rates, mul1, m5);
+    assert_eq!(
+        enabled,
+        m5 && mul1
+            && rates[0] == 2
+            && rates[1] == 2
+            && shape[0] > 0
+            && shape[0] < 3
+            && shape[1] == 2048
+            && shape[2] == 512
+            && shape[3] == 256
+            && shape[4] == 8
+    );
+    if enabled {
+        let slots = shape[0] * shape[4];
+        assert!(slots == 8 || slots == 16);
+        assert!(slots * 2 * shape[2] / 16 % 4 == 0);
+        assert!(slots * shape[1] / 16 % 4 == 0);
+        kani::cover!(slots == 8);
+        kani::cover!(slots == 16);
+    }
+    kani::cover!(!enabled);
+}
+
+#[cfg(test)]
+#[test]
+fn mia_stream_bank_excludes_other_routes_and_rates() {
+    let ok = |s, k| mia_stream_bank(s, k, true, true);
+    let mut shape = [2, 2048, 512, 256, 8];
+    assert!(ok(shape, [2, 2]));
+    assert!(!mia_stream_bank(shape, [2, 2], false, true));
+    assert!(!mia_stream_bank(shape, [2, 2], true, false));
+    assert!(!ok(shape, [3, 2]));
+    assert!(!ok(shape, [2, 3]));
+    for i in 0..5 {
+        let mut bad = shape;
+        bad[i] += 1;
+        assert!(!ok(bad, [2, 2]));
+    }
+    shape[0] = 1;
+    assert!(ok(shape, [2, 2]));
+    shape[0] = 0;
+    assert!(!ok(shape, [2, 2]));
+}
+
 #[cfg(any(feature = "mlx", kani))]
 pub(crate) fn q36_expert_lane_shape(shape: [i32; 5], k: usize, mcg: bool) -> bool {
     matches!(shape, [1..=4, 2048, 512, 256, 8]) && matches!(k, 2 | 3) && mcg
