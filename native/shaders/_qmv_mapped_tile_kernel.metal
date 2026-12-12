@@ -335,10 +335,12 @@
                         uint cw3 = window & 0xffffu;
                         uint cw2 = (window >> MLXL3_K_BITS) & 0xffffu;
                         uint cw1 = (window >> (2u * MLXL3_K_BITS)) & 0xffffu;
-#if MLXL3_K_BITS <= 5
+#if MLXL3_MIA_STREAM
                         uint cw0 = (window >> (3u * MLXL3_K_BITS)) & 0xffffu;
 #else
-                        uint cw0 = uint(merged >> (shift + 3u * MLXL3_K_BITS)) & 0xffffu;
+                        uint cw0 = MLXL3_K_BITS <= 5u
+                            ? (window >> (3u * MLXL3_K_BITS)) & 0xffffu
+                            : uint(merged >> (shift + 3u * MLXL3_K_BITS)) & 0xffffu;
 #endif
 #endif
 #if MLXL3_GROUPED_ROUTES
