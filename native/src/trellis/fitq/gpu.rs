@@ -254,7 +254,19 @@ impl Matrix {
         let expanded;
         let mut inputs = [v, &self.streams];
         let mut names = ["x", "packed"];
-        let (name, body, grid) = if let Some(grid) = tile
+        let mut threads = [32, 1, 1];
+        let (name, body, grid) = if enabled
+            && crate::trellis::q4_decode(rows, s.input as i32, s.output as i32)
+            && crate::array::is_m5_gpu()?
+        {
+            header.push_str("\n#define G32 0\n#define CHANNELS 4u\n");
+            threads = [32, 2, 1];
+            (
+                "trellis_q4_fitq_decode",
+                crate::trellis::q4_dense::DECODE,
+                [32, s.output as i32 / 4, 1],
+            )
+        } else if let Some(grid) = tile
             && crate::array::is_m5_gpu()?
         {
             use crate::trellis::q4_dense;
@@ -309,7 +321,7 @@ impl Matrix {
             &[vec![rows, s.output as i32]],
             &[Dtype::Float32],
             grid,
-            [32, 1, 1],
+            threads,
         )?
         .remove(0)
         .scalar_mul(s.unit)?

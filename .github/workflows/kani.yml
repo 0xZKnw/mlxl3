@@ -80,6 +80,18 @@ jobs:
           for layout in 2 3; do
             "$cbmc" native/tests/q4_exlr8_pair_proof.cpp -DTRELLIS_LAYOUT="$layout" --function main --unwind 17 --unwinding-assertions --bounds-check --pointer-check
           done
+          # G3 shares one shader across Q8 group-32, plain8 and packed FITQ.
+          # The outer loop spans K in slabs of 128 and each inner loop spans four.
+          for shape in "1 0 2048 8192 0" "0 1 2048 8192 0" "0 0 2048 8192 4" \
+                       "0 0 2048 8192 5" "0 0 4096 2048 6" "1 0 256 2048 0" \
+                       "0 1 256 8192 0" "1 0 2048 248320 0" "0 1 2048 248320 0"; do
+            read -r g32 plain input output code <<< "$shape"
+            unwind=$((input / 128 + 1))
+            if (( unwind < 5 )); then unwind=5; fi
+            "$cbmc" native/tests/q4_decode_dense_proof.cpp -DG32="$g32" -DPLAIN="$plain" \
+              -DIN="${input}u" -DOUT="${output}u" -DCODE="${code}u" --function main --unwind "$unwind" \
+              --unwinding-assertions --bounds-check --pointer-check --unsigned-overflow-check
+          done
           "$cbmc" native/tests/q4_fitq_mpp_proof.cpp --function main --unwind 1 --unwinding-assertions --bounds-check --pointer-check --signed-overflow-check
           for shape in "4096 2048 5" "4096 2048 6" "2048 4096 4" "2048 4096 5" "2048 8192 4" "2048 8192 5" "2048 8192 6"; do
             read -r input output code <<< "$shape"

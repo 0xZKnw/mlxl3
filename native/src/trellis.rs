@@ -8,7 +8,7 @@ pub(crate) mod exlr8;
 pub(crate) mod fitq;
 mod q4_dense;
 #[cfg(feature = "mlx")]
-pub(crate) use q4_dense::{Q8, row_batch};
+pub(crate) use q4_dense::{Q8, q4_decode, row_batch};
 #[cfg(feature = "mlx")]
 pub(crate) mod linear;
 #[cfg(feature = "mlx")]

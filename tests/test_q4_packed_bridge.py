@@ -92,6 +92,39 @@ class MemoryBridge(driver.Wire):
             {"type": "delta", "text": text, "phase": "answer"},
             completion(text, count),
         ]
+        if self.p.p0 == self.p.p1 == "1" and kind != "smoke" and payload["max_tokens"] in (8, 128):
+            budget = payload["max_tokens"]
+            done = self.events[-1]
+            stats = done["stats"]
+            stats.update(
+                generated_tokens=budget,
+                decode_tokens=budget - 1,
+                decode_seconds=2.0,
+                decode_tps=(budget - 1) / 2.0,
+                prefill_tps=count,
+                elapsed_seconds=3.1,
+            )
+            # The visible text deliberately cannot reconstruct this token sequence.
+            done["token_hash"] = "340ffa90bceb8815"
+            if kind == "timed":
+                if self.p.fault == "long-hash":
+                    done["token_hash"] = ""
+                elif self.p.fault == "empty-sequence":
+                    done["token_hash"] = "cbf29ce484222325"
+                elif self.p.fault == "hash-only" and self.p.decode == "1":
+                    done["token_hash"] = "af547bc26865931a"
+                elif self.p.fault == "long-text" and self.p.decode == "1":
+                    self.events[2]["text"] = "city"
+                elif self.p.fault == "empty-answer":
+                    self.events[2]["text"] = " "
+                elif self.p.fault == "rate":
+                    stats["decode_tps"] *= 2
+                elif self.p.fault == "short":
+                    stats["generated_tokens"] = budget - 1
+                elif self.p.fault == "early-eos":
+                    done["stop_reason"] = "eos"
+                elif self.p.fault == "duration":
+                    stats["elapsed_seconds"] = 1.0
         for event in self.events:
             event["request_id"] = rid
         if self.p.fault in ("silent", "crash"):
@@ -118,6 +151,7 @@ class PackedBridgeTest(unittest.TestCase):
             process.reference = kwargs["env"]["TRELLIS_Q4_REFERENCE"]
             process.p0 = kwargs["env"]["TRELLIS_Q4_P0"]
             process.p1 = kwargs["env"]["TRELLIS_Q4_P1"]
+            process.decode = kwargs["env"]["TRELLIS_Q4_DECODE"]
             process.fault = fault
             process.wait.return_value = 0
             binaries.append(process)
@@ -148,6 +182,7 @@ class PackedBridgeTest(unittest.TestCase):
                     TRELLIS_Q4_REFERENCE="1",
                     TRELLIS_Q4_P0="1",
                     TRELLIS_Q4_P1="1",
+                    TRELLIS_Q4_DECODE="1",
                 )
             )
             stack.enter_context(patch.object(sys, "argv", args))
@@ -167,6 +202,69 @@ class PackedBridgeTest(unittest.TestCase):
             self.assertTrue(process.stdin.closed and process.stdout.closed)
         self.assertEqual(kill.call_count, int(status != 0))
         return status, json.loads((output / "report.json").read_text()), binaries
+
+    def test_long_decode_compares_engine_hash_and_text_with_matched_budgets(self):
+        opts = ("--baseline", "p1", "--tokens", "128", "--mode", "time", "--order", "ABBA")
+        with tempfile.TemporaryDirectory() as directory:
+            status, report, binaries = self.run_fixture(directory, None, *opts)
+            self.assertEqual((status, report["parity"], report["repeat"]), (0, True, 2))
+            self.assertEqual([p.decode for p in binaries], ["0", "1", "1", "0"])
+            self.assertTrue(all((p.p0, p.p1, p.reference) == ("1", "1", "0") for p in binaries))
+            self.assertEqual(report["timed_identity"], "engine_token_hash_and_text")
+            for arm in "AB":
+                self.assertEqual(
+                    report["summary"]["128"]["decode_by_arm"][arm],
+                    {
+                        "requests": 4,
+                        "decode_tokens": 508,
+                        "decode_seconds": 8.0,
+                        "median_decode_tps": 63.5,
+                        "weighted_decode_tps": 63.5,
+                    },
+                )
+            hashes = []
+            for run in report["runs"]:
+                warm, smoke, first, second = run["requests"]
+                hashes.append([first["prompt_sha256"], second["prompt_sha256"]])
+                self.assertNotEqual(*hashes[-1])
+                self.assertEqual(
+                    [r["stats"]["generated_tokens"] for r in run["requests"]], [8, 1, 128, 128]
+                )
+                self.assertEqual(smoke["generated_ids"], [7])
+                self.assertNotIn("generated_ids", first)
+                self.assertEqual(warm["token_hash"], first["token_hash"])
+                raw = Path(directory, "report", f"{run['serial']:02}-{run['arm']}.jsonl")
+                requests = [
+                    r["data"]
+                    for line in raw.read_text().splitlines()
+                    if (r := json.loads(line))["direction"] == "request"
+                ]
+                self.assertEqual([r["max_tokens"] for r in requests], [8, 12, 128, 128])
+                self.assertIn("Python module", requests[-1]["messages"][0]["content"])
+                self.assertIn("capital city", requests[1]["messages"][0]["content"])
+            self.assertEqual(hashes[0], hashes[1])
+            self.assertEqual(hashes[2], hashes[3])
+            self.assertNotEqual(hashes[0], hashes[2])
+
+    def test_long_decode_rejects_bad_identity_lengths_and_rates(self):
+        for fault, error in (
+            ("long-hash", "bad ordered-token hash"),
+            ("empty-sequence", "non-empty ordered-token"),
+            ("empty-answer", "empty visible answer"),
+            ("hash-only", "paired A/B disagreement"),
+            ("long-text", "paired A/B disagreement"),
+            ("rate", "inconsistent decode_tps"),
+            ("short", "generation length mismatch"),
+            ("early-eos", "full decode budget"),
+            ("duration", "exceed elapsed_seconds"),
+        ):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
+                status, report, _ = self.run_fixture(
+                    directory, fault, "--baseline", "p1", "--tokens", "128"
+                )
+                self.assertEqual((status, report["status"], report["parity"]), (1, "failed", False))
+                self.assertIn(error, report["error"])
+                self.assertNotIn("summary", report)
 
     def test_repeated_prompts_are_paired_individually(self):
         for fault in (None, "late"):
@@ -202,6 +300,7 @@ class PackedBridgeTest(unittest.TestCase):
                 self.assertEqual(len(binaries), 2)
                 for arm, p, run in zip(order, binaries, report["runs"], strict=True):
                     self.assertEqual((p.reference, p.p0, p.p1), ("0", "1", str(int(arm == "B"))))
+                    self.assertEqual(p.decode, "0")
                     self.assertEqual(run["arm"], arm)
                     self.assertEqual(run["flags"]["TRELLIS_Q4_P1"], p.p1)
                     self.assertEqual(report["preset"][f"arm_{arm}_TRELLIS_Q4_P1"], p.p1)
@@ -215,7 +314,12 @@ class PackedBridgeTest(unittest.TestCase):
         self.assertEqual([(p.reference, p.p0) for p in binaries], [("0", "1"), ("0", "0")])
         self.assertEqual([r["arm"] for r in report["runs"]], ["B", "A"])
         for run, p0 in zip(report["runs"], ("1", "0"), strict=True):
-            expected = {"TRELLIS_Q4_REFERENCE": "0", "TRELLIS_Q4_P0": p0, "TRELLIS_Q4_P1": "0"}
+            expected = {
+                "TRELLIS_Q4_REFERENCE": "0",
+                "TRELLIS_Q4_P0": p0,
+                "TRELLIS_Q4_P1": "0",
+                "TRELLIS_Q4_DECODE": "0",
+            }
             self.assertEqual(run["flags"], expected)
             for name, value in expected.items():
                 self.assertEqual(report["preset"][f"arm_{run['arm']}_{name}"], value)
@@ -227,6 +331,7 @@ class PackedBridgeTest(unittest.TestCase):
             self.assertEqual([p.reference for p in binaries], ["1", "0"])
             self.assertEqual([p.p0 for p in binaries], ["0", "0"])
             self.assertEqual([p.p1 for p in binaries], ["0", "0"])
+            self.assertEqual([p.decode for p in binaries], ["0", "0"])
             self.assertEqual(report["baseline"], "reference")
             self.assertEqual((report["status"], report["parity"]), ("complete", True))
             self.assertEqual(report["summary"]["128"]["median_prefill_tps_gain_pct"], 0)

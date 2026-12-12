@@ -23,6 +23,63 @@ pub(crate) fn row_batch(rows: i32, enabled: bool) -> Option<(i32, i32)> {
     Some((batch, 1 + (rows - 1) / batch))
 }
 
+// Decode uses two whole 32-lane SIMD groups per threadgroup. Each
+// group writes four columns. K2 experts also require whole 128x128 blocks.
+#[cfg(any(feature = "mlx", test, kani))]
+fn decode_shape(rows: i32, input: i32, output: i32) -> bool {
+    rows == 1 && input > 0 && input % 128 == 0 && output > 0 && output % 128 == 0
+}
+
+#[cfg(feature = "mlx")]
+pub(crate) fn q4_decode(rows: i32, input: i32, output: i32) -> bool {
+    static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    decode_shape(rows, input, output)
+        && *FAST.get_or_init(|| std::env::var("TRELLIS_Q4_DECODE").as_deref() != Ok("0"))
+}
+
+#[cfg(feature = "mlx")]
+pub(super) const DECODE: &str = include_str!("../../shaders/q4_decode_dense.metal");
+
+#[cfg(kani)]
+#[kani::proof]
+fn q4_decode_covers_aligned_channels() {
+    let (m, k, n): (i32, i32, i32) = kani::any();
+    if decode_shape(m, k, n) {
+        assert!(m == 1 && k >= 128 && n >= 128);
+        assert!(k / 128 * 128 == k && n / 128 * 128 == n);
+        assert!(n / 4 % 2 == 0 && n / 4 * 4 == n);
+        let (i, o): (i32, i32) = kani::any();
+        if (0..n).contains(&o) && (0..k).contains(&i) {
+            assert!(o / 4 < n / 4 && o / 4 * 4 + o % 4 == o);
+            let block = i / 128;
+            let lane = i % 32;
+            let step = i % 128 / 32;
+            assert!(block * 128 + step * 32 + lane == i);
+            assert!(step * 8 + lane / 4 < 32);
+            kani::cover!(i == k - 1 && o == n - 1 && n == 248320 && k == 2048);
+        }
+        kani::cover!(k == 2048 && n == 512);
+    } else {
+        assert!(m != 1 || k < 128 || n < 128 || k % 128 != 0 || n % 128 != 0);
+        kani::cover!(m == 2 && k == 2048 && n == 8192);
+        kani::cover!(m == 1 && n == 127 && k == 128);
+    }
+}
+
+#[test]
+fn decode_only_accepts_single_rows_and_whole_blocks() {
+    for n in [128, 256, 512, 2048, 8192, 248320, i32::MAX - 127] {
+        assert!(decode_shape(1, 2048, n));
+        for m in [-1, 0, 2, 7, 32, 512, i32::MAX] {
+            assert!(!decode_shape(m, 2048, n));
+        }
+    }
+    for bad in [i32::MIN, -128, 0, 1, 32, 127, 129, 255, i32::MAX] {
+        assert!(!decode_shape(1, bad, 128));
+        assert!(!decode_shape(1, 128, bad));
+    }
+}
+
 /// M5 prefill tile. Four full output columns are required; only the token axis is padded.
 #[cfg(any(feature = "mlx", test, kani))]
 pub(super) fn g32_tile_grid(rows: i32, columns: i32) -> Option<[i32; 3]> {
@@ -211,6 +268,27 @@ impl Q8 {
         *shape.last_mut().unwrap() = self.output;
         let v = x.reshape(&[-1, self.input])?;
         let rows = v.shape()[0];
+        if enabled && q4_decode(rows, self.input, self.output) && crate::array::is_m5_gpu()? {
+            let header = format!(
+                "#define IN {}u\n#define G32 1\n#define CHANNELS 4u\n",
+                self.input
+            );
+            return metal_kernel(
+                "trellis_q4_g32_decode",
+                &["x", "q", "s"],
+                &["y"],
+                &header,
+                DECODE,
+                &[&v, &self.weights, &self.scales],
+                &[vec![1, self.output]],
+                &[Dtype::Float32],
+                [32, self.output / 4, 1],
+                [32, 2, 1],
+            )?
+            .remove(0)
+            .reshape(&shape)?
+            .astype(x.dtype());
+        }
         if enabled
             && super::p0_enabled()
             && let Some(grid) = g32_tile_grid(rows, self.output)
@@ -383,7 +461,7 @@ mod tests {
                 ),
                 ("linear_attn.out_proj", 4096, 2048, Dtype::Float16),
             ] {
-                for m in [17, 32] {
+                for m in [1, 17, 32] {
                     let key = format!("model.language_model.layers.0.{name}");
                     let a = Matrix::load(
                         &cp,
