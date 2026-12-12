@@ -75,6 +75,7 @@ jobs:
         if: matrix.part == 1
         run: |
           cbmc="$HOME/.kani/kani-0.68.0/bin/cbmc"
+          "$cbmc" native/tests/mia_stream.cpp --function main --unwind 1 --unwinding-assertions --bounds-check --pointer-check --signed-overflow-check
           "$cbmc" native/tests/trellis_packed_index_proof.cpp --cpp11 --unwind 5 --unwinding-assertions --bounds-check --pointer-check --signed-overflow-check
           "$cbmc" native/tests/fitq_ring_index_proof.cpp --cpp11 --unwind 33 --unwinding-assertions --bounds-check --pointer-check --signed-overflow-check
           for layout in 2 3; do

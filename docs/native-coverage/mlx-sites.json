@@ -898,9 +898,12 @@
     "mlx": 1,
     "shader ../shaders/flash_reference_reduction.h": 1
   },
+  "native/src/compact_hc.rs": {
+    "array::from_fn": 1
+  },
   "native/src/contracts.rs": {
     ".pow": 4,
-    "mlx": 53
+    "mlx": 54
   },
   "native/src/convert_basis.rs": {
     ".sqrt": 5,
@@ -2193,7 +2196,7 @@
     ".chat_greedy_ids": 2,
     ".conv1d": 2,
     ".div": 2,
-    ".dtype": 34,
+    ".dtype": 35,
     ".eval": 8,
     ".log_probs": 1,
     ".matmul": 4,
@@ -2212,7 +2215,7 @@
     ".to_f32": 4,
     ".transpose": 18,
     ".try_clone": 5,
-    "Array::concatenate": 18,
+    "Array::concatenate": 19,
     "Array::from_bytes": 1,
     "Array::from_f16_bits": 2,
     "Array::from_f32": 13,
@@ -2236,6 +2239,26 @@
     "shader mlxl3_qwen4_hc_pair_up_mix": 1,
     "shader mlxl3_rs_dense_rows_exact_{}_{}_v1": 1,
     "shader mlxl3_rs_dense_rows_shared_{}_{}_{rows}_v1": 1
+  },
+  "native/src/lfm2/hc12.rs": {
+    ".dtype": 2,
+    ".matmul": 1,
+    ".reshape": 1,
+    ".shape": 3,
+    ".slice": 1,
+    ".to_bytes": 4,
+    ".to_f32": 1,
+    ".transpose": 1,
+    "Array::concatenate": 1,
+    "Array::from_f32": 1,
+    "Array::from_u16": 1,
+    "Array::from_u32": 1,
+    "array::is_m5_gpu": 1,
+    "array::metal_kernel": 2,
+    "config MLXL3_MIA_V2_HC": 1,
+    "config MLXL3_QWEN4_TEST_MODEL": 1,
+    "shader ../../shaders/flash_hc_gemv_rows.metal": 1,
+    "shader ../../shaders/hc12_quad.h": 1
   },
   "native/src/lfm2_prefill_tests.rs": {
     ".dtype": 7,
@@ -2408,7 +2431,7 @@
     "Array::sdpa": 1
   },
   "native/src/lib.rs": {
-    "mlx": 46
+    "mlx": 47
   },
   "native/src/linear.rs": {
     ".add": 11,
@@ -2853,31 +2876,31 @@
     ".geglu": 1,
     ".hadamard_transform": 3,
     ".mul": 9,
-    ".reshape": 63,
+    ".reshape": 64,
     ".run": 4,
     ".scalar_mul": 4,
-    ".shape": 91,
+    ".shape": 93,
     ".sigmoid": 2,
     ".slice": 31,
     ".sqrt": 8,
     ".sum": 4,
     ".take": 27,
     ".tanh": 2,
-    ".to_bytes": 10,
+    ".to_bytes": 12,
     ".to_f16_bits": 9,
-    ".to_f32": 26,
+    ".to_f32": 27,
     ".to_u32": 12,
     ".try_clone": 2,
     ".view": 5,
     "Array::concatenate": 15,
     "Array::eval_many": 13,
     "Array::from_f16_bits": 27,
-    "Array::from_f32": 16,
+    "Array::from_f32": 18,
     "Array::from_u16": 1,
-    "Array::from_u32": 23,
+    "Array::from_u32": 24,
     "Array::zeros_dtype": 5,
     "array::clear_cache": 3,
-    "array::is_m5_gpu": 3,
+    "array::is_m5_gpu": 4,
     "array::metal_kernel": 8,
     "array::supports_exl3_tensor_ops": 9,
     "config MLXL3_EXPERT_DIRECT_GLUE": 1,
@@ -2890,7 +2913,7 @@
     "config MLXL3_LOAD_THREADS": 1,
     "config MLXL3_MOE_PATTERN": 1,
     "config MLXL3_QWEN4_FRAC_MODEL": 2,
-    "config MLXL3_QWEN4_TEST_MODEL": 1,
+    "config MLXL3_QWEN4_TEST_MODEL": 2,
     "config MLXL3_QWEN_TEST_MODEL": 2,
     "mlx": 5,
     "mlxl3_decode_codeword": 3,

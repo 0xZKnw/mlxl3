@@ -25,8 +25,15 @@ for (uint block = 0; block < (K + BN * 128 - 1) / (BN * 128); ++block) {
         }
     }
     for (uint m = 0; m < 4; ++m) {
+#ifdef HC12
+        half4 weights = hc12_quad(payload, meta, (output + m) * K + column);
+#endif
         for (uint n = 0; n < 4; ++n) {
+#ifdef HC12
+            float w = float(weights[n]);
+#else
             float w = column + n < K ? float(weight[(output + m) * K + column + n]) : 0.0f;
+#endif
             for (uint r = 0; r < ROWS; ++r) {
                 result[r][m] = fma(w, coeff[r][n], result[r][m]);
             }
