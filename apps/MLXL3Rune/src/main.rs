@@ -46,6 +46,7 @@ mod storage;
 mod nerd;
 mod icons;
 mod store;
+mod streaming;
 mod attachment;
 mod attach_state;
 mod attach_view;
@@ -1227,7 +1228,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.server_sync_preferences();
     if let Some(left) = s.decision_tick() { tx.wake_after(Duration::from_secs_f64(left.clamp(0.05, 60.0))) }
     if let Some(left) = s.server_tick() { tx.wake_after(Duration::from_secs_f64(left.clamp(0.02, 60.0))) }
-    if let Some(left) = s.pi_tick() { tx.wake_after(Duration::from_secs_f64(left.clamp(0.02, 60.0))) }
+    changed |= s.poll_pi(tx);
     if let Some(id) = s.storage.reveal.take() { tx.scroll_into_view_in("storage", format!("storage-row-{id}")) }
     if s.system_prompt.text != s.ws.system_prompt {
         s.ws.system_prompt = s.system_prompt.text.clone();

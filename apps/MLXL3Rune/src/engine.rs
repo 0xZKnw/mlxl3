@@ -1,7 +1,6 @@
 //! The MLXL3 engine, driven like MLXL3 Desktop drives it (`MLXL3Bridge.swift`): `mlxl3 list
 //! --json` for the models, then one `mlxl3 bridge <model>` process per loaded model, JSON lines
-//! both ways. SIGUSR1 cancels the running generation. Deltas reach the window at most every
-//! 50 ms, like the app's `displayFlushInterval`, so both redraw at the same pace.
+//! both ways. SIGUSR1 cancels the running generation. Consecutive text deltas share a frame.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -12,8 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// How often streamed text reaches the window (the app's `displayFlushInterval`).
-pub const FLUSH: Duration = Duration::from_millis(50);
+use crate::streaming::FRAME as FLUSH;
 
 /// One model of `mlxl3 list --json` (`LocalModel` in Domain.swift).
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -194,7 +192,7 @@ impl Inbox {
         }
         let now = Instant::now();
         if !delta || q.last_wake.is_none_or(|t| now.duration_since(t) >= FLUSH) {
-            q.last_wake = Some(now);
+            q.last_wake = delta.then_some(now);
             q.wake_due = false;
             drop(q);
             (self.wake)();
@@ -697,7 +695,7 @@ mod tests {
         let inbox = Inbox::new(Arc::new(move || { w.fetch_add(1, Ordering::SeqCst); }));
         let _guard = InboxGuard(inbox.clone());
         let start = Instant::now();
-        // 200 deltas over ~400 ms: at most one wake per 50 ms, plus the first.
+        // 200 deltas over ~400 ms: at most one wake per frame, plus the first.
         for i in 0..200 {
             inbox.push(Event::Delta { request_id: "r".into(), phase: Phase::Answer, text: format!("{i} ") });
             std::thread::sleep(Duration::from_millis(2));
@@ -717,6 +715,9 @@ mod tests {
         inbox.push(Event::Cancelled { request_id: "r".into() });
         assert!(wakes.load(Ordering::SeqCst) > before);
         assert!(matches!(inbox.drain().as_slice(), [Event::Delta { .. }, Event::Cancelled { .. }]));
+        let before = wakes.load(Ordering::SeqCst);
+        inbox.push(Event::Delta { request_id: "next".into(), phase: Phase::Answer, text: "first".into() });
+        assert_eq!(wakes.load(Ordering::SeqCst), before + 1);
     }
 
     #[test]

@@ -50,6 +50,8 @@ jobs:
           args: --harness supported_names_only apps/MLXL3Rune/src/model_format.rs
       - name: Verify Agent MTP selection, unload and draft submission
         run: kani --harness agent_model_controls apps/MLXL3Rune/src/model_controls.rs
+      - name: Verify streaming deadlines
+        run: kani --harness cadence apps/MLXL3Rune/src/streaming.rs
       - name: Verify Trellis icon routing and language fallback
         run: kani --harness trellis_icon_routing apps/MLXL3Rune/src/icons.rs
 
