@@ -1,6 +1,8 @@
 {
   "baseline_sha": "f3f2c1d5e564cacf1b2bf2675bf972c8fc4f3ea6",
   "required_harnesses": [
+    "mtp_projection::qwen4_balanced_pairs_preserve_reserved_rows",
+    "speculative::qwen4_copy_reserves_correction_and_rearms_after_rejection",
     "trellis::q4_dense::q4_vectors_fit_projection_budget",
     "trellis::q4_prefill::q4_segment_capacity_covers_every_expert",
     "trellis::q4_dense::q4_g32_prefill_tiles_cover_matrix_bounds",

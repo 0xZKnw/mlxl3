@@ -4,9 +4,7 @@
 //! Qwen4-MoE MTP head from its trunk's EXL3 `lm_head` (any K from 1 to 8, MCG or mul1 codebook).
 //! The Qwen3.6 family keeps its exact source shape, cache key and cache directory.
 use crate::checkpoint::{Checkpoint, read_header};
-#[cfg(feature = "mlx")]
-use anyhow::Context;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use fs2::FileExt;
 use sha2::{Digest, Sha256};
 use std::{
@@ -22,6 +20,92 @@ const HIDDEN: usize = 2048;
 const VOCAB: usize = 248_320;
 const CHUNK: usize = 4096;
 const VOCABULARY: &str = include_str!("../data/qwen36_mtp_vocab.txt");
+
+const BALANCED_PAIRS: &str = include_str!("../data/qwen4_mtp_balanced.txt");
+
+/// Profiles change only the draft projection. The SHA-256 values cover the actual
+/// sorted IDs (including the legacy padding), little-endian u32, so reading a tune
+/// key never needs to materialize the vocabulary. See scripts/qwen4_mtp_vocab.py.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Vocabulary {
+    Legacy,
+    Balanced,
+}
+
+impl Vocabulary {
+    fn select(family: Family, value: Option<&std::ffi::OsStr>) -> Result<Self> {
+        match (family, value) {
+            (Family::Qwen36, _) | (_, None) => Ok(Self::Legacy),
+            (Family::Qwen4, Some(value)) => match value.to_str() {
+                Some("legacy") => Ok(Self::Legacy),
+                Some("balanced") => Ok(Self::Balanced),
+                _ => anyhow::bail!("MLXL3_QWEN4_MTP_VOCAB must be legacy or balanced"),
+            },
+        }
+    }
+
+    fn digest(self) -> &'static str {
+        match self {
+            Self::Legacy => "a3f4f224f806e16e1a14b3b732114868ee2757bcd67a3300ca0016315a03a7ac",
+            Self::Balanced => "478140ef33568b8443112c52333e7086234e112a0f2c59ffeb88d412d53970f5",
+        }
+    }
+
+    fn ids(self) -> Result<Vec<u32>> {
+        let mut ids = vocabulary()?;
+        if self == Self::Balanced {
+            apply_pairs(&mut ids, BALANCED_PAIRS)?;
+        }
+        Ok(ids)
+    }
+}
+
+#[cfg(feature = "mlx")]
+fn configured_vocabulary(family: Family) -> Result<Vocabulary> {
+    Vocabulary::select(family, std::env::var_os("MLXL3_QWEN4_MTP_VOCAB").as_deref())
+}
+
+#[cfg(feature = "mlx")]
+pub(crate) fn qwen4_vocabulary_key() -> Result<&'static str> {
+    Ok(configured_vocabulary(Family::Qwen4)?.digest())
+}
+
+/// Never swap raw byte tokens, added/control tokens, or the model's padding rows.
+/// Strictly increasing columns prohibit duplicate removals and insertions.
+fn valid_pair(old: u32, new: u32, previous: Option<(u32, u32)>) -> bool {
+    (256..248_044).contains(&old)
+        && (256..248_044).contains(&new)
+        && old != new
+        && previous.is_none_or(|(a, b)| a < old && b < new)
+}
+
+/// Check every replacement against the same immutable legacy set before applying it.
+fn apply_pairs(ids: &mut [u32], pairs: &str) -> Result<()> {
+    let mut previous = None;
+    let mut replacements = Vec::new();
+    for line in pairs.lines() {
+        let (old, new) = line
+            .split_once(' ')
+            .context("invalid MTP vocabulary pair")?;
+        let (old, new) = (old.parse::<u32>()?, new.parse::<u32>()?);
+        ensure!(
+            valid_pair(old, new, previous) && ids.binary_search(&new).is_err(),
+            "invalid Qwen4 MTP vocabulary replacement"
+        );
+        let index = ids
+            .binary_search(&old)
+            .ok()
+            .context("missing legacy MTP vocabulary row")?;
+        replacements.push((index, new));
+        previous = Some((old, new));
+    }
+    ensure!(!replacements.is_empty(), "empty MTP vocabulary delta");
+    for (index, new) in replacements {
+        ids[index] = new;
+    }
+    ids.sort_unstable();
+    Ok(())
+}
 
 /// The model family a compact projection is built for: its accepted `lm_head` trellis, its
 /// cache key and its cache directory.
@@ -151,10 +235,19 @@ fn digest_reader(mut reader: impl Read, cancelled: &AtomicBool) -> Result<String
     Ok(format!("{:x}", hash.finalize()))
 }
 
-fn source_key(source: &Checkpoint, family: Family, cancelled: &AtomicBool) -> Result<String> {
+fn source_key(
+    source: &Checkpoint,
+    family: Family,
+    profile: Vocabulary,
+    cancelled: &AtomicBool,
+) -> Result<String> {
     let mut hash = Sha256::new();
     hash.update(family.key_tag());
     hash.update(VOCABULARY.as_bytes());
+    // Preserve both legacy cache keys byte-for-byte, including Qwen3.6.
+    if profile == Vocabulary::Balanced {
+        hash.update(profile.digest().as_bytes());
+    }
     let mut bytes = [0; 64 * 1024];
     for (name, tensor) in &source.tensors {
         hash.update(name.as_bytes());
@@ -428,10 +521,11 @@ pub(crate) fn prepare_for(
         source_layout(source, family).is_some(),
         "the EXL3 head is not a compact projection source of this family"
     );
-    let ids = vocabulary()?;
+    let profile = configured_vocabulary(family)?;
+    let ids = profile.ids()?;
     let metadata = serde_json::to_vec(&serde_json::json!({"input":HIDDEN,"output":ids.len(),
         "bits":4,"group_size":64,"mode":"affine","token_ids":ids}))?;
-    let key = source_key(source, family, cancelled)?;
+    let key = source_key(source, family, profile, cancelled)?;
     cached_projection(
         &crate::hub::managed_drafts_path()?.join(family.directory()),
         &key,
@@ -533,6 +627,24 @@ pub(crate) fn load(path: &Path, hidden: usize, vocab: usize) -> Result<Compact> 
 
 #[cfg(kani)]
 #[kani::proof]
+fn qwen4_balanced_pairs_preserve_reserved_rows() {
+    let (old, new, a, b): (u32, u32, u32, u32) =
+        (kani::any(), kani::any(), kani::any(), kani::any());
+    let first: bool = kani::any();
+    let allowed = valid_pair(old, new, (!first).then_some((a, b)));
+    let reserved = old < 256 || new < 256 || old >= 248_044 || new >= 248_044;
+    assert_eq!(
+        allowed,
+        !reserved && old != new && (first || old > a && new > b)
+    );
+    kani::cover!(allowed && first);
+    kani::cover!(allowed && !first);
+    kani::cover!(!allowed && reserved);
+    kani::cover!(!allowed && !reserved && !first && old == a);
+}
+
+#[cfg(kani)]
+#[kani::proof]
 fn compact_projection_chunks_and_offsets_are_bounded() {
     let (start, total, chunk): (usize, usize, usize) = (kani::any(), kani::any(), kani::any());
     if let Some(end) = chunk_end(start, total, chunk) {
@@ -579,6 +691,82 @@ mod tests {
         }
         assert!(projection_offsets(usize::MAX, HIDDEN).is_none());
         Ok(())
+    }
+
+    #[test]
+    fn qwen4_vocabulary_selection_is_strict_and_does_not_change_qwen36() -> Result<()> {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let select = |value| Vocabulary::select(Family::Qwen4, value);
+        assert_eq!(select(None)?, Vocabulary::Legacy);
+        assert_eq!(select(Some(OsStr::new("legacy")))?, Vocabulary::Legacy);
+        assert_eq!(select(Some(OsStr::new("balanced")))?, Vocabulary::Balanced);
+        let invalid = OsStr::from_bytes(&[0xff]);
+        for value in [
+            OsStr::new(""),
+            OsStr::new("Balanced"),
+            OsStr::new("legacy "),
+            invalid,
+        ] {
+            assert!(select(Some(value)).is_err());
+        }
+        for value in [None, Some(invalid), Some(OsStr::new("balanced"))] {
+            assert_eq!(
+                Vocabulary::select(Family::Qwen36, value)?,
+                Vocabulary::Legacy
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn qwen4_profiles_match_tune_digests_and_keep_all_controls() -> Result<()> {
+        use std::collections::BTreeSet;
+        let mut sets = Vec::new();
+        for profile in [Vocabulary::Legacy, Vocabulary::Balanced] {
+            let ids = profile.ids()?;
+            assert_eq!(ids.len(), 79_616);
+            assert!(ids.windows(2).all(|p| p[0] < p[1]));
+            assert_eq!(&ids[..256], &(0..256).collect::<Vec<_>>());
+            assert_eq!(
+                &ids[ids.len() - 33..],
+                &(248_044..=248_076).collect::<Vec<_>>()
+            );
+            let bytes: Vec<_> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
+            assert_eq!(format!("{:x}", Sha256::digest(bytes)), profile.digest());
+            sets.push(ids.into_iter().collect::<BTreeSet<_>>());
+        }
+        assert_eq!(sets[0].difference(&sets[1]).count(), 905);
+        assert_eq!(sets[1].difference(&sets[0]).count(), 905);
+        Ok(())
+    }
+
+    #[test]
+    fn qwen4_malformed_deltas_never_partially_replace_legacy() {
+        for delta in [
+            "",
+            "257",
+            "-1 301",
+            "255 301",
+            "257 0",
+            "257 248044",
+            "248044 301",
+            "257 248320",
+            "257 258",
+            "259 301",
+            "257 300\n258 300",
+            "257 300\n257 301",
+            "257 300\n258 257",
+            "257 300\n258 299",
+            "258 300\n257 301",
+        ] {
+            let mut ids = [255, 257, 258, 248_044];
+            let before = ids;
+            assert!(apply_pairs(&mut ids, delta).is_err(), "{delta}");
+            assert_eq!(ids, before);
+        }
+        let mut ids = [255, 257, 258, 248_044];
+        apply_pairs(&mut ids, "257 256\n258 247999").unwrap();
+        assert_eq!(ids, [255, 256, 247_999, 248_044]);
     }
 
     #[test]
@@ -842,14 +1030,21 @@ mod tests {
             tensors: read_header(&file)?,
         };
         let cancelled = AtomicBool::new(false);
-        let old = source_key(&source, Family::Qwen36, &cancelled)?;
+        let old = source_key(&source, Family::Qwen36, Vocabulary::Legacy, &cancelled)?;
         // the family is part of the key: a Qwen4 entry never answers for a Qwen3.6 head
-        assert_ne!(source_key(&source, Family::Qwen4, &cancelled)?, old);
+        let legacy = source_key(&source, Family::Qwen4, Vocabulary::Legacy, &cancelled)?;
+        let balanced = source_key(&source, Family::Qwen4, Vocabulary::Balanced, &cancelled)?;
+        assert_ne!(legacy, old);
+        assert_ne!(balanced, old);
+        assert_ne!(balanced, legacy);
         let f = OpenOptions::new().write(true).open(&file)?;
         f.write_all_at(&[8], f.metadata()?.len() - 1)?;
-        assert_ne!(source_key(&source, Family::Qwen36, &cancelled)?, old);
+        assert_ne!(
+            source_key(&source, Family::Qwen36, Vocabulary::Legacy, &cancelled)?,
+            old
+        );
         cancelled.store(true, Ordering::Relaxed);
-        assert!(source_key(&source, Family::Qwen36, &cancelled).is_err());
+        assert!(source_key(&source, Family::Qwen36, Vocabulary::Legacy, &cancelled).is_err());
         assert!(
             cached_projection(
                 root.path(),

@@ -1,6 +1,8 @@
 {
- "source": "GitHub Actions run 46622388884 (Native Rust checks, origin/main 33428f6a4, 2026-12-01), Kani 0.68.0 on ubuntu-22.04; seconds per harness as printed by kani_ci.py, compilation included; the eight Inkling and Flash Next conversion proofs added 2026-12-03 from PR runs 46956056552 (0xZKnw/mlxl3#250) and 46978174215 (0xZKnw/mlxl3#251), same Kani version and runner; Qwen4 template selection measured on run 48691721167 (PR #282), same Kani version and runner; the nine Qwen4 packed and prefill proofs added 2026-12-11/12 were timed locally with Kani 0.68.0 on Apple M5, compilation included",
+ "source": "GitHub Actions run 46622388884 (Native Rust checks, origin/main 33428f6a4, 2026-12-01), Kani 0.68.0 on ubuntu-22.04; seconds per harness as printed by kani_ci.py, compilation included; the eight Inkling and Flash Next conversion proofs added 2026-12-03 from PR runs 46956056552 (0xZKnw/mlxl3#250) and 46978174215 (0xZKnw/mlxl3#251), same Kani version and runner; Qwen4 template selection measured on run 48691721167 (PR #282), same Kani version and runner; the nine Qwen4 packed and prefill proofs and two MTP option proofs added 2026-12-11/12 were timed locally with Kani 0.68.0 on Apple M5, compilation included",
  "seconds": {
+  "mtp_projection::qwen4_balanced_pairs_preserve_reserved_rows": 4.37,
+  "speculative::qwen4_copy_reserves_correction_and_rearms_after_rejection": 24.01,
   "trellis::q4_dense::q4_vectors_fit_projection_budget": 11.40,
   "trellis::q4_prefill::q4_segment_capacity_covers_every_expert": 4.25,
   "trellis::q4_dense::q4_g32_prefill_tiles_cover_matrix_bounds": 3.86,

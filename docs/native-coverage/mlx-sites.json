@@ -2789,7 +2789,6 @@
     "config MLXL3_PROMPT_CACHE_MIB": 1,
     "config MLXL3_PROMPT_CACHE_TRACE": 6,
     "config MLXL3_Q36_MOE_GROUP": 1,
-    "config MLXL3_QWEN4_MTP_EVICT": 1,
     "config MLXL3_QWEN4_PREFIX_STORE": 1,
     "config MLXL3_QWEN4_PREFIX_STORE_DIR": 1,
     "config MLXL3_QWEN4_PREFIX_STORE_MIB": 1,
@@ -2966,7 +2965,8 @@
     "array::Array": 3,
     "config MLXL3_MTP_TEST_COMPACT_HEAD": 1,
     "config MLXL3_MTP_TEST_MODEL": 1,
-    "mlx": 9
+    "config MLXL3_QWEN4_MTP_VOCAB": 1,
+    "mlx": 10
   },
   "native/src/mtp_tune.rs": {
     ".astype": 1,
@@ -3530,8 +3530,9 @@
     ".view": 1,
     "Array::concatenate": 1,
     "Array::from_u32": 1,
-    "config MLXL3_QWEN4_MTP_COMPACT": 1,
-    "config MLXL3_QWEN4_MTP_EVICT": 1
+    "config MLXL3_QWEN4_MTP_COMPACT": 2,
+    "config MLXL3_QWEN4_MTP_COPY": 2,
+    "config MLXL3_QWEN4_MTP_EVICT": 2
   },
   "native/src/qwen4_moe/store.rs": {
     ".dtype": 5,
@@ -3564,8 +3565,8 @@
     ".slice": 11,
     ".sqrt": 5,
     ".sum": 3,
-    ".take": 16,
-    ".to_bytes": 106,
+    ".take": 17,
+    ".to_bytes": 110,
     ".to_f16_bits": 1,
     ".to_f32": 22,
     ".to_u32": 2,
@@ -3693,7 +3694,8 @@
   "native/src/speculative.rs": {
     ".exp": 1,
     ".sqrt": 2,
-    ".sum": 1
+    ".sum": 1,
+    "mlx": 2
   },
   "native/src/ssd_moe.rs": {
     ".add": 1,
