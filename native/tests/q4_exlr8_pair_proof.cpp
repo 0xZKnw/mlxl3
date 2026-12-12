@@ -7,8 +7,6 @@ typedef unsigned short ushort;
 typedef float half;
 #define device
 #define thread
-#define IN 128u
-#define OUT 128u
 #define RATE2 4u
 #define STATE_BITS 16u
 #define VEC 1u
@@ -17,6 +15,15 @@ typedef float half;
 #define E4M3 1
 #ifndef TRELLIS_LAYOUT
 #define TRELLIS_LAYOUT 2
+#endif
+#if TRELLIS_LAYOUT == 2
+#define IN 2048u
+#define OUT 512u
+#elif TRELLIS_LAYOUT == 3
+#define IN 512u
+#define OUT 2048u
+#else
+#error Unsupported Qwen4 expert layout
 #endif
 template <typename T> T max(T a, T b) { return a > b ? a : b; }
 template <typename T> T min(T a, T b);
@@ -60,7 +67,27 @@ int main() {
     __CPROVER_assert(q4_panel_lut_index(state) == trellis_bsum(state * 0x83dcd12du)
                      && q4_panel_lut_index(state) <= 1020u,
                      "MUL1 index is the scalar unsigned byte sum within the table");
+    // Actual gate/up or down matrix. Each block contains four strides of 32
+    // columns. Prove the shortcut for every output, including both halves.
+    const uint output = nondet_uint(), block = nondet_uint();
+    const uint lane = nondet_uint(), step = nondet_uint();
+    __CPROVER_assume(output < OUT && block < IN / 128u && lane < 32u && step < 4u);
+    const uint base_k = block * 128u + lane;
+    const uint k = base_k + 32u * step;
+    const size_t byte0 = trellis_byte(output, base_k, 0u) & ~size_t(63u);
+    const size_t addr = q4_decode_tile(byte0, step);
+    __CPROVER_assert(addr == (trellis_byte(output, k, 0u) & ~size_t(63u)),
+                     "hoisted decoder address selects the same 64-byte tile");
+    __CPROVER_assert(addr % 64u == 0 && addr + 64u <= size_t(IN) * OUT / 4u,
+                     "the complete decoder tile fits the expert payload");
+    const Q4Exlr8Window initial = q4_exlr8_window(output, base_k);
+    const Q4Exlr8Window advanced = q4_exlr8_window(output, k);
+    __CPROVER_assert(initial.first == advanced.first && initial.next == advanced.next
+                     && initial.shift == advanced.shift,
+                     "the 24-bit ring window is invariant for all four K strides");
 #ifdef EXLR8_COVER
+    __CPROVER_cover(output == 0 && block == 0 && lane == 0 && step == 0);
+    __CPROVER_cover(output == OUT - 1 && block == IN / 128u - 1 && lane == 31 && step == 3);
     __CPROVER_cover(window.shift <= 8);
     __CPROVER_cover(window.shift > 8 && window.next != 0);
     __CPROVER_cover(window.shift > 8 && window.next == 0);

@@ -190,9 +190,47 @@ pub(crate) fn qwen4_route_grid(rows: i32, allow_sorting: bool) -> Option<(i32, i
     Some((slots, group, (slots - 1) / group + 1))
 }
 
+/// Append one U32 expert stream. The byte span must match the declared shape;
+/// its end must fit both the host byte index and MLX's signed word extent.
+#[cfg(any(feature = "mlx", test, kani))]
+fn stream_bank_end(start: usize, words: usize, source: [u64; 2]) -> Option<usize> {
+    let bytes = words.checked_mul(4)?;
+    if words == 0
+        || !start.is_multiple_of(4)
+        || source[1].checked_sub(source[0])? != u64::try_from(bytes).ok()?
+    {
+        return None;
+    }
+    let end = start.checked_add(bytes)?;
+    i32::try_from(end / 4).ok()?;
+    Some(end)
+}
+
 #[cfg(test)]
 mod route_tests {
     use super::*;
+
+    #[test]
+    fn fitq_stream_bank_rejects_bad_extents() {
+        assert_eq!(stream_bank_end(0, 3, [5, 17]), Some(12));
+        assert_eq!(stream_bank_end(12, 1, [0, 4]), Some(16));
+        for (start, words, source) in [
+            (0, 0, [0, 0]),
+            (1, 1, [0, 4]),
+            (0, 1, [8, 7]),
+            (0, 2, [1, 8]),
+            (0, usize::MAX, [0, 4]),
+            (usize::MAX - 3, 1, [0, 4]),
+        ] {
+            assert_eq!(stream_bank_end(start, words, source), None);
+        }
+        #[cfg(target_pointer_width = "64")]
+        {
+            let limit = i32::MAX as usize * 4;
+            assert_eq!(stream_bank_end(limit - 4, 1, [3, 7]), Some(limit));
+            assert_eq!(stream_bank_end(limit, 1, [3, 7]), None);
+        }
+    }
 
     #[test]
     fn fitq_qwen4_grid_boundaries() {
@@ -209,6 +247,31 @@ mod route_tests {
 #[cfg(kani)]
 mod proofs {
     use super::*;
+
+    #[kani::proof]
+    fn fitq_stream_bank_appends_exactly_the_source_span() {
+        let start = kani::any::<usize>();
+        let words = kani::any::<usize>();
+        let source = kani::any::<[u64; 2]>();
+        let bytes = words as u128 * 4;
+        let end = start as u128 + bytes;
+        let valid = words != 0
+            && start.is_multiple_of(4)
+            && source[0] as u128 + bytes == source[1] as u128
+            && end <= usize::MAX as u128
+            && end / 4 <= i32::MAX as u128;
+        let result = stream_bank_end(start, words, source);
+        assert_eq!(result.is_some(), valid);
+        if let Some(next) = result {
+            assert!(next > start);
+            assert_eq!(next as u128, end);
+            assert_eq!((next - start) as u64, source[1] - source[0]);
+            kani::cover!(start == 0, "first expert stream");
+            kani::cover!(start > 0, "later stream with a nonzero word offset");
+            kani::cover!(next / 4 == i32::MAX as usize, "largest MLX word extent");
+        }
+        kani::cover!(source[1] < source[0], "reversed source range rejected");
+    }
 
     #[kani::proof]
     fn fitq_qwen4_route_grid_covers_every_slot_once() {

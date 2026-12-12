@@ -3,6 +3,11 @@ inline uint q4_panel_column(uint group) {
     return 16u * (group / 4u) + 2u * (group % 4u);
 }
 
+// A stride of 32 K positions skips 16 physical 64-byte tiles within a 128 block.
+inline size_t q4_decode_tile(size_t byte0, uint step) {
+    return byte0 + step * 1024u;
+}
+
 inline uint q4_panel_lut_index(uint state) {
     uint h = state * 0x83dcd12du;
     uint pairs = (h & 0x00ff00ffu) + ((h >> 8u) & 0x00ff00ffu);
