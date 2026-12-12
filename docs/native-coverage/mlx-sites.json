@@ -1276,13 +1276,16 @@
   "native/src/flash_plain_ngrams.rs": {
     ".sqrt": 1,
     ".take": 2,
-    ".to_f32": 14,
+    ".to_f32": 15,
     "array::from_fn": 1,
     "config MLXL3_QWEN4_EMBED_MODEL": 2,
     "config MLXL3_QWEN4_EMBED_ORACLE": 2,
     "config MLXL3_QWEN4_NGRAM_MODEL": 2,
     "config MLXL3_QWEN4_NGRAM_ORACLE": 2,
-    "mlx": 6
+    "mlx": 7
+  },
+  "native/src/flash_plain_ngrams/packed_rows.rs": {
+    ".to_f32": 2
   },
   "native/src/flash_profile.rs": {
     ".dtype": 1,
@@ -3055,7 +3058,7 @@
     ".take": 3
   },
   "native/src/qwen35.rs": {
-    ".add": 22,
+    ".add": 23,
     ".add_rms_norm": 1,
     ".apply": 1,
     ".argmax": 2,
@@ -3466,14 +3469,14 @@
     ".sqrt": 4,
     ".sub": 2,
     ".sum": 2,
-    ".take": 11,
+    ".take": 12,
     ".to_u32": 1,
     ".transpose": 22,
     ".try_clone": 14,
     ".view": 6,
     "Array::async_eval_all": 1,
     "Array::concatenate": 14,
-    "Array::eval_many": 4,
+    "Array::eval_many": 5,
     "Array::from_bytes": 1,
     "Array::from_f16_bits": 3,
     "Array::from_f32": 5,
@@ -4005,18 +4008,79 @@
   },
   "native/src/trellis.rs": {
     ".transpose": 1,
-    "mlx": 2
+    "mlx": 4
   },
   "native/src/trellis/exlr8.rs": {
-    ".transpose": 2
+    ".transpose": 2,
+    "mlx": 3
+  },
+  "native/src/trellis/exlr8/checksums.rs": {
+    "mlx": 4
+  },
+  "native/src/trellis/exlr8/experts.rs": {
+    ".argsort": 1,
+    ".astype": 1,
+    ".dtype": 3,
+    ".hadamard_transform": 1,
+    ".mul": 1,
+    ".reshape": 3,
+    ".shape": 6,
+    "Array::from_bytes": 1,
+    "Array::from_f32": 1,
+    "shader ../../../shaders/q4_exlr8_down.metal": 1,
+    "shader ../../../shaders/q4_exlr8_gate_up.metal": 1,
+    "shader ../../../shaders/q4_exlr8_grouped.metal": 1,
+    "shader ../../../shaders/q4_exlr8_intermediate.metal": 1,
+    "shader ../../../shaders/q4_exlr8_reduce.metal": 1,
+    "shader ../../../shaders/q4_exlr8_state.h": 1,
+    "shader ../../../shaders/trellis_packed.h": 1
+  },
+  "native/src/trellis/exlr8/experts/tests.rs": {
+    ".astype": 1,
+    ".exp": 2,
+    ".sqrt": 1,
+    ".sum": 1,
+    ".to_f16_bits": 6,
+    ".to_f32": 8,
+    "Array::from_bytes": 1,
+    "Array::from_f32": 3,
+    "Array::from_i32": 1,
+    "Array::from_u32": 1
+  },
+  "native/src/trellis/exlr8/qwen4.rs": {
+    "mlx": 1
   },
   "native/src/trellis/fitq.rs": {
     ".to_f32": 1,
-    "mlx": 1
+    "mlx": 4
   },
   "native/src/trellis/fitq/container.rs": {
     ".to_f32": 1,
     ".try_clone": 1
+  },
+  "native/src/trellis/fitq/experts.rs": {
+    ".argsort": 1,
+    ".astype": 10,
+    ".dtype": 3,
+    ".hadamard_transform": 2,
+    ".item_size": 1,
+    ".mul": 2,
+    ".reshape": 7,
+    ".shape": 9,
+    ".silu": 1,
+    ".slice": 2,
+    ".sqrt": 2,
+    ".sum": 2,
+    ".to_f32": 4,
+    ".view": 1,
+    "Array::from_bytes": 1,
+    "Array::from_f32": 6,
+    "Array::from_u32": 4,
+    "shader ../../../shaders/fitq.h": 1,
+    "shader ../../../shaders/q4_fitq_a8.metal": 1,
+    "shader ../../../shaders/q4_fitq_experts.h": 1,
+    "shader ../../../shaders/q4_fitq_experts.metal": 1,
+    "shader ../../../shaders/q4_fitq_index.h": 1
   },
   "native/src/trellis/fitq/gpu.rs": {
     ".astype": 4,
@@ -4025,10 +4089,11 @@
     ".mul": 3,
     ".reshape": 8,
     ".scalar_mul": 1,
-    ".shape": 7,
+    ".shape": 9,
     ".take": 2,
     ".to_bytes": 2,
     ".to_f32": 3,
+    ".transpose": 1,
     ".view": 3,
     "Array::from_f32": 2,
     "Array::from_u32": 2,
@@ -4081,6 +4146,19 @@
     "Array::from_u32": 1,
     "array::Array": 1,
     "array::Dtype": 1
+  },
+  "native/src/trellis/q4_dense.rs": {
+    ".apply": 2,
+    ".astype": 1,
+    ".dtype": 2,
+    ".reshape": 2,
+    ".shape": 5,
+    ".slice": 3,
+    ".to_bytes": 4,
+    ".to_f32": 3,
+    "Array::from_bytes": 2,
+    "Array::from_f32": 1,
+    "mlx": 6
   },
   "native/src/unlimited_svg.rs": {
     ".add": 3,
@@ -4316,6 +4394,9 @@
     "libmlx.dylib": 1,
     "mlx": 5,
     "mlx.metallib": 2
+  },
+  "scripts/q4_packed_bridge.py": {
+    "MLXL3_MLX_ROOT": 1
   },
   "scripts/quantization_studio.py": {
     "mlx": 2

@@ -13,6 +13,8 @@ pub struct Matrix {
     sign_in: Option<Array>,
     sign_out: Option<Array>,
     header: String,
+    // Retain the actual compact bytes so equality doesn't depend on a filename or hash.
+    q4_signs: Option<Vec<u8>>,
 }
 const DOT: &str = r#"
     uint lane = thread_position_in_threadgroup.x, o=threadgroup_position_in_grid.y, r=threadgroup_position_in_grid.z;
@@ -28,6 +30,39 @@ const DOT: &str = r#"
     }
     float v=simd_sum(sum);
     if(lane==0) y[size_t(r)*OUT+o]=v;
+"#;
+// Each lane decodes one word of four adjacent columns. Regroup those bytes
+// into the original four stride-32 passes, preserving every FMA and simd_sum.
+const DOT_ROWS: &str = r#"
+    uint lane=thread_position_in_threadgroup.x;
+    uint o=threadgroup_position_in_grid.y, first=threadgroup_position_in_grid.z*BATCH;
+    float sums[BATCH]={};
+    for(uint k=0;k<IN;k+=128){
+#if !PLAIN
+        uint column=k+4*lane;
+        size_t tile=(size_t(o/16)*(IN/16)+column/16)*WORDS;
+        uint word=fitq_decode4<CODE>(packed+tile,(o%16)*4+(column%16)/4,256);
+#endif
+        #pragma unroll
+        for(uint j=0;j<4;j++){
+            uint i=k+j*32+lane;
+#if PLAIN
+            float q=float(packed[size_t(o)*IN+i]);
+#else
+            uint full=simd_shuffle(word,ushort(j*8+lane/4));
+            float q=float((full>>(8*(lane%4)))&255u);
+#endif
+            #pragma unroll
+            for(uint b=0;b<BATCH;b++){
+                if(first+b<x_shape[0]) sums[b]=fma(x[size_t(first+b)*IN+i],q-CENTRE,sums[b]);
+            }
+        }
+    }
+    #pragma unroll
+    for(uint b=0;b<BATCH;b++){
+        float v=simd_sum(sums[b]);
+        if(lane==0 && first+b<x_shape[0]) y[size_t(first+b)*OUT+o]=v;
+    }
 "#;
 const GATHER: &str = r#"
     uint col=thread_position_in_grid.x,r=thread_position_in_grid.y, id=ids[r];
@@ -79,6 +114,14 @@ impl Matrix {
         header.push_str(include_str!("../../../shaders/fitq.h"));
         let streams = load("streams")?.view(if plain { Dtype::UInt8 } else { Dtype::UInt32 })?;
         Ok(Self {
+            q4_signs: (cp.model_type == "qwen4_moe" && spec.rot_in > 1)
+                .then(|| {
+                    cp.tensors
+                        .get(&format!("{p}.fitq_sign_in"))
+                        .context("missing Qwen4 input signs")?
+                        .read_bytes()
+                })
+                .transpose()?,
             spec,
             streams,
             scale,
@@ -138,8 +181,31 @@ impl Matrix {
                 && x.shape().last() == Some(&(s.input as i32)),
             "invalid FITQ input"
         );
-        let mut shape = x.shape().to_vec();
-        *shape.last_mut().unwrap() = s.output as i32;
+        let v = self.prepare(x)?;
+        self.project(
+            x,
+            &v,
+            self.q4_signs.is_some() && crate::trellis::q4_fast_path(),
+        )
+    }
+
+    pub(crate) fn shares_input(&self, other: &Self) -> bool {
+        self.q4_signs.is_some()
+            && self.q4_signs == other.q4_signs
+            && self.spec.a8 == other.spec.a8
+            && self.spec.input == other.spec.input
+            && self.spec.rot_in == other.spec.rot_in
+            && matches!(self.spec.kind, Kind::Packed | Kind::Plain8)
+            && matches!(other.spec.kind, Kind::Packed | Kind::Plain8)
+            && crate::trellis::q4_fast_path()
+    }
+
+    pub(crate) fn prepare(&self, x: &Array) -> Result<Array> {
+        let s = self.spec;
+        ensure!(
+            x.shape().last() == Some(&(s.input as i32)),
+            "invalid FITQ bundle input"
+        );
         let mut v = x.reshape(&[-1, s.input as i32])?.astype(Dtype::Float32)?;
         let rows = v.shape()[0];
         if let Some(sign) = &self.sign_in {
@@ -169,16 +235,32 @@ impl Matrix {
                 .remove(0);
             }
         }
+        Ok(v)
+    }
+
+    pub(crate) fn project(&self, x: &Array, v: &Array, enabled: bool) -> Result<Array> {
+        let s = self.spec;
+        let rows = v.shape()[0];
+        let mut shape = x.shape().to_vec();
+        *shape.last_mut().context("missing FITQ dimension")? = s.output as i32;
+        let (batch, groups) =
+            crate::trellis::row_batch(rows, enabled && s.input.is_multiple_of(128))
+                .context("empty FITQ activation")?;
+        let header = format!("#define BATCH {batch}u\n{}", self.header);
         let mut y = metal_kernel(
-            "trellis_fitq_matmul",
+            if batch == 1 {
+                "trellis_fitq_matmul"
+            } else {
+                "trellis_fitq_q4_rows"
+            },
             &["x", "packed"],
             &["y"],
-            &self.header,
-            DOT,
-            &[&v, &self.streams],
+            &header,
+            if batch == 1 { DOT } else { DOT_ROWS },
+            &[v, &self.streams],
             &[vec![rows, s.output as i32]],
             &[Dtype::Float32],
-            [32, s.output as i32, rows],
+            [32, s.output as i32, groups],
             [32, 1, 1],
         )?
         .remove(0)

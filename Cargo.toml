@@ -67,6 +67,10 @@ fancy-regex = { version = "0.17", optional = true }
 regex = { version = "1.13", optional = true }
 unicode-normalization = { version = "0.1.26", optional = true }
 
+# Use SHA-256 instructions for full FITQ payload verification on Apple Silicon.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+sha2 = { version = "0.10", features = ["asm"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 metal = { version = "0.33", optional = true }
 objc = { version = "0.2", optional = true }

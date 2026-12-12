@@ -10,6 +10,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod checksums;
+mod qwen4;
+#[cfg(feature = "mlx")]
+pub(crate) use checksums::verify_q8;
+#[cfg(feature = "mlx")]
+mod experts;
+#[cfg(feature = "mlx")]
+pub(crate) use experts::Experts;
+
 fn width(text: &str) -> Option<u32> {
     let s = text.strip_prefix('k')?;
     let (n, half) = s.strip_suffix("p5").map_or((s, 0), |n| (n, 1));
@@ -444,6 +453,9 @@ pub(crate) fn inspect(path: PathBuf, config: &Value) -> Result<Checkpoint> {
     let family = config["model_type"]
         .as_str()
         .context("missing architecture")?;
+    if family == "qwen4_moe" {
+        return qwen4::inspect(path, config);
+    }
     ensure!(
         matches!(family, "llama" | "qwen3" | "qwen3_5"),
         "unsupported EXLR8 text architecture {family}"

@@ -1,4 +1,4 @@
-//! Qwen4-MoE (`qwen4_moe`) text inference with resident EXL3 weights.
+//! Qwen4-MoE (`qwen4_moe`) text inference with EXL3, EXLR8 or FITQ expert banks.
 //!
 //! The trunk is Qwen3.5-MoE (Gated DeltaNet on three layers of four, gated GQA attention on the
 //! fourth, 256 routed experts plus a shared expert) with the Qwen3.8 Flash Next additions:
@@ -2315,6 +2315,8 @@ fn embed_lazy_setting(value: Option<&str>) -> Option<bool> {
 enum Embeddings {
     /// The whole `[vocab, hidden]` table, a trellis one decoded once at load.
     Resident(Array),
+    /// FITQ resident mode keeps the INT8 payload on device and gathers selected rows in F16.
+    Fitq(crate::trellis::fitq::gpu::Matrix),
     /// SPEED-2026-12-04-QWEN4-EMBED-LAZY: rows read from the checkpoint when a token needs them,
     /// with the values the resident table holds for them.
     Lazy { rows: EmbeddingRows, dtype: Dtype },
@@ -2330,6 +2332,32 @@ impl Embeddings {
                 .get(&name)
                 .with_context(|| format!("missing tensor {name}"))
         };
+        if let Some(spec) = c.fitq(EMBEDDINGS) {
+            ensure!(
+                spec.kind == crate::trellis::fitq::Kind::Int8Row
+                    && spec.input == hidden
+                    && spec.output == vocab,
+                "unsupported FITQ Qwen4-MoE token embedding"
+            );
+            let rows = EmbeddingRows::int8row(
+                tensor("fitq_streams")?,
+                tensor("fitq_s_row")?,
+                vocab,
+                hidden,
+            )?;
+            return if lazy {
+                Ok(Self::Lazy {
+                    rows,
+                    dtype: Dtype::Float16,
+                })
+            } else {
+                let matrix = crate::trellis::fitq::gpu::Matrix::load(c, EMBEDDINGS, spec)?;
+                let mut weights = Vec::new();
+                matrix.collect(&mut weights);
+                Array::eval_many(&weights)?;
+                Ok(Self::Fitq(matrix))
+            };
+        }
         let Some(trellis) = c.tensors.get(&format!("{EMBEDDINGS}.trellis")) else {
             if lazy {
                 let weight = tensor("weight")?;
@@ -2375,6 +2403,7 @@ impl Embeddings {
     fn rows(&self, tokens: &[u32]) -> Result<Array> {
         let count = i32::try_from(tokens.len())?;
         match self {
+            Self::Fitq(matrix) => matrix.gather(tokens, Dtype::Float16),
             Self::Resident(table) => {
                 let ids = tokens.iter().map(|&t| t as i32).collect::<Vec<_>>();
                 table.take(&Array::from_i32(&ids, &[count])?, 0)
@@ -2859,7 +2888,10 @@ impl Qwen4Moe {
     /// of `embedding_rows` holds by construction and is not repeated (it would synchronize).
     /// Whether the token embedding table is resident (not read on demand).
     fn embeddings_resident(&self) -> bool {
-        matches!(self.embeddings, Embeddings::Resident(_))
+        matches!(
+            self.embeddings,
+            Embeddings::Resident(_) | Embeddings::Fitq(_)
+        )
     }
 
     fn embedding_ids(&self, ids: &Array) -> Result<Array> {
@@ -2869,6 +2901,7 @@ impl Qwen4Moe {
         );
         match &self.embeddings {
             Embeddings::Resident(table) => table.take(&ids.astype(Dtype::Int32)?, 0),
+            Embeddings::Fitq(matrix) => matrix.take(ids, Dtype::Float16),
             // SPEED-2026-12-04-QWEN4-EMBED-LAZY: rows are read on the host, so the IDs come
             // back first (one synchronization per draft level in this mode)
             Embeddings::Lazy { .. } => self.embeddings.rows(&ids.to_u32()?),

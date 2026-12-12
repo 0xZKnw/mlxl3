@@ -5,7 +5,11 @@ use std::collections::BTreeMap;
 
 pub(crate) mod container;
 #[cfg(feature = "mlx")]
+mod experts;
+#[cfg(feature = "mlx")]
 pub(crate) mod gpu;
+#[cfg(feature = "mlx")]
+pub(crate) use experts::Experts;
 
 pub(crate) const CODES: [&str; 7] = ["t2", "t2p5", "t3", "t3p5", "t4", "t5", "t6"];
 pub(crate) const RATES: [usize; 7] = [4, 5, 6, 7, 8, 10, 12]; // twice the encoded bits/weight
@@ -175,9 +179,61 @@ pub(crate) fn safetensors(
     Ok((modules, Some(bits / weights)))
 }
 
+/// A subgroup covers up to four adjacent positions in the expert-sorted permutation.
+#[cfg(any(feature = "mlx", test, kani))]
+pub(crate) fn qwen4_route_grid(rows: i32, allow_sorting: bool) -> Option<(i32, i32, i32)> {
+    if rows <= 0 {
+        return None;
+    }
+    let slots = rows.checked_mul(8)?;
+    let group = if allow_sorting && rows >= 32 { 4 } else { 1 };
+    Some((slots, group, (slots - 1) / group + 1))
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    #[test]
+    fn fitq_qwen4_grid_boundaries() {
+        assert_eq!(qwen4_route_grid(0, true), None);
+        assert_eq!(qwen4_route_grid(-1, false), None);
+        assert_eq!(qwen4_route_grid(31, true), Some((248, 1, 248)));
+        assert_eq!(qwen4_route_grid(32, true), Some((256, 4, 64)));
+        assert_eq!(qwen4_route_grid(32, false), Some((256, 1, 256)));
+        assert!(qwen4_route_grid(i32::MAX / 8, true).is_some());
+        assert_eq!(qwen4_route_grid(i32::MAX / 8 + 1, true), None);
+    }
+}
+
 #[cfg(kani)]
 mod proofs {
     use super::*;
+
+    #[kani::proof]
+    fn fitq_qwen4_route_grid_covers_every_slot_once() {
+        let rows: i32 = kani::any();
+        let allow_sorting = kani::any();
+        let result = qwen4_route_grid(rows, allow_sorting);
+        assert_eq!(result.is_some(), rows > 0 && rows <= i32::MAX / 8);
+        if let Some((slots, group, tiles)) = result {
+            assert_eq!(slots, rows * 8);
+            assert_eq!(group == 4, allow_sorting && rows >= 32);
+            assert!(group == 1 || group == 4);
+            assert_eq!(tiles * group, slots);
+            let slot: i32 = kani::any();
+            if (0..slots).contains(&slot) {
+                let tile = slot / group;
+                assert!(tile < tiles);
+                assert_eq!(tile * group + slot % group, slot);
+            }
+            kani::cover!(rows == 1, "single decode token");
+            kani::cover!(rows == 31, "last unsorted batch");
+            kani::cover!(rows == 32 && group == 4, "first sorted batch");
+            kani::cover!(rows >= 32 && group == 1, "reference dispatch");
+            kani::cover!(rows == i32::MAX / 8, "largest batch with addressable slots");
+        }
+    }
 
     #[kani::proof]
     fn fitq_packed_row_tail_stays_in_stride() {

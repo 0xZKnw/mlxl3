@@ -3342,6 +3342,16 @@ impl Qwen4PrefixStore {
         let mut files = std::fs::read_dir(&checkpoint)?
             .map(|file| Ok(file?.path()))
             .collect::<Result<Vec<_>>>()?;
+        // EXLR8's base files, calibration and external PLE live below the root.
+        // Include only known subfolders, without recursively traversing the tree.
+        for subdir in ["dense", "experts", "manifests", "ple", "tokenizer-compat"] {
+            let path = checkpoint.join(subdir);
+            if path.is_dir() {
+                for file in std::fs::read_dir(path)? {
+                    files.push(file?.path());
+                }
+            }
+        }
         files.retain(|path| path.is_file());
         files.sort();
         let files = files
@@ -3353,7 +3363,7 @@ impl Qwen4PrefixStore {
         let mut settings = std::env::vars_os()
             .filter_map(|(name, value)| Some((name.into_string().ok()?, value)))
             .filter(|(name, _)| {
-                name.starts_with("MLXL3_")
+                (name.starts_with("MLXL3_") || name == "TRELLIS_Q4_REFERENCE")
                     && !name.starts_with(SWITCH)
                     && name != "MLXL3_PROMPT_CACHE_TRACE"
             })

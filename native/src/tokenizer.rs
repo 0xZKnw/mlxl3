@@ -398,13 +398,24 @@ impl ChatTokenizer {
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        let mut tokenizer = Tokenizer::from_file(path.join("tokenizer.json"))
+        // Qwen4 publishes tiktoken at the root and a compatible HF bundle separately.
+        // Never import model-supplied Python. Keep EOS/stop IDs from the model root.
+        let compat = path.join("tokenizer-compat");
+        let tokenizer_root = if !path.join("tokenizer.json").exists()
+            && compat.join("tokenizer.json").is_file()
+            && json_object(&path.join("config.json"))?["model_type"] == "qwen4_moe"
+        {
+            compat.as_path()
+        } else {
+            path
+        };
+        let mut tokenizer = Tokenizer::from_file(tokenizer_root.join("tokenizer.json"))
             .map_err(|error| anyhow::anyhow!("loading tokenizer.json: {error}"))?;
         tokenizer
             .with_truncation(None)
             .map_err(|error| anyhow::anyhow!("disabling tokenizer truncation: {error}"))?;
         tokenizer.with_padding(None);
-        let config = json_object(&path.join("tokenizer_config.json"))?;
+        let config = json_object(&tokenizer_root.join("tokenizer_config.json"))?;
         let bos_token = special_token(&config, "bos_token", &tokenizer)?.unwrap_or_default();
         let eos_token = special_token(&config, "eos_token", &tokenizer)?.unwrap_or_default();
         let mut stop_ids = None;
@@ -425,7 +436,7 @@ impl ChatTokenizer {
         let eos_ids = stop_ids
             .or_else(|| tokenizer.token_to_id(&eos_token).map(|id| vec![id]))
             .context("model has no usable EOS token")?;
-        let template_path = path.join("chat_template.jinja");
+        let template_path = tokenizer_root.join("chat_template.jinja");
         let template = match fs::read_to_string(&template_path) {
             Ok(template) => template,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1225,6 +1236,26 @@ print(json.dumps(t.apply_chat_template(json.loads(sys.argv[2]), tools=json.loads
             checked += 1;
         }
         assert!(checked > 0, "no checkpoint in MLXL3_TEMPLATE_DIRS");
+    }
+
+    #[test]
+    fn qwen4_compat_tokenizer_preserves_model_stop_ids() -> Result<()> {
+        let model = fixture("{{ messages[0].content }}");
+        let path = model.path();
+        let compat = path.join("tokenizer-compat");
+        fs::create_dir(&compat)?;
+        for name in ["tokenizer.json", "tokenizer_config.json"] {
+            fs::rename(path.join(name), compat.join(name))?;
+        }
+        fs::write(path.join("config.json"), r#"{"model_type":"qwen4_moe"}"#)?;
+        fs::write(
+            path.join("generation_config.json"),
+            r#"{"eos_token_id":[1,4]}"#,
+        )?;
+        assert_eq!(ChatTokenizer::load(path)?.eos_ids(), &[1, 4]);
+        fs::write(path.join("config.json"), r#"{"model_type":"qwen3"}"#)?;
+        assert!(ChatTokenizer::load(path).is_err());
+        Ok(())
     }
 
     fn fixture(template: &str) -> tempfile::TempDir {
