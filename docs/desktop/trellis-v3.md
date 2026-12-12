@@ -11,9 +11,17 @@ Trellis 3 for Apple Silicon uses Rune. It needs macOS 26.2 or later. The macOS b
 
 ## Start a task
 
-When the library is empty, the Mac app suggests pinned variants based on installed memory. Smaller Macs get a vision option instead of a large model. These are starting points. Check the estimated cache and disk space on the model page before downloading. The catalogue does not predict speed from RAM.
+With no tasks or installed chat models, the Beta 7 welcome page shows the Mac's chip, installed memory and a suggested model. **View model** opens the pinned model page. It does not start a download. **More models** opens the model library to browse other options or import an existing folder. Drafts are preserved while you choose.
 
-Use **⌘K** to search tasks across projects, project names, imported filenames, memories, installed chat models and commands. Press Return for the first result or Escape to clear. The search stays local.
+| Installed memory | Suggested starting point |
+| --- | --- |
+| Unknown or below 12 GiB | LFM3 1.7B, 4 bpw |
+| 12 to under 24 GiB | LFM3 1.7B, 8 bpw |
+| 24 GiB or more | Qwen4 35B A3B, Mia v2 12GB |
+
+Elevated memory pressure selects the smallest option. These are starting points. Check the estimated cache and disk space on the model page. The catalogue does not predict speed from RAM.
+
+Press **⌘K** to open global search. An empty field lists commands. Type part of a task title, message, project name, imported filename or document, memory or installed chat model. Case and accents are ignored. Use **↑** and **↓** to select a result and **Return** to open it. **Escape** or a second **⌘K** closes the dialog without changing pages. Search stays local and does not scan arbitrary folders. Navigation is paused during generation, while the server holds a model or while Studio has unsaved changes.
 
 ## Protect your work
 
