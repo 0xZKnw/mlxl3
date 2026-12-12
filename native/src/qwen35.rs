@@ -229,6 +229,10 @@ pub struct Moe {
 }
 
 impl Moe {
+    pub(crate) fn mia_prefill_bank(&self) -> bool {
+        matches!(&self.experts, RoutedExperts::Exl3(bank) if bank.mia_prefill_bank())
+    }
+
     pub fn load(
         checkpoint: &Checkpoint,
         prefix: &str,
@@ -732,6 +736,15 @@ pub struct GatedDelta {
     /// convolution, SiLU, Q/K norms and output gate run fused (Qwen4); `None` keeps the MLX
     /// chains.
     prompt_glue: Option<i32>,
+    mia_group_prefill: bool,
+    mia_tail_prefill: bool,
+    #[cfg(test)]
+    mia_prefill_qualified: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MIA_GDN_HITS: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 pub struct LinearLayer {
@@ -3444,15 +3457,28 @@ impl GatedDelta {
             Some(&[value_heads]),
         )?;
         a_log.eval()?;
+        let inputs = ProjectionBundle::load(
+            checkpoint,
+            hidden,
+            vec![
+                (format!("{prefix}.in_proj_qkv"), conv_dims),
+                (format!("{prefix}.in_proj_z"), values),
+            ],
+        )?;
+        let mia = checkpoint.model_type == "qwen4_moe"
+            && prefix.starts_with("model.language_model.layers.")
+            && prefix.ends_with(".linear_attn")
+            && checkpoint.tensors.contains_key("lm_head.mul1")
+            && matches!(&inputs, ProjectionBundle::Grouped(g) if g.mia_gdn_geometry())
+            && crate::array::is_m5_gpu()?;
         Ok(Self {
-            inputs: ProjectionBundle::load(
-                checkpoint,
-                hidden,
-                vec![
-                    (format!("{prefix}.in_proj_qkv"), conv_dims),
-                    (format!("{prefix}.in_proj_z"), values),
-                ],
-            )?,
+            inputs,
+            mia_group_prefill: mia
+                && std::env::var("TRELLIS_MIA_PREFILL_GDN").as_deref() == Ok("1"),
+            mia_tail_prefill: mia
+                && std::env::var("TRELLIS_MIA_PREFILL_GDN_TAIL").as_deref() == Ok("1"),
+            #[cfg(test)]
+            mia_prefill_qualified: mia,
             b: Projection::load(
                 checkpoint,
                 &format!("{prefix}.in_proj_b"),
@@ -3497,6 +3523,28 @@ impl GatedDelta {
             sigmoid_output_gate: false,
             prompt_glue: None,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_mia_prefill_for_test(&mut self, group: bool, tail: bool) -> Result<()> {
+        ensure!(self.mia_prefill_qualified, "not a compatible Mia v2 GDN");
+        self.mia_group_prefill = group;
+        self.mia_tail_prefill = tail;
+        Ok(())
+    }
+
+    pub(crate) fn prefill_inputs(&self, x: &Array, time: i32, trace: bool) -> Result<Vec<Array>> {
+        if self.mia_group_prefill
+            && time == 512
+            && !trace
+            && let ProjectionBundle::Grouped(g) = &self.inputs
+            && let Some(outputs) = g.mia_gdn_prefill(x)?
+        {
+            #[cfg(test)]
+            MIA_GDN_HITS.with(|v| v.set((v.get().0 + 1, v.get().1)));
+            return Ok(outputs);
+        }
+        self.inputs.forward(x)
     }
 
     /// Gate the normalized output with `sigmoid(z)` (Qwen4) instead of `silu(z)`.
@@ -3886,12 +3934,17 @@ impl GatedDelta {
             "invalid Qwen GDN input"
         );
         let values = self.value_heads * self.value_dim;
-        let inputs = self.inputs.forward(x)?;
+        let inputs = self.prefill_inputs(x, time, trace)?;
         let qkv = inputs[0].try_clone()?;
         let z = inputs[1].reshape(&[1, time, self.value_heads, self.value_dim])?;
         let b = self.b.forward(x)?;
         let a = self.a.forward(x)?;
-        let use_fused = !trace && (time <= 8 || self.prompt_glue == Some(time));
+        let tail = !trace
+            && self.mia_tail_prefill
+            && self.sigmoid_output_gate
+            && self.prompt_glue == Some(512)
+            && crate::contracts::mia_gdn::tail(time);
+        let use_fused = !trace && (time <= 8 || self.prompt_glue == Some(time) || tail);
         let (q, k, v, conv) = self.prepare_recurrence_inputs(&qkv, time, false, use_fused)?;
         let state = match &self.recurrent_state {
             Some(state) => state.try_clone()?,
@@ -3922,7 +3975,13 @@ impl GatedDelta {
         };
         self.recurrent_state = Some(state);
         let normalized = out.rms_norm(&self.norm, self.eps)?;
-        let gated = self.output_gate(&z, &normalized)?;
+        let gated = if tail {
+            #[cfg(test)]
+            MIA_GDN_HITS.with(|v| v.set((v.get().0, v.get().1 + 1)));
+            gated_delta::sigmoid_gate(&z, &normalized)?
+        } else {
+            self.output_gate(&z, &normalized)?
+        };
         let output = self.output.forward(&gated.reshape(&[1, time, values])?)?;
         let arrays = if trace {
             vec![

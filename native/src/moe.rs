@@ -117,6 +117,19 @@ pub(crate) fn diag_stage(label: &'static str, arrays: &[&Array]) -> Result<()> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QmmReader {
+    Reference,
+    Compact,
+    #[cfg(test)]
+    Mutated,
+}
+
+#[cfg(test)]
+thread_local! {
+    static MIA_QMM_COMPACT_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 struct RoutePlan {
     experts: Array,
     tokens: Array,
@@ -495,6 +508,7 @@ fn expert_segmented_qmm(
         k,
         false,
         cb,
+        QmmReader::Reference,
     )
 }
 
@@ -512,6 +526,7 @@ fn expert_segmented_qmm_rate(
     k: usize,
     half: bool,
     cb: Codebook,
+    reader: QmmReader,
 ) -> Result<Array> {
     let [tiles_k, logical_tiles_n, packed] = crate::contracts::resident_bank_shape(trellis.shape())
         .context("invalid segmented expert trellis")?;
@@ -577,6 +592,32 @@ fn expert_segmented_qmm_rate(
         String::new()
     };
     let shared = expert_qmm_shared_decode();
+    let compact = shared && reader != QmmReader::Reference;
+    let (header, tag) = if compact {
+        ensure!(
+            !half
+                && k == 2
+                && cb == Codebook::Mul1
+                && experts == 256
+                && matches!((input, output), (2048, 512) | (512, 2048)),
+            "invalid Mia K2 prefill projection"
+        );
+        #[cfg(test)]
+        MIA_QMM_COMPACT_CALLS.with(|count| count.set(count.get() + 1));
+        #[cfg(test)]
+        let mutation = u8::from(reader == QmmReader::Mutated);
+        #[cfg(not(test))]
+        let mutation = 0u8;
+        (
+            header
+                + "\n#define MLXL3_MIA_PREFILL_K2 1\n"
+                + &format!("#define MLXL3_PREFILL_MUTATE {mutation}u\n")
+                + include_str!("../shaders/mia_prefill_k2.h"),
+            if mutation == 0 { "_k2half" } else { "_k2mut" },
+        )
+    } else {
+        (header, "")
+    };
     let (variant, source, subblocks) = if shared {
         (
             "shared",
@@ -592,7 +633,7 @@ fn expert_segmented_qmm_rate(
     };
     Ok(array::metal_kernel(
         &format!(
-            "mlxl3_rs_expert_qmm_{variant}_{input}_{output}_{experts}_{k}{}_{}_o{tile_offset}_b{}_v1",
+            "mlxl3_rs_expert_qmm_{variant}{tag}_{input}_{output}_{experts}_{k}{}_{}_o{tile_offset}_b{}_v1",
             if half { "h" } else { "" },
             cb as u32, u8::from(bank_major)
         ),
@@ -1097,6 +1138,9 @@ pub(crate) fn set_expert_fused_reduce(value: Option<bool>) {
 }
 
 pub struct Exl3SwitchGlu {
+    prefill_reader: QmmReader,
+    prefill_small: bool,
+    mia_stream: bool,
     common_suh: Option<Array>,
     gu_trellis: Array,
     gu_suh: Array,
@@ -1386,6 +1430,28 @@ impl Exl3SwitchGlu {
             activation,
             logical_hidden,
         )?;
+        let compact = std::env::var("TRELLIS_MIA_PREFILL_K2").as_deref() == Ok("1");
+        let small = std::env::var("TRELLIS_MIA_PREFILL_SMALL").as_deref() == Ok("1");
+        if (compact || small)
+            && checkpoint.model_type == "qwen4_moe"
+            && bank.mia_prefill_bank()
+            && array::is_m5_gpu()?
+        {
+            if compact {
+                bank.prefill_reader = QmmReader::Compact;
+            }
+            bank.prefill_small = small;
+        }
+        bank.mia_stream = checkpoint.model_type == "qwen4_moe"
+            && matches!(activation, GluActivation::Silu)
+            && !half
+            && !down_half
+            && bank.logical_hidden == bank.hidden
+            && cb == Codebook::Mul1
+            && k == 2
+            && down_k == 2
+            && std::env::var("TRELLIS_MIA_K2_STREAM").as_deref() == Ok("1")
+            && array::is_m5_gpu()?;
         if mia
             && options.prep
             && bank.gu_suh.dtype() == Dtype::Float16
@@ -1526,6 +1592,9 @@ impl Exl3SwitchGlu {
             value.eval()?;
         }
         Ok(Self {
+            mia_stream: false,
+            prefill_reader: QmmReader::Reference,
+            prefill_small: false,
             common_suh: None,
             gu_trellis,
             gu_suh,
@@ -1575,6 +1644,23 @@ impl Exl3SwitchGlu {
         self.forward(x, selected, scores)?.add(addend)
     }
 
+    pub(crate) fn mia_prefill_bank(&self) -> bool {
+        crate::contracts::mia_expert::bank(
+            [
+                self.input,
+                self.hidden,
+                self.logical_hidden,
+                self.experts,
+                self.top_k,
+            ],
+            [self.k, self.down_k],
+            !self.half
+                && !self.down_half
+                && self.cb == Codebook::Mul1
+                && matches!(self.activation, GluActivation::Silu),
+        )
+    }
+
     /// Whether `forward` sends `rows` rows to the segmented path.
     fn segmented(&self, rows: i32) -> Result<bool> {
         Ok(!(self.half || self.down_half)
@@ -1610,12 +1696,16 @@ impl Exl3SwitchGlu {
             return self.forward_segmented(x, &selected, scores, rows, None);
         }
         // the Q36 lane layout is tuned for one width shared by every projection
-        let lane_order = self.k == self.down_k
-            && crate::contracts::q36_expert_lane_shape(
-                [rows, self.input, self.hidden, self.experts, self.top_k],
-                self.k,
-                self.cb == Codebook::Mcg,
-            );
+        let shape = [rows, self.input, self.hidden, self.experts, self.top_k];
+        let lane_order = (self.k == self.down_k
+            && crate::contracts::q36_expert_lane_shape(shape, self.k, self.cb == Codebook::Mcg))
+            || crate::contracts::mia_stream_bank(
+                shape,
+                [self.k, self.down_k],
+                self.cb == Codebook::Mul1,
+                self.mia_stream,
+            )
+            || crate::contracts::mia_expert::compact_rows(rows, self.prefill_small);
         // INVARIANT-2026-11-24-INK2M-L3-2: Inkling verifications of 2..=8 rows, each expert read once for its rows
         // (the same bits as the per-route kernel)
         if !lane_order
@@ -2017,6 +2107,7 @@ impl Exl3SwitchGlu {
             self.k,
             self.half,
             self.cb,
+            self.prefill_reader,
         )?;
         let up = expert_segmented_qmm_rate(
             &prepared
@@ -2031,6 +2122,7 @@ impl Exl3SwitchGlu {
             self.k,
             self.half,
             self.cb,
+            self.prefill_reader,
         )?;
         #[cfg(test)]
         diag_stage("kernel gate+up", &[&gate, &up])?;
@@ -2093,6 +2185,7 @@ impl Exl3SwitchGlu {
             self.down_k,
             self.down_half,
             self.cb,
+            self.prefill_reader,
         )?;
         #[cfg(test)]
         diag_stage("kernel down", &[&down])?;
@@ -2652,6 +2745,103 @@ mod tests {
     /// RELEASE-2026-12-06-ENGINE-2.0.58: the decode and short-prompt paths hand `glu_down_input` an F32
     /// gate/up output. It must be accepted again (2.0.57 behaviour) and give the bits of the same values in
     /// F16, since the kernel reads through `half(...)`; mixed F16/F32 split sources stay refused.
+    #[test]
+    #[ignore = "Mia v2 EXL3 on M5, TRELLIS_MIA_K2_STREAM=1"]
+    fn mia_stream_matches_canonical_experts() -> Result<()> {
+        let path = std::env::var_os("MLXL3_QWEN4_TEST_MODEL").context("missing Mia model")?;
+        let cp = crate::checkpoint::inspect(std::path::Path::new(&path))?;
+        let mut bank = Exl3SwitchGlu::from_checkpoint(
+            &cp,
+            "model.language_model.layers.0.mlp.experts",
+            256,
+            8,
+        )?;
+        assert!(bank.mia_stream);
+        fn equal(a: &Array, b: &Array, shape: [i32; 2]) -> Result<()> {
+            assert_eq!(a.shape(), shape);
+            assert_eq!(b.shape(), shape);
+            for x in [a, b] {
+                let v = x.to_f32()?;
+                assert_eq!(v.len(), (shape[0] * shape[1]) as usize);
+                assert!(v.iter().all(|t| t.is_finite()) && v.iter().any(|t| *t != 0.0));
+            }
+            assert!(a.to_bytes()? == b.to_bytes()?);
+            Ok(())
+        }
+        for (rows, shift) in [(1, 0), (2, 0), (2, 4), (2, 121), (3, 60)] {
+            let ids: Vec<_> = (0..rows * 8)
+                .map(|i| ((255 + i % 8 + i / 8 * shift) % 256) as u32)
+                .collect();
+            let x = Array::from_f32(
+                &(0..rows * 2048)
+                    .map(|i| ((i * 71 % 307) as f32 - 149.0) / 91.0)
+                    .collect::<Vec<_>>(),
+                &[rows, 2048],
+            )?;
+            let routes = Array::from_u32(&ids, &[rows, 8])?;
+            let scores = Array::from_f32(
+                &(0..rows * 8)
+                    .map(|i| (1 + i % 8) as f32 / 36.0)
+                    .collect::<Vec<_>>(),
+                &[rows, 8],
+            )?;
+            bank.mia_stream = false;
+            let reference = bank.forward(&x, &routes, &scores)?;
+            bank.mia_stream = true;
+            let before = crate::linear::MIA_STREAM_CALLS.with(std::cell::Cell::get);
+            let actual = bank.forward(&x, &routes, &scores)?;
+            equal(&reference, &actual, [rows, 2048])?;
+            assert_eq!(
+                crate::linear::MIA_STREAM_CALLS.with(std::cell::Cell::get) - before,
+                if rows <= 2 { 2 } else { 0 }
+            );
+            if rows > 2 {
+                continue;
+            }
+            let flat = routes.reshape(&[-1])?;
+            let project = |lane| -> Result<(Array, Array)> {
+                let xt = routed_inputs_small(&x, &bank.gu_suh, &flat, rows, 8, 2048, lane)?;
+                let gu = crate::linear::prepared_expert_raw(
+                    &xt,
+                    &bank.gu_trellis,
+                    &flat,
+                    512,
+                    2,
+                    8192,
+                    2,
+                    Codebook::Mul1,
+                    lane,
+                )?;
+                let h = glu_down_input(
+                    &gu,
+                    &bank.gu_svh,
+                    &bank.down_suh,
+                    &flat,
+                    bank.activation,
+                    512,
+                    lane,
+                )?;
+                let down = crate::linear::prepared_expert_raw(
+                    &h,
+                    &bank.down_trellis,
+                    &flat,
+                    2048,
+                    1,
+                    0,
+                    2,
+                    Codebook::Mul1,
+                    lane,
+                )?;
+                Ok((gu, down))
+            };
+            let (g, d) = project(false)?;
+            let (gs, ds) = project(true)?;
+            equal(&g, &gs, [rows * 16, 512])?;
+            equal(&d, &ds, [rows * 8, 2048])?;
+        }
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires an Apple GPU"]
     fn glu_down_input_accepts_f32_gate_up() -> Result<()> {
@@ -5340,6 +5530,7 @@ mod tests {
                                 rate.0,
                                 rate.1,
                                 Codebook::Mul1,
+                                QmmReader::Reference,
                             )?
                             .astype(Dtype::Float32)?;
                             ensure!(
@@ -5484,6 +5675,7 @@ mod tests {
                         2,
                         true,
                         Codebook::Mul1,
+                        QmmReader::Reference,
                     )?
                     .astype(Dtype::Float32)?
                     .to_f32()?;
@@ -6084,3 +6276,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "qwen4_moe/iexpert.rs"]
+mod iexpert;

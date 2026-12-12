@@ -9,9 +9,16 @@ uint simdgroup = simdgroup_index_in_threadgroup;
 uint lane_thread = thread_index_in_threadgroup;
 uint row_block = row_group * ROW_GROUP + simdgroup;
 // Row blocks are read at run time so one library serves every chunk length.
+#ifdef MIA_GDN_FIRST_COLS
+// Two independently rotated input matrices [2, rows, INPUT_DIMS], selected by output tile.
+uint row_blocks = uint(xhat_shape[1]) / BM;
+ulong bank = column_block >= MIA_GDN_FIRST_COLS / BN ? 1ul : 0ul;
+device half* activation = const_cast<device half*>(xhat) + bank * ulong(xhat_shape[1]) * INPUT_DIMS;
+#else
 uint row_blocks = uint(xhat_shape[0]) / BM;
-bool active = row_block < row_blocks;
 device half* activation = const_cast<device half*>(xhat);
+#endif
+bool active = row_block < row_blocks;
 
 constexpr auto descriptor = tensor_ops::matmul2d_descriptor(
     BM,

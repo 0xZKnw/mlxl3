@@ -1,6 +1,13 @@
 {
   "baseline_sha": "f3f2c1d5e564cacf1b2bf2675bf972c8fc4f3ea6",
   "required_harnesses": [
+    "contracts::mia_prefill::mia_tail_and_pair_are_bounded",
+    "contracts::mia_prefill::mia_chunk_and_mapped_shapes_are_exact",
+    "contracts::mia_expert::mia_prefill_expert_admission",
+    "contracts::mia_gdn::mia_gdn_prefill_domains",
+    "contracts::mia_hc::mia_hc_write_norm_grid_covers_every_stream_word",
+    "contracts::mia_stream_bank_is_full_and_aligned",
+    "compact_hc::hc12_quartet_and_descriptor_round_trip",
     "trellis::q4_dense::q4_vectors_fit_projection_budget",
     "trellis::q4_prefill::q4_segment_capacity_covers_every_expert",
     "trellis::q4_dense::q4_g32_prefill_tiles_cover_matrix_bounds",

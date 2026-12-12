@@ -1,0 +1,42 @@
+../mia_chunk_and_mapped_shapes_are_exact.log
+    Finished `dev` profile [unoptimized] target(s) in 3.04s
+Checking harness contracts::mia_prefill::mia_chunk_and_mapped_shapes_are_exact...
+ ** 0 of 110 failed
+ ** 3 of 3 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.26036617s
+../mia_gdn_prefill_domains.log
+    Finished `dev` profile [unoptimized] target(s) in 3.00s
+Checking harness contracts::mia_gdn::mia_gdn_prefill_domains...
+ ** 0 of 59 failed
+ ** 3 of 3 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.11357771s
+../mia_hc_write_norm_grid_covers_every_stream_word.log
+    Finished `dev` profile [unoptimized] target(s) in 3.04s
+Checking harness contracts::mia_hc::mia_hc_write_norm_grid_covers_every_stream_word...
+ ** 0 of 133 failed
+ ** 2 of 2 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.38430735s
+../mia_prefill_expert_admission.log
+    Finished `dev` profile [unoptimized] target(s) in 3.01s
+Checking harness contracts::mia_expert::mia_prefill_expert_admission...
+ ** 0 of 83 failed
+ ** 4 of 4 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.13462117s
+../mia_tail_and_pair_are_bounded.log
+    Finished `dev` profile [unoptimized] target(s) in 3.64s
+Checking harness contracts::mia_prefill::mia_tail_and_pair_are_bounded...
+ ** 0 of 100 failed
+ ** 4 of 4 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.441569s
+../hc-final.log
+    Finished `dev` profile [unoptimized] target(s) in 1.23s
+Checking harness contracts::mia_hc::mia_hc_write_norm_grid_covers_every_stream_word...
+ ** 0 of 133 failed
+ ** 2 of 2 cover properties satisfied
+VERIFICATION:- SUCCESSFUL
+Verification Time: 0.35908508s

@@ -1,0 +1,16 @@
+
+running 1 test
+test qwen4_moe::tests::ischedule::mia_prefill_schedule_preserves_state ...
+thread 'qwen4_moe::tests::ischedule::mia_prefill_schedule_preserves_state' (2369575) panicked at native/src/qwen4_moe/ischedule.rs:50:13:
+assertion `left == right` failed
+  left: 103
+ right: 101
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    qwen4_moe::tests::ischedule::mia_prefill_schedule_preserves_state
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1409 filtered out; finished in 8.31s

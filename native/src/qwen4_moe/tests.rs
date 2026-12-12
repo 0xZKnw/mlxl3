@@ -5295,3 +5295,11 @@ fn qsa_sparse_mask_matches_inverse_permutation_at_budget_and_tail() -> Result<()
     }
     Ok(())
 }
+
+#[path = "igdn.rs"]
+mod igdn;
+#[path = "ihc.rs"]
+mod ihc;
+
+#[path = "ischedule.rs"]
+mod ischedule;

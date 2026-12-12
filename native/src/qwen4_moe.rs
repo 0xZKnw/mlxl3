@@ -31,7 +31,7 @@ const STREAMS: i32 = 4;
 /// Longest supported request, as the SourceHat release card states (262,144 tokens).
 const MAX_CONTEXT: i32 = 262_144;
 /// Prompt rows per batched pass; bounds the QSA mask (`rows x context` halves).
-pub const PREFILL_CHUNK: usize = 512;
+pub const PREFILL_CHUNK: usize = crate::contracts::mia_prefill::CHUNK;
 /// Dilation of the PLE causal convolution (taps at t-9, t-6, t-3, t).
 /// Rows from which a PLE batch reads its n-gram rows on [`PLE_READ_THREADS`] threads.
 const PLE_PARALLEL_ROWS: usize = 8;
@@ -296,6 +296,7 @@ struct Hc {
     up: Projection,
     inject: Option<Projection>,
     hidden: i32,
+    mia_mlp: bool,
 }
 
 #[cfg(test)]
@@ -306,6 +307,20 @@ thread_local! {
 impl Hc {
     fn load(c: &Checkpoint, p: &str, d: &Dims, combine: bool) -> Result<Self> {
         let width = d.hidden * STREAMS;
+        // The layout is verified in the local layer, including the integer K2
+        // MUL1 marker. Other numeric profiles and the MTP draft use stock HC.
+        let mia_mlp = p
+            .strip_suffix(".mlp_hyper_connection")
+            .is_some_and(|layer| {
+                if !layer.starts_with("model.language_model.layers.") {
+                    return false;
+                }
+                let gate = format!("{layer}.mlp.experts.0.gate_proj");
+                c.tensors.contains_key(&format!("{gate}.mul1"))
+                    && c.tensors.get(&format!("{gate}.trellis")).is_some_and(|t| {
+                        matches!(t.dtype.as_str(), "I16" | "U16") && t.shape == [128, 32, 32]
+                    })
+            });
         Ok(Self {
             norm: Norm::load(
                 c,
@@ -341,22 +356,27 @@ impl Hc {
                 })
                 .transpose()?,
             hidden: d.hidden,
+            mia_mlp,
         })
     }
 
     /// `streams [T, 4H]` (F32) to the branch input `[T, H]` and the injection gates `[T, 4]`.
     fn read(&self, streams: &Array) -> Result<(Array, Option<Array>)> {
-        let rows = streams.shape()[0];
         let normalized = self.norm.forward(streams)?;
+        self.read_normalized(&normalized)
+    }
+
+    fn read_normalized(&self, normalized: &Array) -> Result<(Array, Option<Array>)> {
+        let rows = normalized.shape()[0];
         let weights = self
             .up
-            .forward(&self.down.forward(&normalized)?.qwen4_hc_activate()?)?;
-        let mixed = Self::mix(&weights, &normalized, rows, self.hidden)?;
+            .forward(&self.down.forward(normalized)?.qwen4_hc_activate()?)?;
+        let mixed = Self::mix(&weights, normalized, rows, self.hidden)?;
         let injection = self
             .inject
             .as_ref()
             .map(|p| {
-                p.forward(&normalized)?
+                p.forward(normalized)?
                     .qwen4_hc_gate()?
                     .reshape(&[rows, STREAMS])
             })
@@ -472,7 +492,7 @@ fn gdn_glue_rows() -> Option<i32> {
 /// Metal dispatch each, with the floating-point operations of the MLX chains in their order.
 /// On by default; `MLXL3_QWEN4_HC_GLUE=0` keeps the MLX chains.
 mod hc_glue {
-    use super::STREAMS;
+    use super::{Norm, STREAMS};
     use crate::array::{self, Array, Dtype};
     use anyhow::{Context, Result, ensure};
 
@@ -485,6 +505,29 @@ mod hc_glue {
     thread_local! {
         static TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
         static MIX_ORDER_TEST: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+        static WRITE_NORM_TEST: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+        pub(super) static WRITE_NORM_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_write_norm<T>(mode: u8, run: impl FnOnce() -> T) -> T {
+        struct Restore(Option<u8>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                WRITE_NORM_TEST.with(|v| v.set(self.0));
+            }
+        }
+        let _restore = Restore(WRITE_NORM_TEST.with(|v| v.replace(Some(mode))));
+        run()
+    }
+
+    fn write_norm_enabled() -> bool {
+        #[cfg(test)]
+        if let Some(value) = WRITE_NORM_TEST.with(std::cell::Cell::get) {
+            return value != 0;
+        }
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| std::env::var("TRELLIS_MIA_PREFILL_HC").as_deref() == Ok("1"))
     }
 
     /// Runs `run` with the fused glue on or off on this thread.
@@ -533,6 +576,15 @@ mod hc_glue {
             .context("compiled constant")
     }
 
+    fn norm_header(width: i32, groups: i32, eps: f32) -> Result<String> {
+        Ok(format!(
+            "#define WIDTH {width}u\n#define GROUPS {groups}u\n#define SIMDGROUPS {}u\n#define INVERSE_BITS {}u\n#define EPS_BITS {}u\n",
+            width / 4 / 32,
+            compiled_constant(1.0 / f64::from(width))?.to_bits(),
+            eps.to_bits()
+        ))
+    }
+
     /// Whether [`norm`] reproduces the MLX chain for this slice: the order of the MLX row
     /// reduction (512 threads of four contiguous elements) and its printed `1 / width` constant
     /// were checked against MLX 0.32.2 for 2048 columns only.
@@ -561,12 +613,7 @@ mod hc_glue {
         );
         let rows = x.shape()[0];
         let threads = width / 4;
-        let header = format!(
-            "#define WIDTH {width}u\n#define GROUPS {groups}u\n#define SIMDGROUPS {}u\n#define INVERSE_BITS {}u\n#define EPS_BITS {}u\n",
-            threads / 32,
-            compiled_constant(1.0 / f64::from(width))?.to_bits(),
-            eps.to_bits()
-        );
+        let header = norm_header(width, groups, eps)?;
         Ok(array::metal_kernel(
             &format!("mlxl3_rs_qwen4_hc_norm_{width}_{groups}_{}", eps.to_bits()),
             &["x", "gain"],
@@ -636,6 +683,66 @@ mod hc_glue {
             && streams.shape()[0] >= 1
             && branch.shape() == [streams.shape()[0], hidden]
             && gate.shape() == [streams.shape()[0], STREAMS]
+    }
+
+    /// Return the updated streams and their MLP norm from the same register values.
+    pub(super) fn write_norm(
+        streams: &Array,
+        branch: &Array,
+        gate: &Array,
+        norm: &Norm,
+    ) -> Result<Option<(Array, Array)>> {
+        if !write_norm_enabled()
+            || !norm.zero_centered
+            || !write_ready(streams, branch, gate, norm.width)
+            || !norm_ready(streams, &norm.gain, norm.width, norm.groups)
+        {
+            return Ok(None);
+        }
+        let Some(grid) =
+            crate::contracts::mia_hc::write_norm_grid(streams.shape()[0], norm.width, norm.groups)
+        else {
+            return Ok(None);
+        };
+        if !array::is_m5_gpu()? {
+            return Ok(None);
+        }
+        let source = include_str!("../shaders/qwen4_hc_write_norm.metal");
+        let name = format!(
+            "mlxl3_rs_mia_hc_write_norm_{:?}_{}",
+            branch.dtype(),
+            norm.eps.to_bits()
+        );
+        #[cfg(test)]
+        let mutant = (WRITE_NORM_TEST.with(std::cell::Cell::get) == Some(2))
+            .then(|| source.replace("b * gate[group]", "-b * gate[group]"));
+        #[cfg(test)]
+        let name = if mutant.is_some() {
+            format!("{name}_mutant")
+        } else {
+            name
+        };
+        #[cfg(test)]
+        let source = mutant.as_deref().unwrap_or(source);
+        let shape = streams.shape().to_vec();
+        let mut both = array::metal_kernel(
+            &name,
+            &["streams", "branch", "gate", "gain"],
+            &["state", "normalized"],
+            &norm_header(norm.width, norm.groups, norm.eps)?,
+            source,
+            &[streams, branch, gate, &norm.gain],
+            &[shape.clone(), shape],
+            &[Dtype::Float32, Dtype::Float32],
+            grid,
+            [grid[0], 1, 1],
+        )?
+        .into_iter();
+        let state = both.next().context("missing HC residual")?;
+        let normalized = both.next().context("missing HC norm")?;
+        #[cfg(test)]
+        WRITE_NORM_CALLS.with(|n| n.set(n.get() + 1));
+        Ok(Some((state, normalized)))
     }
 
     /// `streams + gate (x) branch`, per stream.
@@ -1794,27 +1901,48 @@ impl Layer {
         Hc::write(&part.streams, &output, &part.gate, self.hidden)
     }
 
-    /// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP: [`Self::forward`] of consecutive whole prompt chunks
+    /// [`Self::forward`] of consecutive prompt chunks including an optional partial last chunk
     /// (`streams[i]` holds the rows of chunk `i` of `tokens`). PLE, both hyper-connection reads,
     /// GDN or attention and the writes keep each chunk's own call, in order; only the MoE sees
     /// the rows of every chunk at once, with its router and shared gate per chunk
     /// ([`crate::qwen35::Moe::forward_slices`]): the bits of the per-chunk calls.
-    fn forward_group(&mut self, streams: &[Array], tokens: &[u32]) -> Result<Vec<Array>> {
+    fn forward_group(
+        &mut self,
+        streams: &[Array],
+        tokens: &[u32],
+        overlap: bool,
+    ) -> Result<Vec<Array>> {
         ensure!(
-            streams.len() >= 2 && tokens.len() == streams.len() * PREFILL_CHUNK,
-            "a Qwen4-MoE group is at least two whole prompt chunks"
+            streams.len() >= 2 && streams.len() == tokens.len().div_ceil(PREFILL_CHUNK),
+            "invalid Qwen4-MoE prompt group"
         );
-        let parts = streams
-            .iter()
-            .zip(tokens.chunks(PREFILL_CHUNK))
-            .map(|(rows, chunk)| {
-                let part = self.mix(rows, chunk)?;
-                // one chunk's attention is done before the next one is built: the peak of a
-                // per-chunk prefill instead of the whole group's intermediates at once
-                Array::eval_many(&[&part.input, &part.streams, &part.gate])?;
-                Ok(part)
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let mut parts = Vec::with_capacity(streams.len());
+        let mut pending = false;
+        for (index, (rows, chunk)) in streams.iter().zip(tokens.chunks(PREFILL_CHUNK)).enumerate() {
+            ensure!(
+                rows.shape().first().copied() == Some(i32::try_from(chunk.len())?),
+                "invalid stream length"
+            );
+            // Build at most one more graph while the previous projection is in flight.
+            // Keep each chunk's cache operations in order on the same MLX stream.
+            let mixed = self.mix(rows, chunk);
+            if pending {
+                let previous: &Mixed = &parts[index - 1];
+                Array::eval_many(&[&previous.input, &previous.streams, &previous.gate])?;
+            }
+            let part = mixed?;
+            let inputs = [&part.input, &part.streams, &part.gate];
+            pending = crate::contracts::mia_prefill::submit_early(index, streams.len(), overlap);
+            if pending {
+                Array::async_eval_all(&inputs)?;
+                #[cfg(test)]
+                PAIR_SUBMITS.with(|n| n.set(n.get() + 1));
+            } else {
+                Array::eval_many(&inputs)?;
+            }
+            parts.push(part);
+        }
+        debug_assert!(!pending);
         let input =
             Array::concatenate(&parts.iter().map(|part| &part.input).collect::<Vec<_>>(), 0)?;
         let width = i32::try_from(PREFILL_CHUNK)?;
@@ -1825,7 +1953,7 @@ impl Layer {
             .map(|(part, index): (&Mixed, i32)| {
                 Hc::write(
                     &part.streams,
-                    &output.slice(0, index * width, (index + 1) * width)?,
+                    &output.slice(0, index * width, index * width + part.input.shape()[0])?,
                     &part.gate,
                     self.hidden,
                 )
@@ -1866,16 +1994,23 @@ impl Layer {
             )?,
             Mixer::Qsa(qsa) => profile::stage("qsa", qsa.forward(&mixed)?)?,
         };
-        let streams = profile::stage(
-            "attn_hc.write",
-            Hc::write(
-                &streams,
-                &branch,
-                &gate.context("missing attention injection")?,
-                self.hidden,
-            )?,
-        )?;
-        let (mixed, gate) = self.mlp_hc.read(&streams)?;
+        let gate = gate.context("missing attention injection")?;
+        let fused = if self.mlp_hc.mia_mlp {
+            hc_glue::write_norm(&streams, &branch, &gate, &self.mlp_hc.norm)?
+        } else {
+            None
+        };
+        let (streams, (mixed, gate)) = if let Some((updated, normalized)) = fused {
+            let updated = profile::stage("attn_hc.write_norm", updated)?;
+            (updated, self.mlp_hc.read_normalized(&normalized)?)
+        } else {
+            let updated = profile::stage(
+                "attn_hc.write",
+                Hc::write(&streams, &branch, &gate, self.hidden)?,
+            )?;
+            let read = self.mlp_hc.read(&updated)?;
+            (updated, read)
+        };
         let input = profile::stage("mlp_hc.read", mixed)?;
         Ok(Mixed {
             streams,
@@ -2186,6 +2321,7 @@ fn moe_group_setting(value: Option<&str>) -> Option<usize> {
 
 #[cfg(test)]
 thread_local! {
+    static PAIR_SUBMITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MOE_GROUP_TEST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
@@ -2265,6 +2401,9 @@ pub struct Qwen4Moe {
     early_pipeline: Option<usize>,
     /// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP: whole prompt chunks per MoE call.
     moe_group: usize,
+    /// Optional Mia prefill paths. Images, larger groups and checkpoints keep their old boundaries.
+    join_tail: bool,
+    overlap_pairs: bool,
     /// ENGINE-2026-12-04-QWEN4-MTP: output streams `[1, 4H]` (F32) of the last committed row,
     /// which the MTP head pairs with the next token.
     last_hidden: Option<Array>,
@@ -2489,7 +2628,16 @@ impl Qwen4Moe {
             Err(std::env::VarError::NotPresent) => Some(EARLY_PIPELINE_DEFAULT),
             Err(error) => return Err(error.into()),
         };
+        let opt_tail = std::env::var("TRELLIS_MIA_PREFILL_TAIL").as_deref() == Ok("1");
+        let opt_pipe = std::env::var("TRELLIS_MIA_PREFILL_PIPE").as_deref() == Ok("1");
+        let mia = (opt_tail || opt_pipe)
+            && layers.len() == 40
+            && dims.hidden == 2048
+            && layers.iter().all(|l| l.moe.mia_prefill_bank())
+            && array::is_m5_gpu()?;
         Ok(Self {
+            join_tail: mia && opt_tail,
+            overlap_pairs: mia && opt_pipe,
             embeddings,
             layers,
             mixer,
@@ -2708,12 +2856,8 @@ impl Qwen4Moe {
         let result = crate::lfm2::with_mixed_gemv(|| {
             ensure!(!tokens.is_empty(), "empty Qwen4-MoE token batch");
             let mut streams = None;
-            let group = self.moe_group();
             let mut start = 0;
-            // spans of up to `group` whole chunks, then the partial tail alone
-            while let Some(end) =
-                crate::contracts::prefill_span_end(start, tokens.len(), PREFILL_CHUNK, group)
-            {
+            while let Some(end) = self.prefill_end(start, tokens.len(), false) {
                 let span = &tokens[start..end];
                 let rows = if span.len() > PREFILL_CHUNK {
                     self.run_group(span)?
@@ -2742,7 +2886,7 @@ impl Qwen4Moe {
         result
     }
 
-    /// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP: [`Self::forward_chunk_hidden`] of two or more whole
+    /// [`Self::forward_chunk_hidden`] of two or more consecutive
     /// prompt chunks whose MoE rows run together, with the output streams of each chunk. Same
     /// logits and streams as the per-chunk calls. On error the cache is reset.
     pub fn forward_group_hidden(&mut self, tokens: &[u32]) -> Result<(Array, Vec<Array>)> {
@@ -2827,15 +2971,27 @@ impl Qwen4Moe {
         self.moe_group
     }
 
-    /// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP: [`Self::run_rows`] of two or more whole prompt
-    /// chunks, layer by layer, each layer's MoE once for all of them. Returns the streams of each
+    /// The bridge requests a checkpoint when it needs the last full boundary for reuse.
+    pub fn prefill_end(&self, start: usize, len: usize, checkpoint: bool) -> Option<usize> {
+        crate::contracts::mia_prefill::span_end(
+            start,
+            len,
+            self.moe_group(),
+            self.join_tail && self.images.is_empty(),
+            checkpoint,
+        )
+    }
+
+    /// [`Self::run_rows`] for a group, layer by layer, with an optional partial last chunk.
+    /// Each layer runs the MoE once for all inputs. Returns the streams of each
     /// chunk; those of the last one depend on every row of the group.
     fn run_group(&mut self, tokens: &[u32]) -> Result<Vec<Array>> {
         ensure!(
-            tokens.len() >= 2 * PREFILL_CHUNK
-                && tokens.len().is_multiple_of(PREFILL_CHUNK)
+            tokens.len() > PREFILL_CHUNK
+                && (tokens.len().is_multiple_of(PREFILL_CHUNK)
+                    || self.prefill_end(0, tokens.len(), false) == Some(tokens.len()))
                 && tokens.iter().all(|&t| t < self.dims.vocab as u32),
-            "a Qwen4-MoE group is whole prompt chunks inside the vocabulary"
+            "invalid Qwen4-MoE group or token"
         );
         ensure!(
             self.pending.is_none(),
@@ -2853,12 +3009,14 @@ impl Qwen4Moe {
             .zip(0..)
             .map(|(chunk, index): (&[u32], i32)| self.embed_at(chunk, self.offset + index * width))
             .collect::<Result<Vec<_>>>()?;
+        let overlap = self.overlap_pairs && self.images.is_empty();
         for layer in &mut self.layers {
-            streams = layer.forward_group(&streams, tokens)?;
+            streams = layer.forward_group(&streams, tokens, overlap)?;
         }
         self.offset = end;
         let last = streams.last().context("empty Qwen4-MoE group")?;
-        self.last_hidden = Some(last.slice(0, width - 1, width)?);
+        let last_rows = last.shape()[0];
+        self.last_hidden = Some(last.slice(0, last_rows - 1, last_rows)?);
         Ok(streams)
     }
 
