@@ -1,0 +1,28 @@
+--cover is incompatible with --unwinding-assertions, so unwinding-assertions will be defaulted to false
+**** WARNING: Use --unwinding-assertions to obtain sound verification results
+CBMC version 6.11.0 (cbmc-6.11.0) 64-bit arm64 macos
+Type-checking mia-prefill-k2-proof
+Generating GOTO Program
+Adding CPROVER library (arm64)
+Removal of function pointers and virtual functions
+Generic Property Instrumentation
+Rewriting existing assertions as assumptions
+Starting Bounded Model Checking
+Passing problem to propositional reduction
+converting SSA
+Running propositional reduction
+SAT checker: instance is SATISFIABLE
+Running propositional reduction
+SAT checker: instance is SATISFIABLE
+Running propositional reduction
+SAT checker: instance is SATISFIABLE
+Running propositional reduction
+SAT checker: instance is SATISFIABLE
+
+** coverage results:
+[main.coverage.1] file ../mia-prefill-k2-proof.c line 30 function main condition 'source == (unsigned int)0': SATISFIED
+[main.coverage.2] file ../mia-prefill-k2-proof.c line 31 function main condition 'source == (unsigned int)7': SATISFIED
+[main.coverage.3] file ../mia-prefill-k2-proof.c line 32 function main condition 'source == (unsigned int)8': SATISFIED
+[main.coverage.4] file ../mia-prefill-k2-proof.c line 33 function main condition 'source == (unsigned int)255': SATISFIED
+
+** 4 of 4 covered (100.0%)

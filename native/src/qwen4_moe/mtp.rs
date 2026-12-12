@@ -613,10 +613,8 @@ impl Qwen4MtpHead {
         })
     }
 
-    /// SPEED-2026-12-06-QWEN4-MIA-MOE-GROUP: [`Self::prefill_chunk`] of a span `tokens[start..end]`
-    /// of two or more whole chunks whose trunk MoE rows run together; the head caches each chunk's
-    /// pairs with the same calls and widths as the per-chunk path. A span of one chunk or a tail
-    /// is a plain [`Self::prefill_chunk`].
+    /// Prefill a span. The trunk may merge the MoE of a final partial chunk.
+    /// The head always consumes the original chunk widths, including the carried anchor.
     pub fn prefill_span(
         &mut self,
         target: &mut Qwen4Moe,
@@ -625,7 +623,7 @@ impl Qwen4MtpHead {
         end: usize,
     ) -> Result<Array> {
         let chunk = super::PREFILL_CHUNK;
-        if end.saturating_sub(start) <= chunk || !(end - start).is_multiple_of(chunk) {
+        if end.saturating_sub(start) <= chunk {
             return self.prefill_chunk(target, tokens, start, end);
         }
         ensure!(
@@ -641,10 +639,13 @@ impl Qwen4MtpHead {
             None
         };
         let (logits, hidden) = target.forward_group_hidden(&tokens[start..end])?;
-        let width = i32::try_from(chunk)?;
         for (index, rows) in hidden.iter().enumerate() {
-            let first = start + index * chunk;
-            let (_, inside) = prefill_pairs(first, chunk).context("empty prefill chunk")?;
+            let (lo, hi) = crate::contracts::mia_prefill::chunk_bounds(index, end - start)
+                .context("invalid MTP group index")?;
+            let first = start + lo;
+            let width = i32::try_from(hi - lo)?;
+            ensure!(rows.shape()[0] == width, "invalid MTP group width");
+            let (_, inside) = prefill_pairs(first, hi - lo).context("empty prefill chunk")?;
             if let Some(last) = carried.take() {
                 self.extend_cache(target, &last, &tokens[first..=first])?;
             }
@@ -652,7 +653,7 @@ impl Qwen4MtpHead {
                 self.extend_cache(
                     target,
                     &rows.slice(0, 0, i32::try_from(inside)?)?,
-                    &tokens[first + 1..first + chunk],
+                    &tokens[first + 1..start + hi],
                 )?;
             }
             self.eval_cache()?;

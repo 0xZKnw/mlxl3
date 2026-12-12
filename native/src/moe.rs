@@ -117,6 +117,19 @@ pub(crate) fn diag_stage(label: &'static str, arrays: &[&Array]) -> Result<()> {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QmmReader {
+    Reference,
+    Compact,
+    #[cfg(test)]
+    Mutated,
+}
+
+#[cfg(test)]
+thread_local! {
+    static MIA_QMM_COMPACT_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 struct RoutePlan {
     experts: Array,
     tokens: Array,
@@ -495,6 +508,7 @@ fn expert_segmented_qmm(
         k,
         false,
         cb,
+        QmmReader::Reference,
     )
 }
 
@@ -512,6 +526,7 @@ fn expert_segmented_qmm_rate(
     k: usize,
     half: bool,
     cb: Codebook,
+    reader: QmmReader,
 ) -> Result<Array> {
     let [tiles_k, logical_tiles_n, packed] = crate::contracts::resident_bank_shape(trellis.shape())
         .context("invalid segmented expert trellis")?;
@@ -577,6 +592,32 @@ fn expert_segmented_qmm_rate(
         String::new()
     };
     let shared = expert_qmm_shared_decode();
+    let compact = shared && reader != QmmReader::Reference;
+    let (header, tag) = if compact {
+        ensure!(
+            !half
+                && k == 2
+                && cb == Codebook::Mul1
+                && experts == 256
+                && matches!((input, output), (2048, 512) | (512, 2048)),
+            "invalid Mia K2 prefill projection"
+        );
+        #[cfg(test)]
+        MIA_QMM_COMPACT_CALLS.with(|count| count.set(count.get() + 1));
+        #[cfg(test)]
+        let mutation = u8::from(reader == QmmReader::Mutated);
+        #[cfg(not(test))]
+        let mutation = 0u8;
+        (
+            header
+                + "\n#define MLXL3_MIA_PREFILL_K2 1\n"
+                + &format!("#define MLXL3_PREFILL_MUTATE {mutation}u\n")
+                + include_str!("../shaders/mia_prefill_k2.h"),
+            if mutation == 0 { "_k2half" } else { "_k2mut" },
+        )
+    } else {
+        (header, "")
+    };
     let (variant, source, subblocks) = if shared {
         (
             "shared",
@@ -592,7 +633,7 @@ fn expert_segmented_qmm_rate(
     };
     Ok(array::metal_kernel(
         &format!(
-            "mlxl3_rs_expert_qmm_{variant}_{input}_{output}_{experts}_{k}{}_{}_o{tile_offset}_b{}_v1",
+            "mlxl3_rs_expert_qmm_{variant}{tag}_{input}_{output}_{experts}_{k}{}_{}_o{tile_offset}_b{}_v1",
             if half { "h" } else { "" },
             cb as u32, u8::from(bank_major)
         ),
@@ -1097,6 +1138,8 @@ pub(crate) fn set_expert_fused_reduce(value: Option<bool>) {
 }
 
 pub struct Exl3SwitchGlu {
+    prefill_reader: QmmReader,
+    prefill_small: bool,
     mia_stream: bool,
     common_suh: Option<Array>,
     gu_trellis: Array,
@@ -1387,6 +1430,18 @@ impl Exl3SwitchGlu {
             activation,
             logical_hidden,
         )?;
+        let compact = std::env::var("TRELLIS_MIA_PREFILL_K2").as_deref() == Ok("1");
+        let small = std::env::var("TRELLIS_MIA_PREFILL_SMALL").as_deref() == Ok("1");
+        if (compact || small)
+            && checkpoint.model_type == "qwen4_moe"
+            && bank.mia_prefill_bank()
+            && array::is_m5_gpu()?
+        {
+            if compact {
+                bank.prefill_reader = QmmReader::Compact;
+            }
+            bank.prefill_small = small;
+        }
         bank.mia_stream = checkpoint.model_type == "qwen4_moe"
             && matches!(activation, GluActivation::Silu)
             && !half
@@ -1538,6 +1593,8 @@ impl Exl3SwitchGlu {
         }
         Ok(Self {
             mia_stream: false,
+            prefill_reader: QmmReader::Reference,
+            prefill_small: false,
             common_suh: None,
             gu_trellis,
             gu_suh,
@@ -1587,6 +1644,23 @@ impl Exl3SwitchGlu {
         self.forward(x, selected, scores)?.add(addend)
     }
 
+    pub(crate) fn mia_prefill_bank(&self) -> bool {
+        crate::contracts::mia_expert::bank(
+            [
+                self.input,
+                self.hidden,
+                self.logical_hidden,
+                self.experts,
+                self.top_k,
+            ],
+            [self.k, self.down_k],
+            !self.half
+                && !self.down_half
+                && self.cb == Codebook::Mul1
+                && matches!(self.activation, GluActivation::Silu),
+        )
+    }
+
     /// Whether `forward` sends `rows` rows to the segmented path.
     fn segmented(&self, rows: i32) -> Result<bool> {
         Ok(!(self.half || self.down_half)
@@ -1630,7 +1704,8 @@ impl Exl3SwitchGlu {
                 [self.k, self.down_k],
                 self.cb == Codebook::Mul1,
                 self.mia_stream,
-            );
+            )
+            || crate::contracts::mia_expert::compact_rows(rows, self.prefill_small);
         // INVARIANT-2026-11-24-INK2M-L3-2: Inkling verifications of 2..=8 rows, each expert read once for its rows
         // (the same bits as the per-route kernel)
         if !lane_order
@@ -2032,6 +2107,7 @@ impl Exl3SwitchGlu {
             self.k,
             self.half,
             self.cb,
+            self.prefill_reader,
         )?;
         let up = expert_segmented_qmm_rate(
             &prepared
@@ -2046,6 +2122,7 @@ impl Exl3SwitchGlu {
             self.k,
             self.half,
             self.cb,
+            self.prefill_reader,
         )?;
         #[cfg(test)]
         diag_stage("kernel gate+up", &[&gate, &up])?;
@@ -2108,6 +2185,7 @@ impl Exl3SwitchGlu {
             self.down_k,
             self.down_half,
             self.cb,
+            self.prefill_reader,
         )?;
         #[cfg(test)]
         diag_stage("kernel down", &[&down])?;
@@ -5452,6 +5530,7 @@ mod tests {
                                 rate.0,
                                 rate.1,
                                 Codebook::Mul1,
+                                QmmReader::Reference,
                             )?
                             .astype(Dtype::Float32)?;
                             ensure!(
@@ -5596,6 +5675,7 @@ mod tests {
                         2,
                         true,
                         Codebook::Mul1,
+                        QmmReader::Reference,
                     )?
                     .astype(Dtype::Float32)?
                     .to_f32()?;
@@ -6196,3 +6276,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "qwen4_moe/iexpert.rs"]
+mod iexpert;

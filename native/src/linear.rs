@@ -2553,7 +2553,84 @@ pub struct Exl3Group {
     lfm3_prefill: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MIA_GDN_WRONG_SCALE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Exl3Group {
+    pub(crate) fn mia_gdn_geometry(&self) -> bool {
+        crate::contracts::mia_gdn::projections(
+            self.rows,
+            &self.widths,
+            self.k,
+            self.cb == Codebook::Mul1,
+        ) && self.biases.iter().all(Option::is_none)
+    }
+
+    /// The stock shared TensorOps tile, with each column selecting its own transformed input.
+    pub(crate) fn mia_gdn_prefill(&self, x: &Array) -> Result<Option<Vec<Array>>> {
+        if !self.mia_gdn_geometry()
+            || x.shape() != [1, 512, 2048]
+            || x.dtype() != Dtype::Float16
+            || dense_prefill_depth(self.rows) != 16
+            || dense_prefill_window()
+            || dense_prefill_fused()
+            || !array::supports_exl3_tensor_ops()?
+        {
+            return Ok(None);
+        }
+        #[cfg(test)]
+        if PREFILL_TILE_TEST.with(std::cell::Cell::get).is_some() {
+            return Ok(None);
+        }
+        let Some(group) = dense_prefill_shared_group(16) else {
+            return Ok(None);
+        };
+        let scaled = x.mul(&self.suh.astype(Dtype::Float16)?.reshape(&[2, 1, 2048])?)?;
+        let transformed = scaled
+            .reshape(&[2, 512, 16, 128])?
+            .hadamard_transform(Some(1.0 / 128.0_f32.sqrt()))?
+            .reshape(&[2, 512, 2048])?;
+        let inverse = codec::permutation_inverse()
+            .map(|value| value.to_string())
+            .join(",");
+        #[cfg(test)]
+        let first = if MIA_GDN_WRONG_SCALE.with(std::cell::Cell::get) {
+            12288
+        } else {
+            8192
+        };
+        #[cfg(not(test))]
+        let first = 8192;
+        let header = format!(
+            "#include <metal_tensor>\n#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\nusing namespace metal;\nusing namespace mpp;\n{}constant ushort mlxl3_perm_inv[256] = {{{inverse}}};\n#define BM 32u\n#define BN 32u\n#define BK 16u\n#define K_BITS 5u\n#define PACKED_U32 40u\n#define INPUT_DIMS 2048u\n#define OUTPUT_DIMS 12288u\n#define TILES_N 768u\n#define WEIGHT_TILE_OFFSET 0u\n#define ROW_GROUP {group}u\n#define MIA_GDN_FIRST_COLS {first}u\n",
+            codebook_header(self.cb),
+        );
+        let raw = array::metal_kernel(
+            &format!("trellis_mia_gdn_qmm_shared_g{group}_c{first}"),
+            &["xhat", "trellis"],
+            &["yhat"],
+            &header,
+            include_str!("../shaders/_qmm_tensor_shared_kernel.metal"),
+            &[
+                &transformed,
+                &self.trellis.reshape(&[-1])?.view(Dtype::UInt32)?,
+            ],
+            &[vec![512, 12288]],
+            &[Dtype::Float16],
+            [384 * 32 * group, 16 / group, 1],
+            [32 * group, 1, 1],
+        )?
+        .remove(0);
+        let y = raw
+            .reshape(&[512, 96, 128])?
+            .hadamard_transform(Some(1.0 / 128.0_f32.sqrt()))?
+            .reshape(&[1, 512, 12288])?
+            .mul(&self.svh.astype(Dtype::Float16)?)?;
+        Ok(Some(vec![y.slice(2, 0, 8192)?, y.slice(2, 8192, 12288)?]))
+    }
+
     pub fn compatible(linears: &[&Exl3Linear]) -> bool {
         linears.first().is_some_and(|first| {
             linears.len() >= 2
@@ -3992,17 +4069,16 @@ fn expert_mapped_layout(
         && groups.is_none()
         && skip.is_none()
         && plan.is_none()
+        && crate::contracts::mia_prefill::mapped_rows(rows, projections_per_route == 2)
         && matches!(
             (
-                rows,
                 input_dims,
                 output_dims,
                 projections_per_route,
                 projection_stride_tiles,
                 shape
             ),
-            (16 | 32, 2048, 512, 2, 8192, [128, 16384, 32])
-                | (8 | 16, 512, 2048, 1, 0, [32, 32768, 32])
+            (2048, 512, 2, 8192, [128, 16384, 32]) | (512, 2048, 1, 0, [32, 32768, 32])
         );
     let use_nt4 = stream || (m5 && rows >= 64 && output_tiles % 4 == 0);
     let mut nt = if slot_major {

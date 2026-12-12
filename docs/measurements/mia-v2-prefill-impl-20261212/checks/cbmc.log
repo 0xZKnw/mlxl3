@@ -1,0 +1,41 @@
+CBMC version 6.11.0 (cbmc-6.11.0) 64-bit arm64 macos
+Type-checking mia-prefill-k2-proof
+Generating GOTO Program
+Adding CPROVER library (arm64)
+Removal of function pointers and virtual functions
+Generic Property Instrumentation
+Starting Bounded Model Checking
+Passing problem to propositional reduction
+converting SSA
+Running propositional reduction
+SAT checker: instance is SATISFIABLE
+Running propositional reduction
+SAT checker: instance is UNSATISFIABLE
+
+** Results:
+../mia-prefill-k2-proof.c function main
+[main.array_bounds.1] line 17 array 'physical' upper bound in physical[(signed long int)i]: SUCCESS
+[main.array_bounds.2] line 24 array 'physical' upper bound in physical[(signed long int)(2u * word)]: SUCCESS
+[main.array_bounds.3] line 24 array 'physical' upper bound in physical[(signed long int)(2u * word + 1u)]: SUCCESS
+[main.undefined-shift.1] line 25 shift distance too large in host_word >> 31u - bit % 32u: SUCCESS
+[main.undefined-shift.2] line 26 shift distance too large in value << i: SUCCESS
+[main.assertion.1] line 28 assertion mia_prefill_k2_state(physical, source) == expected: SUCCESS
+[main.no-body.__CPROVER_cover] line 29 no body for callee __CPROVER_cover: FAILURE
+
+native/shaders/mia_prefill_k2.h function mia_prefill_k2_state
+[mia_prefill_k2_state.pointer_dereference.1] line 5 dereference failure: pointer NULL in tile[(signed long int)(half_index ^ 1u)]: SUCCESS
+[mia_prefill_k2_state.pointer_dereference.2] line 5 dereference failure: pointer invalid in tile[(signed long int)(half_index ^ 1u)]: SUCCESS
+[mia_prefill_k2_state.pointer_dereference.3] line 5 dereference failure: deallocated dynamic object in tile[(signed long int)(half_index ^ 1u)]: SUCCESS
+[mia_prefill_k2_state.pointer_dereference.4] line 5 dereference failure: dead object in tile[(signed long int)(half_index ^ 1u)]: SUCCESS
+[mia_prefill_k2_state.pointer_dereference.5] line 5 dereference failure: pointer outside object bounds in tile[(signed long int)(half_index ^ 1u)]: SUCCESS
+[mia_prefill_k2_state.pointer_dereference.6] line 5 dereference failure: invalid integer address in tile[(signed long int)(half_index ^ 1u)]: SUCCESS
+[mia_prefill_k2_state.pointer_dereference.7] line 6 dereference failure: pointer NULL in tile[(signed long int)(half_index + 31u & 31u ^ 1u)]: SUCCESS
+[mia_prefill_k2_state.pointer_dereference.8] line 6 dereference failure: pointer invalid in tile[(signed long int)(half_index + 31u & 31u ^ 1u)]: SUCCESS
+[mia_prefill_k2_state.pointer_dereference.9] line 6 dereference failure: deallocated dynamic object in tile[(signed long int)(half_index + 31u & 31u ^ 1u)]: SUCCESS
+[mia_prefill_k2_state.pointer_dereference.10] line 6 dereference failure: dead object in tile[(signed long int)(half_index + 31u & 31u ^ 1u)]: SUCCESS
+[mia_prefill_k2_state.pointer_dereference.11] line 6 dereference failure: pointer outside object bounds in tile[(signed long int)(half_index + 31u & 31u ^ 1u)]: SUCCESS
+[mia_prefill_k2_state.pointer_dereference.12] line 6 dereference failure: invalid integer address in tile[(signed long int)(half_index + 31u & 31u ^ 1u)]: SUCCESS
+[mia_prefill_k2_state.undefined-shift.1] line 8 shift distance too large in window >> 14u - 2u * (source & 7u): SUCCESS
+
+** 1 of 20 failed (2 iterations)
+VERIFICATION FAILED
