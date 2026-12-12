@@ -259,6 +259,22 @@ pub fn mtp_width(depth: usize, context: usize, output: usize) -> Option<usize> {
     bounded_proposals(context, output).map(|n| n.min(depth))
 }
 
+/// A compact chain reads the anchor directly. Only subsequent proposals need
+/// the table, and a resident trunk can already gather them on device. Publish
+/// the table only after its complete evaluation, so a failed load is retryable.
+#[cfg(any(feature = "mlx", test, kani))]
+pub(crate) fn prepare_chain_embeddings<T, E>(
+    cache: &mut Option<T>,
+    width: usize,
+    resident: bool,
+    load: impl FnOnce() -> Result<T, E>,
+) -> Result<(), E> {
+    if width > 1 && !resident && cache.is_none() {
+        *cache = Some(load()?);
+    }
+    Ok(())
+}
+
 pub const LOOKUP_WINDOW: usize = 1024;
 
 /// Continue the latest earlier occurrence of seven committed IDs plus the anchor.
@@ -1819,6 +1835,25 @@ mod tests {
     }
 
     #[test]
+    fn chain_embeddings_follow_actual_width_and_retry_after_error() {
+        let mut cache = None;
+        for (width, resident) in [(0, false), (1, false), (2, true), (3, true)] {
+            prepare_chain_embeddings(&mut cache, width, resident, || Err(())).unwrap();
+            assert!(cache.is_none());
+        }
+        assert_eq!(
+            prepare_chain_embeddings(&mut cache, 2, false, || Err(42)),
+            Err(42)
+        );
+        assert!(cache.is_none());
+        prepare_chain_embeddings(&mut cache, 2, false, || Ok::<_, ()>(7)).unwrap();
+        for width in [1, 3, 2] {
+            prepare_chain_embeddings(&mut cache, width, false, || Err(())).unwrap();
+            assert_eq!(cache, Some(7));
+        }
+    }
+
+    #[test]
     fn mtp_depths_budgets_and_invalid_depths() {
         for depth in 0..=4 {
             for context in [0, 1, 2, 3, 4, 17, usize::MAX] {
@@ -2152,6 +2187,31 @@ mod verification {
         if let Some(width) = width {
             assert!(width <= depth && width <= 3);
             assert!(width < context && width < output);
+            let resident: bool = kani::any();
+            let cached: bool = kani::any();
+            let fails: bool = kani::any();
+            let mut table = cached.then_some(1u8);
+            let mut called = false;
+            let result = prepare_chain_embeddings(&mut table, width, resident, || {
+                called = true;
+                if fails { Err(()) } else { Ok(2) }
+            });
+            let needed = depth >= 2 && context >= 3 && output >= 3 && !resident && !cached;
+            assert_eq!(called, needed);
+            assert_eq!(result.is_err(), needed && fails);
+            assert_eq!(
+                table,
+                if needed && !fails {
+                    Some(2)
+                } else {
+                    cached.then_some(1)
+                }
+            );
+            kani::cover!(width == 1 && depth == 3 && table.is_none());
+            kani::cover!(width == 2 && table == Some(2));
+            kani::cover!(width == 3 && cached && !called);
+            kani::cover!(width == 3 && resident && !cached && !called);
+            kani::cover!(result.is_err() && table.is_none());
             let accepted = greedy_accept(&draft[..width], &target[..=width]).unwrap();
             let retained = 1 + accepted.accepted_draft_tokens;
             assert!(retained <= context && retained <= output && retained <= width + 1);
