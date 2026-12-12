@@ -61,6 +61,24 @@ class MemoryBridge(driver.Wire):
     def __init__(self, process, raw):
         self.p, self.raw, self.buffer = process, raw, bytearray()
         self.events = [{"type": "ready", "model": "fixture"}]
+        self.add_memory(self.events[0], "ready")
+
+    def add_memory(self, event, stage):
+        memory = {
+            "mlx_active_bytes": 1000,
+            "process_footprint_bytes": 2000,
+            "process_lifetime_peak_bytes": 2500,
+        }
+        fault = self.p.fault
+        if self.p.head == "1" and isinstance(fault, tuple) and fault[0] == stage:
+            _, field, value = fault
+            if field is None:
+                return
+            if value is None:
+                del memory[field]
+            else:
+                memory[field] = value
+        event["memory"] = memory
 
     def read(self, deadline):
         if not self.events:
@@ -107,6 +125,7 @@ class MemoryBridge(driver.Wire):
             # The visible text deliberately cannot reconstruct this token sequence.
             done["token_hash"] = "340ffa90bceb8815"
             if kind == "timed":
+                self.add_memory(stats, "timed")
                 if self.p.fault == "long-hash":
                     done["token_hash"] = ""
                 elif self.p.fault == "empty-sequence":
@@ -138,7 +157,7 @@ class MemoryBridge(driver.Wire):
 
 
 class PackedBridgeTest(unittest.TestCase):
-    def run_fixture(self, directory, fault, *options):
+    def run_fixture(self, directory, fault, *options, cli_defaults=False):
         model = Path(directory)
         (model / "tokenizer.json").write_text("{}")
         output = model / "report"
@@ -152,6 +171,7 @@ class PackedBridgeTest(unittest.TestCase):
             process.p0 = kwargs["env"]["TRELLIS_Q4_P0"]
             process.p1 = kwargs["env"]["TRELLIS_Q4_P1"]
             process.decode = kwargs["env"]["TRELLIS_Q4_DECODE"]
+            process.head = kwargs["env"]["TRELLIS_Q4_HEAD"]
             process.fault = fault
             process.wait.return_value = 0
             binaries.append(process)
@@ -167,12 +187,7 @@ class PackedBridgeTest(unittest.TestCase):
             str(output),
             "--mode",
             "qualify",
-            "--order",
-            "AB",
-            "--lengths",
-            "128",
-            "--tokens",
-            "4",
+            *([] if cli_defaults else ["--order", "AB", "--lengths", "128", "--tokens", "4"]),
             *options,
         ]
         with contextlib.ExitStack() as stack:
@@ -183,6 +198,7 @@ class PackedBridgeTest(unittest.TestCase):
                     TRELLIS_Q4_P0="1",
                     TRELLIS_Q4_P1="1",
                     TRELLIS_Q4_DECODE="1",
+                    TRELLIS_Q4_HEAD="1",
                 )
             )
             stack.enter_context(patch.object(sys, "argv", args))
@@ -209,6 +225,7 @@ class PackedBridgeTest(unittest.TestCase):
             status, report, binaries = self.run_fixture(directory, None, *opts)
             self.assertEqual((status, report["parity"], report["repeat"]), (0, True, 2))
             self.assertEqual([p.decode for p in binaries], ["0", "1", "1", "0"])
+            self.assertTrue(all(p.head == "0" for p in binaries))
             self.assertTrue(all((p.p0, p.p1, p.reference) == ("1", "1", "0") for p in binaries))
             self.assertEqual(report["timed_identity"], "engine_token_hash_and_text")
             for arm in "AB":
@@ -245,6 +262,66 @@ class PackedBridgeTest(unittest.TestCase):
             self.assertEqual(hashes[0], hashes[1])
             self.assertEqual(hashes[2], hashes[3])
             self.assertNotEqual(hashes[0], hashes[2])
+
+    def test_head_baselines_use_decode_defaults_and_effective_flags(self):
+        for baseline, a_flags in (("gen", "01110"), ("full", "01100")):
+            with self.subTest(baseline=baseline), tempfile.TemporaryDirectory() as directory:
+                status, report, binaries = self.run_fixture(
+                    directory, None, "--baseline", baseline, "--mode", "time", cli_defaults=True
+                )
+                self.assertEqual(
+                    (status, report["status"], report["parity"]), (0, "complete", True)
+                )
+                self.assertEqual(
+                    (report["order"], report["repeat"], report["max_tokens"]), ("ABBA", 2, 128)
+                )
+                self.assertEqual(report["target_prompt_lengths"], [128])
+                self.assertEqual(report["timed_identity"], "engine_token_hash_and_text")
+                for p, run in zip(binaries, report["runs"], strict=True):
+                    arm = run["arm"]
+                    self.assertEqual(
+                        p.reference + p.p0 + p.p1 + p.decode + p.head,
+                        a_flags if arm == "A" else "01111",
+                    )
+                    self.assertEqual(run["flags"]["TRELLIS_Q4_HEAD"], p.head)
+                    self.assertEqual(report["preset"][f"arm_{arm}_TRELLIS_Q4_HEAD"], p.head)
+                    self.assertGreater(run["ready"]["memory"]["mlx_active_bytes"], 0)
+                    self.assertEqual(
+                        [q["kind"] for q in run["requests"]], ["warmup", "smoke", "timed", "timed"]
+                    )
+                    for q in run["requests"][2:]:
+                        self.assertEqual(q["stats"]["generated_tokens"], 128)
+                        self.assertEqual(q["stats"]["memory"]["process_lifetime_peak_bytes"], 2500)
+
+    def test_head_baselines_fail_if_required_memory_is_missing_or_invalid(self):
+        for baseline in ("gen", "full"):
+            for stage in ("ready", "timed"):
+                for field, value in (
+                    (None, None),
+                    ("mlx_active_bytes", None),
+                    ("process_footprint_bytes", True),
+                    ("process_lifetime_peak_bytes", 1.0),
+                    ("process_footprint_bytes", 0),
+                    ("mlx_active_bytes", -1),
+                ):
+                    fault = stage, field, value
+                    with (
+                        self.subTest(baseline=baseline, fault=fault),
+                        tempfile.TemporaryDirectory() as directory,
+                    ):
+                        status, report, _ = self.run_fixture(
+                            directory, fault, "--baseline", baseline, "--tokens", "128"
+                        )
+                        self.assertEqual(
+                            (status, report["status"], report["parity"]), (1, "failed", False)
+                        )
+                        location = "ready" if stage == "ready" else "timed.stats"
+                        self.assertIn(
+                            f"{location}.memory.{field or 'mlx_active_bytes'}", report["error"]
+                        )
+                        self.assertTrue(report["runs"][0]["finished"])
+                        self.assertFalse(report["runs"][1]["finished"])
+                        self.assertNotIn("summary", report)
 
     def test_long_decode_rejects_bad_identity_lengths_and_rates(self):
         for fault, error in (
@@ -301,6 +378,7 @@ class PackedBridgeTest(unittest.TestCase):
                 for arm, p, run in zip(order, binaries, report["runs"], strict=True):
                     self.assertEqual((p.reference, p.p0, p.p1), ("0", "1", str(int(arm == "B"))))
                     self.assertEqual(p.decode, "0")
+                    self.assertEqual(p.head, "0")
                     self.assertEqual(run["arm"], arm)
                     self.assertEqual(run["flags"]["TRELLIS_Q4_P1"], p.p1)
                     self.assertEqual(report["preset"][f"arm_{arm}_TRELLIS_Q4_P1"], p.p1)
@@ -319,6 +397,7 @@ class PackedBridgeTest(unittest.TestCase):
                 "TRELLIS_Q4_P0": p0,
                 "TRELLIS_Q4_P1": "0",
                 "TRELLIS_Q4_DECODE": "0",
+                "TRELLIS_Q4_HEAD": "0",
             }
             self.assertEqual(run["flags"], expected)
             for name, value in expected.items():
@@ -332,6 +411,7 @@ class PackedBridgeTest(unittest.TestCase):
             self.assertEqual([p.p0 for p in binaries], ["0", "0"])
             self.assertEqual([p.p1 for p in binaries], ["0", "0"])
             self.assertEqual([p.decode for p in binaries], ["0", "0"])
+            self.assertEqual([p.head for p in binaries], ["0", "0"])
             self.assertEqual(report["baseline"], "reference")
             self.assertEqual((report["status"], report["parity"]), ("complete", True))
             self.assertEqual(report["summary"]["128"]["median_prefill_tps_gain_pct"], 0)

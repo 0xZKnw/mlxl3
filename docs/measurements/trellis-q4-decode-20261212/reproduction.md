@@ -27,6 +27,8 @@ Apple M5 à 10 cœurs GPU et 24 Gio, macOS 27.3 26C60, MLX 0.32.2, Rust 1.100.0 
 cargo test --locked --release --features mlx,chat --lib --bin mlxl3-rs --no-run
 cargo build --locked --release --features mlx,chat --bin trellis
 export MLXL3_QWEN4_PREFIX_STORE=0
+# Pour isoler G6 dans la version avec la nouvelle tête et les chargeurs directs.
+export TRELLIS_Q4_HEAD=0
 export TRELLIS_Q4_REFERENCE=0 TRELLIS_Q4_P0=1 TRELLIS_Q4_P1=1
 export TRELLIS_QWEN4_EXLR8_MODEL="$EX" TRELLIS_TEST_FITQ_MODEL="$FQ"
 # TESTS = exécutable de tests lib imprimé par Cargo.

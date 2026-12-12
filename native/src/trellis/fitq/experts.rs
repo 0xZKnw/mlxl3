@@ -1,6 +1,6 @@
 //! Qwen4 routes one activation through eight mixed-rate FITQ experts. The gate/up
 //! rotations share their signs and A8 scale. The down rotations belong to the expert.
-use super::{Kind, Spec, qwen4_route_grid};
+use super::{Kind, Spec, qwen4_route_grid, stream_bank_end};
 use crate::{
     array::{Array, Dtype, metal_kernel},
     checkpoint::{Checkpoint, TensorInfo},
@@ -70,6 +70,40 @@ fn matches_profile(s: Spec, input: usize, output: usize, rot_in: usize) -> bool 
         && s.rot_out == 128
 }
 
+fn read_stream_bank(parts: &[&TensorInfo], descriptors: &mut [[u32; 3]]) -> Result<Array> {
+    ensure!(
+        !parts.is_empty() && parts.len() <= EXPERTS && parts.len() == descriptors.len(),
+        "invalid FITQ stream bank count"
+    );
+    let mut sources = Vec::new();
+    let mut destinations = Vec::new();
+    let mut start = 0;
+    for (part, descriptor) in parts.iter().zip(descriptors) {
+        let &[tiles, words_per_tile] = part.shape.as_slice() else {
+            anyhow::bail!("invalid FITQ stream bank shape");
+        };
+        ensure!(part.dtype == "U32", "invalid FITQ stream bank type");
+        let words = tiles
+            .checked_mul(words_per_tile)
+            .context("FITQ stream shape overflow")?;
+        let end = stream_bank_end(start, words, part.data_offsets)
+            .context("invalid FITQ stream bank extent")?;
+        descriptor[0] = u32::try_from(start / 4)?;
+        sources.push(part.source()?);
+        destinations.push([(0, start, end - start)]);
+        start = end;
+    }
+    let shape = [i32::try_from(start / 4)?];
+    let destinations = destinations
+        .iter()
+        .map(|d| d.as_slice())
+        .collect::<Vec<_>>();
+    // This fresh, contiguous bank has no consumers until every read has joined.
+    let mut bank = Array::zeros_dtype(&shape, Dtype::UInt32)?;
+    Array::read_records(&sources, std::slice::from_mut(&mut bank), &destinations, 1)?;
+    Ok(bank)
+}
+
 impl Bank {
     fn load(
         c: &Checkpoint,
@@ -80,11 +114,13 @@ impl Bank {
         rot_in: usize,
         shared_input: bool,
     ) -> Result<Self> {
+        let direct = crate::trellis::head_enabled();
+        let mut stream_parts = Vec::new();
         let mut streams = Vec::new();
         let mut scales = Vec::with_capacity(EXPERTS * output * 2);
         let mut input_signs = Vec::new();
         let mut output_signs = Vec::with_capacity(EXPERTS * output / 8);
-        let mut descriptors = Vec::with_capacity(EXPERTS * 3);
+        let mut descriptors = Vec::with_capacity(EXPERTS);
         let mut common_source = None;
         for id in 0..EXPERTS {
             let p = format!("{prefix}.{id}.{projection}");
@@ -95,7 +131,7 @@ impl Bank {
                 matches_profile(spec, input, output, rot_in),
                 "unsupported FITQ Qwen4 layout in {p}"
             );
-            descriptors.extend_from_slice(&[
+            descriptors.push([
                 u32::try_from(streams.len() / 4)?,
                 spec.code as u32,
                 spec.unit.to_bits(),
@@ -105,7 +141,11 @@ impl Bank {
                 data.dtype == "U32" && data.shape == [input / 16 * (output / 16), spec.words()],
                 "invalid FITQ stream {p}"
             );
-            streams.extend_from_slice(&data.read_bytes()?);
+            if direct {
+                stream_parts.push(data);
+            } else {
+                streams.extend_from_slice(&data.read_bytes()?);
+            }
             let part = |name: &str, width: usize, dtype: &str| -> Result<&TensorInfo> {
                 let t = get(c, &p, name)?;
                 ensure!(
@@ -139,11 +179,15 @@ impl Bank {
             output,
             input_block: rot_in as i32,
             shared_input,
-            streams: upload(streams, Dtype::UInt32)?,
+            streams: if direct {
+                read_stream_bank(&stream_parts, &mut descriptors)?
+            } else {
+                upload(streams, Dtype::UInt32)?
+            },
             scales: upload(scales, Dtype::Float16)?,
             input_signs: upload(input_signs, Dtype::UInt32)?,
             output_signs: upload(output_signs, Dtype::UInt32)?,
-            descriptors: Array::from_u32(&descriptors, &[EXPERTS as i32, 3])?,
+            descriptors: Array::from_u32(descriptors.as_flattened(), &[EXPERTS as i32, 3])?,
         })
     }
 
@@ -369,6 +413,47 @@ impl Experts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires MLX to read into a real bank"]
+    fn fitq_stream_bank_reads_mixed_ranges_in_expert_order() -> Result<()> {
+        use std::{io::Write, sync::Arc};
+
+        let mut file = tempfile::tempfile()?;
+        let raw: Vec<u8> = (0..64).collect();
+        file.write_all(&raw)?;
+        let file = Arc::new(file);
+        let part = |offsets: [u64; 2], shape: [usize; 2]| TensorInfo {
+            dtype: "U32".into(),
+            shape: shape.to_vec(),
+            data_offsets: offsets,
+            payload_offset: 4,
+            file: Default::default(),
+            handle: Some(file.clone()),
+            packed: None,
+            fitq: None,
+        };
+        let a = part([32, 44], [1, 3]);
+        let b = part([0, 4], [1, 1]);
+        let c = part([12, 20], [2, 1]);
+        let mut descriptors = [[77, 3, 5], [77, 2, 6], [77, 1, 7]];
+        let bank = read_stream_bank(&[&a, &b, &c], &mut descriptors)?;
+        assert_eq!(bank.dtype(), Dtype::UInt32);
+        assert_eq!(bank.shape(), &[6]);
+        assert_eq!(
+            bank.to_bytes()?,
+            [&raw[36..48], &raw[4..8], &raw[16..24]].concat()
+        );
+        assert_eq!(descriptors, [[0, 3, 5], [3, 2, 6], [4, 1, 7]]);
+        assert!(read_stream_bank(&[], &mut []).is_err());
+        assert!(read_stream_bank(&[&a], &mut []).is_err());
+        assert!(read_stream_bank(&[&part([32, 39], [1, 2])], &mut [[0; 3]]).is_err());
+        assert!(read_stream_bank(&[&part([0, 4], [usize::MAX, 2])], &mut [[0; 3]]).is_err());
+        // The metadata still describes the old file; no partially filled bank may escape.
+        file.set_len(46)?;
+        assert!(read_stream_bank(&[&b, &a], &mut [[0; 3]; 2]).is_err());
+        Ok(())
+    }
 
     #[test]
     fn fitq_mpp_rejects_older_metal_runtimes() -> Result<()> {

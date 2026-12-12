@@ -80,6 +80,27 @@ fn decode_only_accepts_single_rows_and_whole_blocks() {
     }
 }
 
+#[cfg(all(test, feature = "mlx"))]
+thread_local! {
+    static HEAD_REFERENCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static HEAD_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Only used after verifying single-row decode and the M5 backend.
+#[cfg(feature = "mlx")]
+pub(super) fn fused_head(input: i32, output: i32, dtype: Dtype) -> bool {
+    let active =
+        input == 2048 && output == 248_320 && dtype == Dtype::Float16 && super::head_enabled();
+    #[cfg(test)]
+    if active {
+        if HEAD_REFERENCE.get() {
+            return false;
+        }
+        HEAD_CALLS.set(HEAD_CALLS.get() + 1);
+    }
+    active
+}
+
 /// M5 prefill tile. Four full output columns are required; only the token axis is padded.
 #[cfg(any(feature = "mlx", test, kani))]
 pub(super) fn g32_tile_grid(rows: i32, columns: i32) -> Option<[i32; 3]> {
@@ -231,15 +252,22 @@ impl Q8 {
                 && s.shape == [output as usize, input as usize / 32],
             "invalid Q8 groups for {stem}"
         );
+        if stem == "lm_head"
+            && crate::trellis::head_enabled()
+            && let Some((weights, scales)) = super::exlr8::load_q8_head(cp, w, s, input, output)?
+        {
+            return Ok(Self {
+                weights,
+                scales,
+                input,
+                output,
+            });
+        }
         let bytes = w.read_bytes()?;
         let scales = s.read_bytes()?;
         super::exlr8::verify_q8(cp, stem, &bytes, &scales)?;
         ensure!(
-            !bytes.contains(&0x80)
-                && scales.as_chunks::<2>().0.iter().all(|pair| {
-                    let v = half::f16::from_le_bytes(*pair);
-                    v.is_finite() && v >= half::f16::ZERO
-                }),
+            super::exlr8::valid_q8_values(&bytes, &scales),
             "invalid EXLR8 Q8 values for {stem}"
         );
         Ok(Self {
@@ -273,15 +301,22 @@ impl Q8 {
                 "#define IN {}u\n#define G32 1\n#define CHANNELS 4u\n",
                 self.input
             );
+            // The vocabulary has no post-projection scale or rotation in Q8.
+            // A half output rounds the sum once, as the separate cast did.
+            let head = fused_head(self.input, self.output, x.dtype());
             return metal_kernel(
-                "trellis_q4_g32_decode",
+                if head {
+                    "trellis_q4_g32_head"
+                } else {
+                    "trellis_q4_g32_decode"
+                },
                 &["x", "q", "s"],
                 &["y"],
                 &header,
                 DECODE,
                 &[&v, &self.weights, &self.scales],
                 &[vec![1, self.output]],
-                &[Dtype::Float32],
+                &[if head { Dtype::Float16 } else { Dtype::Float32 }],
                 [32, self.output / 4, 1],
                 [32, 2, 1],
             )?
@@ -402,6 +437,65 @@ fn g32_grid_admits_whole_channel_tiles_and_masks_token_tail() {
 mod tests {
     use super::*;
     use crate::trellis::fitq::gpu::Matrix;
+
+    #[test]
+    #[ignore = "real EXLR8 K2 or FITQ 3.20 vocabulary, M5 and TRELLIS_Q4_MODEL"]
+    fn q4_full_head_preserves_every_logit() -> Result<()> {
+        let path = std::env::var("TRELLIS_Q4_MODEL")?;
+        let cp = crate::checkpoint::inspect(std::path::Path::new(&path))?;
+        let head = crate::lfm2::Projection::load(&cp, "lm_head", 2048, 248_320, false)?;
+        let run = |x: &Array, fused: bool| -> Result<Array> {
+            HEAD_REFERENCE.set(!fused);
+            HEAD_CALLS.set(0);
+            let result = head.forward(x);
+            HEAD_REFERENCE.set(false);
+            let y = result?;
+            ensure!(
+                HEAD_CALLS.get() == usize::from(fused),
+                "unexpected head dispatch"
+            );
+            ensure!(
+                y.shape() == [1, 248_320] && y.dtype() == Dtype::Float16,
+                "wrong logits layout"
+            );
+            y.eval()?;
+            Ok(y)
+        };
+        let mut inputs = Vec::new();
+        for seed in [11, 23, 47, 83] {
+            let vals: Vec<_> = (0..2048)
+                .map(|i| (((i * 371 + seed) % 787) as f32 - 393.) / 512.)
+                .collect();
+            let x = Array::from_f32(&vals, &[1, 2048])?.astype(Dtype::Float16)?;
+            let baseline = run(&x, false)?.to_f16_bits()?;
+            let actual = run(&x, true)?.to_f16_bits()?;
+            ensure!(baseline.len() == 248_320 && baseline.iter().any(|b| b & 0x7fff != 0));
+            ensure!(
+                baseline
+                    .iter()
+                    .all(|&b| half::f16::from_bits(b).is_finite())
+            );
+            ensure!(
+                actual == baseline,
+                "vocabulary logits changed at seed {seed}"
+            );
+            inputs.push(x);
+        }
+        // Timings are diagnostic and never a pass condition.
+        for round in 0..8 {
+            for fused in [round % 2 == 1, round % 2 == 0] {
+                let t = std::time::Instant::now();
+                for x in &inputs {
+                    run(x, fused)?;
+                }
+                eprintln!(
+                    "HEAD us={:.3} fused={fused} round={round}",
+                    t.elapsed().as_secs_f64() * 1e6 / inputs.len() as f64
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires Metal, Qwen4 K2 or FITQ 3.20 in TRELLIS_Q4_MODEL"]

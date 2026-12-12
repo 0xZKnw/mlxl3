@@ -35,5 +35,10 @@ for (uint k = 0u; k < IN; k += 128u) {
 #pragma unroll
 for (uint c = 0u; c < CHANNELS; ++c) {
     float sum = simd_sum(acc[c]);
-    if (lane == 0u) y[first + c] = sum;
+    if (lane == 0u) {
+#ifdef FITQ_HEAD_SCALE
+        sum *= head_scale[first + c];
+#endif
+        y[first + c] = sum;
+    }
 }

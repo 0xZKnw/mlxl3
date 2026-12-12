@@ -50,6 +50,19 @@ struct Scales {
         return 1;
     }
 };
+// Include the production plain8 epilogue for the full FITQ vocabulary.
+// Return the identity as a tag. FP32 multiplication/rounding is tested on M5.
+#if PLAIN && OUT == 248320u
+#define FITQ_HEAD_SCALE 1
+struct RowScales {
+    uint operator[](uint i) const {
+        __CPROVER_assert(selected_lane == 0 && i < OUT
+                         && i == selected_group * CHANNELS + output_stores,
+                         "row scale matches the vocabulary logit");
+        return 1u;
+    }
+};
+#endif
 struct Outputs {
     uint& operator[](uint i) const {
         __CPROVER_assert(selected_lane == 0 && i < OUT && output_stores < CHANNELS
@@ -104,6 +117,9 @@ int main() {
     thread_position_in_grid.y = selected_group;
     Inputs x;
     Outputs y;
+#ifdef FITQ_HEAD_SCALE
+    RowScales head_scale;
+#endif
 #if G32
     Weights q; Scales s;
 #elif PLAIN

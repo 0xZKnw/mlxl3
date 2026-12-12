@@ -19,6 +19,8 @@ MASK = 2**64 - 1
 INITIAL = 0xCBF29CE484222325
 PRIME = 0x100000001B3
 LIMIT = 16 * 1024**2
+HEAD_BASELINES = ("gen", "full")
+DECODE_BASELINES = ("p1", *HEAD_BASELINES)
 
 
 def digest_file(path):
@@ -163,6 +165,13 @@ def positive(stats, name):
     if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
         raise ValueError(f"invalid {name}: {value!r}")
     return value
+
+
+def check_memory(memory, location):
+    for field in ("mlx_active_bytes", "process_footprint_bytes", "process_lifetime_peak_bytes"):
+        value = memory.get(field) if isinstance(memory, dict) else None
+        if type(value) is not int or value <= 0:
+            raise ValueError(f"{location}.memory.{field} must be a positive integer, got {value!r}")
 
 
 def check(event, target, budget, smoke):
@@ -405,14 +414,17 @@ def conditions():
 
 
 def arm_flags(baseline, arm):
-    """Use one independent switch per comparison, irrespective of the parent environment."""
+    """Set all optimization switches explicitly for this comparison."""
+    decode = baseline in DECODE_BASELINES
+    candidate = arm == "B"
     return {
         "TRELLIS_Q4_REFERENCE": "1" if baseline == "reference" and arm == "A" else "0",
         "TRELLIS_Q4_P0": "1"
-        if baseline in ("p0", "p1") or (baseline == "packed" and arm == "B")
+        if decode or baseline == "p0" or (baseline == "packed" and candidate)
         else "0",
-        "TRELLIS_Q4_P1": "1" if baseline == "p1" or (baseline == "p0" and arm == "B") else "0",
-        "TRELLIS_Q4_DECODE": "1" if baseline == "p1" and arm == "B" else "0",
+        "TRELLIS_Q4_P1": "1" if decode or (baseline == "p0" and candidate) else "0",
+        "TRELLIS_Q4_DECODE": "1" if baseline == "gen" or (decode and candidate) else "0",
+        "TRELLIS_Q4_HEAD": "1" if baseline in HEAD_BASELINES and candidate else "0",
     }
 
 
@@ -447,6 +459,8 @@ def run_arm(args, tokenizer, arm, serial, pair, run, reference, persist):
             if not isinstance(event.get("model"), str) or not event["model"]:
                 raise ValueError("invalid ready model")
             run.update(ready=event, load_wall_seconds=time.monotonic() - start)
+            if args.baseline in HEAD_BASELINES:
+                check_memory(event.get("memory"), "ready")
             persist()
             todo = (
                 [("smoke", 96)]
@@ -456,7 +470,7 @@ def run_arm(args, tokenizer, arm, serial, pair, run, reference, persist):
             )
             for i, (kind, target) in enumerate(todo):
                 repetition = (i - 2) // len(args.lengths) if kind == "timed" else 0
-                decode = args.baseline == "p1" and kind != "smoke"
+                decode = args.baseline in DECODE_BASELINES and kind != "smoke"
                 body = prompt(tokenizer, target, kind, pair * args.repeat + repetition, decode)
                 budget = 12 if kind == "smoke" else args.tokens
                 if decode and kind == "warmup":
@@ -476,6 +490,8 @@ def run_arm(args, tokenizer, arm, serial, pair, run, reference, persist):
                 )
                 row["kind"] = kind
                 run["requests"].append(row)
+                if args.baseline in HEAD_BASELINES and kind == "timed":
+                    check_memory(row["stats"].get("memory"), "timed.stats")
                 persist()
                 key = (pair, kind, target, repetition)
                 s = row["stats"]
@@ -530,9 +546,10 @@ def main():
     p.add_argument("--mode", choices=("smoke", "qualify", "time"), required=True)
     p.add_argument(
         "--baseline",
-        choices=("reference", "packed", "p0", "p1"),
+        choices=("reference", "packed", "p0", *DECODE_BASELINES),
         default="reference",
-        help="reference: scalar vs packed, packed: packed vs P0, p0: P0 vs P1, p1: 128-token AR on P1 vs decode kernels",
+        help="reference: scalar vs packed, packed: packed vs P0, p0: P0 vs P1, "
+        "p1: P1 vs G6, gen: G6 vs final, full: P1 vs final",
     )
     p.add_argument(
         "--order", help="A=baseline, B=candidate; each consecutive pair must be AB or BA"
@@ -547,7 +564,7 @@ def main():
         choices=range(1, 17),
         help="consecutive prompt sets per process, with distinct text and a single warm-up",
     )
-    p.add_argument("--tokens", type=int, help="128 for p1; 4 to 12 for prefill comparisons")
+    p.add_argument("--tokens", type=int, help="128 for decode comparisons; 4 to 12 for prefill")
     p.add_argument("--timeout", type=float, default=300)
     p.add_argument("--load-timeout", type=float, default=600)
     a = p.parse_args()
@@ -558,11 +575,11 @@ def main():
         p.error("executable and model folder required")
     if not all(math.isfinite(x) and x > 0 for x in (a.timeout, a.load_timeout)):
         p.error("timeouts must be finite and positive")
-    decode = a.baseline == "p1"
+    decode = a.baseline in DECODE_BASELINES
     if a.tokens is None:
         a.tokens = 128 if decode else 8
     if (decode and a.tokens != 128) or (not decode and not 4 <= a.tokens <= 12):
-        p.error("--tokens must be 128 for p1 and in [4,12] for other baselines")
+        p.error("--tokens must be 128 for p1, gen and full, or in [4,12] for prefill comparisons")
     if a.repeat is None:
         a.repeat = 2 if decode and a.mode == "time" else 1
     a.order = (
@@ -588,7 +605,7 @@ def main():
     elif re.fullmatch("(?:AB|BA)+", a.order) is None or (
         a.mode == "time" and len(a.order) not in ((4, 8) if decode else (8,))
     ):
-        p.error("use complete AB/BA pairs (four pairs for time mode; p1 also accepts two)")
+        p.error("use complete AB/BA pairs (four pairs for time mode; decode also accepts two)")
     a.out.mkdir(parents=True, exist_ok=False)
     report = {
         "status": "running",
@@ -631,6 +648,7 @@ def main():
                 "TRELLIS_Q4_P0",
                 "TRELLIS_Q4_P1",
                 "TRELLIS_Q4_DECODE",
+                "TRELLIS_Q4_HEAD",
             )
             if key in os.environ
         },
