@@ -1180,7 +1180,13 @@ fn rail(s: &State, p: &Palette) -> El {
                 .on_press(|s: &mut State| s.page = Page::Settings),
             ),
         )
-        .child(el().w(1.).h_full().fill(p.edge()))
+        .child(
+            col()
+                .w(1.)
+                .h_full()
+                .pt(crate::guidance::rail_divider_top(s.on_home()) as f32)
+                .child(el().key("rail-divider").w_full().grow(1.).fill(p.edge())),
+        )
 }
 
 fn sidebar(s: &State, p: &Palette) -> El {
@@ -1754,7 +1760,7 @@ fn toolbar(s: &State, p: &Palette, compact: bool) -> El {
             86.0
         })
         .pr(16.0)
-        .py(if print { 6. } else { 12.0 })
+        .py(crate::guidance::toolbar_padding(print) as f32)
         .gap(7.0)
         .center_y()
         .window_drag()

@@ -38,6 +38,15 @@ pub fn plan(
     Some((limit, builtin && !pressure && goal != Goal::Battery))
 }
 
+/// The rail divider meets the bottom of the toolbar, below the native window controls.
+pub fn toolbar_padding(woodcut_home: bool) -> u32 {
+    if woodcut_home { 6 } else { 12 }
+}
+
+pub fn rail_divider_top(home: bool) -> u32 {
+    30 + 2 * toolbar_padding(home)
+}
+
 /// Compact Agent toolbars keep acceleration in the generation inspector.
 /// The inline inspector occupies 340 points plus two 8-point margins.
 pub fn compact_toolbar(width: u32, sidebar: u32, inline: bool) -> bool {
@@ -114,6 +123,11 @@ fn workspace_limits() {
 #[kani::proof]
 #[kani::unwind(4)]
 fn desktop_limits() {
+    let home: bool = kani::any();
+    let top = rail_divider_top(home);
+    assert!(top >= 32);
+    kani::cover!(home && top == 42);
+    kani::cover!(!home && top == 54);
     let (width, sidebar, inline): (u32, u32, bool) = (kani::any(), kani::any(), kani::any());
     let compact = compact_toolbar(width, sidebar, inline);
     let required = 640u64 + sidebar as u64 + if inline { 356 } else { 0 };

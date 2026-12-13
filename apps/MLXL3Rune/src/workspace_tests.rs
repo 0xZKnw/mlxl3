@@ -685,3 +685,31 @@ fn estampe_switches_in_appearance_without_losing_graphite() {
         assert_eq!(ui.state.sidebar, n == 0);
     }
 }
+
+#[test]
+fn estampe_window_buttons_clear_the_rail_divider() {
+    for width in [820., 1505.] {
+        let mut ui = window(crate::scene_estampe, width);
+        for in_chat in [false, true] {
+            if in_chat {
+                ui.click("resume-task");
+                ui.frame(0.1);
+                ui.settle_all();
+                ui.frame(0.2);
+                assert!(ui.state.conversation().is_some());
+            }
+            let [x, y, w, h] = ui.presented("rail-divider").unwrap().0;
+            let [left, top, _, height] = ui.presented("toolbar").unwrap().0;
+            let [title_x, ..] = ui.presented("workspace-title").unwrap().0;
+            // Keep the 80 × 32 pt native title-bar area clear, including the zoom button.
+            assert!(y >= 32., "divider starts at {y} in the window controls");
+            assert!(title_x >= 80.);
+            assert_eq!((x, w), (56., 1.));
+            assert_eq!((x + w, y), (left, top + height));
+            assert_eq!(y + h, 600.);
+        }
+        ui.click("toggle-sidebar");
+        ui.frame(0.3);
+        assert!(ui.find("rail-divider").is_none());
+    }
+}
