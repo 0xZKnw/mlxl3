@@ -115,7 +115,7 @@ main() {
   [[ $# == "$installer_argc" ]] || fail 'Incomplete installer. Download it again.' 'Run the curl command again; the script download ended before its arguments were read.'
   local channel=stable version major minor page count index tag date draft prerelease selected='' latest=''
   local asset_index name size digest url selected_name='' selected_url='' selected_digest='' selected_size=''
-  local expected_prefix build bundle_version candidate_version current_version='' current_build='' runtime profile path_line parent system_app
+  local expected_prefix build bundle_version candidate_version candidate_build current_version='' current_build='' runtime profile path_line parent system_app
   export LC_ALL=C
   if [[ ${1:-} == --help && $# == 1 ]]; then
     banner
@@ -213,11 +213,22 @@ main() {
   version=${tag#v}
   bundle_version=${version%%-*}
   note "Selected: Desktop $version · build $build"
-  app_dir="$HOME/Applications/MLXL3 Desktop.app"
-  if [[ ! -e $app_dir && ! -L $app_dir ]]; then
-    system_app=$(find /Applications -maxdepth 1 -type d -name 'MLXL3 Desktop.app' -print -quit 2>/dev/null || true)
-    [[ -z $system_app ]] || app_dir=$system_app
-  fi
+  # Preserve an existing installation path (and its CLI links) across the rename.
+  local bundle_name='MLXL3 Desktop.app' bundle
+  if [[ ${bundle_version%%.*} -ge 3 ]]; then bundle_name='Trellis Desktop.app'; fi
+  app_dir="$HOME/Applications/$bundle_name"
+  for bundle in "$bundle_name" 'MLXL3 Desktop.app'; do
+    if [[ -e "$HOME/Applications/$bundle" || -L "$HOME/Applications/$bundle" ]]; then
+      app_dir="$HOME/Applications/$bundle"
+      break
+    fi
+    system_app=$(find /Applications -maxdepth 1 -type d -name "$bundle" -print -quit 2>/dev/null || true)
+    if [[ -n $system_app ]]; then
+      app_dir=$system_app
+      break
+    fi
+    [[ $bundle_name != 'MLXL3 Desktop.app' ]] || break
+  done
   [[ ! -L $app_dir ]] || fail 'The app in Applications is a symbolic link.' 'Place the actual MLXL3 Desktop app in ~/Applications, then run the command again.'
   runtime="$app_dir/Contents/Resources/runtime/mlxl3"
   cli_target=$runtime
@@ -275,12 +286,13 @@ main() {
     mounted=1
     hdiutil attach -readonly -nobrowse -mountpoint "$work_dir/mount" "$work_dir/desktop.dmg" >>"$log_file" 2>&1 \
       || fail 'macOS could not open the downloaded disk image.' 'Retry the download. If it still fails, share the log shown in Details.'
-    ditto "$work_dir/mount/MLXL3 Desktop.app" "$stage_dir/new.app" >>"$log_file" 2>&1 \
+    [[ -d "$work_dir/mount/$bundle_name" && ! -L "$work_dir/mount/$bundle_name" ]] || fail 'The expected Desktop app is missing from this disk image.'
+    ditto "$work_dir/mount/$bundle_name" "$stage_dir/new.app" >>"$log_file" 2>&1 \
       || fail 'The app could not be copied into Applications.' 'Check that there is enough free disk space and that the Applications folder is writable.'
     [[ $(plutil -extract CFBundleIdentifier raw -o - "$stage_dir/new.app/Contents/Info.plist" 2>>"$log_file") == io.mlxl3.desktop ]] || fail 'The disk image contains a different app instead of MLXL3 Desktop.' 'Try the other channel, or report this release and its log.'
     candidate_version=$(plutil -extract CFBundleShortVersionString raw -o - "$stage_dir/new.app/Contents/Info.plist")
-    [[ ($candidate_version == "$version" || $candidate_version == "$bundle_version") &&
-      $(plutil -extract CFBundleVersion raw -o - "$stage_dir/new.app/Contents/Info.plist") == "$build" ]] || fail 'The app version inside the download does not match the selected release.' 'Try the other channel, or report this release and its log.'
+    candidate_build=$(plutil -extract CFBundleVersion raw -o - "$stage_dir/new.app/Contents/Info.plist")
+    [[ ($candidate_version == "$version" || $candidate_version == "$bundle_version") && $candidate_build == "$build" ]] || fail 'The app version inside the download does not match the selected release.' 'Try the other channel, or report this release and its log.'
     [[ -x $stage_dir/new.app/Contents/MacOS/MLXL3Studio && -x $stage_dir/new.app/Contents/Resources/runtime/mlxl3 ]] || fail 'The release is missing the Desktop executable or its command-line tool.' 'Try the other channel, or report this incomplete release and its log.'
     codesign --verify --deep --strict "$stage_dir/new.app" >>"$log_file" 2>&1 \
       || fail 'The downloaded app failed its signature check.' 'Try a fresh download. If it still fails, report this release and its log; the previous app is kept.'

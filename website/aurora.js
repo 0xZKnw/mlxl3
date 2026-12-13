@@ -1,4 +1,4 @@
-// The GPU samples the same four Desktop prints as one continuous sheet.
+// Graphite Home, adapted from MLXL3Rune/src/aurora_gpu.rs for the website.
 const vertexSource = `
   attribute vec2 position;
   varying vec2 uv;
@@ -29,23 +29,22 @@ const fragmentSource = `
     vec2 cell = floor(p*cells);
     vec2 center = (cell+0.5)/cells;
     vec2 local = fract(p*cells);
-    float arc = p.y + 0.065*sin(5.0*p.x + 0.24*t) + 0.035*sin(10.0*p.x - 0.31*t);
-    float ribbon = 0.5 + 0.5*cos(10.5*arc - 0.82*t + 1.3*p.x);
-    float glint = 0.5 + 0.5*sin(18.0*arc + 3.3*p.x - 0.58*t);
-    float veil = 0.5 + 0.5*cos(4.7*p.x - 2.6*p.y + 0.37*t);
-    float light = 0.77 + 0.26*ribbon + 0.12*glint*glint + 0.05*veil;
-    vec3 emission = vec3(light + 0.08*ribbon*glint, light, light + 0.085*(1.0-ribbon)*veil);
-    vec4 lamp = texture2D(halo,lightUV(p,t));
-    float intensity = texture2D(halo,lightUV(center,t)).a/0.58;
+    vec3 sampleInk = texture2D(halo,center*cells/ceil(cells)).rgb;
+    float metal = sampleInk.g;
+    float dye = fluidAt(center).b;
+    vec3 field = texture2D(halo,lightUV(center,t)*cells/ceil(cells)).rgb;
+    float intensity = field.r;
+    float ridge = field.b;
     float wave = 0.5+0.5*cos(10.5*(center.y+0.065*sin(5.0*center.x+0.24*t))-0.82*t+1.3*center.x);
-    float level = 6.0*clamp(intensity*(0.65+0.60*wave)+0.80*fluidAt(center).b,0.0,1.0);
+    float sheen = 0.5+0.5*cos(18.0*center.x+9.0*center.y-0.75*t);
+    float level = 6.0*clamp(max(intensity*(0.65+0.60*wave),metal*(0.8+0.28*sheen))+0.8*dye,0.0,1.0);
     float index = floor(level);
     float mark = mix(glyph(index,local),glyph(min(6.0,index+1.0),local),smoothstep(0.32,0.68,fract(level)));
-    float dye = 0.33*fluidAt(p).b;
-    vec3 pigment = mix(vec3(0.36,0.17,0.70),vec3(0.83,0.25,0.36),p.y);
-    float alpha = dye + lamp.a*(1.0-dye);
-    vec3 color = pigment*dye + min(lamp.rgb*emission,vec3(lamp.a))*(1.0-dye);
-    gl_FragColor = vec4(mix(color,vec3(alpha),0.45*mark*smoothstep(0.25,1.65,level)),alpha);
+    float paper = 0.30*smoothstep(0.13,0.75,intensity)*max(0.0,2.0*p.y-1.0);
+    float ink = min(1.0,max(max(paper,ridge),metal*1.35)+0.52*dye);
+    float alpha = max(mark*ink,0.38*pow(metal,3.0));
+    vec3 tint = mix(vec3(0.918,0.902,0.875), vec3(0.89,0.635,0.373), smoothstep(0.15,0.65,ridge)*(1.0-step(0.01,metal)));
+    gl_FragColor = vec4(tint*alpha,alpha);
   }
 `;
 
@@ -171,8 +170,27 @@ function createRenderer(gl) {
   };
 }
 
-function mountAurora() {
-  const element = document.querySelector("#aurora");
+// Four overlapping ridges across the lower part of the Desktop light map.
+/** @param {number} u @param {number} depth */
+export function relief(u, depth) {
+  if (depth < -0.14) return 0;
+  let ink = 0;
+  for (let i = 0; i < 4; i++) {
+    const x = u * 15 + i * 1.65;
+    const crest =
+      i * 0.073 +
+      0.065 * Math.sin(x) +
+      0.032 * Math.sin(2.4 * x + i) +
+      0.012 * Math.sin(5.3 * x) +
+      0.006 * Math.sin(17 * x);
+    const d = depth - crest;
+    if (d >= 0) ink = (0.82 + 0.18 * Math.cos(x * 1.5)) * Math.exp(-d * 21);
+  }
+  return ink;
+}
+
+function mountGraphite() {
+  const element = document.querySelector("#graphite");
   if (!(element instanceof window.HTMLCanvasElement)) return;
   const canvas = element;
   const hero = canvas.parentElement;
@@ -187,15 +205,19 @@ function mountAurora() {
   const plate = document.createElement("canvas");
   const ink = plate.getContext("2d");
   if (!ink) return;
-  // This also keeps all four prints visible on a Mac with WebGL disabled or lost.
   plate.setAttribute("aria-hidden", "true");
-  plate.className = "aurora-still";
+  plate.className = "graphite-still";
   canvas.before(plate);
-  const sprite = new window.Image();
+  const image = document.querySelector(".emblem img");
+  if (!(image instanceof window.HTMLImageElement)) return;
+  const emblem = image;
+  const control = document.querySelector("#motion");
+  let paused = false;
   const light = new window.Image(),
     alphabet = new window.Image();
+  const amberAtlas = document.createElement("canvas");
   const lightCanvas = document.createElement("canvas");
-  const lightInk = lightCanvas.getContext("2d");
+  const lightInk = lightCanvas.getContext("2d", { willReadFrequently: true });
   const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
   let visible = true,
     frame = 0,
@@ -206,7 +228,26 @@ function mountAurora() {
   /** @type {{x:number,y:number,id:number} | undefined} */
   let previousPoint;
   function resize() {
-    if (!ink || !sprite.naturalWidth) return;
+    if (
+      !ink ||
+      !lightInk ||
+      !light.naturalWidth ||
+      !alphabet.naturalWidth ||
+      !emblem.naturalWidth
+    )
+      return;
+    // Use the same warm highlights in the reduced-motion and WebGL fallbacks.
+    if (amberAtlas.width !== alphabet.naturalWidth) {
+      amberAtlas.width = alphabet.naturalWidth;
+      amberAtlas.height = alphabet.naturalHeight;
+      const tint = amberAtlas.getContext("2d");
+      if (tint) {
+        tint.drawImage(alphabet, 0, 0);
+        tint.globalCompositeOperation = "source-in";
+        tint.fillStyle = "#e3a25f";
+        tint.fillRect(0, 0, amberAtlas.width, amberAtlas.height);
+      }
+    }
     const box = canvas.getBoundingClientRect();
     const w = Math.min(
       3072,
@@ -221,39 +262,98 @@ function mountAurora() {
     );
     canvas.width = plate.width = w;
     canvas.height = plate.height = h;
-    lightCanvas.width = Math.max(1, Math.round(w / 2));
-    lightCanvas.height = Math.max(1, Math.round(h / 2));
-    const layersReady = Boolean(
-      light.naturalWidth && alphabet.naturalWidth && lightInk,
+    // One texel per character. Red stores the Desktop field, green the
+    // brightness of the steel fold and blue the relief under the mark.
+    const columns = (lightCanvas.width = Math.ceil(box.width / 5));
+    const rows = (lightCanvas.height = Math.ceil(box.height / 8));
+    const rect = emblem.getBoundingClientRect();
+    const middle = rect.x - box.x + rect.width / 2;
+    const stacked = Math.abs(middle / box.width - 0.5) < 0.1;
+    const width = box.width * 1.35;
+    const depth = (width * 620) / 740;
+    lightInk.setTransform(1 / 5, 0, 0, 1 / 8, 0, 0);
+    lightInk.drawImage(
+      light,
+      middle - width / 2,
+      box.height - depth * 0.74,
+      width,
+      depth,
     );
-    for (const [cx, scale, hue, strength, cy, index] of [
-      [0.045, 0.91, -38, 0.61, 0.64, 0],
-      [0.77, 1.08, 0, 1, 0.64, 1],
-      [1.05, 0.93, 9, 0.61, 0.64, 2],
-      [0.34, 0.67, -26, 0.52, -0.03, 3],
-    ]) {
-      const height = h * 0.79 * scale,
-        width = Math.min(w * 0.66, h * 0.79 * 2.1) * scale;
-      const left = w * (cx + 0.026 * Math.sin(index)) - width / 2;
-      const top = height * (cy + 0.035 * Math.sin(index) - 0.5);
-      ink.globalAlpha = 0.58 * strength;
-      ink.filter = hue ? `hue-rotate(${hue}deg)` : "none";
-      ink.drawImage(sprite, left, top, width, height);
-      if (layersReady && lightInk) {
-        lightInk.setTransform(
-          lightCanvas.width / w,
-          0,
-          0,
-          lightCanvas.height / h,
-          0,
-          0,
+    const pixels = lightInk.getImageData(0, 0, columns, rows);
+    lightInk.clearRect(0, 0, columns * 5, rows * 8);
+    const size = rect.width / 1024;
+    lightInk.drawImage(
+      emblem,
+      177,
+      354,
+      670,
+      492,
+      rect.x - box.x + 177 * size,
+      rect.y - box.y + 354 * size,
+      670 * size,
+      492 * size,
+    );
+    const logo = lightInk.getImageData(0, 0, columns, rows).data;
+    ink.setTransform(w / box.width, 0, 0, h / box.height, 0, 0);
+    for (let x = 0; x < columns; x++) {
+      const u = ((x + 0.5) * 5) / box.width;
+      const horizon = stacked ? 1 - 100 / box.height : 0.91 - 0.4 * u ** 4;
+      for (let y = 0; y < rows; y++) {
+        const i = (y * columns + x) * 4;
+        const xPos = (x + 0.5) * 5,
+          yPos = (y + 0.5) * 8;
+        // Fade the texture before it reaches the download text.
+        const clearance = stacked
+          ? (yPos - box.height + 145) / 120
+          : (xPos / box.width - 0.36) * 5;
+        const a =
+          (pixels.data[i + 3] / 255) * Math.min(1, Math.max(0, clearance));
+        const metal =
+          logo[i] < 50 || logo[i + 3] < 170
+            ? 0
+            : (logo[i] * logo[i + 3]) / 65025;
+        pixels.data[i] = a * 255;
+        pixels.data[i + 1] = metal * 255;
+        pixels.data[i + 3] = 255;
+        const v = yPos / box.height;
+        const ridge =
+          relief(u, (v - horizon) * (stacked ? box.height / 230 : 1)) * a * a;
+        pixels.data[i + 2] = 255 * ridge;
+        const shade = Math.min(1, Math.max(0, (a - 0.13) / 0.62));
+        const paper =
+          0.3 * shade * shade * (3 - 2 * shade) * Math.max(0, 2 * v - 1);
+        if (!paper && !metal && !ridge) continue;
+        const wave =
+          0.5 + 0.5 * Math.cos(10.5 * (v + 0.065 * Math.sin(5 * u)) + 1.3 * u);
+        const sheen = 0.5 + 0.5 * Math.cos(18 * u + 9 * v);
+        const glyph = Math.round(
+          6 *
+            Math.min(
+              1,
+              Math.max(a * (0.65 + 0.6 * wave), metal * (0.8 + 0.28 * sheen)),
+            ),
         );
-        lightInk.globalAlpha = ink.globalAlpha;
-        lightInk.filter = ink.filter;
-        lightInk.drawImage(light, left, top, width, height);
+        if (metal) {
+          ink.fillStyle = "#eae6df";
+          ink.globalAlpha = 0.38 * metal ** 3;
+          ink.fillRect(x * 5, y * 8, 5, 8);
+        }
+        ink.globalAlpha = Math.min(1, Math.max(paper, ridge, metal * 1.35));
+        ink.drawImage(
+          !metal && ridge > 0.32 ? amberAtlas : alphabet,
+          glyph * 20,
+          0,
+          20,
+          32,
+          x * 5,
+          y * 8,
+          5,
+          8,
+        );
       }
     }
-    if (renderer && layersReady) {
+    lightInk.putImageData(pixels, 0, 0);
+    if (renderer) {
       const longest = Math.max(w, h);
       field = new FlowField(
         Math.max(8, Math.round((96 * w) / longest)),
@@ -270,7 +370,8 @@ function mountAurora() {
   /** @param {number} now */
   function tick(now) {
     frame = 0;
-    if (!renderer || document.hidden || !visible || motion.matches) return;
+    if (!renderer || document.hidden || !visible || paused || motion.matches)
+      return;
     const dt = previous ? Math.min(0.05, (now - previous) / 1000) : 0;
     previous = now;
     phase += dt;
@@ -284,9 +385,11 @@ function mountAurora() {
     frame = 0;
     previous = 0;
     previousPoint = undefined;
-    const still = motion.matches || !renderer || !field;
+    const still = paused || motion.matches || !renderer || !field;
     plate.hidden = !still;
     canvas.style.opacity = still ? "0" : "1";
+    if (control instanceof HTMLButtonElement)
+      control.hidden = motion.matches || !renderer || !field;
     if (motion.matches) {
       phase = 0;
       previousPoint = undefined;
@@ -295,13 +398,14 @@ function mountAurora() {
         renderer?.uploadFlow(field, true);
       }
     }
-    if (still || !sprite.naturalWidth || !visible || document.hidden) return;
+    if (still || !visible || document.hidden) return;
     renderer?.draw(phase);
     frame = window.requestAnimationFrame(tick);
   }
   /** @param {PointerEvent} event */
   function point(event) {
-    if (motion.matches || !renderer || !field || !event.isPrimary) return;
+    if (paused || motion.matches || !renderer || !field || !event.isPrimary)
+      return;
     const rect = canvas.getBoundingClientRect();
     const x = (event.clientX - rect.left) / Math.max(rect.width, 1);
     const y = (event.clientY - rect.top) / Math.max(rect.height, 1);
@@ -325,20 +429,28 @@ function mountAurora() {
     renderer = gl ? createRenderer(gl) : undefined;
     resize();
   });
-  new window.ResizeObserver(resize).observe(canvas);
+  const observer = new window.ResizeObserver(resize);
+  observer.observe(canvas);
+  observer.observe(emblem);
+  if (control instanceof HTMLButtonElement) {
+    control.addEventListener("click", () => {
+      paused = !paused;
+      control.toggleAttribute("data-paused", paused);
+      control.title = paused ? "Play animation" : "Pause animation";
+      control.setAttribute("aria-label", control.title);
+      sync();
+    });
+  }
   new window.IntersectionObserver(([entry]) => {
     visible = entry.isIntersecting;
     sync();
   }).observe(canvas);
   motion.addEventListener("change", sync);
   document.addEventListener("visibilitychange", sync);
-  if (gl) {
-    light.onload = alphabet.onload = resize;
-    light.src = "assets/aurora-light.webp";
-    alphabet.src = "assets/ascii-glyphs.png";
-  }
-  sprite.onload = resize;
-  sprite.src = "assets/aurora.webp";
+  emblem.addEventListener("load", resize);
+  light.onload = alphabet.onload = resize;
+  light.src = "assets/aurora-light.webp";
+  alphabet.src = "assets/ascii-glyphs.png";
 }
 // Velocities live on the right and bottom faces of each fixed grid cell.
 // Dye is a passive scalar carried by the projected velocity.
@@ -521,4 +633,4 @@ export class FlowField {
   }
 }
 
-if (typeof document !== "undefined") mountAurora();
+if (typeof document !== "undefined") mountGraphite();
