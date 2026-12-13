@@ -2,13 +2,15 @@
 
 Trellis 3 for Apple Silicon uses Rune. It needs macOS 26.2 or later. The macOS build uses an ad-hoc signature and has no Apple notarization. Windows still uses the separate Tauri app and its ExLlamaV3 backend.
 
-## In the development build
+## New in [Beta 13](../releases/desktop/release-v3.0.0-beta.13.md)
 
 ### Choosing a model
 
 Open Models to review a variant before download. Trellis compares the reported size with space on the model volume. Resuming a download takes retained bytes into account. If there is too little space, free up space and retry. A missing size or unknown architecture leaves the assessment incomplete. Only the engine can inspect the downloaded tensors.
 
 The selector uses the catalog rate when available. For example, **Qwen4 35B A3B · 2 bpw** identifies the nominal quantization. The measured mean across weights can differ. The model directory, registry identifier, installed files and saved settings keep their original names.
+
+![Trellis model picker showing Qwen4 35B A3B at 2 bpw in an 820-point window](assets/trellis-beta13-model-selector.png)
 
 Temperature, top K, top P, repetition and presence penalties follow the selected installation. Use the generation inspector to change them. Project settings can override the model settings. Open Lab for the existing per-model activity and speed history.
 
