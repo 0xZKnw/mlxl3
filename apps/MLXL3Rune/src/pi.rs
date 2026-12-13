@@ -1619,6 +1619,22 @@ impl State {
                 arguments.extend(
                     ["--no-tools", "--no-extensions", "--no-skills", "--no-mcp"].map(String::from),
                 );
+            } else if self
+                .ws
+                .conversations
+                .iter()
+                .find(|c| c.id == a.conversation)
+                .and_then(|c| c.messages.iter().rev().filter(|m| m.user()).nth(1))
+                .is_some_and(crate::store::Message::is_plan)
+            {
+                // pi 1.8 records toolsRemoved in the session even for --no-tools.
+                // Re-add Trellis defaults only when leaving Plan. Additive selection
+                // leaves pi in charge of extensions and configured MCP exposure.
+                let mut defaults = "+read,+bash,+edit,+write,+grep,+find,+ls".to_owned();
+                if configuration.images {
+                    defaults.push_str(",+screenshot");
+                }
+                arguments.extend(["--tools".into(), defaults]);
             }
             self.pi.next_process += 1;
             let inbox = self.inbox.clone().ok_or_else(not_ready)?;
