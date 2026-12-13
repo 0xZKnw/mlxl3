@@ -129,10 +129,14 @@ pub fn palette(dark: bool, look: Look) -> Palette {
 
 fn base_palette(dark: bool, look: Look) -> Palette {
     match (look, dark) {
-        (Look::GraphiteHome, true) => Palette {
+        (Look::GraphiteHome | Look::Estampe, true) => Palette {
             canvas: rgb(graphite_canvas(dark)),
             sidebar: rgb(0x151514),
-            composer: rgb(0x262625),
+            composer: rgb(if look == Look::Estampe {
+                0x212120
+            } else {
+                0x262625
+            }),
             ink: rgb(graphite_ink(dark)),
             on_accent: rgb(0x161514),
             contrast: rgb(0xFAF9F6),
@@ -143,7 +147,7 @@ fn base_palette(dark: bool, look: Look) -> Palette {
             dark,
             tint: Color::TRANSPARENT,
         },
-        (Look::GraphiteHome, false) => Palette {
+        (Look::GraphiteHome | Look::Estampe, false) => Palette {
             canvas: rgb(graphite_canvas(dark)),
             sidebar: rgb(0xF2F1EE),
             composer: rgb(0xFFFFFF),
@@ -419,8 +423,13 @@ fn window_contents(s: &State, cx: &mut Cx<State>) -> El {
     // has no texture.
     let motion = !cx.system_reduced_motion();
     let aurora = motion && !s.prefs.style.is_graphite();
-    let texture = motion && s.prefs.style == crate::prefs::Style::Graphite;
-    let native_home = texture && s.on_home() && crate::home_layer::available();
+    let texture = motion
+        && matches!(
+            s.prefs.style,
+            crate::prefs::Style::Graphite | crate::prefs::Style::Estampe
+        );
+    let native_home =
+        texture && s.look() == Look::GraphiteHome && s.on_home() && crate::home_layer::available();
     let mut root = el().key("root").w_full().h_full();
     if !native_home {
         root = root.fill(p.canvas)
@@ -527,12 +536,17 @@ fn window_contents(s: &State, cx: &mut Cx<State>) -> El {
                 .fill(p.edge().alpha(if p.graphite { 0.085 * 0.7 } else { 0.085 })),
         );
     }
+    if rail_visible(s) {
+        window = window.child(layer(rail(s, &p)));
+    }
     // The inspector sits beside the conversation from 1280 pt wide, over it below.
     let width = cx.window_size().0;
     let narrow = width < 1280.0;
     let inspecting = s.inspector && s.page == Page::Agent;
     let sidebar = if s.sidebar {
         crate::settings::sidebar_width(s) as u32
+    } else if rail_visible(s) {
+        RAIL as u32
     } else {
         0
     };
@@ -1043,6 +1057,132 @@ fn scope_menu(s: &State, p: &Palette) -> El {
     })
 }
 
+const RAIL: f32 = 56.;
+fn rail_visible(s: &State) -> bool {
+    !s.sidebar && s.look() == Look::Estampe && s.page == Page::Agent
+}
+
+fn book(size: f32) -> TextStyle {
+    TextStyle::new(size, 400.).family(Family::Named("Baskerville"))
+}
+
+fn rail(s: &State, p: &Palette) -> El {
+    let mut bar = col()
+        .key("rail")
+        .role("navigation")
+        .label("Trellis")
+        .w(RAIL)
+        .h_full()
+        .items_center()
+        .gap(10.)
+        .pt(38.)
+        .pb(14.)
+        .fill(p.canvas)
+        .child(trellis_mark(p.dark).size(28., 28.))
+        .child(
+            control(
+                "toggle-sidebar",
+                l("Afficher la barre latérale", "Show sidebar"),
+                icon::SIDEBAR,
+                14.,
+                p,
+            )
+            .on_press(|s: &mut State| s.sidebar = true),
+        )
+        .child(
+            control(
+                "new-chat",
+                l("Nouvelle tâche · ⌘N", "New task · ⌘N"),
+                icon::PLUS,
+                15.,
+                p,
+            )
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.new_chat();
+                tx.focus("composer", false)
+            }),
+        )
+        .child(
+            control(
+                "home-find",
+                l("Rechercher partout · ⌘K", "Search everywhere · ⌘K"),
+                icon::SEARCH,
+                13.,
+                p,
+            )
+            .on_press(crate::search::open),
+        )
+        .child(
+            control(
+                "rail-projects",
+                l("Projets et profils", "Projects and profiles"),
+                icon::FOLDER,
+                13.,
+                p,
+            )
+            .on_press(|s: &mut State| s.page = Page::Projects),
+        )
+        .child(
+            control(
+                "rail-history",
+                l("Tâches récentes", "Recent tasks"),
+                '\u{EA82}',
+                14.,
+                p,
+            )
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                let mut menu = PopupMenu::new();
+                for &idx in s.history().iter().take(12) {
+                    let c = &s.ws.conversations[idx];
+                    menu = menu.item(
+                        PopupItem::new(format!("task:{}", c.id), c.title.clone())
+                            .checked(s.selected.as_ref() == Some(&c.id)),
+                    );
+                }
+                menu = menu
+                    .separator()
+                    .item(PopupItem::new("all", l("Toutes les tâches", "All tasks")));
+                tx.popup_menu(menu, "rail-history", |s: &mut State, id, _| match id {
+                    Some("all") => s.sidebar = true,
+                    Some(id) => {
+                        if let Some(task) = id.strip_prefix("task:") {
+                            s.select(task.to_owned())
+                        }
+                    }
+                    None => {}
+                });
+            }),
+        )
+        .child(el().grow(1.));
+    if s.updates.has_available_update() {
+        bar = bar.child(
+            control(
+                "update-badge",
+                l("Mise à jour disponible", "Update available"),
+                '\u{EBFC}',
+                13.,
+                p,
+            )
+            .on_press(|s: &mut State| s.open_update_settings()),
+        );
+    }
+    row()
+        .h_full()
+        .child(
+            bar.child(el().w(28.).h(1.).fill(p.edge())).child(
+                control(
+                    "settings",
+                    l("Réglages · ⌘,", "Settings · ⌘,"),
+                    icon::SETTINGS,
+                    14.,
+                    p,
+                )
+                .on_press(|s: &mut State| s.page = Page::Settings),
+            ),
+        )
+        .child(el().w(1.).h_full().fill(p.edge()))
+}
+
 fn sidebar(s: &State, p: &Palette) -> El {
     let top = row()
         .key("sidebar-top")
@@ -1404,6 +1544,7 @@ fn model_pill(s: &State, p: &Palette) -> El {
         ),
     };
     let locked = s.composer_busy() || s.server_holds_model();
+    let print = s.on_home() && s.look() == Look::Estampe;
     row()
         .key("model")
         .role("button")
@@ -1411,7 +1552,7 @@ fn model_pill(s: &State, p: &Palette) -> El {
         .label(l("Modèle", "Model"))
         .a11y_value(name.clone())
         .help(name.clone())
-        .fill(p.panel())
+        .fill(if print { Color::TRANSPARENT } else { p.panel() })
         .h(30.0)
         .px(10.0)
         .gap(7.0)
@@ -1427,7 +1568,11 @@ fn model_pill(s: &State, p: &Palette) -> El {
         .child(el().size(7.0, 7.0).radius(3.5).fill(dot))
         .child(
             text(name)
-                .font(style(if p.graphite { 12.5 } else { 11.0 }, 500.0))
+                .font(if print {
+                    book(14.)
+                } else {
+                    style(if p.graphite { 12.5 } else { 11.0 }, 500.0)
+                })
                 .color(p.ink)
                 .truncate_middle()
                 .shrink(),
@@ -1478,8 +1623,9 @@ fn model_pill(s: &State, p: &Palette) -> El {
         })
 }
 
-/// The task folder stays below the composer on both home and chat.
+/// Estampe places the folder inside the home composer.
 fn folder_menu(s: &State, p: &Palette) -> El {
+    let print = s.on_home() && s.look() == Look::Estampe;
     let current = s.agent_folder().map(str::to_string);
     let title = current.as_deref().map_or_else(
         || l("Choisir un dossier", "Choose a folder").to_string(),
@@ -1504,12 +1650,12 @@ fn folder_menu(s: &State, p: &Palette) -> El {
         .min_w(50.0)
         .shrink()
         .radius(14.0)
-        .fill(p.panel())
-        .border(0.5, p.edge())
+        .fill(if print { Color::TRANSPARENT } else { p.panel() })
+        .border(if print { 0. } else { 0.5 }, p.edge())
         .hover_fill(p.c(0.075))
         .disabled(s.generating())
         .child(glyph(
-            if current.is_none() {
+            if current.is_none() && !print {
                 icon::FOLDER_ADD
             } else {
                 icon::FOLDER
@@ -1523,7 +1669,7 @@ fn folder_menu(s: &State, p: &Palette) -> El {
         ))
         .child(
             text(title)
-                .font(style(12.0, 500.0))
+                .font(if print { book(14.) } else { style(12.0, 500.0) })
                 .color(if current.is_none() {
                     p.secondary()
                 } else {
@@ -1587,6 +1733,7 @@ fn folder_menu(s: &State, p: &Palette) -> El {
 }
 
 fn toolbar(s: &State, p: &Palette, compact: bool) -> El {
+    let print = s.on_home() && s.look() == Look::Estampe;
     let title = match s.page {
         Page::Agent => s
             .conversation()
@@ -1599,13 +1746,19 @@ fn toolbar(s: &State, p: &Palette, compact: bool) -> El {
         .role("toolbar")
         .label("Conversation")
         .w_full()
-        .pl(if s.sidebar { 16.0 } else { 86.0 })
+        .pl(if s.sidebar {
+            16.0
+        } else if rail_visible(s) {
+            34.
+        } else {
+            86.0
+        })
         .pr(16.0)
-        .py(12.0)
+        .py(if print { 6. } else { 12.0 })
         .gap(7.0)
         .center_y()
         .window_drag()
-        .child(
+        .children((!rail_visible(s)).then(|| {
             control(
                 "toggle-sidebar",
                 if s.sidebar {
@@ -1618,23 +1771,29 @@ fn toolbar(s: &State, p: &Palette, compact: bool) -> El {
                 p,
             )
             .label(l("Afficher ou masquer l’historique", "Toggle history"))
-            .on_press(|s: &mut State| s.sidebar = !s.sidebar),
-        );
+            .on_press(|s: &mut State| s.sidebar = !s.sidebar)
+        }));
     let caption = text(title.clone())
         .key("workspace-title")
         .help(title)
-        .font(style(13.0, 500.0))
+        .font(if print { book(14.) } else { style(13.0, 500.0) })
         .color(p.ink);
     let caption = if s.page == Page::Agent && s.conversation().is_some() {
         caption.truncate().shrink()
     } else {
         caption
     };
-    bar = bar.child(caption).child(el().grow(1.0));
+    bar = bar.child(caption);
+    if print {
+        bar = bar
+            .child(text(" / ").font(book(13.)).color(p.quiet()))
+            .child(text("Agent").font(book(14.)).color(p.ink));
+    }
+    bar = bar.child(el().grow(1.));
     if s.page != Page::Decision {
         bar = bar.child(model_pill(s, p));
         let unload = s.unload_control();
-        if unload != crate::model_controls::Unload::Hidden {
+        if !print && unload != crate::model_controls::Unload::Hidden {
             let busy = unload == crate::model_controls::Unload::Busy;
             bar = bar.child(
                 control(
@@ -1656,13 +1815,15 @@ fn toolbar(s: &State, p: &Palette, compact: bool) -> El {
     }
     let mut controls = row().gap(3.0).center_y();
     if s.page != Page::Decision {
-        if s.has_chat_model() && !compact {
+        if s.has_chat_model() && !compact && !print {
             for c in crate::accel_view::toolbar_controls(s, p) {
                 controls = controls.child(c)
             }
             controls = controls.child(el().w(1.0).h(16.0).mx(5.0).fill(p.c(0.13)));
         }
-        controls = controls.child(crate::settings::display_control(s, p));
+        if !print {
+            controls = controls.child(crate::settings::display_control(s, p));
+        }
     }
     if s.page == Page::Agent {
         controls = controls.child(
@@ -1725,37 +1886,53 @@ fn composer_folder(s: &State, p: &Palette) -> El {
 fn composer(s: &State, p: &Palette) -> El {
     use crate::model_controls::ComposerAction;
     let home = s.page == Page::Agent && s.conversation().is_none();
+    let print = home && s.look() == Look::Estampe;
     let action = s.composer_action();
     let generating = action == ComposerAction::Stop;
     let disabled = action == ComposerAction::Disabled;
     // UI-RUNE-FIX F2 diagnostic only: MLXL3_RUNE_CARET_BLINK=0 keeps a steady caret.
     let blink = std::env::var_os("MLXL3_RUNE_CARET_BLINK").is_none_or(|v| v != "0");
-    let field = text_input(&s.draft, style(if home { 16.0 } else { 15.0 }, 400.0))
-        .key("composer")
-        .label("Message")
-        .caret_blink(blink)
-        .reveal_caret_on_focus(true)
-        .placeholder(
-            if home {
-                l(
-                    "Décrivez votre tâche ou déposez un fichier…",
-                    "Describe your task or drop a file…",
-                )
-            } else {
-                l("Écrivez un message…", "Write a message…")
-            },
-            p.quiet(),
-        )
-        .color(p.ink)
-        .w_full()
-        .min_h(if home { 88.0 } else { 48.0 })
-        .px(20.0)
-        .pt(18.0)
-        .pb(8.0)
-        .on_edit(|s: &mut State| &mut s.draft)
-        .on_input_change(|s: &mut State, _: &mut Tx| s.touch())
-        .on_submit(|s: &mut State, tx: &mut Tx| s.send(tx))
-        .on_input_paste_handler(rune::InputPasteHandler::new(crate::attach_view::paste));
+    let field = text_input(
+        &s.draft,
+        if print {
+            book(16.)
+        } else {
+            style(if home { 16.0 } else { 15.0 }, 400.0)
+        },
+    )
+    .key("composer")
+    .label("Message")
+    .caret_blink(blink)
+    .reveal_caret_on_focus(true)
+    .placeholder(
+        if print {
+            l("Décris ta tâche…", "Describe your task…")
+        } else if home {
+            l(
+                "Décrivez votre tâche ou déposez un fichier…",
+                "Describe your task or drop a file…",
+            )
+        } else {
+            l("Écrivez un message…", "Write a message…")
+        },
+        p.quiet(),
+    )
+    .color(p.ink)
+    .w_full()
+    .min_h(if print {
+        67.
+    } else if home {
+        88.0
+    } else {
+        48.0
+    })
+    .px(20.0)
+    .pt(18.0)
+    .pb(8.0)
+    .on_edit(|s: &mut State| &mut s.draft)
+    .on_input_change(|s: &mut State, _: &mut Tx| s.touch())
+    .on_submit(|s: &mut State, tx: &mut Tx| s.send(tx))
+    .on_input_paste_handler(rune::InputPasteHandler::new(crate::attach_view::paste));
     let label = match action {
         ComposerAction::Stop => l("Arrêter la génération", "Stop generation"),
         ComposerAction::ChooseModel => l("Choisir un modèle", "Choose a model"),
@@ -1776,9 +1953,13 @@ fn composer(s: &State, p: &Palette) -> El {
         .label(label)
         .help(help)
         .disabled(disabled)
-        .opacity(if disabled { 0.42 } else { 1.0 })
+        .opacity(if disabled {
+            if print { 0.72 } else { 0.42 }
+        } else {
+            1.0
+        })
         .size(34.0, 34.0)
-        .radius(17.0)
+        .radius(if print { 8. } else { 17.0 })
         .center()
         .fill(if disabled || generating {
             p.ink
@@ -1881,7 +2062,7 @@ fn composer(s: &State, p: &Palette) -> El {
         p,
     )
     .radius(8.0)
-    .fill(p.panel())
+    .fill(if print { Color::TRANSPARENT } else { p.panel() })
     .disabled(!s.can_import_files())
     .on_press(|s: &mut State| s.choose_chat_files());
     let mut footer = row()
@@ -1891,13 +2072,78 @@ fn composer(s: &State, p: &Palette) -> El {
         .pb(13.0)
         .gap(8.0)
         .center_y()
-        .child(attach)
-        .child(tools);
+        .child(attach);
+    if print {
+        footer = footer
+            .child(el().w(1.).h(18.).fill(p.edge()))
+            .child(folder_menu(s, p));
+    } else {
+        footer = footer.child(tools);
+    }
     if let Some(menu) = reasoning_menu(s, p) {
         footer = footer.child(menu)
     }
+    footer = footer.child(el().grow(1.0));
+    if print {
+        footer = footer
+            .child(
+                row_button("home-mode".into(), p, false, 6.)
+                    .h(30.)
+                    .px(8.)
+                    .gap(8.)
+                    .label(l("Mode et outils", "Mode and tools"))
+                    .help(l("Mode et outils", "Mode and tools"))
+                    .child(text("Agent").font(book(13.)).color(p.ink))
+                    .child(glyph(icon::CHEVRON, 9., p.secondary()))
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        let mut menu = PopupMenu::new()
+                            .item(PopupItem::new("agent", "Agent").checked(true))
+                            .item(
+                                PopupItem::new("decision", l("Décision", "Decision"))
+                                    .enabled(!s.generating()),
+                            )
+                            .item(
+                                PopupItem::new("server", l("Serveur", "Server"))
+                                    .enabled(!s.generating()),
+                            );
+                        if s.image.supported {
+                            menu = menu
+                                .item(PopupItem::new("image", "Image").enabled(!s.generating()));
+                        }
+                        menu = menu
+                            .separator()
+                            .item(
+                                PopupItem::new(
+                                    "mcp",
+                                    l("Activer les outils MCP", "Enable MCP tools"),
+                                )
+                                .checked(s.prefs.mcp)
+                                .enabled(!s.generating() && !s.mcp.updating),
+                            )
+                            .item(
+                                PopupItem::new(
+                                    "configure",
+                                    l("Configurer les outils…", "Configure tools…"),
+                                )
+                                .enabled(!s.generating() && !s.mcp.updating),
+                            );
+                        tx.popup_menu(menu, "home-mode", |s: &mut State, id, _| match id {
+                            Some("decision") => s.select_mode(Page::Decision),
+                            Some("server") => s.select_mode(Page::Server),
+                            Some("image") if s.image.supported && !s.generating() => {
+                                s.open_images()
+                            }
+                            Some("mcp") if !s.generating() && !s.mcp.updating => {
+                                s.mcp_set_enabled(!s.prefs.mcp)
+                            }
+                            Some("configure") if !s.generating() && !s.mcp.updating => s.mcp_open(),
+                            _ => {}
+                        });
+                    }),
+            )
+            .child(el().w(1.).h(18.).fill(p.edge()));
+    }
     let footer = footer
-        .child(el().grow(1.0))
         .child(crate::attach_view::voice_control(s, p))
         .child(send);
     let (contact, ambient) = if p.graphite {
@@ -3063,6 +3309,25 @@ fn resume_row(s: &State, p: &Palette) -> Option<El> {
         return None;
     }
     let label = l("Reprendre", "Resume");
+    if s.look() == Look::Estampe {
+        let resume = l("Reprendre la dernière tâche", "Resume last task");
+        return Some(
+            row().pt(22.).center_y().child(
+                row_button("resume-task".into(), p, false, 8.)
+                    .label(format!("{resume} · {title}"))
+                    .help(title.to_owned())
+                    .h(34.)
+                    .px(10.)
+                    .gap(9.)
+                    .child(glyph('\u{EA82}', 13., p.secondary()))
+                    .child(text(resume).font(book(14.)).color(p.secondary()))
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        s.select(id.clone());
+                        tx.focus("composer", false);
+                    }),
+            ),
+        );
+    }
     Some(
         row()
             .w_full()
@@ -3108,6 +3373,7 @@ fn resume_row(s: &State, p: &Palette) -> Option<El> {
 }
 
 fn welcome(s: &State, p: &Palette, texture: bool) -> El {
+    let print = s.look() == Look::Estampe;
     let starter = s.ws.conversations.is_empty()
         && s.chat_models().next().is_none()
         && s.pending_attachments().is_empty()
@@ -3130,7 +3396,7 @@ fn welcome(s: &State, p: &Palette, texture: bool) -> El {
         .pt(12.0)
         .gap(10.0)
         .center_y()
-        .child(folder_menu(s, p))
+        .children((!print).then(|| folder_menu(s, p)))
         .child(el().grow(1.0));
     options = if !s.has_chat_model() {
         let label = if starter {
@@ -3178,6 +3444,9 @@ fn welcome(s: &State, p: &Palette, texture: bool) -> El {
         .pt(12.0)
         .pb(48.0)
         .items_center();
+    if print && !starter {
+        content = content.w_frac(0.69).min_w(470.);
+    }
     let heading = if starter {
         l("Bienvenue dans Trellis", "Welcome to Trellis")
     } else {
@@ -3189,28 +3458,74 @@ fn welcome(s: &State, p: &Palette, texture: bool) -> El {
         .gap(14.)
         .center_y()
         .pb(20.);
-    if s.pending_attachments().is_empty() && s.attachment_error().is_none() {
-        intro = intro.child(trellis_mark(p.dark));
-    }
-    content = content.child(
-        intro.child(
+    if print {
+        let italic = l("travaille-t-on", "working on");
+        let spans: Vec<_> = heading
+            .find(italic)
+            .map(|pos| rune::Span::new(pos, pos + italic.len()).italic())
+            .into_iter()
+            .collect();
+        content = content.child(
             text(heading)
-                .font(style(30., 500.0).tracking(-0.85))
-                .color(p.ink)
                 .role("heading")
-                .shrink()
+                .key("estampe-heading")
+                .font(book(33.).tracking(0.6))
+                .spans(spans)
+                .color(p.ink)
+                .pb(24.)
                 .wrap(),
-        ),
-    );
+        );
+    } else {
+        if s.pending_attachments().is_empty() && s.attachment_error().is_none() {
+            intro = intro.child(trellis_mark(p.dark));
+        }
+        content = content.child(
+            intro.child(
+                text(heading)
+                    .font(style(30., 500.0).tracking(-0.85))
+                    .color(p.ink)
+                    .role("heading")
+                    .shrink()
+                    .wrap(),
+            ),
+        );
+    }
     if starter {
         content = content.child(crate::first_model::welcome(p));
     }
-    content = content.child(composer(s, p)).child(options);
+    content = content.child(composer(s, p));
+    if !print || !s.has_chat_model() || folder {
+        content = content.child(options);
+    }
     if let Some(resume) = resume_row(s, p) {
         content = content.child(resume);
     }
     let mut home = el().key("welcome").w_full().grow(1.0).min_h(0.0);
-    if texture {
+    if print && s.pending_attachments().is_empty() && s.attachment_error().is_none() {
+        home = home.child(
+            rune::effect(crate::aurora_gpu::LANDSCAPE)
+                .key(if texture {
+                    "estampe-lake"
+                } else {
+                    "estampe-still"
+                })
+                .effect_data([
+                    if texture { 0. } else { 1. },
+                    if starter {
+                        0.5
+                    } else if s.draft.text.lines().count() > 2 || folder {
+                        0.78
+                    } else {
+                        1.
+                    },
+                    0.,
+                    0.,
+                ])
+                .absolute(0., 0.)
+                .w_full()
+                .h_full(),
+        );
+    } else if texture && !print {
         home = home.child(
             rune::effect(SLOT)
                 .key("home-texture")
@@ -3228,7 +3543,7 @@ fn welcome(s: &State, p: &Palette, texture: bool) -> El {
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
-            .child(el().grow(1.0))
+            .child(el().grow(if print { 0.28 } else { 1.0 }))
             .child(layer(content))
             .child(el().grow(1.0)),
     )

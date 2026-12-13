@@ -139,6 +139,8 @@ pub fn rotate_hue(rgb: [f32; 3], degrees: f32) -> [f32; 3] {
 /// Which light a view prints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Look {
+    /// A landscape sampled on the glyph grid, without a halo.
+    Estampe,
     /// Graphite (default since 2.1): one plate, monochrome type in the ink colour, on the home
     /// screen only, rising from the bottom (`StudioAurora.homePrint`, placement `.home`).
     GraphiteHome,
@@ -164,6 +166,7 @@ pub fn home_frame(width: f32, height: f32) -> Frame {
 pub fn frames(look: Look, width: f32, height: f32) -> Vec<Frame> {
     match look {
         Look::GraphiteHome => vec![home_frame(width, height)],
+        Look::Estampe => vec![],
         Look::AuroraAscii => curtain_frames(width, height, true).to_vec(),
     }
 }

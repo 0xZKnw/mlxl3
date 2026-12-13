@@ -38,9 +38,10 @@ macro_rules! choice {
 }
 
 choice!(
-    /// `AppStyle`: Minimal is the default from Trellis Beta 9.
+    /// Keep existing style indices stable for the settings tiles.
     Style { Graphite = "graphite": "Graphite" / "Graphite", Minimal = "minimal": "Épuré" / "Minimal",
-        AuroraAscii = "auroraASCII": "Aurora ASCII" / "Aurora ASCII", Aurora = "aurora": "Aurora" / "Aurora" });
+        AuroraAscii = "auroraASCII": "Aurora ASCII" / "Aurora ASCII", Aurora = "aurora": "Aurora" / "Aurora",
+        Estampe = "estampe": "Estampe" / "Woodcut" });
 choice!(
     /// `AppAccent`.
     Accent { Neutral = "neutral": "Neutre" / "Neutral", Rose = "rose": "Rose" / "Rose", Amber = "amber": "Ambre" / "Amber",
@@ -77,7 +78,7 @@ choice!(
 
 impl Style {
     pub fn is_graphite(self) -> bool {
-        matches!(self, Style::Graphite | Style::Minimal)
+        matches!(self, Style::Graphite | Style::Minimal | Style::Estampe)
     }
     /// The accent a style is designed around; choosing the style applies it.
     pub fn accent(self) -> Accent {
@@ -85,6 +86,10 @@ impl Style {
     }
     pub fn detail(self) -> &'static str {
         match self {
+            Style::Estampe => l(
+                "Montagnes en caractères, reflets sur le lac et barre latérale repliable.",
+                "Mountains in type, lake reflections and a collapsible sidebar.",
+            ),
             Style::Graphite => l(
                 "Neutres chauds et trame de caractères monochrome sur l’accueil.",
                 "Warm neutrals and a monochrome character texture on the home screen.",
@@ -105,7 +110,9 @@ impl Style {
     }
     /// The palette and light family the window draws with.
     pub fn look(self) -> crate::aurora::Look {
-        if self.is_graphite() {
+        if self == Style::Estampe {
+            crate::aurora::Look::Estampe
+        } else if self.is_graphite() {
             crate::aurora::Look::GraphiteHome
         } else {
             crate::aurora::Look::AuroraAscii
@@ -280,7 +287,7 @@ impl Default for Prefs {
     /// A fresh install: every key absent.
     fn default() -> Self {
         Prefs {
-            style: Style::Minimal,
+            style: Style::Estampe,
             accent: Accent::Neutral,
             custom_accent: DEFAULT_CUSTOM_ACCENT.into(),
             density: Density::Comfortable,
@@ -312,7 +319,7 @@ pub fn load_theme(d: &Defaults) -> Theme {
     }
 }
 
-/// `@AppStorage("studio.sidebarVisible")`: a stored boolean (or 0/1), shown by default.
+/// A stored boolean (or 0/1) takes precedence over the style's initial layout.
 pub fn load_sidebar_visible(d: &Defaults) -> bool {
     d.bool(key::SIDEBAR_VISIBLE)
         .or_else(|| {
@@ -320,7 +327,7 @@ pub fn load_sidebar_visible(d: &Defaults) -> bool {
                 .filter(|n| *n == 0.0 || *n == 1.0)
                 .map(|n| n != 0.0)
         })
-        .unwrap_or(true)
+        .unwrap_or_else(|| parsed(d, key::STYLE, Style::Estampe) != Style::Estampe)
 }
 
 pub fn load_collapsed(d: &Defaults) -> HashSet<String> {
@@ -343,7 +350,7 @@ impl Prefs {
             None => Accent::Neutral,
         };
         Prefs {
-            style: parsed(d, key::STYLE, Style::Minimal),
+            style: parsed(d, key::STYLE, Style::Estampe),
             accent,
             custom_accent: match normalized_hex(d.string(key::CUSTOM_ACCENT).as_deref()) {
                 // Older resets saved the old swatch even when it was not selected.
@@ -428,7 +435,7 @@ mod tests {
                 load_sidebar_visible(&d),
                 load_collapsed(&d).len()
             ),
-            (Theme::Dark, true, 0)
+            (Theme::Dark, false, 0)
         );
         d.remove_domain();
     }

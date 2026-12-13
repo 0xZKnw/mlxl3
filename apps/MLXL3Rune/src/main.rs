@@ -28,6 +28,7 @@ mod documents;
 mod editor;
 mod engine;
 mod engine_store;
+mod estampe;
 mod first_model;
 mod guidance;
 mod history;
@@ -199,6 +200,7 @@ pub struct State {
     pub display_open: bool,
     /// Message typefaces registered from the system (`.SF NS Rounded`, `.New York`).
     pub fonts_loaded: HashSet<prefs::MessageFont>,
+    book_loaded: bool,
     pub sidebar: bool,
     /// Reasoning blocks the reader opened after they folded.
     pub expanded: HashSet<String>,
@@ -319,6 +321,7 @@ impl Default for State {
             idle_since: None,
             display_open: false,
             fonts_loaded: HashSet::new(),
+            book_loaded: false,
             inspector: false,
             sidebar: true,
             expanded: HashSet::new(),
@@ -382,6 +385,11 @@ impl State {
 
     /// `setStyle`: a style brings its accent unless a custom colour is chosen.
     pub fn set_style(&mut self, style: prefs::Style) {
+        if style != self.prefs.style
+            && (style == prefs::Style::Estampe || self.look() == Look::Estampe)
+        {
+            self.sidebar = style != prefs::Style::Estampe;
+        }
         self.prefs.style = style;
         if self.prefs.accent != prefs::Accent::Custom {
             self.prefs.accent = style.accent()
@@ -397,7 +405,8 @@ impl State {
     /// `resetAppearance`.
     pub fn reset_appearance(&mut self) {
         self.theme = Theme::Dark;
-        self.set_style(prefs::Style::Minimal);
+        self.set_style(prefs::Style::Estampe);
+        self.sidebar = false;
         self.prefs.accent = prefs::Accent::Neutral;
         self.prefs.custom_accent = prefs::DEFAULT_CUSTOM_ACCENT.into();
         self.prefs.density = prefs::Density::Comfortable;
@@ -454,7 +463,10 @@ impl State {
                 prefs::Choice::raw(prefs::ThemeChoice::of(self.theme)),
             )
         }
-        if Some(self.sidebar) != self.saved.sidebar {
+        if Some(self.sidebar) != self.saved.sidebar
+            || (self.prefs.style != self.saved.prefs.style
+                && self.sidebar != prefs::load_sidebar_visible(d))
+        {
             d.set_bool(prefs::key::SIDEBAR_VISIBLE, self.sidebar)
         }
         if self.collapsed_folders != self.saved.collapsed {
@@ -2079,6 +2091,7 @@ impl AuroraState for State {
     }
     fn aurora_opacity(&self) -> f32 {
         match (State::look(self), self.dark) {
+            (Look::Estampe, _) => 1.0,
             (Look::GraphiteHome, true) => 0.16,
             (Look::GraphiteHome, false) => 0.13,
             (Look::AuroraAscii, true) => 0.20,
@@ -2086,7 +2099,9 @@ impl AuroraState for State {
         }
     }
     fn tint(&self) -> [f32; 3] {
-        view::components(view::graphite_ink(self.dark))
+        view::components(view::graphite_ink(
+            view::DARK.load(std::sync::atomic::Ordering::Relaxed),
+        ))
     }
     /// Both looks move; Graphite draws its texture only on the home screen (its effect slot).
     fn animated(&self) -> bool {
@@ -2357,6 +2372,12 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
 /// The rounded and serif message typefaces are the system's own designs (`Font.Design`);
 /// their files are registered the first time the setting asks for them.
 fn load_message_font(s: &mut State, tx: &mut Tx) {
+    if s.look() == Look::Estampe && !s.book_loaded {
+        s.book_loaded = true;
+        if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Supplemental/Baskerville.ttc") {
+            tx.add_font(bytes);
+        }
+    }
     let file = match s.prefs.font {
         prefs::MessageFont::Rounded => "/System/Library/Fonts/SFNSRounded.ttf",
         prefs::MessageFont::Serif => "/System/Library/Fonts/NewYork.ttf",
@@ -2448,6 +2469,8 @@ fn demo_workspace(s: &mut State) {
     s.dirty_at = None;
     s.defaults = None;
     s.prefs = prefs::Prefs::default();
+    // Keep established Beta 9 fixtures independent of the new default.
+    s.prefs.style = prefs::Style::Minimal;
     // The Decision and Server settings read at launch are the user's too.
     s.decision = decision::Studio::default();
     s.serve = server::Mode::default();
@@ -2564,6 +2587,18 @@ fn demo_caps() -> accel::Caps {
 fn scene_home(s: &mut State) {
     demo_workspace(s);
     s.selected = None
+}
+fn scene_estampe(s: &mut State) {
+    scene_home(s);
+    s.set_style(prefs::Style::Estampe);
+}
+fn scene_estampe_light(s: &mut State) {
+    scene_light_home(s);
+    s.set_style(prefs::Style::Estampe);
+}
+fn scene_estampe_first(s: &mut State) {
+    scene_first_launch(s);
+    s.set_style(prefs::Style::Estampe);
 }
 fn scene_first_launch(s: &mut State) {
     scene_home(s);
@@ -3900,6 +3935,9 @@ fn main() {
         on_key: Some(on_key),
         scenes: &[
             ("home", scene_home),
+            ("estampe", scene_estampe),
+            ("estampe-light", scene_estampe_light),
+            ("estampe-first", scene_estampe_first),
             ("home-draft", scene_home_draft),
             ("first-launch", scene_first_launch),
             ("recommendations", scene_recommendations),
@@ -6057,6 +6095,30 @@ mod tests {
         }
         std::fs::write(std::env::var("MLXL3_ORACLE_OUT").unwrap(), out).unwrap();
         i18n::set_french(true);
+    }
+
+    #[test]
+    fn estampe_defaults_and_explicit_style_survive_relaunch() {
+        let scratch = Scratch::new("estampe");
+        let mut s = State::default();
+        s.load_preferences(scratch.handle());
+        assert_eq!((s.look(), s.sidebar), (Look::Estampe, false));
+        s.prefs.accent = prefs::Accent::Custom;
+        s.set_style(prefs::Style::Graphite);
+        s.sidebar = false;
+        s.sync_preferences();
+        s.load_preferences(scratch.handle());
+        assert_eq!((s.prefs.style, s.sidebar), (prefs::Style::Graphite, false));
+        s.set_style(prefs::Style::Estampe);
+        s.sidebar = true;
+        s.sync_preferences();
+        s.load_preferences(scratch.handle());
+        assert_eq!(
+            (s.look(), s.sidebar, s.prefs.accent),
+            (Look::Estampe, true, prefs::Accent::Custom)
+        );
+        s.reset_appearance();
+        assert!(!s.sidebar && s.look() == Look::Estampe);
     }
 
     #[test]

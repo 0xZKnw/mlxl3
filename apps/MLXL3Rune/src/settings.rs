@@ -866,6 +866,14 @@ fn style_tile(i: usize, st: Style, on: bool, p: &Palette) -> El {
         );
     let mono = TextStyle::new(7.0, 400.0).family(Family::Named("OpenMono"));
     shot = match st {
+        Style::Estampe => shot
+            .child(text("●").font(mono).color(q.live).absolute(54., 18.))
+            .child(
+                text("   .:+:.\n.:+=:..:+-")
+                    .font(mono)
+                    .color(q.secondary())
+                    .absolute(36., 24.),
+            ),
         Style::Graphite => shot.child(
             text(":-=+x:-=+x:-=+x:-=+x:-=+x")
                 .font(mono)
@@ -893,6 +901,8 @@ fn style_tile(i: usize, st: Style, on: bool, p: &Palette) -> El {
         .help(st.detail())
         .checked(on)
         .grow(1.0)
+        .shrink()
+        .min_w(0.)
         .gap(8.0)
         .padding(9.0)
         .radius(11.0)
@@ -910,15 +920,13 @@ fn style_tile(i: usize, st: Style, on: bool, p: &Palette) -> El {
                 .center_y()
                 .child(
                     text(st.title())
-                        .font(style(13.0, if on { 600.0 } else { 400.0 }))
+                        .font(style(12.0, if on { 600.0 } else { 400.0 }))
                         .color(p.ink)
+                        .wrap()
+                        .shrink()
                         .grow(1.0),
                 )
-                .child(if on {
-                    glyph(icon::CHECK, 11.0, p.ink)
-                } else {
-                    el()
-                }),
+                .children(on.then(|| glyph(icon::CHECK, 10.0, p.ink))),
         )
 }
 

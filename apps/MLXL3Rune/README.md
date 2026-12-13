@@ -2,8 +2,9 @@
 
 The macOS app for Trellis 3.0 uses [Rune](https://github.com/anomalyco/rune). Windows uses Tauri. Build the macOS release with `scripts/build-rune-dmg.sh`.
 
-- Design reference: the Mac app at `main` 62754f63a (Desktop 2.5.20), **Graphite** style. The 2.0
-  Aurora ASCII style is a setting (and the `aurora-ascii` scene).
+- Beta 10 defaults to **Woodcut** (Estampe). Preview the home screen with the `estampe`,
+  `estampe-light` and `estampe-first` scenes. The compact rail expands to the full task list.
+  Graphite and Aurora ASCII remain available in Appearance and as scenes.
 - Rune pinned at `dev` rev `6365b8198c58fc295ca0a532d671b5c98f9c8cb3`, with `rune-kit` (markdown,
   sliders, segmented controls, switches, copy button); toolchain 1.99.1.
 - Own `[workspace]`: Rune's `[patch.crates-io]` stays out of the engine workspace.

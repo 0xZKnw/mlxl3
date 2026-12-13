@@ -555,3 +555,133 @@ fn beta9_both_aurora_styles_can_be_disabled_live() {
     ui.frame(0.3);
     assert!(ui.find("aurora").is_some());
 }
+
+#[test]
+fn estampe_rail_search_resume_and_reduce_motion() {
+    for width in [820., 960., 1180., 1440.] {
+        let mut ui = window(crate::scene_estampe, width);
+        assert!(ui.find("rail").is_some() && ui.find("sidebar").is_none());
+        assert!(ui.find("estampe-lake").is_some());
+        ui.set_system_reduced_motion(true);
+        ui.frame(0.1);
+        assert!(ui.find("estampe-still").is_some() && ui.find("estampe-lake").is_none());
+        ui.set_system_reduced_motion(false);
+        ui.frame(0.2);
+        ui.click("home-find");
+        ui.frame(0.3);
+        assert!(ui.find("quick-query").is_some());
+        ui.click("quick-close");
+        ui.frame(0.4);
+        ui.settle_all();
+        ui.frame(0.5);
+        ui.click("composer");
+        ui.key(KeyEvent {
+            key: Key::Text("Draft".into()),
+            mods: Mods::default(),
+        });
+        ui.frame(0.6);
+        let id = ui.state.latest_task(true).unwrap().id.clone();
+        ui.click("resume-task");
+        ui.frame(0.7);
+        assert_eq!(ui.state.selected.as_ref(), Some(&id));
+        assert!(ui.find("estampe-lake").is_none());
+        ui.click("new-chat");
+        ui.frame(0.8);
+        assert_eq!(ui.state.draft.text, "Draft");
+        ui.click("toggle-sidebar");
+        ui.frame(0.9);
+        ui.settle_all();
+        ui.frame(1.);
+        assert!(ui.find("sidebar").is_some() && ui.find("rail").is_none());
+        ui.click("toggle-sidebar");
+        ui.frame(1.1);
+        assert!(ui.find("rail").is_some());
+    }
+}
+
+#[test]
+fn estampe_native_menus_and_project_routing() {
+    let mut ui = window(crate::scene_estampe, 960.);
+    let id = ui.state.latest_task(true).unwrap().id.clone();
+    ui.click("rail-history");
+    ui.frame(0.1);
+    ui.resolve_popup(Some(&format!("task:{id}"))).unwrap();
+    ui.frame(0.2);
+    assert_eq!(ui.state.selected.as_ref(), Some(&id));
+    ui.click("new-chat");
+    ui.frame(0.3);
+    ui.click("home-mode");
+    ui.frame(0.4);
+    ui.resolve_popup(None).unwrap();
+    ui.frame(0.5);
+    assert!(ui.state.on_home());
+    ui.click("home-mode");
+    ui.frame(0.6);
+    ui.resolve_popup(Some("decision")).unwrap();
+    ui.frame(0.7);
+    assert_eq!(ui.state.page, Page::Decision);
+    assert!(ui.find("estampe-lake").is_none());
+    let mut ui = window(crate::scene_estampe, 820.);
+    ui.click("rail-projects");
+    ui.frame(0.1);
+    assert_eq!(ui.state.page, Page::Projects);
+}
+
+#[test]
+fn estampe_controls_fit_with_sidebar_and_long_folder() {
+    for scene in [
+        crate::scene_estampe,
+        crate::scene_estampe_first,
+        crate::scene_estampe_light,
+        crate::scene_home_draft,
+    ] {
+        let mut ui = window(scene, 820.);
+        for open in [true, false] {
+            ui.update(|s, _| {
+                s.set_style(crate::prefs::Style::Estampe);
+                s.sidebar = open;
+                s.work_in_folder(Some(format!("/tmp/{}", "VeryLongFolder".repeat(25))));
+            });
+            ui.frame(if open { 0.1 } else { 0.3 });
+            ui.settle_all();
+            ui.frame(if open { 0.2 } else { 0.4 });
+            let [card, top, w, h] = ui.presented("composer-card").unwrap().0;
+            assert!(card >= if open { 280. } else { 56. });
+            assert!(card + w <= 820. && top >= 42. && top + h <= 600.);
+            let mut end = card;
+            for key in [
+                "attach-files",
+                "agent-folder",
+                "home-mode",
+                "dictate",
+                "send",
+            ] {
+                let [x, y, width, height] = ui.presented(key).unwrap().0;
+                assert!(
+                    x >= end
+                        && x + width <= card + w + 0.1
+                        && y >= top
+                        && y + height <= top + h + 0.1
+                        && width >= 28.,
+                    "{key} at {x},{y} {width}×{height} in {card}..{} after {end}",
+                    card + w
+                );
+                end = x + width;
+            }
+        }
+    }
+}
+
+#[test]
+fn estampe_switches_in_appearance_without_losing_graphite() {
+    let mut ui = window(crate::scene_settings_appearance, 820.);
+    for (n, chosen) in [
+        (4, crate::prefs::Style::Estampe),
+        (0, crate::prefs::Style::Graphite),
+    ] {
+        ui.click(&format!("style-{n}"));
+        ui.frame(if n == 4 { 0.1 } else { 0.2 });
+        assert_eq!(ui.state.prefs.style, chosen);
+        assert_eq!(ui.state.sidebar, n == 0);
+    }
+}

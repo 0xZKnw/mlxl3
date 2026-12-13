@@ -2,12 +2,13 @@
 
 Trellis 3 for Apple Silicon uses Rune. It needs macOS 26.2 or later. The macOS build uses an ad-hoc signature and has no Apple notarization. Windows still uses the separate Tauri app and its ExLlamaV3 backend.
 
-## Navigate Beta 9 on macOS
+## Navigate Beta 10 on macOS
 
 - **Resume** on the home screen opens the most recently active Agent task with messages in the current project. A pencil in the sidebar marks a draft in another task. Start a new task with **⌘N** to clear the sidebar filter and go back to your home draft.
 - Press **⌘K** with an empty query to jump to projects, settings, models, Lab, Decision, the local server, MCP servers or image generation on a supported Mac. With a query, matching workspace items come first. The list includes at most 100 results.
 - In compact Agent windows, open **Generation settings** at the top right for available MTP and DFlash controls. The inspector appears over the conversation below 1,280 points and beside it in wider windows.
-- **Settings → Appearance** starts with Minimal and a neutral accent on new installations. Existing styles stay selected. The retired Iris preset loads as Neutral. Custom hex colours stay available. Graphite adds a texture on the home screen. The two Aurora options use monochrome light. Turn on Reduce Motion in macOS to hide the animated backgrounds.
+- New installations start in **Woodcut** (**Estampe** in French). If you already picked a style, switch under **Settings → Appearance**. Use the sidebar button below the logo to show the full task list. The clock icon opens recent tasks. The **Agent** menu beside the microphone switches modes and manages MCP tools. To unload a model, open the model menu in the toolbar.
+- Woodcut draws a mountain landscape on the home screen. The orange sun appears from 06:00 to 20:00 local time, with a crescent at night. No location access is required. **Reduce Motion** in macOS freezes the water and hides the animated backgrounds of the other styles. Graphite, Minimal and both Aurora styles remain available. The retired Iris preset loads as Neutral. Custom hex colours remain available.
 
 ## Move a workspace
 

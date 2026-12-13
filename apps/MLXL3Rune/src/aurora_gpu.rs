@@ -10,9 +10,11 @@ use std::collections::HashMap;
 use crate::aurora::{self, ATLAS_H, ATLAS_W, Look, Playback};
 
 pub const SLOT: u32 = 7;
+pub const LANDSCAPE: u32 = 8;
 
 const SHADER: &str = r#"
-// mode 0: Graphite monochrome type in `tint`, masked to the lower half; 1: monochrome Aurora ASCII, 2: smooth Aurora.
+// Modes 0–2 are Graphite, Aurora ASCII and Aurora. Mode 3 is Estampe:
+// time is the local hour, opacity the fraction of the window occupied by the print.
 struct Params { cells: vec2<f32>, time: f32, opacity: f32, tint: vec3<f32>, mode: f32 }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var halo: texture_2d<f32>;
@@ -31,6 +33,7 @@ fn vs(@builtin(vertex_index) i: u32) -> Out {
     var corner = vec2<f32>(f32(i & 1u), f32(i >> 1u));
     // Graphite's `homeMask` is zero above the middle: draw only the lower half (same uv there).
     if (params.mode < 0.5) { corner.y = 0.5 + 0.5 * corner.y; }
+    if (params.mode > 2.5) { corner.y = 1.0 - params.opacity * (1.0 - corner.y); }
     let at = (place.rect.xy + corner * place.rect.zw) / place.viewport * 2.0 - 1.0;
     return Out(vec4<f32>(at.x, -at.y, 0.0, 1.0), corner);   // uv: y grows downward
 }
@@ -68,11 +71,64 @@ fn graphite(p: vec2<f32>, t: f32) -> vec4<f32> {
     return vec4<f32>(encode(params.tint * alpha, alpha), alpha) * params.opacity;
 }
 
+// The landscape never moves. Below the bank, drift the reflected ink by
+// a fraction of a column, keeping the character grid perfectly still.
+fn estampe(p: vec2<f32>, t: f32) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(halo));
+    let pos = vec2<f32>(p.x, 1.0-(1.0-p.y)/params.opacity) * size;
+    let cell = floor(pos);
+    let uv = (cell + 0.5) / size;
+    let lake = cell.y > 46.0;
+    let ripple = sin(cell.y*4.3 + uv.x*22.0 + t*0.68) + 0.6*sin(cell.y*7.9 - t*0.49 + uv.x*37.0);
+    let offset = select(0.0, ripple * 0.45, lake);
+    let texel = textureSampleLevel(halo, smooth_, uv + vec2<f32>(offset/size.x,0.0), 0.0);
+    var coverage = texel.r;
+    var index = round(texel.g * 6.375);
+    var ink = params.tint;
+    if (lake) {
+        coverage *= 0.83 + 0.17*ripple;
+        if (cell.x > 85.0 && cell.x < 202.0) { index = select(2.0, 3.0, coverage>0.40); }
+    } else if (cell.y >= 9.0) {
+        let ridge = (cell.x > 59.0 && cell.x < 206.0) || cell.y >= 44.0;
+        let fleck = fract(cell.x*0.618 + cell.y*0.173);
+        if (index == 5.0 && ridge) {
+            index = select(3.0, 4.0, fleck < 0.3);
+            if (fleck > 0.78) { index = 5.0; }
+        } else if (index == 2.0 && cell.y < 44.0) {
+            index = select(1.0, 4.0, fleck > 0.80);
+        }
+        if (index == 3.0 && cell.y < 44.0) { coverage *= 0.82; }
+        if (index == 5.0 && !ridge) { coverage *= 1.15; }
+        if (cell.y == 46.0) { index = 2.0; }
+    } else {
+        // Fixed local clock hours, not a location or weather service.
+        let day = params.time >= 6.0 && params.time < 20.0;
+        let phase = select(fract((params.time+4.0)/24.0)*2.4, (params.time-6.0)/14.0, day);
+        let center = vec2<f32>(0.854, 0.098 - 0.023*sin(phase*3.141593));
+        let d = (uv-center)*vec2<f32>(place.rect.z/(place.rect.w*params.opacity),1.0);
+        if (length(d) < 0.084 && (day || length(d-vec2<f32>(0.034,-0.024)) > 0.069)) {
+            index = 5.0;
+            coverage = 0.72;
+            ink = select(ink,vec3<f32>(0.99,0.52,0.18),day);
+        }
+    }
+    if (coverage <= 0.0) { return vec4<f32>(0.0); }
+    // Small open rings give the crests and disc a lighter face than the atlas X.
+    let local = fract(pos);
+    let radius = length(local-0.5);
+    let ring = 1.0-smoothstep(0.035,0.188,abs(radius-0.284));
+    let dash = (1.0-smoothstep(0.30,0.49,abs(local.x-0.5))) * (1.0-smoothstep(0.035,0.20,abs(local.y-0.5)));
+    let stroke = select(glyph(index,local), dash, index==2.0);
+    let alpha = clamp(coverage,0.0,1.0) * select(stroke, ring, index == 5.0);
+    return vec4<f32>(encode(ink*alpha, alpha), alpha);
+}
+
 @fragment
 fn fs(in: Out) -> @location(0) vec4<f32> {
     let p = in.uv;
     let t = place.time;
     if (params.mode < 0.5) { return graphite(p, t); }
+    if (params.mode > 2.5) { return estampe(p, t); }
     let lamp = textureSampleLevel(halo, smooth_, light_uv(p, t), 0.0);
     if (lamp.a <= 0.0) { return vec4<f32>(0.0); }   // exact: the output would be (0,0,0,0)
     let cells = params.cells;
@@ -293,7 +349,14 @@ impl Engine {
         );
         let started = std::time::Instant::now();
         let (w, h) = (points[0] as f32, points[1] as f32);
-        let bytes = aurora::halo(w, h, texels, &aurora::frames(look, w, h));
+        let (texels, bytes) = if look == Look::Estampe {
+            (crate::estampe::GRID, crate::estampe::landscape())
+        } else {
+            (
+                texels,
+                aurora::halo(w, h, texels, &aurora::frames(look, w, h)),
+            )
+        };
         if std::env::var_os("MLXL3_RUNE_STATS").is_some() {
             eprintln!(
                 "aurora: halo {}x{} texels for {}x{} pt in {:.1} ms",
@@ -431,11 +494,29 @@ impl<S: AuroraState + 'static> Compositor<S> for Aurora {
         }
         self.home.hide();
         // No slot on screen (Graphite draws nothing behind a conversation): no frames for it.
-        let Some(slot) = f.effect_slot(SLOT) else {
+        let Some(slot) = f.effect_slot(LANDSCAPE).or_else(|| f.effect_slot(SLOT)) else {
             self.animate = false;
             return f.draw_ui();
         };
-        self.animate = animated;
+        let mark = slot.mark;
+        self.animate = animated && slot.data[0] == 0.;
+        let opacity = if mark == LANDSCAPE {
+            0.41 * slot.data[1].clamp(0.5, 1.)
+        } else {
+            opacity
+        };
+        let hour = if mark == LANDSCAPE {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs_f64();
+            f32::from(crate::estampe::local_minute(
+                now as i64,
+                crate::lab_usage::local_offset(now),
+            )) / 60.
+        } else {
+            0.
+        };
         let points = [
             (slot.rect[2] / slot.scale).round() as u32,
             (slot.rect[3] / slot.scale).round() as u32,
@@ -444,18 +525,39 @@ impl<S: AuroraState + 'static> Compositor<S> for Aurora {
             points[0] as f32 / aurora::CELL_W,
             points[1] as f32 / aurora::CELL_H,
         ];
-        let time = self.playback.phase(self.elapsed) as f32;
+        let time = if self.animate {
+            self.playback.phase(self.elapsed) as f32
+        } else {
+            0.
+        };
         let (device, queue) = (f.device, f.queue);
         let engine = self.engine.as_mut().unwrap();
-        engine.halo_for(device, queue, look, points);
+        let look = if mark == LANDSCAPE {
+            Look::Estampe
+        } else if look == Look::Estampe {
+            Look::AuroraAscii
+        } else {
+            look
+        };
+        engine.halo_for(
+            device,
+            queue,
+            look,
+            if look == Look::Estampe {
+                [0, 0]
+            } else {
+                points
+            },
+        );
         let mode = match look {
+            Look::Estampe => 3.0,
             Look::GraphiteHome => 0.0,
             Look::AuroraAscii if state.soft_light() => 2.0,
             Look::AuroraAscii => 1.0,
         };
         let mut params = [0u8; 32];
         for (i, v) in [
-            cells[0], cells[1], 0.0, opacity, tint[0], tint[1], tint[2], mode,
+            cells[0], cells[1], hour, opacity, tint[0], tint[1], tint[2], mode,
         ]
         .into_iter()
         .enumerate()
@@ -467,7 +569,7 @@ impl<S: AuroraState + 'static> Compositor<S> for Aurora {
         f.ui.set_fade_stops(f.rt.fade_stops());
         f.ui.prepare(device, queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
-            if site.mark != SLOT {
+            if site.mark != mark {
                 return;
             }
             let [x, y, w, h] = site.instance.rect;

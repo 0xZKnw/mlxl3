@@ -56,6 +56,8 @@ jobs:
         run: kani --harness workspace_limits apps/MLXL3Rune/src/guidance.rs
       - name: Verify streaming deadlines
         run: kani --harness cadence apps/MLXL3Rune/src/streaming.rs
+      - name: Verify landscape glyph encoding and local clock bounds
+        run: kani --harness landscape_bounds apps/MLXL3Rune/src/estampe.rs
       - name: Verify Trellis icon routing and language fallback
         run: kani --harness trellis_icon_routing apps/MLXL3Rune/src/icons.rs
 
