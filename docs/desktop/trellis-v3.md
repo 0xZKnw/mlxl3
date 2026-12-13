@@ -2,7 +2,7 @@
 
 Trellis 3 for Apple Silicon uses Rune. It needs macOS 26.2 or later. The macOS build uses an ad-hoc signature and has no Apple notarization. Windows still uses the separate Tauri app and its ExLlamaV3 backend.
 
-## Navigate the Beta 9 candidate on macOS
+## Navigate Beta 9 on macOS
 
 - **Resume** on the home screen opens the most recently active Agent task with messages in the current project. A pencil in the sidebar marks a draft in another task. Start a new task with **⌘N** to clear the sidebar filter and go back to your home draft.
 - Press **⌘K** with an empty query to jump to projects, settings, models, Lab, Decision, the local server, MCP servers or image generation on a supported Mac. With a query, matching workspace items come first. The list includes at most 100 results.
