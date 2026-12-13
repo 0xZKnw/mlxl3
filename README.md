@@ -1,16 +1,13 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="website/assets/mlxl3-mark.png">
-    <img src="https://raw.githubusercontent.com/0xZKnw/mlxl3/v2.5.20/apps/MLXL3Studio/Resources/LogoDark.png" alt="MLXL3 logo" width="120">
-  </picture>
+  <img src="website/assets/trellis-steel.png" alt="Trellis" width="120">
 </p>
 
-<h1 align="center">MLXL3</h1>
+<h1 align="center">Trellis Desktop</h1>
 
 <p align="center">
   <b>Private, local AI on your own machine.</b><br>
-  EXL3 models on Apple Silicon and Windows GPUs: an agent that works in your folders,<br>
-  image generation, decision models and an OpenAI-compatible server, with nothing sent to the cloud.
+  Local models on Apple Silicon and Windows GPUs with an agent that works in your folders,<br>
+  image generation, decision models and an OpenAI-compatible server, with local inference.
 </p>
 
 <p align="center">
@@ -32,12 +29,14 @@
 </p>
 
 <p align="center">
-  <img src="docs/desktop/assets/mlxl3-ascii.png" alt="MLXL3 Desktop with its ASCII aurora, sidebar and composer" width="880">
+  <img src="docs/desktop/assets/trellis-home.png" alt="Trellis Desktop on macOS" width="880">
 </p>
 
 ---
 
-## Why MLXL3
+[Trellis 3 beta](https://github.com/0xZKnw/mlxl3/releases) uses Rune on macOS. The stable channel still serves MLXL3 2. Existing conversations, model registrations and preferences use the same local storage. [Read the migration guide](docs/desktop/trellis-v3.md) before switching.
+
+## Why Trellis
 
 - **Runs entirely on your machine.** Models, conversations, files and generated images stay local. The network is used only for the things you ask for: downloading a model, checking for updates, or letting the agent browse.
 - **Built for quantized models.** [EXL3](https://github.com/turboderp-org/exllamav3) checkpoints are executed straight from their compressed form, so large models fit in the memory of an ordinary laptop or gaming PC.
@@ -63,10 +62,10 @@ Speeds were measured on the engine release that introduced each change, not re-m
 | --- | --- | --- |
 | Hardware | Apple Silicon (M-series) | NVIDIA GPU (CUDA) · AMD GPU through WSL2 *(experimental)* |
 | Engine | MLXL3 engine: Rust, [Apple MLX](https://github.com/ml-explore/mlx) and custom Metal kernels | Upstream [ExLlamaV3](https://github.com/turboderp-org/exllamav3) in a private, managed Python runtime |
-| App | Native SwiftUI | [Tauri](https://tauri.app/) |
+| App | Rune in Trellis 3, SwiftUI in MLXL3 2 | [Tauri](https://tauri.app/) |
 | Install | DMG, one-line installer or Homebrew, with the `mlxl3` CLI | `setup.exe` installer |
 
-Both apps share the same design, the same EXL3 model format and the same bridge protocol between app and engine. The macOS app is the reference: new features usually land there first. Each [release](https://github.com/0xZKnw/mlxl3/releases/latest) states which platform it covers.
+Both apps support EXL3. The Mac backend also supports selected QTIP, GLQ, EXLR8 and FITQ checkpoints. Windows uses a separate interface and backend. The macOS app is the reference: new features usually land there first. Each [release](https://github.com/0xZKnw/mlxl3/releases/latest) states which platform it covers.
 
 ## Get started
 
@@ -159,7 +158,7 @@ On Windows, the app runs the architectures supported by the bundled ExLlamaV3 re
 
 ## Command line and API
 
-The macOS installer adds `mlxl3` to your shell, and `brew install 0xzknw/mlxl3/mlxl3` installs it on its own, without the app. With the DMG, use the bundled binary at `/Applications/MLXL3 Desktop.app/Contents/Resources/runtime/mlxl3`.
+The macOS installer adds `mlxl3` to your shell, and `brew install 0xzknw/mlxl3/mlxl3` installs it on its own, without the app. For a new Trellis DMG installation use `/Applications/Trellis Desktop.app/Contents/Resources/runtime/mlxl3`. An upgrade can retain the original bundle path.
 
 ```sh
 mlxl3 hub search LFM3                         # browse, download and resume EXL3 models
@@ -204,7 +203,7 @@ A non-loopback host always requires an API key. `mlxl3 --help` lists every comma
 ```mermaid
 flowchart LR
   subgraph mac["macOS"]
-    S["SwiftUI app"] -->|bridge protocol| E["MLXL3 engine<br/>Rust · MLX · Metal"]
+    S["Rune Desktop"] -->|bridge protocol| E["MLXL3 engine<br/>Rust · MLX · Metal"]
     C["mlxl3 CLI / HTTP server"] --> E
   end
   subgraph win["Windows"]
@@ -269,7 +268,8 @@ CPU tests and Kani proofs do not cover MLX, Metal or physical GPU behavior; GPU 
 
 | Path | Contents |
 | --- | --- |
-| [`apps/MLXL3Studio`](apps/MLXL3Studio/README.md) | macOS SwiftUI app |
+| [`apps/MLXL3Rune`](apps/MLXL3Rune/README.md) | Trellis 3 for macOS |
+| [`apps/MLXL3Studio`](apps/MLXL3Studio/README.md) | MLXL3 2 SwiftUI app and shared helpers |
 | [`apps/MLXL3Windows`](apps/MLXL3Windows) | Windows Tauri app and its Rust core |
 | [`native`](native/README.md) | Rust engine, CLI, HTTP server and Metal kernels |
 | [`engines/exl3`](engines/exl3) | ExLlamaV3 worker used by the Windows app |

@@ -106,7 +106,7 @@ else if (name === 'plutil') {
     if (config.fail === 'mount') fail();
     const mount = args[args.indexOf('-mountpoint') + 1];
     const selected = JSON.parse(fs.readFileSync(config.state));
-    const app = path.join(mount, 'MLXL3 Desktop.app/Contents');
+    const app = path.join(mount, config.appName ?? 'MLXL3 Desktop.app', 'Contents');
     fs.mkdirSync(path.join(app, 'Resources/runtime'), { recursive: true });
     fs.mkdirSync(path.join(app, 'MacOS'), { recursive: true });
     fs.writeFileSync(path.join(app, 'Info.plist'), JSON.stringify({CFBundleIdentifier: config.bundleId ?? 'io.mlxl3.desktop', CFBundleShortVersionString: config.bundleVersion ?? selected.tag_name.slice(1).split('-')[0], CFBundleVersion: selected.assets[0].name.match(/-b([0-9]+)-/)[1]}));
@@ -947,3 +947,25 @@ scenario("explicit stable channel can replace an installed beta", async (f) => {
     "1.5.1",
   );
 });
+
+for (const migrating of [false, true]) {
+  scenario(
+    `Trellis V3 installer preserves CLI destination (upgrade=${migrating})`,
+    async (f) => {
+      if (migrating) await f.existing();
+      const result = await f.run(["--channel", "beta"]);
+      assert.equal(result.code, 0, result.output);
+      const target = migrating
+        ? f.app
+        : join(f.home, "Applications/Trellis Desktop.app");
+      assert.equal(
+        await readlink(join(f.home, ".local/bin/mlxl3")),
+        join(target, "Contents/Resources/runtime/mlxl3"),
+      );
+    },
+    {
+      releases: [release("v3.0.0-beta.5", true, "2026-12-11T22:00:00Z", 124)],
+      appName: "Trellis Desktop.app",
+    },
+  );
+}

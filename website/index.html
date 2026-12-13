@@ -6,69 +6,51 @@
       name="viewport"
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#111111" />
+    <meta name="theme-color" content="#1b1a19" />
+    <title>Trellis — Local AI for Mac and Windows</title>
     <meta
       name="description"
-      content="Run EXL3 models locally on Apple Silicon. Install the stable MLXL3 Desktop app and CLI for macOS."
+      content="Run AI models locally with Trellis Desktop. Work with files, write code and turn images into editable graphics. Free and open source for Mac and Windows."
     />
-    <title>MLXL3 — Local inference on Apple Silicon</title>
     <link rel="canonical" href="https://mlxl3.0xzknw.tech/" />
     <meta
       property="og:title"
-      content="MLXL3 — Local inference on Apple Silicon"
+      content="Trellis — Local AI for Mac and Windows"
     />
     <meta
       property="og:description"
-      content="The native EXL3 workspace for macOS. Install Desktop and its command-line engine."
+      content="Chat, code and work with files using models that run on your computer."
     />
     <meta
       property="og:image"
-      content="https://mlxl3.0xzknw.tech/assets/mlxl3-mark.png"
+      content="https://mlxl3.0xzknw.tech/assets/trellis-steel.png"
     />
-    <link rel="icon" href="assets/mlxl3-mark.png" type="image/png" />
-    <link rel="stylesheet" href="styles.css?v=8212fa474aa3" />
+    <link rel="icon" href="assets/trellis-steel.png" type="image/png" />
+    <link
+      rel="preload"
+      as="font"
+      type="font/ttf"
+      href="assets/SchibstedGrotesk.ttf"
+      crossorigin
+    />
+    <link rel="stylesheet" href="styles.css?v=7adae4a4d998" />
   </head>
   <body>
-    <main>
-      <canvas id="aurora" aria-hidden="true"></canvas>
-      <section aria-labelledby="title">
-        <img
-          class="mark"
-          src="assets/monogram.png"
-          width="76"
-          height="40"
+    <a class="skip" href="#download">Skip to downloads</a>
+    <header class="wrap">
+      <a class="brand" href="#top"
+        ><img
+          src="assets/trellis.png"
           alt=""
-        />
-        <h1 id="title" class="sr-only">MLXL3</h1>
-        <p class="subtitle">Local inference on Apple Silicon.</p>
-        <div class="command">
-          <!-- prettier-ignore -->
-          <code id="install-command"><span class="verb">curl</span> -fsSL <span class="address">https://mlxl3.0xzknw.tech/install.sh</span> <wbr/><span class="pipe">|</span> <span class="verb">bash</span></code>
-          <button
-            type="button"
-            id="copy"
-            hidden
-            aria-label="Copy install command"
-            title="Copy install command"
-          >
-            <svg
-              viewBox="0 0 20 20"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.4"
-              aria-hidden="true"
-            >
-              <rect x="7" y="7" width="9" height="10" rx="2" />
-              <path
-                d="M12 4.5V4a1.5 1.5 0 0 0-1.5-1.5h-6A1.5 1.5 0 0 0 3 4v7A1.5 1.5 0 0 0 4.5 12.5H5"
-              />
-            </svg>
-          </button>
-        </div>
-        <p class="meta">Desktop + CLI <span>·</span> macOS 26.2+</p>
-        <p id="status" role="status"></p>
-      </section>
-      <footer>
+          width="42"
+          height="42"
+        />Trellis</a
+      >
+      <nav aria-label="Project">
+        <a href="#tour">The app</a>
+        <a href="#install">Get started</a>
+        <a href="https://github.com/0xZKnw/mlxl3/tree/main/docs">Docs</a>
+        <a href="https://github.com/0xZKnw/mlxl3/releases">Releases</a>
         <a
           href="https://github.com/0xZKnw/mlxl3"
           aria-label="GitHub"
@@ -98,9 +80,339 @@
               d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"
             /></svg
         ></a>
-      </footer>
+      </nav>
+    </header>
+    <main>
+      <section class="hero" id="top" aria-labelledby="title">
+        <canvas id="graphite" aria-hidden="true"></canvas>
+        <div class="stage wrap">
+          <div class="emblem" aria-hidden="true">
+            <img
+              src="assets/trellis-steel.png"
+              alt=""
+              fetchpriority="high"
+              width="1024"
+              height="1024"
+            />
+          </div>
+          <div class="pitch" id="download">
+            <h1 id="title">Your models.<br /><span>Your machine.</span></h1>
+            <p>
+              Trellis is a free, open-source app for running AI locally. Chat
+              with your files, write code and turn photos into editable
+              graphics.
+            </p>
+            <div class="downloads">
+              <a class="mac" href="https://github.com/0xZKnw/mlxl3/releases">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    d="M17.1 12.7c0-2.1 1.2-3.7 3.2-4.8a6 6 0 0 0-4.8-2.5c-2 0-3.2 1.1-4.2 1.1-1 0-2.4-1.1-4.1-1C4 5.6 1.6 8.3 1.6 12.2c0 2.5.9 5.3 2.1 7.2 1.1 1.7 2.2 3.5 3.9 3.5 1.5 0 2-1 4-1 1.8 0 2.4 1 4 1 1.7 0 2.8-1.7 3.8-3.2.7-1.1 1.2-2.2 1.5-3.1-2.4-.9-3.8-2.4-3.8-3.9ZM15.9.4c-1.6.1-3.1 1-4 2.1-.8 1-1.3 2.2-1.2 3.6 1.4.1 2.8-.7 3.8-1.8.9-1.1 1.5-2.5 1.4-3.9Z"
+                  />
+                </svg>
+                <span
+                  >Download for Mac<small>Apple Silicon · GitHub</small></span
+                ></a
+              >
+              <a
+                class="windows"
+                href="https://github.com/0xZKnw/mlxl3/releases"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    d="M2 2h9.2v9.2H2zm10.8 0H22v9.2h-9.2zM2 12.8h9.2V22H2zm10.8 0H22V22h-9.2z"
+                  />
+                </svg>
+                <span
+                  >Download for Windows<small>Windows x64 · GitHub</small></span
+                ></a
+              >
+            </div>
+            <div class="meta">
+              <a href="https://github.com/0xZKnw/mlxl3/releases"
+                >Release notes</a
+              ><span aria-hidden="true">·</span
+              ><a href="#requirements">System requirements</a>
+            </div>
+          </div>
+        </div>
+        <div class="bar wrap">
+          <a href="#tour"
+            ><svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3v17m-7-7 7 7 7-7" /></svg
+            >Explore Trellis</a
+          >
+          <div class="controls">
+            <button
+              id="motion"
+              hidden
+              aria-label="Pause animation"
+              title="Pause animation"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M8 5v14m8-14v14" />
+                <path d="M7 5 19 12 7 19Z" />
+              </svg>
+            </button>
+            <button
+              id="theme"
+              hidden
+              aria-label="Use light theme"
+              title="Use light theme"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path
+                  d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"
+                /></svg
+              ><svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M20 15A9 9 0 0 1 9 4a8.6 8.6 0 1 0 11 11Z" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </section>
+      <section id="tour" class="wrap" aria-labelledby="tour-title">
+        <h2 id="tour-title">Inside Trellis</h2>
+        <fieldset>
+          <legend class="sr">Explore the Mac app</legend>
+          <label
+            ><input type="radio" name="view" checked /><svg
+              viewBox="0 0 20 20"
+              aria-hidden="true"
+            >
+              <path
+                d="M5 2.5H15Q18 2.5 18 5.5V12Q18 15 15 15H9L4.5 18V15Q2 14.6 2 12V5.5Q2 2.5 5 2.5Z"
+                fill="currentColor"
+                fill-opacity=".1"
+              />
+              <path d="M6 6.3L8.6 8.8 6 11.3M11 11.3H14" /></svg
+            >Agent</label
+          >
+          <figure>
+            <a href="assets/chat.webp" aria-label="Enlarge Agent preview"
+              ><img
+                src="assets/chat.webp"
+                alt="A local coding conversation with a Rust snippet and a review of possible risks"
+                width="2240"
+                height="1464"
+                loading="lazy"
+            /></a>
+            <figcaption>
+              Give your agent a project folder. Ask it to trace a bug, explain a
+              function, or make a change you can review.
+            </figcaption>
+          </figure>
+          <label
+            ><input type="radio" name="view" /><svg
+              viewBox="0 0 20 20"
+              aria-hidden="true"
+            >
+              <path
+                d="M10 2L18.5 6 10 10 1.5 6Z"
+                fill="currentColor"
+                fill-opacity=".2"
+              />
+              <path d="M2 10L10 14 18 10M2 14L10 18 18 14" /></svg
+            >Models</label
+          >
+          <figure>
+            <a href="assets/models-hub.webp" aria-label="Enlarge Models preview"
+              ><img
+                src="assets/models-hub.webp"
+                alt="The model catalogue showing available formats and quantization options"
+                width="2240"
+                height="1464"
+                loading="lazy"
+            /></a>
+            <figcaption>
+              Browse Hugging Face inside Trellis or import a model you already
+              have. Check its size and format before loading it.
+            </figcaption>
+          </figure>
+          <label
+            ><input type="radio" name="view" /><svg
+              viewBox="0 0 20 20"
+              aria-hidden="true"
+            >
+              <rect x="2" y="2.5" width="16" height="15" rx="3" />
+              <path d="M2.5 14L6.5 10 10 13.5 14.5 9 18 12.5" />
+              <circle
+                cx="12"
+                cy="6.5"
+                r="1.5"
+                stroke="none"
+                fill="currentColor"
+              /></svg
+            >Images</label
+          >
+          <figure>
+            <a href="assets/svg-result.webp" aria-label="Enlarge Images preview"
+              ><img
+                src="assets/svg-result.webp"
+                alt="The original photo of a blue teapot beside the editable SVG result"
+                width="2240"
+                height="1464"
+                loading="lazy"
+            /></a>
+            <figcaption>
+              Turn a photo into an editable vector graphic. Preview the result
+              next to the original and export the SVG.
+            </figcaption>
+          </figure>
+          <label
+            ><input type="radio" name="view" /><svg
+              viewBox="0 0 20 20"
+              aria-hidden="true"
+            >
+              <rect x="2" y="2.5" width="16" height="6" rx="2" />
+              <rect x="2" y="11.5" width="16" height="6" rx="2" />
+              <path d="M5.5 5.5H6M5.5 14.5H6" stroke-width="2.2" /></svg
+            >Server</label
+          >
+          <figure>
+            <a
+              href="assets/server-online.webp"
+              aria-label="Enlarge Server preview"
+              ><img
+                src="assets/server-online.webp"
+                alt="Local server settings with the port and API endpoint"
+                width="2240"
+                height="1464"
+                loading="lazy"
+            /></a>
+            <figcaption>
+              Connect your editor or another app to a local model through an
+              OpenAI-compatible API.
+            </figcaption>
+          </figure>
+        </fieldset>
+        <p class="note">macOS preview · Demo data</p>
+      </section>
+      <section id="install" class="wrap" aria-labelledby="setup">
+        <div>
+          <h2 id="setup">Getting started</h2>
+          <a class="back" href="#download">Back to downloads ↑</a>
+        </div>
+        <div class="questions">
+          <details open>
+            <summary>What do I need to run Trellis?</summary>
+            <p id="requirements">
+              <strong>Mac</strong> · Apple Silicon and macOS 26.2 or later. Open
+              the DMG and drag Trellis Desktop into Applications. Check the
+              release notes for signing and first-launch instructions.
+            </p>
+            <p>
+              <strong>Windows</strong> · An x64 PC with a CUDA-capable NVIDIA
+              GPU. Run the setup executable. AMD support through WSL2 is
+              experimental.
+            </p>
+            <p>
+              Some installers use the original project name. Check the filenames
+              and SHA-256 hashes on the
+              <a href="https://github.com/0xZKnw/mlxl3/releases">release page</a
+              >.
+            </p>
+          </details>
+          <details>
+            <summary>How do I choose my first model?</summary>
+            <p>
+              Open Models and select Hugging Face. Start with a small EXL3 model
+              such as LFM3 1.7B. Leave memory for your operating system and
+              conversation history. Model weights download separately.
+            </p>
+            <p>
+              Windows supports EXL3. On Apple Silicon, Trellis also runs
+              compatible QTIP, GLQ, EXLR8 and FITQ checkpoints. See
+              <a
+                href="https://github.com/0xZKnw/mlxl3/blob/main/native/README.md#native-checkpoint-formats"
+                >supported formats</a
+              >.
+            </p>
+          </details>
+          <details>
+            <summary>What stays on my computer?</summary>
+            <p>
+              Models run locally and conversations are saved on your computer.
+              Downloads, updates, web browsing and connected tools can use the
+              network. Check your agent’s permissions before giving it access to
+              files or services.
+            </p>
+          </details>
+          <details>
+            <summary>Can I install from Terminal?</summary>
+            <p>
+              Use the <a href="#download">Mac download</a> for Trellis. The
+              Terminal installer follows the stable Mac channel and includes the
+              CLI. This can install an earlier app than the Desktop downloads
+              above.
+            </p>
+            <div class="command">
+              <code id="install-command"
+                >curl -fsSL https://mlxl3.0xzknw.tech/install.sh | bash</code
+              >
+              <button
+                type="button"
+                id="copy"
+                hidden
+                aria-label="Copy install command"
+                title="Copy install command"
+              >
+                <svg
+                  viewBox="0 0 20 20"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  aria-hidden="true"
+                >
+                  <rect x="7" y="7" width="9" height="10" rx="2" />
+                  <path
+                    d="M12 4.5V4a1.5 1.5 0 0 0-1.5-1.5h-6A1.5 1.5 0 0 0 3 4v7A1.5 1.5 0 0 0 4.5 12.5H5"
+                  />
+                </svg>
+              </button>
+            </div>
+            <p id="status" role="status"></p>
+          </details>
+        </div>
+      </section>
     </main>
-    <script type="module" src="main.js?v=7d0d1c71b1b3"></script>
-    <script type="module" src="aurora.js?v=dac353297031"></script>
+    <dialog aria-label="Trellis preview" closedby="any">
+      <form method="dialog">
+        <button type="button" aria-label="Previous preview" id="previous">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m15 6-6 6 6 6" />
+          </svg>
+        </button>
+        <span aria-live="polite"></span>
+        <button type="button" aria-label="Next preview" id="next">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m9 6 6 6-6 6" />
+          </svg>
+        </button>
+        <button type="button" id="zoom">Zoom in</button
+        ><button type="submit" aria-label="Close preview" autofocus>×</button>
+      </form>
+      <div
+        class="viewport"
+        tabindex="0"
+        role="region"
+        aria-label="App screenshot"
+      ></div>
+    </dialog>
+    <footer class="wrap">
+      <a class="brand" href="#top"
+        ><img
+          src="assets/trellis.png"
+          width="42"
+          height="42"
+          alt=""
+        />Trellis</a
+      >
+      <a href="https://github.com/0xZKnw/mlxl3/blob/main/LICENSE"
+        >Open source · GPL-3.0</a
+      >
+    </footer>
+    <script type="module" src="main.js?v=ca632a4b9087"></script>
+    <script type="module" src="aurora.js?v=477878cde22a"></script>
   </body>
 </html>

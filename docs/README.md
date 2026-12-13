@@ -1,4 +1,6 @@
-# MLXL3 documentation
+# Trellis and MLXL3 documentation
+
+[Switch to Trellis 3 on macOS](desktop/trellis-v3.md) · [Desktop release history](releases/desktop/README.md)
 
 An entry point for navigating the repository and its archives. Reports are
 organized by subject; their date, revision, and status matter more than their location.
