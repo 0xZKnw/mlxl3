@@ -12,7 +12,7 @@ use crate::aurora::{self, ATLAS_H, ATLAS_W, Look, Playback};
 pub const SLOT: u32 = 7;
 
 const SHADER: &str = r#"
-// mode 0: Graphite monochrome type in `tint`, masked to the lower half; 1: Aurora ASCII light.
+// mode 0: Graphite monochrome type in `tint`, masked to the lower half; 1: monochrome Aurora ASCII, 2: smooth Aurora.
 struct Params { cells: vec2<f32>, time: f32, opacity: f32, tint: vec3<f32>, mode: f32 }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var halo: texture_2d<f32>;
@@ -84,14 +84,17 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
     let glint = 0.5 + 0.5 * sin(18.0 * arc + 3.3 * p.x - 0.58 * t);
     let veil = 0.5 + 0.5 * cos(4.7 * p.x - 2.6 * p.y + 0.37 * t);
     let lum = 0.77 + 0.26 * ribbon + 0.12 * glint * glint + 0.05 * veil;
-    let emission = vec3<f32>(lum + 0.08 * ribbon * glint, lum, lum + 0.085 * (1.0 - ribbon) * veil);
+    let grey = min(dot(lamp.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * lum, lamp.a);
+    if (params.mode > 1.5) {
+        return vec4<f32>(encode(vec3<f32>(grey), lamp.a), lamp.a) * params.opacity;
+    }
     let intensity = textureSampleLevel(halo, smooth_, light_uv(center, t), 0.0).a;
     let wave = 0.5 + 0.5 * cos(10.5 * (center.y + 0.065 * sin(5.0 * center.x + 0.24 * t)) - 0.82 * t + 1.3 * center.x);
     let level = 6.0 * clamp(intensity * (0.65 + 0.60 * wave), 0.0, 1.0);
     let index = floor(level);
     let mark = mix(glyph(index, local), glyph(min(6.0, index + 1.0), local), smoothstep(0.32, 0.68, fract(level)));
     let alpha = lamp.a;
-    let color = min(lamp.rgb * emission, vec3<f32>(alpha));
+    let color = vec3<f32>(grey);
     let printed = mix(color, vec3<f32>(alpha), 0.45 * mark * smoothstep(0.25, 1.65, level));
     return vec4<f32>(encode(printed, alpha), alpha) * params.opacity;
 }
@@ -338,7 +341,7 @@ impl Engine {
 pub trait AuroraState {
     fn generating(&self) -> bool;
     fn look(&self) -> Look;
-    /// The view's opacity: Graphite 0.30 dark / 0.24 light; Aurora ASCII 0.58 / 0.33.
+    fn soft_light(&self) -> bool;
     fn aurora_opacity(&self) -> f32;
     /// Graphite's ink, sRGB-encoded.
     fn tint(&self) -> [f32; 3];
@@ -445,7 +448,11 @@ impl<S: AuroraState + 'static> Compositor<S> for Aurora {
         let (device, queue) = (f.device, f.queue);
         let engine = self.engine.as_mut().unwrap();
         engine.halo_for(device, queue, look, points);
-        let mode = if look == Look::AuroraAscii { 1.0 } else { 0.0 };
+        let mode = match look {
+            Look::GraphiteHome => 0.0,
+            Look::AuroraAscii if state.soft_light() => 2.0,
+            Look::AuroraAscii => 1.0,
+        };
         let mut params = [0u8; 32];
         for (i, v) in [
             cells[0], cells[1], 0.0, opacity, tint[0], tint[1], tint[2], mode,

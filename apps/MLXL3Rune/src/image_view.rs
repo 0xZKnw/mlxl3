@@ -187,27 +187,8 @@ fn nav_row(
     tab: Tab,
     p: &Palette,
 ) -> El {
-    let mut r = row_button(key.to_string(), p, selected, 7.0)
-        .w_full()
-        .label(title.to_string())
-        .checked(selected)
-        .h(28.0)
-        .pl(9.0)
-        .pr(10.0)
-        .gap(9.0)
-        .on_press(move |s: &mut State| s.image_tab(tab))
-        .child(el().w(18.0).center().child(glyph(
-            c,
-            13.0,
-            if selected { p.ink } else { p.quiet() },
-        )))
-        .child(
-            text(title.to_string())
-                .font(style(13.0, if selected { 500.0 } else { 400.0 }))
-                .color(if selected { p.ink } else { p.secondary() })
-                .grow(1.0)
-                .truncate(),
-        );
+    let mut r = crate::view::nav_row(key.to_string(), c, title, selected, p)
+        .on_press(move |s: &mut State| s.image_tab(tab));
     if busy {
         r = r.child(digits(text("…").font(style(11.0, 400.0)).color(p.quiet())))
     }

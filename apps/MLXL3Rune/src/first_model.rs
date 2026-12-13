@@ -4,7 +4,7 @@ use crate::{
     State,
     i18n::{l, ls},
     models::{self, Tab},
-    view::{Palette, row_button, style},
+    view::{Palette, glyph, icon, row_button, style},
 };
 use rune::{El, col, row, text};
 
@@ -100,8 +100,9 @@ pub fn welcome(p: &Palette) -> El {
                 .h(68.)
                 .px(16.)
                 .gap(10.)
-                .fill(p.composer)
-                .border(1., p.edge())
+                .fill(p.signal().alpha(0.08))
+                .hover_fill(p.signal().alpha(0.13))
+                .child(glyph(icon::CHIP, 17., p.signal()))
                 .child(
                     col()
                         .grow(1.)
@@ -116,10 +117,11 @@ pub fn welcome(p: &Palette) -> El {
                         ),
                 )
                 .child(
-                    text(l("Voir la fiche  ›", "View model  ›"))
+                    text(l("Voir la fiche", "View model"))
                         .font(style(13., 500.))
-                        .color(p.ink),
+                        .color(p.signal()),
                 )
+                .child(glyph(icon::RIGHT, 11., p.signal()))
                 .on_press(move |s: &mut State| details(s, id, revision)),
         )
 }

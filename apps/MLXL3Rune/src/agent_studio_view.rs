@@ -537,7 +537,7 @@ fn document(s: &State, p: &Palette) -> El {
                 .h(28.0)
                 .px(10.0)
                 .gap(6.0)
-                .child(glyph(c, 11.5, if on { p.ink } else { p.secondary() }))
+                .child(glyph(c, 12.5, if on { p.signal() } else { p.secondary() }))
                 .child(
                     text(t.title().to_string())
                         .font(style(12.5, if on { 500.0 } else { 400.0 }))

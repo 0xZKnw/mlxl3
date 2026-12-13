@@ -3,7 +3,7 @@ use crate::{
     Page, State,
     i18n::l,
     settings,
-    view::{Palette, row_button, style},
+    view::{Palette, glyph, icon, row_button, style},
 };
 use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, row, text, text_input};
 
@@ -19,6 +19,10 @@ enum Target {
     Lab,
     New,
     Mcp,
+    Projects,
+    Decision,
+    Server,
+    Image,
 }
 struct Hit(&'static str, String, Target, Option<Snippet>);
 struct Snippet {
@@ -115,30 +119,47 @@ fn matches(s: &State) -> Vec<Hit> {
     if !raw.is_empty() && q.is_empty() {
         return vec![];
     }
-    let mut hits = vec![];
     if q.is_empty() && s.quick_find.is_none() {
-        return hits;
+        return vec![];
     }
-    let has = |v: &str| q.is_empty() || fold(v).contains(&q);
+    // A command sharing a message's text must not displace passage navigation.
+    let mut hits = if q.is_empty() {
+        vec![]
+    } else {
+        workspace_hits(s, &q)
+    };
     for (name, action) in [
         (l("Nouvelle tâche", "New task"), Target::New),
         (l("Modèles", "Models"), Target::Models),
         (l("Réglages", "Settings"), Target::Settings),
         (l("Laboratoire", "Lab"), Target::Lab),
+        (
+            l("Projets et profils", "Projects and profiles"),
+            Target::Projects,
+        ),
+        (l("Décision", "Decision"), Target::Decision),
+        (l("Serveur local", "Local server"), Target::Server),
         (l("Serveurs MCP", "MCP servers"), Target::Mcp),
+        (l("Générer une image", "Generate an image"), Target::Image),
     ] {
-        if has(name) {
+        if matches!(action, Target::Image) && !s.image.supported {
+            continue;
+        }
+        if hits.len() < MAX_HITS && (q.is_empty() || fold(name).contains(&q)) {
             hits.push(Hit(l("Commandes", "Commands"), name.into(), action, None))
         }
     }
-    if q.is_empty() {
-        return hits;
-    }
+    hits
+}
+
+fn workspace_hits(s: &State, q: &str) -> Vec<Hit> {
+    let mut hits = vec![];
+    let has = |v: &str| fold(v).contains(q);
     let projects = s.projects();
     let located = |title: &str, project: Option<&str>| {
         projects
             .iter()
-            .find(|(id, _)| Some(id.as_str()) == project)
+            .find(|(id, _)| project.is_some_and(|p| id.eq_ignore_ascii_case(p)))
             .map_or_else(|| title.to_owned(), |(_, p)| format!("{title}  ·  {p}"))
     };
     for (id, name) in projects.iter().filter(|(_, name)| has(name)).cloned() {
@@ -177,7 +198,7 @@ fn matches(s: &State) -> Vec<Hit> {
             continue;
         };
         let body = doc["text"].as_str().unwrap_or_default();
-        let found = passages(body, &q, MAX_HITS - hits.len());
+        let found = passages(body, q, MAX_HITS - hits.len());
         let title = located(name, doc["projectID"].as_str());
         if found.is_empty() && has(name) {
             hits.push(Hit(
@@ -215,7 +236,7 @@ fn matches(s: &State) -> Vec<Hit> {
         let title = located(&c.title, c.project_id.as_deref());
         let count = hits.len();
         for m in &c.messages {
-            if let Some(range) = passages(&m.content, &q, 1).pop() {
+            if let Some(range) = passages(&m.content, q, 1).pop() {
                 hits.push(Hit(
                     l("Messages", "Messages"),
                     title.clone(),
@@ -236,10 +257,28 @@ fn matches(s: &State) -> Vec<Hit> {
             ))
         }
     }
+
     hits
 }
 
 impl Target {
+    fn mark(&self) -> char {
+        match self {
+            Self::New => icon::NEW,
+            Self::Models | Self::Model(_) => icon::MODELS,
+            Self::Settings => icon::SETTINGS,
+            Self::Lab => icon::DIAL,
+            Self::Mcp => icon::TOOLS,
+            Self::Projects | Self::Project(_) => icon::FOLDER,
+            Self::Decision => icon::DECISION,
+            Self::Server => icon::SERVER,
+            Self::Image => icon::IMAGE,
+            Self::Task(..) => icon::AGENT,
+            Self::Memory(_) => icon::REMEMBER,
+            Self::Document(..) => '\u{EA7B}',
+        }
+    }
+
     fn open(&self, s: &mut State, tx: &mut Tx) {
         if blocked(s) {
             return;
@@ -294,7 +333,14 @@ impl Target {
                 s.page = Page::Settings;
             }
             Self::Model(name) => s.choose_model(name),
-            Self::New => s.new_chat(),
+            Self::New => {
+                s.new_chat();
+                tx.focus("composer", false);
+            }
+            Self::Projects => s.page = Page::Projects,
+            Self::Decision => s.select_mode(Page::Decision),
+            Self::Server => s.select_mode(Page::Server),
+            Self::Image => s.open_images(),
             Self::Settings => s.page = Page::Settings,
             Self::Models => s.open_models(),
             Self::Lab => s.lab_open(),
@@ -328,8 +374,8 @@ pub fn results(s: &State, p: &Palette) -> El {
             );
             last = category;
         }
-        let height = if detail.is_some() { 50. } else { 30. };
-        let mut content = col().w_full().gap(3.).child(
+        let height = if detail.is_some() { 54. } else { 34. };
+        let mut content = col().grow(1.).shrink().min_w(0.).gap(3.).child(
             text(name.clone())
                 .font(style(13., 450.))
                 .color(p.ink)
@@ -352,6 +398,13 @@ pub fn results(s: &State, p: &Palette) -> El {
                 .px(9.)
                 .center_y()
                 .disabled(blocked(s))
+                .checked(at == i)
+                .gap(10.)
+                .child(glyph(
+                    target.mark(),
+                    13.,
+                    if at == i { p.signal() } else { p.secondary() },
+                ))
                 .child(content)
                 .on_press(move |s: &mut State, tx: &mut Tx| target.open(s, tx)),
         );
@@ -369,10 +422,14 @@ pub fn results(s: &State, p: &Palette) -> El {
     }
     if last.is_empty() {
         list = list.child(
-            text(l("Aucun résultat", "No results"))
-                .font(style(12., 400.))
-                .color(p.quiet())
-                .padding(10.),
+            text(l(
+                "Aucun résultat. Essayez un autre terme.",
+                "No results. Try a different term.",
+            ))
+            .wrap()
+            .font(style(12., 400.))
+            .color(p.quiet())
+            .padding(10.),
         )
     }
     list
@@ -418,7 +475,6 @@ pub fn navigate(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn dialog(s: &State, edit: &TextEdit, p: &Palette) -> El {
-    use crate::view::{glyph, icon};
     let label = l("Rechercher partout", "Search everywhere");
     let hint = if s.studio.as_ref().is_some_and(|st| st.dirty() || st.busy) {
         l(
@@ -473,12 +529,14 @@ pub fn dialog(s: &State, edit: &TextEdit, p: &Palette) -> El {
         );
     let panel = col()
         .w_full()
-        .max_w(548.)
-        .max_h(404.)
-        .radius(15.)
-        .fill(p.canvas)
+        .max_w(600.)
+        .max_h(438.)
+        .radius(16.)
+        .fill(p.composer)
         .border(1., p.edge())
+        .shadow(12., 32., rune::Color::BLACK.alpha(0.20))
         .child(query)
+        .child(rune::el().w_full().h(1.).fill(p.edge()))
         .child(
             col()
                 .w_full()
@@ -492,6 +550,7 @@ pub fn dialog(s: &State, edit: &TextEdit, p: &Palette) -> El {
                 })
                 .child(results(s, p)),
         )
+        .child(rune::el().w_full().h(1.).fill(p.edge()))
         .child(
             text(hint)
                 .font(style(12., 400.))
@@ -500,6 +559,11 @@ pub fn dialog(s: &State, edit: &TextEdit, p: &Palette) -> El {
         );
     col()
         .key("quick-find")
+        .transition(rune::Transition::opacity())
+        .transition_motion(
+            rune::Curve::tween(0.14, rune::Easing::EASE_OUT),
+            rune::Curve::tween(0.10, rune::Easing::EASE_OUT),
+        )
         .role("dialog")
         .label(label)
         .modal(false, close)
@@ -524,6 +588,22 @@ pub fn dialog(s: &State, edit: &TextEdit, p: &Palette) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn commands_follow_content_and_share_the_limit() {
+        let mut s = State::default();
+        s.search = TextEdit::new("decision");
+        for n in 0..=MAX_HITS + 1 {
+            let hits = matches(&s);
+            assert_eq!(hits.len(), (n + 1).min(MAX_HITS));
+            assert!(hits.iter().take(n).all(|h| matches!(h.2, Target::Task(..))));
+            if n < MAX_HITS {
+                assert!(matches!(hits[n].2, Target::Decision));
+            }
+            s.ws.conversations
+                .push(crate::store::Conversation::new("Décision"));
+        }
+    }
+
     #[test]
     fn search_across_projects_routes_without_overwriting_drafts() {
         let mut s = State::default();

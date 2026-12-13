@@ -33,7 +33,7 @@ pub fn set_appearance(prefs: &crate::prefs::Prefs) {
         &crate::prefs::normalized_hex(Some(&prefs.custom_accent)),
         16,
     )
-    .unwrap_or(0xBBA4F3);
+    .unwrap_or(0x808080);
     ACCENT.store(
         ((prefs.accent.index() as u32) << 24) | custom,
         Ordering::Relaxed,
@@ -66,8 +66,15 @@ pub(crate) fn message_style(size: f32, weight: f32) -> TextStyle {
     TextStyle::new(size, weight).family(Family::Named(family))
 }
 
-/// Design tokens of the Mac app (`Theme.swift`): Graphite takes warm neutrals from the logo's
-/// off-white; Aurora ASCII keeps the 2.0 greys.
+// Shared with the native texture layer to avoid seams at the window edges.
+pub fn graphite_canvas(dark: bool) -> u32 {
+    if dark { 0x1C1C1B } else { 0xFCFBF9 }
+}
+pub fn graphite_ink(dark: bool) -> u32 {
+    if dark { 0xF2F1EE } else { 0x21211F }
+}
+
+/// Graphite uses neutral surfaces. Aurora ASCII keeps the 2.0 greys.
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub canvas: Color,
@@ -111,7 +118,10 @@ pub fn palette(dark: bool, look: Look) -> Palette {
     use crate::prefs::Choice;
     let mut p = base_palette(dark, look);
     let a = ACCENT.load(Ordering::Relaxed);
-    let accent = crate::prefs::Accent::ALL[((a >> 24) as usize).min(4)];
+    let accent = crate::prefs::Accent::ALL
+        .get((a >> 24) as usize)
+        .copied()
+        .unwrap_or(crate::prefs::Accent::Neutral);
     p.tint =
         crate::prefs::accent_color(accent, &format!("{:06X}", a & 0xFF_FFFF), dark, p.accent());
     p
@@ -120,27 +130,27 @@ pub fn palette(dark: bool, look: Look) -> Palette {
 fn base_palette(dark: bool, look: Look) -> Palette {
     match (look, dark) {
         (Look::GraphiteHome, true) => Palette {
-            canvas: rgb(0x1B1A19),
-            sidebar: rgb(0x151413),
-            composer: rgb(0x252321),
-            ink: rgb(0xEAE6DF),
+            canvas: rgb(graphite_canvas(dark)),
+            sidebar: rgb(0x151514),
+            composer: rgb(0x262625),
+            ink: rgb(graphite_ink(dark)),
             on_accent: rgb(0x161514),
-            contrast: rgb(0xF4EFE7),
-            quiet: 0.56,
-            secondary: 0.72,
+            contrast: rgb(0xFAF9F6),
+            quiet: 0.63,
+            secondary: 0.78,
             live: rgb(0xE3A25F),
             graphite: true,
             dark,
             tint: Color::TRANSPARENT,
         },
         (Look::GraphiteHome, false) => Palette {
-            canvas: rgb(0xF9F8F6),
-            sidebar: rgb(0xF1EFEC),
+            canvas: rgb(graphite_canvas(dark)),
+            sidebar: rgb(0xF2F1EE),
             composer: rgb(0xFFFFFF),
-            ink: rgb(0x1C1B19),
+            ink: rgb(graphite_ink(dark)),
             on_accent: rgb(0xFFFFFF),
-            contrast: rgb(0x1A1816),
-            quiet: 0.62,
+            contrast: rgb(0x191917),
+            quiet: 0.66,
             secondary: 0.74,
             live: rgb(0xB4661C),
             graphite: true,
@@ -182,8 +192,24 @@ impl Palette {
     pub fn c(&self, a: f32) -> Color {
         self.contrast.alpha(a)
     }
+    pub(crate) fn surface(&self) -> Color {
+        if self.graphite {
+            self.composer
+        } else {
+            self.panel()
+        }
+    }
     pub(crate) fn panel(&self) -> Color {
         self.c(if self.graphite { 0.04 } else { 0.035 })
+    }
+    // A custom accent can be white on light or black on dark.
+    pub(crate) fn signal(&self) -> Color {
+        let y = self.tint.luminance();
+        if (self.dark && y < 0.30) || (!self.dark && y > 0.14) {
+            self.ink
+        } else {
+            self.tint
+        }
     }
     pub(crate) fn edge(&self) -> Color {
         self.c(0.085)
@@ -328,14 +354,15 @@ pub(crate) fn glyph(c: char, size: f32, color: Color) -> El {
 
 /// `StudioRowStyle`: hover 4.5 %, selected 8.5 % (Graphite) / 7.5 %, pressed 11 %.
 pub(crate) fn row_button(key: String, p: &Palette, selected: bool, radius: f32) -> El {
-    let on = p.c(if p.graphite { 0.085 } else { 0.075 });
+    let on = p.signal().alpha(if p.dark { 0.10 } else { 0.08 });
     let b = row()
         .key(key)
         .role("button")
         .focusable(true)
         .center_y()
         .radius(radius)
-        .hover_fill(p.c(0.045))
+        .focus_ring(2., -2., p.signal())
+        .hover_fill(p.c(0.065))
         .press_fill(p.c(0.11));
     if selected {
         b.fill(on).hover_fill(on)
@@ -354,6 +381,8 @@ fn control(key: &str, label: &str, c: char, size: f32, p: &Palette) -> El {
         .size(30.0, 30.0)
         .radius(8.0)
         .center()
+        .focus_ring(2., -1., p.signal())
+        .press_scale(0.94)
         .hover_fill(p.c(0.075))
         .press_fill(p.c(0.11))
         .child(glyph(c, size, p.secondary()))
@@ -388,9 +417,10 @@ fn window_contents(s: &State, cx: &mut Cx<State>) -> El {
     let p = palette(dark, s.look());
     // The Graphite home leaves the canvas to the native texture layer under Rune's (F5); Minimal
     // has no texture.
-    let native_home = s.prefs.style == crate::prefs::Style::Graphite
-        && s.on_home()
-        && crate::home_layer::available();
+    let motion = !cx.system_reduced_motion();
+    let aurora = motion && !s.prefs.style.is_graphite();
+    let texture = motion && s.prefs.style == crate::prefs::Style::Graphite;
+    let native_home = texture && s.on_home() && crate::home_layer::available();
     let mut root = el().key("root").w_full().h_full();
     if !native_home {
         root = root.fill(p.canvas)
@@ -404,7 +434,7 @@ fn window_contents(s: &State, cx: &mut Cx<State>) -> El {
         return root.child(crate::benchmark::view(card));
     }
     if s.page == Page::Lab {
-        if s.prefs.style == crate::prefs::Style::AuroraAscii {
+        if aurora {
             root = root.child(
                 rune::effect(SLOT)
                     .key("aurora")
@@ -416,7 +446,7 @@ fn window_contents(s: &State, cx: &mut Cx<State>) -> El {
         return root.child(crate::lab_view::window(s, &p));
     }
     if s.page == Page::Projects {
-        if s.prefs.style == crate::prefs::Style::AuroraAscii {
+        if aurora {
             root = root.child(
                 rune::effect(SLOT)
                     .key("aurora")
@@ -428,7 +458,7 @@ fn window_contents(s: &State, cx: &mut Cx<State>) -> El {
         return root.child(crate::projects_view::window(s, &p));
     }
     if s.page == Page::Mcp {
-        if s.prefs.style == crate::prefs::Style::AuroraAscii {
+        if aurora {
             root = root.child(
                 rune::effect(SLOT)
                     .key("aurora")
@@ -449,7 +479,7 @@ fn window_contents(s: &State, cx: &mut Cx<State>) -> El {
     }
     // Images covers the window too (`ImageGenerationView`), over the Aurora when it is on.
     if s.page == Page::Image {
-        if s.prefs.style == crate::prefs::Style::AuroraAscii {
+        if aurora {
             root = root.child(
                 rune::effect(SLOT)
                     .key("aurora")
@@ -462,7 +492,7 @@ fn window_contents(s: &State, cx: &mut Cx<State>) -> El {
     }
     // Agent Studio covers the window, over the Aurora (`studioDocument`'s overlay).
     if s.studio.is_some() {
-        if s.prefs.style == crate::prefs::Style::AuroraAscii {
+        if aurora {
             root = root.child(
                 rune::effect(SLOT)
                     .key("aurora")
@@ -478,8 +508,7 @@ fn window_contents(s: &State, cx: &mut Cx<State>) -> El {
         return root;
     }
     // Aurora ASCII lights every view from behind; Graphite prints its texture on the home screen only.
-    // (The soft Aurora's coloured light is not ported: that style draws no light yet.)
-    if s.prefs.style == crate::prefs::Style::AuroraAscii {
+    if aurora {
         root = root.child(
             rune::effect(SLOT)
                 .key("aurora")
@@ -498,10 +527,18 @@ fn window_contents(s: &State, cx: &mut Cx<State>) -> El {
                 .fill(p.edge().alpha(if p.graphite { 0.085 * 0.7 } else { 0.085 })),
         );
     }
-    window = window.child(workspace(s, &p));
     // The inspector sits beside the conversation from 1280 pt wide, over it below.
-    let narrow = cx.window_size().0 < 1280.0;
+    let width = cx.window_size().0;
+    let narrow = width < 1280.0;
     let inspecting = s.inspector && s.page == Page::Agent;
+    let sidebar = if s.sidebar {
+        crate::settings::sidebar_width(s) as u32
+    } else {
+        0
+    };
+    let compact = s.page == Page::Agent
+        && crate::guidance::compact_toolbar(width as u32, sidebar, inspecting && !narrow);
+    window = window.child(workspace(s, &p, compact, texture));
     if inspecting && !narrow {
         window = window.child(
             el().h_full()
@@ -564,7 +601,7 @@ const MODES: [(&str, &str, char, Page); 3] = [
     ("Serveur", "Server", icon::SERVER, Page::Server),
 ];
 
-fn nav_row(key: String, c: char, title: &str, selected: bool, p: &Palette) -> El {
+pub(crate) fn nav_row(key: String, c: char, title: &str, selected: bool, p: &Palette) -> El {
     row_button(key, p, selected, 7.0)
         .w_full()
         .label(title.to_string())
@@ -576,12 +613,14 @@ fn nav_row(key: String, c: char, title: &str, selected: bool, p: &Palette) -> El
         .child(el().w(18.0).center().child(glyph(
             c,
             13.0,
-            if selected { p.ink } else { p.quiet() },
+            if selected { p.signal() } else { p.secondary() },
         )))
         .child(
             text(title.to_string())
                 .font(style(13.0, if selected { 500.0 } else { 400.0 }))
-                .color(if selected { p.ink } else { p.secondary() }),
+                .color(if selected { p.ink } else { p.secondary() })
+                .grow(1.)
+                .truncate(),
         )
 }
 
@@ -868,12 +907,26 @@ fn task_menu_at(id: String, anchor: String) -> impl Fn(&mut State, &mut Tx) + 's
 }
 
 /// `SidebarConversationItem`: the title fades out at the edge; an untouched draft recedes.
-fn conversation_row(id: String, title: &str, empty: bool, on: bool, live: bool, p: &Palette) -> El {
+fn conversation_row(
+    id: String,
+    title: &str,
+    empty: bool,
+    on: bool,
+    live: bool,
+    draft: bool,
+    p: &Palette,
+) -> El {
     let sel_id = id.clone();
     let shown = if empty && (title == "Nouvelle conversation" || title == "New conversation") {
         l("Nouvelle tâche", "New task").to_string()
     } else {
         title.to_string()
+    };
+    let draft_label = l("Brouillon", "Draft");
+    let label = if draft {
+        format!("{shown} · {draft_label}")
+    } else {
+        shown.clone()
     };
     let more_key = format!("more-{id}");
     let more = el()
@@ -889,8 +942,9 @@ fn conversation_row(id: String, title: &str, empty: bool, on: bool, live: bool, 
         .on_press(task_menu_at(id.clone(), more_key));
     let mut r = row_button(format!("conversation-{id}"), p, on, 7.0)
         .w_full()
-        .label(shown.clone())
-        .help(title.to_string())
+        .label(label.clone())
+        .checked(on)
+        .help(label)
         .h(31.0)
         .pl(10.0)
         .pr(4.0)
@@ -914,6 +968,13 @@ fn conversation_row(id: String, title: &str, empty: bool, on: bool, live: bool, 
     if live {
         r = r.child(el().size(6.0, 6.0).radius(3.0).fill(p.live))
     }
+    if draft {
+        r = r.child(
+            glyph(icon::EDIT, 11.0, p.secondary())
+                .label(draft_label)
+                .help(draft_label),
+        );
+    }
     r.child(more)
 }
 
@@ -922,7 +983,11 @@ fn scope_menu(s: &State, p: &Palette) -> El {
     let project = s
         .project
         .as_ref()
-        .and_then(|id| s.projects().into_iter().find(|(pid, _)| pid == id))
+        .and_then(|id| {
+            s.projects()
+                .into_iter()
+                .find(|(pid, _)| pid.eq_ignore_ascii_case(id))
+        })
         .map(|(_, n)| n);
     let title = project
         .clone()
@@ -958,8 +1023,11 @@ fn scope_menu(s: &State, p: &Palette) -> El {
         );
         for (id, name) in s.projects() {
             menu = menu.item(
-                PopupItem::new(format!("p:{id}"), name)
-                    .checked(s.project.as_deref() == Some(id.as_str())),
+                PopupItem::new(format!("p:{id}"), name).checked(
+                    s.project
+                        .as_ref()
+                        .is_some_and(|p| id.eq_ignore_ascii_case(p)),
+                ),
             );
         }
         menu = menu.separator().item(PopupItem::new(
@@ -991,12 +1059,12 @@ fn sidebar(s: &State, p: &Palette) -> El {
         .h(35.0)
         .px(11.0)
         .gap(9.0)
-        .fill(p.c(0.075))
-        .border(0.5, p.edge())
+        .fill(p.composer)
+        .border(1., p.edge())
         .hover_fill(p.c(0.115))
         .label(l("Nouvelle tâche", "New task"))
         .help(l("Nouvelle tâche · ⌘N", "New task · ⌘N"))
-        .child(glyph(icon::NEW, 13.0, p.ink))
+        .child(glyph(icon::NEW, 14.0, p.signal()))
         .child(
             text(l("Nouvelle tâche", "New task"))
                 .font(style(13.0, 500.0))
@@ -1057,7 +1125,7 @@ fn sidebar(s: &State, p: &Palette) -> El {
             nav_row(format!("mode-{i}"), c, title, s.page == page, p)
                 .disabled(s.generating())
                 .help(format!("{title} · ⌘{}", i + 1))
-                .on_press(move |s: &mut State| s.page = page),
+                .on_press(move |s: &mut State| s.select_mode(page)),
         );
     }
     // Images open their own page, where the hardware runs the model.
@@ -1211,18 +1279,36 @@ fn sidebar(s: &State, p: &Palette) -> El {
                                 && s.page == Page::Agent;
                             let live = s.active.as_ref().is_some_and(|a| a.conversation == c.id);
                             let empty = c.messages.is_empty();
+                            let draft = !on
+                                && (!s.draft_text(&c.id).trim().is_empty()
+                                    || s.attach
+                                        .drafts
+                                        .get(&c.id)
+                                        .is_some_and(|items| !items.is_empty()));
                             memo(
                                 format!("conversation-{}", c.id),
                                 (
                                     on,
                                     live,
+                                    draft,
                                     empty,
                                     &c.title,
                                     p.dark,
                                     p.graphite,
+                                    ACCENT.load(Ordering::Relaxed),
                                     crate::i18n::french(),
                                 ),
-                                || conversation_row(c.id.clone(), &c.title, empty, on, live, &p),
+                                || {
+                                    conversation_row(
+                                        c.id.clone(),
+                                        &c.title,
+                                        empty,
+                                        on,
+                                        live,
+                                        draft,
+                                        &p,
+                                    )
+                                },
                             )
                         }
                         None => el(),
@@ -1233,7 +1319,7 @@ fn sidebar(s: &State, p: &Palette) -> El {
     let mut bar = col()
         .key("sidebar")
         .role("navigation")
-        .label("Sidebar")
+        .label(l("Navigation", "Navigation"))
         .w(crate::settings::sidebar_width(s))
         .h_full()
         .min_h(0.0);
@@ -1278,6 +1364,12 @@ fn sidebar(s: &State, p: &Palette) -> El {
                 })
                 .scroll_edge_fade(14.0)
                 .child(list),
+        )
+        .child(
+            row()
+                .w_full()
+                .px(16.)
+                .child(el().w_full().h(1.).fill(p.edge())),
         )
         .child(footer)
 }
@@ -1494,7 +1586,7 @@ fn folder_menu(s: &State, p: &Palette) -> El {
         })
 }
 
-fn toolbar(s: &State, p: &Palette) -> El {
+fn toolbar(s: &State, p: &Palette, compact: bool) -> El {
     let title = match s.page {
         Page::Agent => s
             .conversation()
@@ -1507,9 +1599,9 @@ fn toolbar(s: &State, p: &Palette) -> El {
         .role("toolbar")
         .label("Conversation")
         .w_full()
-        .pl(if s.sidebar { 22.0 } else { 86.0 })
-        .pr(18.0)
-        .py(14.0)
+        .pl(if s.sidebar { 16.0 } else { 86.0 })
+        .pr(16.0)
+        .py(12.0)
         .gap(7.0)
         .center_y()
         .window_drag()
@@ -1529,6 +1621,7 @@ fn toolbar(s: &State, p: &Palette) -> El {
             .on_press(|s: &mut State| s.sidebar = !s.sidebar),
         );
     let caption = text(title.clone())
+        .key("workspace-title")
         .help(title)
         .font(style(13.0, 500.0))
         .color(p.ink);
@@ -1563,7 +1656,7 @@ fn toolbar(s: &State, p: &Palette) -> El {
     }
     let mut controls = row().gap(3.0).center_y();
     if s.page != Page::Decision {
-        if s.has_chat_model() {
+        if s.has_chat_model() && !compact {
             for c in crate::accel_view::toolbar_controls(s, p) {
                 controls = controls.child(c)
             }
@@ -1655,7 +1748,7 @@ fn composer(s: &State, p: &Palette) -> El {
         )
         .color(p.ink)
         .w_full()
-        .min_h(if home { 78.0 } else { 44.0 })
+        .min_h(if home { 88.0 } else { 48.0 })
         .px(20.0)
         .pt(18.0)
         .pb(8.0)
@@ -1687,7 +1780,13 @@ fn composer(s: &State, p: &Palette) -> El {
         .size(34.0, 34.0)
         .radius(17.0)
         .center()
-        .fill(p.ink)
+        .fill(if disabled || generating {
+            p.ink
+        } else {
+            p.signal()
+        })
+        .focus_ring(2., 2., p.signal())
+        .press_scale(0.93)
         .hover_fill(p.contrast)
         .shadow(2.0, 4.0, Color::BLACK.alpha(0.18))
         .on_press(|s: &mut State, tx: &mut Tx| {
@@ -1715,12 +1814,12 @@ fn composer(s: &State, p: &Palette) -> El {
         .role("button")
         .focusable(true)
         .label(l("Fichiers et outils", "Files and tools"))
-        .h(28.0)
+        .h(30.0)
         .px(9.0)
-        .gap(5.0)
+        .gap(6.0)
         .center_y()
-        .radius(14.0)
-        .fill(p.panel())
+        .radius(8.0)
+        .focus_ring(2., -1., p.signal())
         .hover_fill(p.c(0.075))
         .child(glyph(icon::TOOLS, 11.0, p.secondary()))
         .child(
@@ -1781,8 +1880,8 @@ fn composer(s: &State, p: &Palette) -> El {
         14.0,
         p,
     )
-    .radius(15.0)
-    .border(1.0, p.c(0.13))
+    .radius(8.0)
+    .fill(p.panel())
     .disabled(!s.can_import_files())
     .on_press(|s: &mut State| s.choose_chat_files());
     let mut footer = row()
@@ -1811,12 +1910,14 @@ fn composer(s: &State, p: &Palette) -> El {
         .key("composer-card")
         .w_full()
         .max_w(s.prefs.reading_width.composer_maximum())
-        .radius(if home { 23.0 } else { 20.0 })
+        .radius(if home { 16.0 } else { 14.0 })
+        .focus_ring_for("composer", 1.5, 0., p.signal().alpha(0.75))
+        .focus_ring_always()
         .fill(p.composer)
         .border(
             if targeted { 2.0 } else { 1.0 },
             if targeted {
-                p.accent()
+                p.signal()
             } else {
                 p.c(if p.dark { 0.14 } else { 0.11 })
             },
@@ -2939,13 +3040,74 @@ fn trellis_mark(dark: bool) -> El {
             .key("trellis-mark")
             .role("img")
             .label("Trellis")
-            .size(82.0, 82.0)
+            .size(46.0, 46.0)
             .pixels_fit(px, rune::SurfaceFit::Fit),
         None => el(),
     }
 }
 
-fn welcome(s: &State, p: &Palette) -> El {
+fn resume_row(s: &State, p: &Palette) -> Option<El> {
+    if !s.pending_attachments().is_empty()
+        || s.attachment_error().is_some()
+        || s.agent_folder().is_some()
+        || s.server_holds_model()
+        || s.generating()
+        || !s.search.text.trim().is_empty()
+    {
+        return None;
+    }
+    let task = s.latest_task(true)?;
+    let id = task.id.clone();
+    let title = task.title.trim();
+    if title.is_empty() {
+        return None;
+    }
+    let label = l("Reprendre", "Resume");
+    Some(
+        row()
+            .w_full()
+            .max_w(s.prefs.reading_width.composer_maximum())
+            .pt(22.)
+            .center_y()
+            .gap(6.)
+            .child(
+                row_button("resume-task".into(), p, false, 8.)
+                    .label(format!("{label} · {title}"))
+                    .help(title.to_owned())
+                    .h(36.)
+                    .px(8.)
+                    .gap(9.)
+                    .grow(1.)
+                    .shrink()
+                    .child(glyph('\u{EA82}', 13., p.secondary()))
+                    .child(text(label).font(style(12.5, 500.)).color(p.secondary()))
+                    .child(
+                        text(title.to_owned())
+                            .font(style(13., 500.))
+                            .color(p.ink)
+                            .truncate()
+                            .shrink(),
+                    )
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        s.select(id.clone());
+                        tx.focus("composer", false);
+                    }),
+            )
+            .child(
+                row_button("home-find".into(), p, false, 8.)
+                    .h(36.)
+                    .px(8.)
+                    .gap(7.)
+                    .label(l("Rechercher partout", "Search everywhere"))
+                    .help(l("Rechercher partout · ⌘K", "Search everywhere · ⌘K"))
+                    .child(glyph(icon::SEARCH, 12., p.secondary()))
+                    .child(text("⌘K").font(style(12., 500.)).color(p.secondary()))
+                    .on_press(crate::search::open),
+            ),
+    )
+}
+
+fn welcome(s: &State, p: &Palette, texture: bool) -> El {
     let starter = s.ws.conversations.is_empty()
         && s.chat_models().next().is_none()
         && s.pending_attachments().is_empty()
@@ -3011,33 +3173,44 @@ fn welcome(s: &State, p: &Palette) -> El {
     };
     let mut content = col()
         .w_full()
-        .max_w(748.0)
-        .px(30.0)
-        .pt(14.0)
-        .pb(64.0)
+        .max_w(784.0)
+        .px(32.0)
+        .pt(12.0)
+        .pb(48.0)
         .items_center();
-    if s.pending_attachments().is_empty() && s.attachment_error().is_none() {
-        content = content.child(trellis_mark(p.dark));
-    }
     let heading = if starter {
         l("Bienvenue dans Trellis", "Welcome to Trellis")
     } else {
         l("Sur quoi travaille-t-on ?", "What are we working on?")
     };
+    let mut intro = row()
+        .w_full()
+        .max_w(s.prefs.reading_width.composer_maximum())
+        .gap(14.)
+        .center_y()
+        .pb(20.);
+    if s.pending_attachments().is_empty() && s.attachment_error().is_none() {
+        intro = intro.child(trellis_mark(p.dark));
+    }
     content = content.child(
-        text(heading)
-            .font(style(if starter { 30. } else { 34. }, 500.0).tracking(-1.1))
-            .color(p.ink)
-            .role("heading")
-            .pt(6.)
-            .pb(if starter { 20. } else { 30. }),
+        intro.child(
+            text(heading)
+                .font(style(30., 500.0).tracking(-0.85))
+                .color(p.ink)
+                .role("heading")
+                .shrink()
+                .wrap(),
+        ),
     );
     if starter {
         content = content.child(crate::first_model::welcome(p));
     }
-    let content = content.child(composer(s, p)).child(options);
+    content = content.child(composer(s, p)).child(options);
+    if let Some(resume) = resume_row(s, p) {
+        content = content.child(resume);
+    }
     let mut home = el().key("welcome").w_full().grow(1.0).min_h(0.0);
-    if s.prefs.style == crate::prefs::Style::Graphite {
+    if texture {
         home = home.child(
             rune::effect(SLOT)
                 .key("home-texture")
@@ -3061,9 +3234,9 @@ fn welcome(s: &State, p: &Palette) -> El {
     )
 }
 
-fn chat(s: &State, p: &Palette) -> El {
+fn chat(s: &State, p: &Palette, texture: bool) -> El {
     let Some(c) = s.conversation() else {
-        return welcome(s, p);
+        return welcome(s, p, texture);
     };
     let live_id = s
         .active
@@ -3515,9 +3688,9 @@ fn inspector_panel(s: &State, p: &Palette, overlay: bool) -> El {
         .w(340.0)
         .h_full()
         .min_h(0.0)
-        .radius(22.0)
-        .clip_rounded(22.0)
-        .fill(p.composer.alpha(0.90))
+        .radius(15.0)
+        .clip_rounded(15.0)
+        .fill(p.composer)
         .border(1.0, p.edge())
         .child(header)
         .child(
@@ -3531,7 +3704,13 @@ fn inspector_panel(s: &State, p: &Palette, overlay: bool) -> El {
                 .child(body),
         );
     if overlay {
-        panel = panel.shadow(16.0, 16.0, Color::BLACK.alpha(0.14))
+        panel = panel
+            .shadow(12., 24., Color::BLACK.alpha(0.16))
+            .transition(rune::Transition::offset(8., 0.).combined(rune::Transition::opacity()))
+            .transition_motion(
+                rune::Curve::tween(0.16, rune::Easing::EASE_OUT),
+                rune::Curve::tween(0.10, rune::Easing::EASE_OUT),
+            )
     }
     panel
 }
@@ -4022,9 +4201,9 @@ fn reasoning_menu(s: &State, p: &Palette) -> Option<El> {
     )
 }
 
-fn workspace(s: &State, p: &Palette) -> El {
+fn workspace(s: &State, p: &Palette, compact: bool, texture: bool) -> El {
     let body = match s.page {
-        Page::Agent => chat(s, p),
+        Page::Agent => chat(s, p, texture),
         Page::Models => el(),
         Page::Settings => el(),
         Page::Decision => crate::decision_view::page(s, p),
@@ -4037,7 +4216,8 @@ fn workspace(s: &State, p: &Palette) -> El {
         .shrink()
         .h_full()
         .min_h(0.0)
-        .child(layer(toolbar(s, p)));
+        .child(layer(toolbar(s, p, compact)))
+        .child(el().w_full().h(1.0).fill(p.edge()));
     if let Some(warning) = &s.warning {
         w = w.child(
             row().w_full().px(22.0).pb(8.0).child(

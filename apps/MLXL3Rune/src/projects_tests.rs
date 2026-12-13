@@ -312,3 +312,31 @@ fn a_citation_link_opens_its_passage_and_other_links_open_nothing_here() {
     s.open_chat_link(&id, "file:///etc/passwd");
     assert_eq!(s.cited, None);
 }
+
+#[test]
+fn beta9_project_reopens_latest_agent_task_even_after_import() {
+    let mut s = state();
+    let mut task = Conversation::new("Older");
+    task.project_id = Some("abcdef".into());
+    task.updated_at = Some("2026-11-01T10:00:00Z".into());
+    s.ws.conversations.push(task);
+    let mut recent = Conversation::new("Newer");
+    recent.project_id = Some("ABCDEF".into());
+    recent.updated_at = Some("2026-12-01T10:00:00Z".into());
+    let id = recent.id.clone();
+    s.ws.conversations.push(recent);
+    let mut other = Conversation::new("Other project");
+    other.updated_at = Some("2026-12-02T10:00:00Z".into());
+    s.ws.conversations.push(other);
+    let mut legacy = Conversation::new("Archived");
+    legacy.project_id = Some("abcdef".into());
+    legacy.updated_at = Some("2026-12-03T10:00:00Z".into());
+    legacy.agent = Some(false);
+    s.ws.conversations.push(legacy);
+    for _ in 0..4 {
+        s.choose_project(Some("abcdef".into()));
+        assert_eq!(s.selected.as_ref(), Some(&id));
+        assert!(s.history().iter().any(|&i| s.ws.conversations[i].id == id));
+        s.ws.conversations.rotate_left(1);
+    }
+}

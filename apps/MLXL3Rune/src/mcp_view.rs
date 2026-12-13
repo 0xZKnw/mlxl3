@@ -562,50 +562,22 @@ pub fn window(s: &State, p: &Palette) -> El {
         let on = s.mcp.selected == *name;
         let n = name.clone();
         nav = nav.child(
-            row_button(format!("mcp-server-{i}"), p, on, 7.0)
-                .w_full()
-                .label(name.clone())
-                .checked(on)
-                .h(28.0)
-                .pl(9.0)
-                .pr(10.0)
-                .gap(9.0)
+            crate::view::nav_row(format!("mcp-server-{i}"), icon::SERVER, name, on, p)
                 .disabled(busy)
-                .on_press(move |s: &mut State| s.mcp_select(&n))
-                .child(el().w(18.0).center().child(glyph(
-                    icon::SERVER,
-                    12.5,
-                    if on { p.ink } else { p.quiet() },
-                )))
-                .child(
-                    text(name.clone())
-                        .font(style(13.0, if on { 500.0 } else { 400.0 }))
-                        .color(if on { p.ink } else { p.secondary() }),
-                ),
+                .on_press(move |s: &mut State| s.mcp_select(&n)),
         );
     }
     let new_on = s.mcp.selected.is_empty();
     nav = nav.child(
-        row_button("mcp-new".into(), p, new_on, 7.0)
-            .w_full()
-            .label(l("Nouveau serveur", "New server"))
-            .checked(new_on)
-            .h(28.0)
-            .pl(9.0)
-            .pr(10.0)
-            .gap(9.0)
-            .disabled(busy)
-            .on_press(|s: &mut State| s.mcp_new())
-            .child(el().w(18.0).center().child(glyph(
-                icon::PLUS,
-                12.0,
-                if new_on { p.ink } else { p.quiet() },
-            )))
-            .child(
-                text(l("Nouveau serveur", "New server"))
-                    .font(style(13.0, if new_on { 500.0 } else { 400.0 }))
-                    .color(if new_on { p.ink } else { p.secondary() }),
-            ),
+        crate::view::nav_row(
+            "mcp-new".into(),
+            icon::PLUS,
+            l("Nouveau serveur", "New server"),
+            new_on,
+            p,
+        )
+        .disabled(busy)
+        .on_press(|s: &mut State| s.mcp_new()),
     );
     let mut list = col().w_full().child(nav);
     if s.mcp.names.is_empty() {

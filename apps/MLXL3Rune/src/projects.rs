@@ -146,6 +146,28 @@ impl State {
         self.touch();
     }
 
+    pub fn in_current_project(&self, task: &crate::store::Conversation) -> bool {
+        match (self.project.as_deref(), task.project_id.as_deref()) {
+            (None, None) => true,
+            (Some(a), Some(b)) => same(a, b),
+            _ => false,
+        }
+    }
+
+    /// Imports can change the order and UUID case. Prefer the first task on ties.
+    pub fn latest_task(&self, populated: bool) -> Option<&crate::store::Conversation> {
+        self.ws
+            .conversations
+            .iter()
+            .rev()
+            .filter(|c| {
+                c.agent == Some(true)
+                    && (!populated || !c.messages.is_empty())
+                    && self.in_current_project(c)
+            })
+            .max_by_key(|c| c.last_activity())
+    }
+
     /// `chooseProject`: its latest task opens (else the home screen), with its profile.
     pub fn choose_project(&mut self, id: Option<String>) {
         if self.generating() {
@@ -153,11 +175,7 @@ impl State {
         }
         self.stop_dictation();
         self.project = id.clone();
-        match id.as_ref().and_then(|id| {
-            self.ws.conversations.iter().find(|c| {
-                c.project_id.as_deref().is_some_and(|p| same(p, id)) && c.agent == Some(true)
-            })
-        }) {
+        match id.as_ref().and_then(|_| self.latest_task(false)) {
             Some(c) => {
                 let c = c.id.clone();
                 self.select(c)

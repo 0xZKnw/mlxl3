@@ -38,13 +38,13 @@ macro_rules! choice {
 }
 
 choice!(
-    /// `AppStyle`: Graphite is the default since 2.1.
+    /// `AppStyle`: Minimal is the default from Trellis Beta 9.
     Style { Graphite = "graphite": "Graphite" / "Graphite", Minimal = "minimal": "Épuré" / "Minimal",
         AuroraAscii = "auroraASCII": "Aurora ASCII" / "Aurora ASCII", Aurora = "aurora": "Aurora" / "Aurora" });
 choice!(
     /// `AppAccent`.
-    Accent { Violet = "violet": "Iris" / "Iris", Rose = "rose": "Rose" / "Rose", Amber = "amber": "Ambre" / "Amber",
-        Neutral = "neutral": "Neutre" / "Neutral", Custom = "custom": "Personnalisée" / "Custom" });
+    Accent { Neutral = "neutral": "Neutre" / "Neutral", Rose = "rose": "Rose" / "Rose", Amber = "amber": "Ambre" / "Amber",
+        Custom = "custom": "Personnalisée" / "Custom" });
 choice!(
     /// `ConversationDensity`: the gap between messages.
     Density { Tight = "tight": "Serré" / "Tight", Compact = "compact": "Compact" / "Compact",
@@ -81,11 +81,7 @@ impl Style {
     }
     /// The accent a style is designed around; choosing the style applies it.
     pub fn accent(self) -> Accent {
-        if self.is_graphite() {
-            Accent::Neutral
-        } else {
-            Accent::Violet
-        }
+        Accent::Neutral
     }
     pub fn detail(self) -> &'static str {
         match self {
@@ -98,12 +94,12 @@ impl Style {
                 "Graphite with nothing behind the work.",
             ),
             Style::AuroraAscii => l(
-                "La lumière violette imprimée en caractères derrière chaque vue.",
-                "The violet light printed in characters behind every view.",
+                "Une trame de caractères en nuances de gris.",
+                "A background of characters in shades of grey.",
             ),
             Style::Aurora => l(
-                "La lumière colorée d’origine, douce et sans caractères.",
-                "The original soft coloured light, without characters.",
+                "Une lumière douce en nuances de gris, sans caractères.",
+                "Soft monochrome light without characters.",
             ),
         }
     }
@@ -189,7 +185,7 @@ impl ThemeChoice {
 }
 
 /// `CustomAccent`: six hexadecimal digits, upper case; anything else is the default.
-pub const DEFAULT_CUSTOM_ACCENT: &str = "BBA4F3";
+pub const DEFAULT_CUSTOM_ACCENT: &str = "808080";
 
 pub fn normalized_hex(value: Option<&str>) -> String {
     match value {
@@ -208,12 +204,11 @@ fn hex_color(v: u32) -> Color {
 pub fn accent_color(accent: Accent, custom: &str, dark: bool, neutral: Color) -> Color {
     let pick = |light: u32, dark_v: u32| hex_color(if dark { dark_v } else { light });
     match accent {
-        Accent::Violet => pick(0x6642A4, 0xBBA4F3),
         Accent::Rose => pick(0x97345D, 0xE89BB9),
         Accent::Amber => pick(0x8E4B18, 0xF0B782),
         Accent::Neutral => neutral,
         Accent::Custom => {
-            hex_color(u32::from_str_radix(&normalized_hex(Some(custom)), 16).unwrap_or(0xBBA4F3))
+            hex_color(u32::from_str_radix(&normalized_hex(Some(custom)), 16).unwrap_or(0x808080))
         }
     }
 }
@@ -285,8 +280,8 @@ impl Default for Prefs {
     /// A fresh install: every key absent.
     fn default() -> Self {
         Prefs {
-            style: Style::Graphite,
-            accent: Accent::Violet,
+            style: Style::Minimal,
+            accent: Accent::Neutral,
             custom_accent: DEFAULT_CUSTOM_ACCENT.into(),
             density: Density::Comfortable,
             sidebar_width: SidebarWidth::Standard,
@@ -342,15 +337,19 @@ fn parsed<T: Choice>(d: &Defaults, k: &str, default: T) -> T {
 impl Prefs {
     pub fn load(d: &Defaults) -> Prefs {
         let accent = match d.string(key::ACCENT).as_deref() {
-            Some("sage" | "mint") => Accent::Neutral,
+            Some("sage" | "mint" | "violet") => Accent::Neutral,
             Some("coral") => Accent::Rose,
-            Some(v) => Accent::parse(v).unwrap_or(Accent::Violet),
-            None => Accent::Violet,
+            Some(v) => Accent::parse(v).unwrap_or(Accent::Neutral),
+            None => Accent::Neutral,
         };
         Prefs {
-            style: parsed(d, key::STYLE, Style::Graphite),
+            style: parsed(d, key::STYLE, Style::Minimal),
             accent,
-            custom_accent: normalized_hex(d.string(key::CUSTOM_ACCENT).as_deref()),
+            custom_accent: match normalized_hex(d.string(key::CUSTOM_ACCENT).as_deref()) {
+                // Older resets saved the old swatch even when it was not selected.
+                hex if hex == "BBA4F3" && accent != Accent::Custom => DEFAULT_CUSTOM_ACCENT.into(),
+                hex => hex,
+            },
             density: parsed(d, key::DENSITY, Density::Comfortable),
             sidebar_width: parsed(d, key::SIDEBAR_WIDTH, SidebarWidth::Standard),
             font: parsed(d, key::FONT, MessageFont::Standard),
@@ -451,16 +450,23 @@ mod tests {
             assert_eq!(load_theme(&d), theme, "{stored}");
         }
         for (stored, accent) in [
+            ("violet", Accent::Neutral),
             ("sage", Accent::Neutral),
             ("mint", Accent::Neutral),
             ("coral", Accent::Rose),
             ("amber", Accent::Amber),
             ("custom", Accent::Custom),
-            ("teal", Accent::Violet),
+            ("teal", Accent::Neutral),
         ] {
             d.set_string(key::ACCENT, stored);
             assert_eq!(Prefs::load(&d).accent, accent, "{stored}");
         }
+        d.set_string(key::ACCENT, "violet");
+        d.set_string(key::CUSTOM_ACCENT, "BBA4F3");
+        let retired = Prefs::load(&d);
+        assert_eq!(retired.accent, Accent::Neutral);
+        assert_eq!(retired.custom_accent, DEFAULT_CUSTOM_ACCENT);
+        d.set_string(key::ACCENT, "custom");
         for (stored, hex) in [
             ("bba4f3", "BBA4F3"),
             ("12abEF", "12ABEF"),
@@ -611,8 +617,8 @@ mod tests {
             (
                 Accent::Neutral,
                 Accent::Neutral,
-                Accent::Violet,
-                Accent::Violet
+                Accent::Neutral,
+                Accent::Neutral
             )
         );
         assert_eq!(
@@ -623,17 +629,14 @@ mod tests {
             (620.0, 790.0)
         );
         let n = Color::WHITE;
-        assert_eq!(
-            accent_color(Accent::Violet, "", true, n),
-            hex_color(0xBBA4F3)
-        );
+        assert_eq!(accent_color(Accent::Neutral, "", false, n), n);
         assert_eq!(
             accent_color(Accent::Amber, "", false, n),
             hex_color(0x8E4B18)
         );
         assert_eq!(
             accent_color(Accent::Custom, "zz", true, n),
-            hex_color(0xBBA4F3)
+            hex_color(0x808080)
         );
         assert_eq!(accent_color(Accent::Neutral, "", true, n), n);
     }

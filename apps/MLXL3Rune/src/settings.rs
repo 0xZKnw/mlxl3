@@ -17,7 +17,7 @@ use crate::prefs::{
     Accent, Bubbles, Channel, Choice, Density, IdleUnload, MessageFont, ReadingWidth, SidebarWidth,
     Style, ThemeChoice,
 };
-use crate::view::{Palette, glyph, kit, row_button, srgb, style};
+use crate::view::{Palette, glyph, kit, row_button, style};
 use crate::{EngineState, Page, State, Theme};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -222,25 +222,8 @@ fn page_sidebar(s: &State, p: &Palette) -> El {
     for (i, tab) in Tab::ALL.into_iter().enumerate() {
         let on = s.settings.tab == tab;
         nav = nav.child(
-            row_button(format!("settings-tab-{i}"), p, on, 7.0)
-                .w_full()
-                .label(tab.title())
-                .checked(on)
-                .h(28.0)
-                .pl(9.0)
-                .pr(10.0)
-                .gap(9.0)
-                .on_press(move |s: &mut State| s.settings.tab = tab)
-                .child(el().w(18.0).center().child(glyph(
-                    tab.icon(),
-                    13.0,
-                    if on { p.ink } else { p.quiet() },
-                )))
-                .child(
-                    text(tab.title())
-                        .font(style(13.0, if on { 500.0 } else { 400.0 }))
-                        .color(if on { p.ink } else { p.secondary() }),
-                ),
+            crate::view::nav_row(format!("settings-tab-{i}"), tab.icon(), tab.title(), on, p)
+                .on_press(move |s: &mut State| s.settings.tab = tab),
         );
     }
     let back = row_button("settings-back".into(), p, false, 7.0)
@@ -285,7 +268,8 @@ fn column(s: &State, p: &Palette) -> El {
         .gap(6.0)
         .child(
             text(tab.title())
-                .font(style(27.0, 600.0).tracking(-0.48))
+                .role("heading")
+                .font(style(26.0, 550.0).tracking(-0.6))
                 .color(p.ink),
         )
         .child(
@@ -344,8 +328,8 @@ fn card_surface(p: &Palette) -> El {
     col()
         .w_full()
         .radius(12.0)
-        .fill(p.c(if p.graphite { 0.04 } else { 0.035 }))
-        .border(0.5, p.c(0.085 * 0.7))
+        .fill(p.surface())
+        .border(1., p.edge())
 }
 
 /// `SettingSection`: a title, then rows split by hairlines in one card, and an optional note.
@@ -674,8 +658,8 @@ fn appearance(s: &State, p: &Palette) -> El {
     };
     col().w_full()
         .child(card(l("Style", "Style"), icon::STACK, col().w_full().gap(13.0)
-            .child(text(l("Chaque style apporte ses couleurs, sa typographie et son fond. L’accent reste modifiable.",
-                "Each style brings its colours, type and background. The accent can still be changed."))
+            .child(text(l("Épuré garde un fond uni. Les autres styles suivent le réglage « Réduire les animations » de macOS.",
+                "Minimal keeps the background plain. The other styles follow Reduce Motion in macOS."))
                 .font(style(12.5, 400.0)).color(p.secondary()).wrap())
             .child(tiles), p))
         .child(card(l("Thème de l’interface", "Interface theme"), icon::HALF, theme_tiles, p))
@@ -891,14 +875,14 @@ fn style_tile(i: usize, st: Style, on: bool, p: &Palette) -> El {
         Style::AuroraAscii => shot.child(
             text("x+=-:.x+=-:.x+=")
                 .font(mono)
-                .color(srgb(0.73, 0.64, 0.95).alpha(0.6))
+                .color(q.c(0.55))
                 .absolute(80.0, 8.0),
         ),
         Style::Aurora => shot.child(
             el().absolute(60.0, 0.0)
                 .size(90.0, 40.0)
                 .radius(20.0)
-                .fill(srgb(0.55, 0.45, 0.95).alpha(0.22)),
+                .fill(q.c(0.12)),
         ),
         Style::Minimal => shot,
     };

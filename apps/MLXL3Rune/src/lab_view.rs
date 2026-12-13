@@ -599,25 +599,14 @@ pub fn window(s: &State, p: &Palette) -> El {
     for page in LabPage::ALL {
         let on = s.lab.page == page;
         nav = nav.child(
-            row_button(format!("lab-{}", page.raw()), p, on, 7.0)
-                .w_full()
-                .label(page.title().to_string())
-                .checked(on)
-                .h(28.0)
-                .pl(9.0)
-                .pr(10.0)
-                .gap(9.0)
-                .on_press(move |s: &mut State| s.lab_select(page))
-                .child(el().w(18.0).center().child(glyph(
-                    page.icon(),
-                    12.5,
-                    if on { p.ink } else { p.quiet() },
-                )))
-                .child(
-                    text(page.title())
-                        .font(style(13.0, if on { 500.0 } else { 400.0 }))
-                        .color(if on { p.ink } else { p.secondary() }),
-                ),
+            crate::view::nav_row(
+                format!("lab-{}", page.raw()),
+                page.icon(),
+                page.title(),
+                on,
+                p,
+            )
+            .on_press(move |s: &mut State| s.lab_select(page)),
         );
     }
     let back = row_button("lab-back".into(), p, false, 7.0)

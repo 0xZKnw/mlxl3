@@ -111,26 +111,8 @@ pub fn window(s: &State, p: &Palette) -> El {
             2 => s.profile_objects().len(),
             _ => 0,
         };
-        let mut r = row_button(format!("projects-tab-{i}"), p, on, 7.0)
-            .w_full()
-            .label(titles[i].to_string())
-            .checked(on)
-            .h(28.0)
-            .pl(9.0)
-            .pr(10.0)
-            .gap(9.0)
-            .on_press(move |s: &mut State| s.projects_page.tab = i)
-            .child(el().w(18.0).center().child(glyph(
-                icons[i],
-                12.5,
-                if on { p.ink } else { p.quiet() },
-            )))
-            .child(
-                text(titles[i].to_string())
-                    .font(style(13.0, if on { 500.0 } else { 400.0 }))
-                    .color(if on { p.ink } else { p.secondary() })
-                    .grow(1.0),
-            );
+        let mut r = crate::view::nav_row(format!("projects-tab-{i}"), icons[i], titles[i], on, p)
+            .on_press(move |s: &mut State| s.projects_page.tab = i);
         if badge > 0 {
             r = r.child(
                 text(badge.to_string())

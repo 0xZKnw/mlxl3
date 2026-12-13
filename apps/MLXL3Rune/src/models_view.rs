@@ -154,26 +154,7 @@ fn nav_row(
     badge: Option<String>,
     p: &Palette,
 ) -> El {
-    let mut r = row_button(key.to_string(), p, selected, 7.0)
-        .w_full()
-        .label(title.to_string())
-        .checked(selected)
-        .h(28.0)
-        .pl(9.0)
-        .pr(10.0)
-        .gap(9.0)
-        .child(el().w(18.0).center().child(glyph(
-            c,
-            13.0,
-            if selected { p.ink } else { p.quiet() },
-        )))
-        .child(
-            text(title.to_string())
-                .font(style(13.0, if selected { 500.0 } else { 400.0 }))
-                .color(if selected { p.ink } else { p.secondary() })
-                .grow(1.0)
-                .truncate(),
-        );
+    let mut r = crate::view::nav_row(key.to_string(), c, title, selected, p);
     if let Some(b) = badge {
         r = r.child(digits(text(b).font(style(11.0, 400.0)).color(p.quiet())))
     }
@@ -304,7 +285,7 @@ fn header(title: &str, detail: &str, trailing: Vec<El>, p: &Palette) -> El {
             .gap(6.0)
             .child(
                 text(title.to_string())
-                    .font(style(27.0, 600.0).tracking(-0.48))
+                    .font(style(26.0, 550.0).tracking(-0.6))
                     .color(p.ink)
                     .role("heading"),
             )
@@ -444,8 +425,8 @@ pub(crate) fn card(p: &Palette, padding: f32) -> El {
         .w_full()
         .padding(padding)
         .radius(12.0)
-        .fill(p.panel())
-        .border(0.5, p.c(0.085 * 0.7))
+        .fill(p.surface())
+        .border(1., p.edge())
 }
 
 /// `StudioSectionTitle`.
@@ -592,8 +573,15 @@ fn library(s: &State, p: &Palette) -> El {
             ),
         );
     }
-    for (i, m) in s.models.iter().enumerate() {
-        list = list.child(model_row(s, i, m, working, p))
+    if !s.models.is_empty() {
+        let mut group = card(p, 0.).px(14.);
+        for (i, m) in s.models.iter().enumerate() {
+            if i != 0 {
+                group = group.child(el().w_full().h(1.).fill(p.edge()));
+            }
+            group = group.child(model_row(s, i, m, working, p));
+        }
+        list = list.child(group);
     }
     let mut page = col()
         .w_full()
@@ -713,7 +701,7 @@ fn model_row(s: &State, i: usize, m: &crate::engine::LocalModel, working: bool, 
             } else {
                 icon::CUBE
             },
-            if loaded { p.ink } else { p.secondary() },
+            if loaded { p.signal() } else { p.secondary() },
             p,
         ))
         .child(
@@ -734,7 +722,7 @@ fn model_row(s: &State, i: usize, m: &crate::engine::LocalModel, working: bool, 
         r = r.child(
             button(
                 &format!("open-decision-{i}"),
-                l("Ouvrir dans Décision", "Open in Decision"),
+                l("Décision", "Decision"),
                 Some(icon::CHECKLIST),
                 Look::Secondary,
                 30.0,
@@ -806,7 +794,7 @@ fn model_row(s: &State, i: usize, m: &crate::engine::LocalModel, working: bool, 
             }),
     );
     let (name, path) = (m.name.clone(), m.path.clone());
-    card(p, 14.0).child(r).on_secondary_press(
+    r.py(15.).on_secondary_press(
         move |_: &mut State, press: rune::PointerPress, tx: &mut Tx| {
             let menu = PopupMenu::new()
                 .item(PopupItem::new(

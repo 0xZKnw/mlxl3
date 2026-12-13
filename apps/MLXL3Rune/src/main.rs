@@ -397,8 +397,8 @@ impl State {
     /// `resetAppearance`.
     pub fn reset_appearance(&mut self) {
         self.theme = Theme::Dark;
-        self.set_style(prefs::Style::Graphite);
-        self.prefs.accent = prefs::Style::Graphite.accent();
+        self.set_style(prefs::Style::Minimal);
+        self.prefs.accent = prefs::Accent::Neutral;
         self.prefs.custom_accent = prefs::DEFAULT_CUSTOM_ACCENT.into();
         self.prefs.density = prefs::Density::Comfortable;
         self.prefs.sidebar_width = prefs::SidebarWidth::Standard;
@@ -829,7 +829,7 @@ impl State {
             .filter(|&i| {
                 let c = &self.ws.conversations[i];
                 (!self.pinned_only || c.pinned == Some(true))
-                    && c.project_id == self.project
+                    && self.in_current_project(c)
                     && (q.is_empty()
                         || c.title.to_lowercase().contains(&q)
                         || c.messages
@@ -862,6 +862,11 @@ impl State {
         if self.serve.transition() {
             return;
         }
+        if self.image.shown {
+            self.close_images();
+        }
+        self.search = TextEdit::new("");
+        self.search_index = 0;
         // `newConversation` with a server running stays in the Server mode.
         if !self.serve.server.active() {
             self.page = Page::Agent
@@ -2069,23 +2074,26 @@ impl AuroraState for State {
     fn look(&self) -> Look {
         State::look(self)
     }
+    fn soft_light(&self) -> bool {
+        self.prefs.style == prefs::Style::Aurora
+    }
     fn aurora_opacity(&self) -> f32 {
         match (State::look(self), self.dark) {
-            (Look::GraphiteHome, true) => 0.30,
-            (Look::GraphiteHome, false) => 0.24,
-            (Look::AuroraAscii, true) => 0.58,
-            (Look::AuroraAscii, false) => 0.33,
+            (Look::GraphiteHome, true) => 0.16,
+            (Look::GraphiteHome, false) => 0.13,
+            (Look::AuroraAscii, true) => 0.20,
+            (Look::AuroraAscii, false) => 0.14,
         }
     }
     fn tint(&self) -> [f32; 3] {
-        view::components(if self.dark { 0xEAE6DF } else { 0x1C1B19 })
+        view::components(view::graphite_ink(self.dark))
     }
     /// Both looks move; Graphite draws its texture only on the home screen (its effect slot).
     fn animated(&self) -> bool {
         true
     }
     fn canvas(&self) -> [f32; 3] {
-        view::components(if self.dark { 0x1B1A19 } else { 0xF9F8F6 })
+        view::components(view::graphite_canvas(self.dark))
     }
 }
 
@@ -2231,7 +2239,7 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             break;
         }
         if shortcut(&format!("mod+{}", i + 1)) {
-            s.page = page;
+            s.select_mode(page);
             return true;
         }
     }
@@ -2666,6 +2674,14 @@ fn scene_light_home(s: &mut State) {
     scene_home(s);
     s.theme = Theme::Light;
     s.dark = false
+}
+fn scene_aurora(s: &mut State) {
+    scene_chat(s);
+    s.set_style(prefs::Style::Aurora)
+}
+fn scene_graphite_home(s: &mut State) {
+    scene_home(s);
+    s.set_style(prefs::Style::Graphite)
 }
 fn scene_aurora_ascii(s: &mut State) {
     scene_chat(s);
@@ -3285,7 +3301,7 @@ fn scene_studio_preview(s: &mut State) {
     let _ = std::fs::write(root.join("index.html"), page);
     let _ = std::fs::write(
         root.join("style.css"),
-        "body{font:16px -apple-system;margin:40px;color:#222;background:#f5f1ea}h1{color:#6642A4}",
+        "body{font:16px -apple-system;margin:40px;color:#222;background:#f5f1ea}h1{color:#383836}",
     );
     let st = s.studio.as_mut().unwrap();
     st.tab = agent_studio::Tab::Preview;
@@ -3893,6 +3909,8 @@ fn main() {
             ("light", scene_light),
             ("light-home", scene_light_home),
             ("aurora-ascii", scene_aurora_ascii),
+            ("aurora", scene_aurora),
+            ("graphite-home", scene_graphite_home),
             ("inspector", scene_inspector),
             ("settings", scene_settings),
             ("settings-appearance", scene_settings_appearance),
@@ -6089,7 +6107,7 @@ mod tests {
                 prefs::Prefs::load(&d).accent,
                 d.string(prefs::key::THEME).as_deref()
             ),
-            (Some("auroraASCII"), prefs::Accent::Violet, Some("dark"))
+            (Some("auroraASCII"), prefs::Accent::Neutral, Some("dark"))
         );
         assert_eq!(
             (
@@ -6133,7 +6151,7 @@ mod tests {
                 d.number(prefs::key::TEXT_SIZE),
                 d.string(prefs::key::CUSTOM_ACCENT).as_deref()
             ),
-            (Some("neutral"), Some(15.0), Some("BBA4F3"))
+            (Some("neutral"), Some(15.0), Some("808080"))
         );
         // A second window state reading the domain sees the same choices.
         let mut other = State::default();

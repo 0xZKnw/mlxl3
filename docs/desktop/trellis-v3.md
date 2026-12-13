@@ -2,6 +2,13 @@
 
 Trellis 3 for Apple Silicon uses Rune. It needs macOS 26.2 or later. The macOS build uses an ad-hoc signature and has no Apple notarization. Windows still uses the separate Tauri app and its ExLlamaV3 backend.
 
+## Navigate the Beta 9 candidate on macOS
+
+- **Resume** on the home screen opens the most recently active Agent task with messages in the current project. A pencil in the sidebar marks a draft in another task. Start a new task with **⌘N** to clear the sidebar filter and go back to your home draft.
+- Press **⌘K** with an empty query to jump to projects, settings, models, Lab, Decision, the local server, MCP servers or image generation on a supported Mac. With a query, matching workspace items come first. The list includes at most 100 results.
+- In compact Agent windows, open **Generation settings** at the top right for available MTP and DFlash controls. The inspector appears over the conversation below 1,280 points and beside it in wider windows.
+- **Settings → Appearance** starts with Minimal and a neutral accent on new installations. Existing styles stay selected. The retired Iris preset loads as Neutral. Custom hex colours stay available. Graphite adds a texture on the home screen. The two Aurora options use monochrome light. Turn on Reduce Motion in macOS to hide the animated backgrounds.
+
 ## Move a workspace
 
 1. Finish active tasks, export your conversations and quit Desktop. Back up your projects and the Desktop data directory in `~/Library/Application Support/io.mlxl3.desktop`. A conversation export does not contain every working file.
@@ -9,7 +16,7 @@ Trellis 3 for Apple Silicon uses Rune. It needs macOS 26.2 or later. The macOS b
 3. Open Trellis Desktop. Its local history, models and preferences use the existing identifiers. Open a previous task from the sidebar and check your draft, source folder and selected model. Keep only one version running at a time.
 4. To go back, quit Trellis before reopening the previous app. Restore the data backup if necessary. Desktop keeps the last readable history as `conversations.json.backup` at each save. It is a rolling copy, not a permanent migration snapshot.
 
-## Recover history in the Beta 8 candidate
+## Recover history from Beta 8 onward
 
 Open **Settings → Conversations → Recover history → View copies**. Trellis also offers recovery at startup when the history is unreadable or missing and a copy is available. If a newer app wrote the file, use that version or a later one. Trellis will refuse to replace a newer schema.
 
@@ -34,7 +41,7 @@ Elevated memory pressure selects the smallest option. These are starting points.
 
 Press **⌘K** to open global search. An empty field lists commands. Type part of a task title, message, project name, imported filename or document, memory or installed chat model. Case and accents are ignored. Use **↑** and **↓** to select a result and **Return** to open it. **Escape** or a second **⌘K** closes the dialog without changing pages. Search stays local and does not scan arbitrary folders. Navigation is paused during generation, while the server holds a model or while Studio has unsaved changes.
 
-In the Beta 8 candidate, matches in message text and imported files show highlighted excerpts with project names when available. Choose a message to jump to it even in a long conversation. Imported documents can have multiple results, each pointing to a specific passage. The first 100 results are displayed. Refine the query to narrow them down.
+From Beta 8 onward, matches in message text and imported files show highlighted excerpts with project names when available. Choose a message to jump to it even in a long conversation. Imported documents can have multiple results, each pointing to a specific passage. The first 100 results are displayed. Refine the query to narrow them down.
 
 ## Protect your work
 

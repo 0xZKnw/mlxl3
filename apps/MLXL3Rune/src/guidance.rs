@@ -38,6 +38,15 @@ pub fn plan(
     Some((limit, builtin && !pressure && goal != Goal::Battery))
 }
 
+/// Compact Agent toolbars keep acceleration in the generation inspector.
+/// The inline inspector occupies 340 points plus two 8-point margins.
+pub fn compact_toolbar(width: u32, sidebar: u32, inline: bool) -> bool {
+    width
+        .saturating_sub(sidebar)
+        .saturating_sub(if inline { 356 } else { 0 })
+        < 640
+}
+
 pub fn progress(done: u64, total: u64) -> Option<(u32, u32)> {
     if total == 0 || total > i32::MAX as u64 || done > total {
         return None;
@@ -105,6 +114,13 @@ fn workspace_limits() {
 #[kani::proof]
 #[kani::unwind(4)]
 fn desktop_limits() {
+    let (width, sidebar, inline): (u32, u32, bool) = (kani::any(), kani::any(), kani::any());
+    let compact = compact_toolbar(width, sidebar, inline);
+    let required = 640u64 + sidebar as u64 + if inline { 356 } else { 0 };
+    assert_eq!(compact, (width as u64) < required);
+    kani::cover!(!compact && inline && width == 1280 && sidebar == 280);
+    kani::cover!(compact && !inline && width == 820 && sidebar == 280);
+    kani::cover!(!compact && width as u64 == required);
     let (goal, gib, pressure, max, used, builtin): (Goal, u64, bool, u64, u64, bool) = (
         if kani::any() {
             Goal::Performance

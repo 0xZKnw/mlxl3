@@ -441,13 +441,10 @@ impl Card {
     }
 }
 
-// The picture: always dark, the aurora print, one Iris accent.
+// The picture: always dark, the aurora print, neutral highlights.
 
 fn gray(v: u8) -> rune::Color {
     rune::color::hex(&format!("#{v:02x}{v:02x}{v:02x}")).unwrap()
-}
-fn iris() -> rune::Color {
-    rune::color::hex("#bba4f3").unwrap()
 }
 
 pub fn view(card: &Card) -> El {
@@ -486,7 +483,7 @@ pub fn view(card: &Card) -> El {
                         font(if missing { size * 0.45 } else { size }, 600.0)
                             .tracking(-size * 0.03),
                     )
-                    .color(if missing { quiet } else { iris() }),
+                    .color(if missing { quiet } else { gray(248) }),
             )
             .child(
                 col()
@@ -618,7 +615,7 @@ pub fn view(card: &Card) -> El {
                 .child(label('\u{F0322}', card.hardware_text()))
                 .child(label('\u{EC19}', card.engine_text()))
                 .child(el().grow(1.0))
-                .child(text(PROJECT_URL).font(font(15.0, 500.0)).color(iris())),
+                .child(text(PROJECT_URL).font(font(15.0, 500.0)).color(gray(248))),
         );
     let canvas = gray(18);
     el().key("benchmark-card")
