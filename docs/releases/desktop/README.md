@@ -2,10 +2,9 @@
 
 [Documentation](../../README.md)
 
-Local candidate, unpublished · [Trellis Desktop 3.0.0 Beta 8](release-v3.0.0-beta.8.md)
-
 These reports are historical: check their dates, revisions, and limitations before drawing conclusions.
 
+- [Trellis Desktop 3.0.0 Beta 8](release-v3.0.0-beta.8.md)
 - [Trellis Desktop 3.0.0 Beta 7](release-v3.0.0-beta.7.md)
 - [Trellis Desktop 3.0.0 Beta 6](release-v3.0.0-beta.6.md)
 - [Trellis Desktop 3.0.0 Beta 5](release-v3.0.0-beta.5.md)

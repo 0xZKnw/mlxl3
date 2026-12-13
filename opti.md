@@ -36053,3 +36053,7 @@ Les résultats TRELLIS-B7 ci-dessus décrivent les contrôles avant publication.
 | MTP 1, suite | 7017 → 18 | 6656 / 361 | 1,664 | 218,22 | 31,93 | 2,197 |
 
 - Décision. Le contrôle de conversation manquant passe sur le paquet d'origine, versions et délais inchangés. Les deux dépassements précédents restent documentés. Les différences de charge, de longueur et d'échantillonnage empêchent de déduire une cause unique ou un gain de vitesse. Aucun oracle sémantique ou numérique global. Le test d'édition et de restauration déjà passé n'a pas été rejoué. Bêta 8 locale, non publiée. [Notes et limites](docs/releases/desktop/release-v3.0.0-beta.8.md).
+
+#### Publication du 13 décembre 2026, bêta 8
+
+- [Préversion publique](https://github.com/0xZKnw/mlxl3/releases/tag/v3.0.0-beta.8), tag 7a1fa11cbc9cc0746bfff034de8922139e1d91f6. Aucun changement de binaire macOS, DMG 127 SHA-256 752826e4ca726adef12ee68414830f0830b82a287877ca67542b3faea5647c86. [Windows x64](https://github.com/0xZKnw/mlxl3/actions/runs/49045537408) SHA-256 d1307a426bf9e79353e20db142c44da9a7b5aa75df72e45fa3c8fb882723b534. Les quatre fichiers retéléchargés correspondent aux tailles et empreintes GitHub, les deux sommes correspondent aux installeurs et hdiutil valide le DMG. [Détails et limites](docs/releases/desktop/release-v3.0.0-beta.8.md). Traces build/b8/downloads, published8.json, remote-verify.log. Pas de test matériel Windows. Stable v2.5.20 inchangée, annonce [Discord acceptée](https://github.com/0xZKnw/mlxl3/actions/runs/49045537385).
