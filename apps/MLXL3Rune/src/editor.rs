@@ -39,7 +39,6 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn mlxl3_preview_free(handle: *mut c_void);
     fn mlxl3_preview_zoom(handle: *mut c_void, zoom: f64);
-    fn mlxl3_dock_icon();
     fn mlxl3_quick_look(path: *const c_char);
     fn mlxl3_agent_screenshot(count: i32, values: *const *const c_char) -> !;
 }
@@ -54,13 +53,6 @@ pub fn agent_screenshot_mode(arguments: &[String]) {
     let pointers: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
     // SAFETY: seven NUL-terminated strings that live until the helper exits.
     unsafe { mlxl3_agent_screenshot(pointers.len() as i32, pointers.as_ptr()) }
-}
-
-/// The bundle's Dock icon (`MLXL3DockV2.icns`), once, on the main thread; nothing outside a bundle.
-pub fn dock_icon() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    // SAFETY: AppKit on the main thread, after the event loop started.
-    ONCE.call_once(|| unsafe { mlxl3_dock_icon() });
 }
 
 /// Shows `path` in the Quick Look panel.

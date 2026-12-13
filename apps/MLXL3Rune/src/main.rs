@@ -81,6 +81,7 @@ mod tool_call;
 mod turn_result;
 mod updater;
 mod view;
+mod window_frame;
 #[cfg(test)]
 mod workspace_tests;
 
@@ -2339,7 +2340,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= activity::poll(s, now, tx);
     s.tray_sync();
-    editor::dock_icon();
     // After every event of the frame: the editor already holds the text its edits carried.
     s.studio_follow_preview();
     s.studio_sync_native();
@@ -4161,7 +4161,7 @@ fn main() {
     editor::agent_screenshot_mode(&std::env::args().collect::<Vec<_>>());
     i18n::init_from_env();
     let spec = AppSpec {
-        min_size: Some((820.0, 600.0)),
+        min_size: Some(window_frame::MIN_SIZE),
         poll: Some(poll),
         setup: Some(setup),
         on_key: Some(on_key),
@@ -4322,6 +4322,26 @@ fn main() {
         .window_options(rune::WindowOptions::default().transparent(true))
         .on_open_url(|s: &mut State, url: &str, _: &mut Tx| s.handle_open_url(url))
         .on_quit(|s: &mut State, _: &mut Tx| s.will_terminate());
+    // Only the main window participates. Tooling must keep its requested viewport.
+    if !std::env::args_os().any(|arg| {
+        matches!(
+            arg.to_str(),
+            Some("--scene" | "--snap" | "--size" | "--tree" | "--list-scenes")
+        )
+    }) {
+        if let Some(frame) = defaults::Defaults::app()
+            .as_ref()
+            .and_then(window_frame::restore)
+        {
+            app = app.window_placement(frame);
+        }
+        app = app.on_placement(|state, frame, _| {
+            if let Some(d) = &state.defaults {
+                window_frame::save(d, frame);
+            }
+            false
+        });
+    }
     for item in menus::items() {
         app = app.menu_item(item)
     }
