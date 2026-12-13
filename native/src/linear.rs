@@ -5,6 +5,7 @@ use crate::{
     codec::{self, Codebook, reference_reduction_header},
 };
 use anyhow::{Context, Result, ensure};
+pub(crate) mod packed;
 
 #[cfg(test)]
 thread_local! {
@@ -684,13 +685,8 @@ impl Exl3Linear {
             .shape()
             .last()
             .context("trellis must have dimensions")? as usize;
-        // ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS: half-integer K is supported in routed expert banks only
-        ensure!(
-            width.is_multiple_of(16),
-            "{prefix}: half-integer EXL3 bitrate {}.5 is only supported for routed experts",
-            width / 16
-        );
-        let k = width / 16;
+        let (k, _) = codec::tile_rate(width, cb)
+            .with_context(|| format!("{prefix}: invalid EXL3 width {width} or codebook"))?;
         let mut linear = Self::new(
             trellis,
             scale("suh", "su")?,
@@ -749,7 +745,9 @@ impl Exl3Linear {
         codec::check_k(k)?;
         let shape = trellis.shape();
         ensure!(
-            shape.len() == 3 && shape[2] == (16 * k) as i32 && shape.iter().all(|&n| n > 0),
+            shape.len() == 3
+                && shape.iter().all(|&n| n > 0)
+                && codec::tile_rate(shape[2] as usize, cb).is_some_and(|(rate, _)| rate == k),
             "invalid trellis shape"
         );
         let rows = shape[0].checked_mul(16).context("row overflow")?;
@@ -808,12 +806,17 @@ impl Exl3Linear {
 
     /// Lane-ordered stock projection: eligible for the shared-decode verify layouts.
     pub(crate) fn shared_rows_ready(&self) -> bool {
-        self.lane_indices.is_some()
+        !self.fractional()
+            && self.lane_indices.is_some()
             && lane_order_enabled()
             && self.head_lane_indices.is_none()
             && !self.reference_accumulation
             && !self.mtp_hidden_batch
             && self.k != 7
+    }
+
+    fn fractional(&self) -> bool {
+        self.trellis.shape()[2] % 16 != 0
     }
 
     pub fn input_dims(&self) -> i32 {
@@ -950,6 +953,28 @@ impl Exl3Linear {
             !self.mtp_hidden_batch || matrix_rows == 4,
             "MTP hidden projection requires four streams"
         );
+        if self.fractional() || (self.k == 7 && self.mtp_hidden_batch) {
+            let input = x.reshape(&[matrix_rows, self.rows])?;
+            let table = packed::uniform(&self.trellis, 1, self.cb)?;
+            let routes = Array::zeros_dtype(&[matrix_rows], Dtype::UInt32)?;
+            let mut shape = x.shape().to_vec();
+            *shape.last_mut().context("empty EXL3 input")? = self.cols;
+            let y = packed::mapped(
+                &input,
+                &self.trellis,
+                &table,
+                &routes,
+                [&self.suh, &self.svh],
+                self.cols,
+                1,
+            )?
+            .astype(x.dtype())?
+            .reshape(&shape)?;
+            return match &self.bias {
+                Some(bias) => y.add(bias),
+                None => Ok(y),
+            };
+        }
         if self.reference_accumulation && !self.mtp_hidden_batch && matrix_rows > 1 {
             if self.flash_batch
                 && self.k != 7
@@ -2635,9 +2660,9 @@ impl Exl3Group {
         linears.first().is_some_and(|first| {
             linears.len() >= 2
                 && first.k != 7
-                && linears
-                    .iter()
-                    .all(|l| l.rows == first.rows && l.k == first.k && l.cb == first.cb)
+                && linears.iter().all(|l| {
+                    !l.fractional() && l.rows == first.rows && l.k == first.k && l.cb == first.cb
+                })
         })
     }
 

@@ -350,6 +350,24 @@ fn supports_integer_mpp() -> Result<bool> {
 }
 
 impl Experts {
+    /// The specialized bank shares a single gate/up rotation across experts.
+    /// Standalone matrices can instead carry independent signs or bit profiles.
+    pub(crate) fn compatible(c: &Checkpoint, prefix: &str) -> bool {
+        let mut common = None;
+        (0..EXPERTS).all(|id| {
+            let gate = format!("{prefix}.{id}.gate_up");
+            let Ok(sign) = get(c, &gate, "sign_in") else {
+                return false;
+            };
+            let identity = (&sign.file, sign.payload_offset, sign.data_offsets);
+            *common.get_or_insert(identity) == identity
+                && c.fitq(&gate)
+                    .is_some_and(|s| matches_profile(s, MODEL, 2 * INNER, 2048))
+                && c.fitq(&format!("{prefix}.{id}.down"))
+                    .is_some_and(|s| matches_profile(s, INNER, MODEL, 256))
+        })
+    }
+
     pub(crate) fn load(c: &Checkpoint, prefix: &str) -> Result<Self> {
         Ok(Self {
             gate_up: Bank::load(c, prefix, "gate_up", MODEL, 2 * INNER, 2048, true)?,
@@ -431,6 +449,7 @@ mod tests {
             file: Default::default(),
             handle: Some(file.clone()),
             packed: None,
+            affine_input: None,
             fitq: None,
         };
         let a = part([32, 44], [1, 3]);

@@ -17,7 +17,7 @@ and its acceptance conditions; planned features there are not current support.
 
 | Component | Current behavior and limits |
 |---|---|
-| Rust CLI | Registry, EXL3, QTIP, EXLR8, GLQ-trellis and FITQ checkpoint inspection, downloads, authentication, codec oracle, native text chat, resident bridge and HTTP service. Removing a registration retains the model files. |
+| Rust CLI | Registry, EXL3, QTIP, EXLR8, GLQ-trellis, FITQ and MLX affine checkpoint inspection, downloads, authentication, codec oracle, native text chat, resident bridge and HTTP service. Removing a registration retains the model files. |
 | CPU codec | Trellis packing/unpacking, permutations and procedural codebooks for K1–K8; CPU operation does not require MLX. |
 | QTIP, EXLR8, GLQ trellis, FITQ | Native Metal projections on packed weights, with format-specific rotations, scales, and codebooks. Tested checkpoints and supported layouts are listed in the [native format table](#native-checkpoint-formats). |
 | EXL3 execution | Decode QMV, eligible small batches, grouped projections and TensorOps QMM selected by supported shapes/device. CUDA optimizations and unrelated Metal quantized formats are not interchangeable with this representation. |
@@ -45,13 +45,16 @@ in the [LFM UI report](../docs/measurements/lfm-mtp-ui-20261016/README.md).
 
 | Format | Native coverage |
 | --- | --- |
-| EXL3 | The existing EXL3 backbones, codebooks and Metal kernels. |
+| EXL3 | Integer K1–K8 with the default, mcg or mul1 codebook. Mul1 also supports K1.5, K2.5 and K3.5. Dense layers and routed experts can use different rates. Mixed banks carry offsets, strides, tile widths and codebooks per matrix on the GPU. |
+| MLX affine | U32 weights with matching scales and biases, 2/3/4/5/6/8 bits and groups of 32/64/128. Supports per-matrix overrides in the quantization descriptor, separate projections and stacked expert arrays. |
 | QTIP | Cornell bitshift checkpoints with 16 × 16 tiles, including lookup tables, symmetric HYB, 1mad, 2mad, 3inst and per-shard Hadamard rotations. Checked with Llama 2 7B at 2 bits. |
-| EXLR8 | Dense text layers using mcg, mul1, pmcgx and pmul1x, their FP16 profiles, and fractional widths for pair codebooks. The loader selects the weights named by the manifest. Checked with the 64-layer Qwen3.8 27B bit235 release. Routed experts, row-packed embeddings, native expert stores and qheal overlays are outside this implementation. |
+| EXLR8 | Dense text layers using mcg, mul1, pmcgx and pmul1x, their FP16 profiles, and fractional widths for pair codebooks. The loader selects the weights named by the manifest. Checked with the 64-layer Qwen3.8 27B bit235 release. Separate expert matrices use the dense reader. The specialized Qwen4 expert-store reader still requires the matching K2 mul1 manifest and overlay. |
 | GLQ trellis | Block-diagonal HYB and 3inst, natural and kernel tile layouts, and stacked residual rates through 8 bits per weight. Checked with SmolLM2 360M at 6 bits. GLQ E8P uses a different representation. |
 | FITQ | FITQ 1.0 containers and GPTQModel FITQ safetensors. Metal reads all seven code types from 2 to 6 bits, including half-bit rates, row tables and plain8 heads. Checked with [LFM3 1.7B at 4 bits](https://huggingface.co/needmorevramog/LFM3-1.7B-FITQ-4.0bpw/tree/a2b4aa06efc6cc295d91a09062fb2ba54291fbfc). |
 
-The new paths cover dense Llama, Qwen3 and Qwen3.5 text models. FITQ also supports dense LFM2 and LFM3. FITQ MoE checkpoints are outside this implementation. Windows uses its existing EXL3 backend.
+The MLX loader checks the architecture and the matrix encoding separately. A supported architecture in the catalog is only a first check. The model still needs compatible tensor names, shapes, rotations, embeddings and auxiliary files. A bit count alone cannot identify a codebook. Unsupported layouts and inconsistent descriptors fail explicitly.
+
+Routed layers keep their specialized kernels for matching banks. Individually stored projections can also run through their respective matrix readers, including FITQ fused gate/up matrices. This fallback reads the route IDs on the host, batches tokens per active expert and restores the original order before weighting. It can cost more time than a specialized kernel. Some model loaders materialize affine embeddings in FP16. The GPU tests cover synthetic matrices and reference vectors, not every published checkpoint. Windows uses its existing EXL3 backend.
 
 ## Build and run
 

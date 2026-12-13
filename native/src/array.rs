@@ -89,12 +89,14 @@ unsafe extern "C" {
         out: *mut *mut c_void,
     ) -> i32;
     fn mlxl3_array_compact_copy(p: *mut c_void, out: *mut *mut c_void) -> i32;
-    fn mlxl3_array_affine4(
+    fn mlxl3_array_affine(
         x: *mut c_void,
         w: *mut c_void,
         scales: *mut c_void,
         biases: *mut c_void,
         indices: *mut c_void,
+        group: i32,
+        bits: i32,
         out: *mut *mut c_void,
     ) -> i32;
     fn mlxl3_array_quantize4(
@@ -1896,20 +1898,25 @@ impl Array {
         self.binary(other, 2, 0, 0.)
     }
 
-    pub(crate) fn affine4(
+    pub(crate) fn affine(
         &self,
         weight: &Self,
         scales: &Self,
         biases: &Self,
         indices: Option<&Self>,
     ) -> Result<Self> {
+        let dim = |x: &Self| x.shape().last().copied().unwrap_or(0);
+        let (group, bits) = crate::codec::affine_layout(dim(self), dim(weight), dim(scales))
+            .context("invalid MLX affine packing")?;
         Self::output(|out| unsafe {
-            mlxl3_array_affine4(
+            mlxl3_array_affine(
                 self.handle.as_ptr(),
                 weight.handle.as_ptr(),
                 scales.handle.as_ptr(),
                 biases.handle.as_ptr(),
                 indices.map_or(std::ptr::null_mut(), |a| a.handle.as_ptr()),
+                group,
+                bits,
                 out,
             )
         })

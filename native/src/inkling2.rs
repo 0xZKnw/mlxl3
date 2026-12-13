@@ -12,7 +12,7 @@ use crate::{
     checkpoint::{self, Checkpoint},
     lfm2::{Projection, half_weight},
     linear::checkpoint_array,
-    moe::Exl3SwitchGlu,
+    moe::{ExpertBank, GluActivation},
     router,
 };
 use anyhow::{Context, Result, ensure};
@@ -361,6 +361,16 @@ impl Linear {
         output: i32,
         bits: i32,
     ) -> Result<Self> {
+        if bits == 16
+            && checkpoint
+                .tensors
+                .get(&format!("{prefix}.weight"))
+                .is_some_and(|t| t.affine_input.is_some())
+        {
+            return Ok(Self::Dense(Projection::load(
+                checkpoint, prefix, input, output, false,
+            )?));
+        }
         if let Some(stored) = Self::stored(checkpoint, prefix, input, output)? {
             ensure!(
                 stored.bits() == bits,
@@ -377,7 +387,7 @@ impl Linear {
     }
 
     /// The MLX affine copy stored in the checkpoint as `{prefix}.weight` (U32 `[output, input * bits / 32]`)
-    /// with `{prefix}.scales` and `{prefix}.biases` (F16 `[output, input / 64]`), exactly what `quantized`
+    /// with `{prefix}.scales` and `{prefix}.biases` (F16 `[output, input / group]`), exactly what `quantized`
     /// produces at load; `None` when the checkpoint has no `{prefix}.scales` (dense weight).
     pub(crate) fn stored(
         checkpoint: &Checkpoint,
@@ -389,7 +399,7 @@ impl Linear {
             return Ok(None);
         }
         ensure!(
-            input > 0 && output > 0 && input % AFFINE_GROUP == 0,
+            input > 0 && output > 0,
             "{prefix}: invalid affine dimensions {output}x{input}"
         );
         let w = checkpoint_array(checkpoint, &format!("{prefix}.weight"))?;
@@ -400,11 +410,15 @@ impl Linear {
         } else {
             0
         };
-        let bits = [4, 8]
-            .into_iter()
-            .find(|&b| i64::from(packed) * 32 == i64::from(b) * i64::from(input))
-            .with_context(|| format!("{prefix}: packed width {packed} is not 4 or 8 bits"))?;
-        let groups = [output, input / AFFINE_GROUP];
+        let (group, bits) =
+            crate::codec::affine_layout(input, packed, scales.shape().get(1).copied().unwrap_or(0))
+                .with_context(|| format!("{prefix}: invalid affine layout"))?;
+        let declared = checkpoint.tensors[&format!("{prefix}.weight")].affine_input;
+        ensure!(
+            declared.map_or(group == AFFINE_GROUP, |dim| dim == input),
+            "{prefix}: inconsistent affine input"
+        );
+        let groups = [output, input / group];
         ensure!(
             w.dtype() == Dtype::UInt32
                 && w.shape()[0] == output
@@ -420,7 +434,7 @@ impl Linear {
             scales,
             biases,
             bits,
-            group: AFFINE_GROUP,
+            group,
         }))
     }
 
@@ -558,6 +572,7 @@ pub(crate) enum Embeddings {
         scales: Array,
         biases: Array,
         bits: i32,
+        group: i32,
     },
 }
 
@@ -576,7 +591,7 @@ impl Embeddings {
             scales,
             biases,
             bits,
-            group: AFFINE_GROUP,
+            group,
         }) = Linear::stored(checkpoint, "model.llm.embed", hidden, vocab)?
         {
             ensure!(
@@ -589,6 +604,7 @@ impl Embeddings {
                 scales,
                 biases,
                 bits,
+                group,
             });
         }
         let table = half_weight(checkpoint, "model.llm.embed.weight", Some(&[vocab, hidden]))?;
@@ -612,11 +628,12 @@ impl Embeddings {
                 scales,
                 biases,
                 bits,
+                group,
             } => Array::dequantize_affine(
                 &w.take(ids, 0)?,
                 &scales.take(ids, 0)?,
                 &biases.take(ids, 0)?,
-                AFFINE_GROUP,
+                *group,
                 *bits,
             ),
         }
@@ -2709,7 +2726,7 @@ enum InputNorms {
 }
 
 enum Experts {
-    Quantized(Box<Exl3SwitchGlu>),
+    Quantized(ExpertBank),
     Source(Box<source::SourceExperts>),
 }
 
@@ -3254,14 +3271,20 @@ impl Layer {
                 experts: if source {
                     Experts::Source(Box::new(source::SourceExperts::load(checkpoint, index, c)?))
                 } else {
-                    Experts::Quantized(Box::new(Exl3SwitchGlu::from_inkling_checkpoint(
+                    Experts::Quantized(ExpertBank::load(
                         checkpoint,
                         &format!("{prefix}.mlp.experts"),
-                        c.n_routed_experts,
-                        c.num_experts_per_tok as i32,
-                        c.mlp_gate_softcap,
-                        c.mlp_up_softcap,
-                    )?))
+                        [
+                            c.n_routed_experts,
+                            c.num_experts_per_tok as i32,
+                            hidden,
+                            c.intermediate_size,
+                        ],
+                        GluActivation::SoftcapSilu {
+                            gate_cap: c.mlp_gate_softcap,
+                            up_cap: c.mlp_up_softcap,
+                        },
+                    )?)
                 },
                 top_k: c.num_experts_per_tok,
                 scale: c.route_scale,
@@ -4261,9 +4284,15 @@ impl Inkling2 {
         Self::from_checkpoint_with(&checkpoint::inspect(path)?, precision)
     }
 
-    /// Precision from the environment (`Precision::from_env`): FP16 projections and an 8-bit head by default.
+    /// Preserve existing packed projections. The optional 8-bit copies apply
+    /// by default only to the dense weights of legacy EXL3 checkpoints.
     pub fn from_checkpoint(checkpoint: &Checkpoint) -> Result<Self> {
-        Self::from_checkpoint_with(checkpoint, Precision::from_env()?)
+        let default = if checkpoint.format_name() == "EXL3" {
+            Precision::DEFAULT
+        } else {
+            Precision::FULL
+        };
+        Self::from_checkpoint_with(checkpoint, Precision::from_env_or(default)?)
     }
 
     pub fn from_checkpoint_with(checkpoint: &Checkpoint, precision: Precision) -> Result<Self> {
@@ -4363,12 +4392,22 @@ impl Inkling2 {
             Array::concatenate(&[&qm.slice(1, 0, 1)?, &kv, &qm.slice(1, 1, 2)?], 1)?;
         message_queries.eval()?;
         // SIZE-2026-11-21-INK2M-SLIM: a checkpoint may store the affine head copy itself (unpadded rows)
-        let (head, head_q) = match Linear::stored(
-            checkpoint,
-            "model.llm.unembed",
-            hidden,
-            c.unpadded_vocab_size,
-        )? {
+        let full_head = precision.head_bits == 16
+            && checkpoint
+                .tensors
+                .get("model.llm.unembed.weight")
+                .is_some_and(|t| t.affine_input.is_some());
+        let stored = if full_head {
+            None
+        } else {
+            Linear::stored(
+                checkpoint,
+                "model.llm.unembed",
+                hidden,
+                c.unpadded_vocab_size,
+            )?
+        };
+        let (head, head_q) = match stored {
             Some(stored) => {
                 ensure!(
                     stored.bits() == precision.head_bits,
@@ -9398,8 +9437,8 @@ mod tests {
         );
         let bank = |layer: usize| -> Result<&crate::moe::Exl3SwitchGlu> {
             match &model.layers[layer].moe.experts {
-                Experts::Quantized(bank) => Ok(bank),
-                Experts::Source(_) => anyhow::bail!("L1 bench needs the EXL3 experts"),
+                Experts::Quantized(ExpertBank::Exl3(bank)) => Ok(bank),
+                _ => anyhow::bail!("L1 bench needs the EXL3 experts"),
             }
         };
         let (input, hidden, experts, top_k, k, down_k) = bank(visits[0])?.lab_shape();

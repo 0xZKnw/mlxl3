@@ -2471,6 +2471,14 @@ impl Embeddings {
                 .get(&name)
                 .with_context(|| format!("missing tensor {name}"))
         };
+        if c.tensors.contains_key(&format!("{EMBEDDINGS}.scales")) {
+            let table = crate::lfm2::half_weight(
+                c,
+                &format!("{EMBEDDINGS}.weight"),
+                Some(&[dims.vocab, dims.hidden]),
+            )?;
+            return Self::resident(table, dims);
+        }
         if let Some(spec) = c.fitq(EMBEDDINGS) {
             ensure!(
                 spec.kind == crate::trellis::fitq::Kind::Int8Row

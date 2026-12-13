@@ -5,7 +5,7 @@ use crate::{
     array::{self, Array, Dtype},
     checkpoint::{self, Checkpoint},
     linear::{Exl3Group, Exl3Linear, checkpoint_array},
-    moe::Exl3SwitchGlu,
+    moe::{ExpertBank, GluActivation},
     router,
 };
 use anyhow::{Context, Result, ensure};
@@ -157,6 +157,16 @@ pub(crate) fn half_weight(
     name: &str,
     expected: Option<&[i32]>,
 ) -> Result<Array> {
+    if let Some([output, input]) = expected
+        && let Some(prefix) = name.strip_suffix(".weight")
+        && checkpoint.tensors.contains_key(&format!("{prefix}.scales"))
+    {
+        let matrix = crate::affine::AffineLinear::load(checkpoint, prefix, *input, *output, None)?;
+        let [w, s, b] = matrix.weight_arrays();
+        let (group, bits) = crate::codec::affine_layout(*input, w.shape()[1], s.shape()[1])
+            .context("invalid affine weight")?;
+        return Array::dequantize_affine(w, s, b, group, bits);
+    }
     let weight = checkpoint_array(checkpoint, name)?;
     ensure!(
         matches!(
@@ -199,7 +209,7 @@ fn load_embeddings(
             dim,
         ));
     }
-    if !lazy {
+    if !lazy || info.dtype == "U32" {
         return Ok(Embeddings::Resident(half_weight(
             checkpoint,
             name,
@@ -515,7 +525,9 @@ impl Projection {
         let fitq = checkpoint.fitq(prefix);
         let q8 = checkpoint.model_type == "qwen4_moe"
             && checkpoint.tensors.contains_key(&format!("{prefix}.q8"));
+        let affine = checkpoint.tensors.contains_key(&format!("{prefix}.scales"));
         let is_exl3 = !q8
+            && !affine
             && fitq.is_none()
             && packed.is_none()
             && (checkpoint.modules.iter().any(|name| name == prefix)
@@ -558,9 +570,7 @@ impl Projection {
                 "{prefix}: invalid EXL3 projection dimensions"
             );
             ProjectionWeights::Exl3(quantized)
-        } else if checkpoint.model_type == "qwen3_5_mtp"
-            && checkpoint.tensors.contains_key(&format!("{prefix}.scales"))
-        {
+        } else if affine {
             ProjectionWeights::Affine(crate::affine::AffineLinear::load(
                 checkpoint, prefix, input, output, None,
             )?)
@@ -1527,7 +1537,7 @@ enum FeedForward {
     Moe {
         gate: Projection,
         expert_bias: Option<Array>,
-        experts: Exl3SwitchGlu,
+        experts: ExpertBank,
         top_k: usize,
         normalize: bool,
         epsilon: Array,
@@ -1694,11 +1704,16 @@ impl Layer {
                             )
                         })
                         .transpose()?,
-                    experts: Exl3SwitchGlu::from_lfm_checkpoint(
+                    experts: ExpertBank::load(
                         checkpoint,
                         &format!("{ffn}.experts"),
-                        config.num_experts,
-                        config.num_experts_per_tok as i32,
+                        [
+                            config.num_experts,
+                            config.num_experts_per_tok as i32,
+                            config.hidden_size,
+                            config.moe_intermediate_size,
+                        ],
+                        GluActivation::Silu,
                     )?,
                     top_k: config.num_experts_per_tok,
                     normalize: config.norm_topk_prob,

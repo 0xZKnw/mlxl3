@@ -848,14 +848,14 @@ int mlxl3_array_binary(void* lhs, void* rhs, int operation, int arg,
 int mlxl3_array_concatenate(void* const* inputs, size_t count, int axis, void** out) noexcept {
   return protect([&] { *out = new mx::array(mx::concatenate(arrays(inputs, count), axis)); });
 }
-int mlxl3_array_affine4(void* x, void* w, void* scales, void* biases,
-                        void* indices, void** out) noexcept {
+int mlxl3_array_affine(void* x, void* w, void* scales, void* biases,
+                        void* indices, int group, int bits, void** out) noexcept {
   return protect([&] {
     if (!out) throw std::invalid_argument("null affine output");
     auto result = indices
       ? mx::gather_qmm(arr(x), arr(w), arr(scales), arr(biases),
-                       std::nullopt, arr(indices), true, 64, 4, "affine", false)
-      : mx::quantized_matmul(arr(x), arr(w), arr(scales), arr(biases), true, 64, 4, "affine");
+                       std::nullopt, arr(indices), true, group, bits, "affine", false)
+      : mx::quantized_matmul(arr(x), arr(w), arr(scales), arr(biases), true, group, bits, "affine");
     *out = new mx::array(std::move(result));
   });
 }

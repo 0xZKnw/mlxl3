@@ -92,10 +92,6 @@ pub(crate) fn data_sidecar(name: &str) -> bool {
             .any(|ext| name.ends_with(ext))
 }
 
-pub(crate) fn supports_architecture(model_type: &str) -> bool {
-    matches!(model_type, "llama" | "qwen3" | "qwen3_5" | "lfm2" | "lfm3")
-}
-
 pub(crate) fn safetensors(
     tensors: &mut BTreeMap<String, TensorInfo>,
 ) -> Result<(Vec<String>, Option<f64>)> {

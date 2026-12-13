@@ -3,7 +3,7 @@ use crate::{
     array::Array,
     checkpoint::{self, Checkpoint},
     lfm2::{Projection, half_weight},
-    moe::Exl3SwitchGlu,
+    moe::{ExpertBank, GluActivation},
     router,
 };
 use anyhow::{Context, Result, ensure};
@@ -120,7 +120,7 @@ struct Moe {
     router_norm: Array,
     router: Projection,
     expert_scale: Option<Array>,
-    experts: Exl3SwitchGlu,
+    experts: ExpertBank,
     hidden: i32,
     top_k: usize,
     eps: f32,
@@ -152,12 +152,16 @@ impl Moe {
                 false,
             )?,
             expert_scale,
-            experts: Exl3SwitchGlu::from_gemma_checkpoint(
+            experts: ExpertBank::load(
                 checkpoint,
                 &format!("{prefix}.experts"),
-                config.num_experts,
-                config.top_k_experts as i32,
-                config.moe_intermediate_size,
+                [
+                    config.num_experts,
+                    config.top_k_experts as i32,
+                    config.hidden_size,
+                    config.moe_intermediate_size,
+                ],
+                GluActivation::Gelu,
             )?,
             hidden: config.hidden_size,
             top_k: config.top_k_experts,

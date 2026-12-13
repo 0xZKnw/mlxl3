@@ -7,6 +7,9 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 
+mod bank;
+pub(crate) use bank::{ExpertBank, OtherBank};
+
 fn load_workers() -> Result<usize> {
     if let Ok(value) = std::env::var("MLXL3_LOAD_THREADS") {
         let workers = value
@@ -47,7 +50,7 @@ fn butterfly<'a>(mut source: &'a str, mut target: &'a str, round_after_four: boo
 }
 
 #[derive(Clone, Copy)]
-enum GluActivation {
+pub(crate) enum GluActivation {
     Silu,
     Gelu,
     /// Inkling 2: `softcap(g, gate_cap) * sigmoid(g) * softcap(u, up_cap)`, `softcap(x, c) = c * tanh(x / c)`.
@@ -1138,6 +1141,7 @@ pub(crate) fn set_expert_fused_reduce(value: Option<bool>) {
 }
 
 pub struct Exl3SwitchGlu {
+    tables: Option<[Array; 2]>,
     prefill_reader: QmmReader,
     prefill_small: bool,
     mia_stream: bool,
@@ -1152,7 +1156,7 @@ pub struct Exl3SwitchGlu {
     input: i32,
     hidden: i32,
     top_k: i32,
-    /// Bits per weight of the gate/up projections (one trellis, so always equal).
+    /// Gate width of the first expert. Packed banks carry each matrix width separately.
     k: usize,
     /// Bits per weight of the down projections; equal to `k` for single-width checkpoints.
     down_k: usize,
@@ -1269,7 +1273,10 @@ impl Exl3SwitchGlu {
         let mut k = None;
         let mut down_k = None;
         let mut cb = None;
-        // (integer bits, half) per projection kind
+        let mut mixed = false;
+        let mut geometry = None;
+        let mut modes = Vec::new();
+        // Keep the optimized layout only when its shared rate and codebook apply.
         for (name, is_down) in gates
             .iter()
             .chain(&ups)
@@ -1284,28 +1291,6 @@ impl Exl3SwitchGlu {
                 matches!(trellis.dtype.as_str(), "I16" | "U16"),
                 "{name}: expert trellis must contain 16-bit integers"
             );
-            let words = *trellis.shape.last().context("empty expert trellis")?;
-            let bits = if words.is_multiple_of(16) {
-                (words / 16, false)
-            } else {
-                (
-                    crate::codec::half_k(words)
-                        .with_context(|| format!("{name}: invalid expert trellis width {words}"))?,
-                    true,
-                )
-            };
-            // gate and up share one trellis: one width; down may use its own width
-            let width = if is_down { &mut down_k } else { &mut k };
-            ensure!(
-                width.is_none_or(|value| value == bits),
-                "{}",
-                if is_down {
-                    "mixed down-projection bit widths"
-                } else {
-                    "mixed gate/up bit widths"
-                }
-            );
-            *width = Some(bits);
             let mode = if checkpoint.tensors.contains_key(&format!("{name}.mul1")) {
                 Codebook::Mul1
             } else if checkpoint.tensors.contains_key(&format!("{name}.mcg")) {
@@ -1313,12 +1298,37 @@ impl Exl3SwitchGlu {
             } else {
                 Codebook::Default
             };
+            let &[r, c, w] = trellis.shape.as_slice() else {
+                anyhow::bail!("{name}: invalid expert trellis rank")
+            };
+            let bits = codec::tile_rate(w, mode).with_context(|| {
+                format!("{name}: invalid expert trellis width {w} (fractional K needs mul1)")
+            })?;
+            let pair = if is_down { [c, r] } else { [r, c] };
             ensure!(
-                cb.is_none_or(|value| value == mode),
-                "mixed expert codebooks"
+                r > 0 && c > 0 && geometry.is_none_or(|v| v == pair),
+                "{name}: inconsistent expert dimensions"
             );
-            cb = Some(mode);
+            geometry = Some(pair);
+            let bytes = r
+                .checked_mul(c)
+                .and_then(|v| v.checked_mul(2 * w))
+                .context("expert byte count overflow")?;
+            ensure!(
+                trellis.data_offsets[1].checked_sub(trellis.data_offsets[0]) == Some(bytes as u64),
+                "{name}: invalid expert payload length"
+            );
+            let width = if is_down { &mut down_k } else { &mut k };
+            mixed |= *width.get_or_insert(bits) != bits || *cb.get_or_insert(mode) != mode;
+            modes.push(mode);
         }
+        let [r, c] = geometry.context("missing expert dimensions")?;
+        let input = i32::try_from(r)?
+            .checked_mul(16)
+            .context("expert input overflow")?;
+        let hidden = i32::try_from(c)?
+            .checked_mul(16)
+            .context("expert output overflow")?;
         let scale_name = |name: &str, primary: &str, legacy: &str| {
             let key = format!("{name}.{primary}");
             if checkpoint.tensors.contains_key(&key) {
@@ -1343,7 +1353,8 @@ impl Exl3SwitchGlu {
         gu_trellises.extend(trellises(&ups)?);
         let down_trellises = trellises(&downs)?;
         let options = crate::linear::mia_decode();
-        let mia = (options.prep || options.bank)
+        let mia = !mixed
+            && (options.prep || options.bank)
             && checkpoint.model_type == "qwen4_moe"
             && experts == 256
             && top_k == 8
@@ -1375,8 +1386,19 @@ impl Exl3SwitchGlu {
                 Array::concatenate(&matrices.iter().collect::<Vec<_>>(), 1)
             }
         };
-        let gu_trellis = join(&gu_trellises, true)?;
-        let down_trellis = join(&down_trellises, false)?;
+        let (gu_trellis, down_trellis, tables) = if mixed {
+            let (gu_modes, down_modes) = modes.split_at(gu_trellises.len());
+            let (gu, gu_map) = crate::linear::packed::pack(&gu_trellises, gu_modes, input, hidden)?;
+            let (down, down_map) =
+                crate::linear::packed::pack(&down_trellises, down_modes, hidden, input)?;
+            (gu, down, Some([gu_map, down_map]))
+        } else {
+            (
+                join(&gu_trellises, true)?,
+                join(&down_trellises, false)?,
+                None,
+            )
+        };
         let paired = |left: &[String], right: &[String], primary, legacy| -> Result<Array> {
             let keys = left
                 .iter()
@@ -1389,6 +1411,11 @@ impl Exl3SwitchGlu {
                 })
                 .collect::<Vec<_>>();
             let scales = checkpoint_arrays(checkpoint, &keys, workers)?;
+            let expected = if primary == "suh" { input } else { hidden };
+            ensure!(
+                scales.iter().all(|s| s.shape() == [expected]),
+                "invalid gate/up scale dimensions"
+            );
             let mut rows = Vec::with_capacity(left.len());
             for pair in scales.as_chunks::<2>().0 {
                 rows.push(Array::concatenate(&[&pair[0], &pair[1]], 0)?);
@@ -1403,6 +1430,11 @@ impl Exl3SwitchGlu {
                 .map(|name| scale_name(name, primary, legacy))
                 .collect::<Vec<_>>();
             let scales = checkpoint_arrays(checkpoint, &keys, workers)?;
+            let expected = if primary == "suh" { hidden } else { input };
+            ensure!(
+                scales.iter().all(|s| s.shape() == [expected]),
+                "invalid down scale dimensions"
+            );
             let rows = scales
                 .iter()
                 .map(|scale| scale.reshape(&[1, -1]))
@@ -1412,14 +1444,16 @@ impl Exl3SwitchGlu {
         let (k, half) = k.context("checkpoint has no experts")?;
         let (down_k, down_half) = down_k.context("checkpoint has no down projections")?;
         let cb = cb.context("checkpoint has no expert codebook")?;
+        let gu_suh = paired(&gates, &ups, "suh", "su")?;
+        let gu_svh = paired(&gates, &ups, "svh", "sv")?;
         ensure!(
-            !(half || down_half) || cb == Codebook::Mul1,
-            "half-integer expert bitrates require the mul1 codebook"
+            gu_suh.shape() == [experts, 2, input] && gu_svh.shape() == [experts, 2, hidden],
+            "expert scales disagree with tiles"
         );
         let mut bank = Self::new_with_rates(
             gu_trellis,
-            paired(&gates, &ups, "suh", "su")?,
-            paired(&gates, &ups, "svh", "sv")?,
+            gu_suh,
+            gu_svh,
             down_trellis,
             stacked(&downs, "suh", "su")?,
             stacked(&downs, "svh", "sv")?,
@@ -1429,6 +1463,7 @@ impl Exl3SwitchGlu {
             cb,
             activation,
             logical_hidden,
+            tables,
         )?;
         let compact = std::env::var("TRELLIS_MIA_PREFILL_K2").as_deref() == Ok("1");
         let small = std::env::var("TRELLIS_MIA_PREFILL_SMALL").as_deref() == Ok("1");
@@ -1442,7 +1477,8 @@ impl Exl3SwitchGlu {
             }
             bank.prefill_small = small;
         }
-        bank.mia_stream = checkpoint.model_type == "qwen4_moe"
+        bank.mia_stream = bank.tables.is_none()
+            && checkpoint.model_type == "qwen4_moe"
             && matches!(activation, GluActivation::Silu)
             && !half
             && !down_half
@@ -1522,6 +1558,7 @@ impl Exl3SwitchGlu {
             cb,
             activation,
             logical_hidden,
+            None,
         )
     }
 
@@ -1541,6 +1578,7 @@ impl Exl3SwitchGlu {
         cb: Codebook,
         activation: GluActivation,
         logical_hidden: Option<i32>,
+        tables: Option<[Array; 2]>,
     ) -> Result<Self> {
         ensure!(
             (!half || (1..=3).contains(&k)) && (!down_half || (1..=3).contains(&down_k)),
@@ -1569,18 +1607,44 @@ impl Exl3SwitchGlu {
         ensure!(
             down_suh.shape() == [experts, hidden]
                 && down_svh.shape() == [experts, input]
-                && (gu_trellis.shape() == [input / 16, gu_tiles, packed]
-                    || gu_trellis.shape() == [experts * 2, input / 16, hidden / 16, packed])
-                && (down_trellis.shape() == [hidden / 16, down_tiles, down_packed]
-                    || down_trellis.shape() == [experts, hidden / 16, input / 16, down_packed]),
+                && logical_hidden.is_none_or(|n| n > 0 && n <= hidden),
             "SwitchGLU trellis/scales disagree"
         );
-        ensure!(
-            [&gu_trellis, &down_trellis]
-                .iter()
-                .all(|a| matches!(a.dtype(), Dtype::Int16 | Dtype::UInt16)),
-            "expert trellis must contain 16-bit integers"
-        );
+        if tables.is_none() {
+            ensure!(
+                (gu_trellis.shape() == [input / 16, gu_tiles, packed]
+                    || gu_trellis.shape() == [experts * 2, input / 16, hidden / 16, packed])
+                    && (down_trellis.shape() == [hidden / 16, down_tiles, down_packed]
+                        || down_trellis.shape() == [experts, hidden / 16, input / 16, down_packed]),
+                "SwitchGLU trellis/scales disagree"
+            );
+            ensure!(
+                [&gu_trellis, &down_trellis]
+                    .iter()
+                    .all(|a| matches!(a.dtype(), Dtype::Int16 | Dtype::UInt16)),
+                "expert trellis must contain 16-bit integers"
+            );
+        } else {
+            ensure!(
+                gu_trellis.dtype() == Dtype::UInt32 && down_trellis.dtype() == Dtype::UInt32,
+                "invalid packed bank"
+            );
+        }
+        let tables = if tables.is_none()
+            && (k == 7
+                || down_k == 7
+                || ((half || down_half) && matches!(activation, GluActivation::Gelu)))
+        {
+            Some([
+                crate::linear::packed::uniform(&gu_trellis, experts * 2, cb)?,
+                crate::linear::packed::uniform(&down_trellis, experts, cb)?,
+            ])
+        } else {
+            tables
+        };
+        if let Some([gu, down]) = &tables {
+            Array::eval_many(&[gu, down])?;
+        }
         for value in [
             &gu_trellis,
             &gu_suh,
@@ -1592,6 +1656,7 @@ impl Exl3SwitchGlu {
             value.eval()?;
         }
         Ok(Self {
+            tables,
             mia_stream: false,
             prefill_reader: QmmReader::Reference,
             prefill_small: false,
@@ -1645,25 +1710,27 @@ impl Exl3SwitchGlu {
     }
 
     pub(crate) fn mia_prefill_bank(&self) -> bool {
-        crate::contracts::mia_expert::bank(
-            [
-                self.input,
-                self.hidden,
-                self.logical_hidden,
-                self.experts,
-                self.top_k,
-            ],
-            [self.k, self.down_k],
-            !self.half
-                && !self.down_half
-                && self.cb == Codebook::Mul1
-                && matches!(self.activation, GluActivation::Silu),
-        )
+        self.tables.is_none()
+            && crate::contracts::mia_expert::bank(
+                [
+                    self.input,
+                    self.hidden,
+                    self.logical_hidden,
+                    self.experts,
+                    self.top_k,
+                ],
+                [self.k, self.down_k],
+                !self.half
+                    && !self.down_half
+                    && self.cb == Codebook::Mul1
+                    && matches!(self.activation, GluActivation::Silu),
+            )
     }
 
     /// Whether `forward` sends `rows` rows to the segmented path.
     fn segmented(&self, rows: i32) -> Result<bool> {
-        Ok(!(self.half || self.down_half)
+        Ok(self.tables.is_none()
+            && !(self.half || self.down_half)
             && !matches!(self.activation, GluActivation::Gelu)
             && rows >= 64
             && self.experts <= 256
@@ -1686,11 +1753,11 @@ impl Exl3SwitchGlu {
         );
         let slots = rows.checked_mul(self.top_k).context("MoE slot overflow")?;
         let selected = selected.reshape(&[slots])?;
-        if self.half || self.down_half {
-            return self.forward_half(x, &selected, scores, rows);
-        }
         if matches!(self.activation, GluActivation::Gelu) {
             return self.forward_gelu(x, &selected, scores, rows);
+        }
+        if self.tables.is_some() || self.half || self.down_half {
+            return self.forward_half(x, &selected, scores, rows);
         }
         if self.segmented(rows)? {
             return self.forward_segmented(x, &selected, scores, rows, None);
@@ -1787,11 +1854,11 @@ impl Exl3SwitchGlu {
         scores: &Array,
         rows: i32,
     ) -> Result<Array> {
-        ensure!(
-            !matches!(self.activation, GluActivation::Gelu),
-            "half-integer expert K is not supported with GELU experts"
-        );
-        if rows >= 64 && self.experts <= 256 && array::supports_exl3_tensor_ops()? {
+        if self.tables.is_none()
+            && rows >= 64
+            && self.experts <= 256
+            && array::supports_exl3_tensor_ops()?
+        {
             return self.forward_segmented(x, selected, scores, rows, None);
         }
         let x_gu = routed_inputs_small(
@@ -1803,16 +1870,20 @@ impl Exl3SwitchGlu {
             self.input,
             false,
         )?;
-        let gate_up = expert_raw_rate(
-            &x_gu,
-            &self.gu_trellis,
-            selected,
-            self.hidden,
-            2,
-            self.experts * self.hidden / 16,
-            (self.k, self.half),
-            self.cb,
-        )?;
+        let gate_up = if let Some([table, _]) = &self.tables {
+            crate::linear::packed::raw(&x_gu, &self.gu_trellis, table, selected, self.hidden, 2)?
+        } else {
+            expert_raw_rate(
+                &x_gu,
+                &self.gu_trellis,
+                selected,
+                self.hidden,
+                2,
+                self.experts * self.hidden / 16,
+                (self.k, self.half),
+                self.cb,
+            )?
+        };
         let down_input = glu_down_input(
             &gate_up,
             &self.gu_svh,
@@ -1822,16 +1893,27 @@ impl Exl3SwitchGlu {
             self.logical_hidden,
             false,
         )?;
-        let down = expert_raw_rate(
-            &down_input,
-            &self.down_trellis,
-            selected,
-            self.input,
-            1,
-            0,
-            (self.down_k, self.down_half),
-            self.cb,
-        )?;
+        let down = if let Some([_, table]) = &self.tables {
+            crate::linear::packed::raw(
+                &down_input,
+                &self.down_trellis,
+                table,
+                selected,
+                self.input,
+                1,
+            )?
+        } else {
+            expert_raw_rate(
+                &down_input,
+                &self.down_trellis,
+                selected,
+                self.input,
+                1,
+                0,
+                (self.down_k, self.down_half),
+                self.cb,
+            )?
+        };
         finish_and_reduce(&down, &self.down_svh.take(selected, 0)?, scores)
     }
 
@@ -2030,7 +2112,8 @@ impl Exl3SwitchGlu {
     }
 
     pub(crate) fn q36_final_row_bank(&self) -> bool {
-        self.k == 2
+        self.tables.is_none()
+            && self.k == 2
             && self.down_k == 2
             && !self.half
             && !self.down_half
@@ -2057,6 +2140,9 @@ impl Exl3SwitchGlu {
                 && scores.shape() == [1, self.top_k],
             "invalid final MoE row"
         );
+        if self.tables.is_some() {
+            return self.forward(x, selected, scores);
+        }
         self.forward_segmented(x, &selected.reshape(&[self.top_k])?, scores, 1, None)
     }
 
@@ -2244,31 +2330,54 @@ impl Exl3SwitchGlu {
         rows: i32,
     ) -> Result<Array> {
         let slots = rows.checked_mul(self.top_k).context("MoE slot overflow")?;
-        let gate_up = expert_mapped(
+        let project = |x: &Array, scales: [&Array; 2], gate_up: bool| {
+            let (bank, n, output, k, offset) = if gate_up {
+                (
+                    &self.gu_trellis,
+                    2,
+                    self.hidden,
+                    self.k,
+                    self.experts * self.hidden / 16,
+                )
+            } else {
+                (&self.down_trellis, 1, self.input, self.down_k, 0)
+            };
+            if let Some(tables) = &self.tables {
+                let table = &tables[usize::from(!gate_up)];
+                crate::linear::packed::mapped(x, bank, table, selected, scales, output, n)
+            } else {
+                expert_mapped(
+                    x,
+                    bank,
+                    Some(scales[0]),
+                    Some(scales[1]),
+                    selected,
+                    output,
+                    n,
+                    offset,
+                    k,
+                    self.cb,
+                    false,
+                    false,
+                )
+            }
+        };
+        let pairs = slots.checked_mul(2).context("GeGLU slot overflow")?;
+        let gate_up = project(
             &x.reshape(&[rows, 1, 1, self.input])?
                 .broadcast_to(&[rows, self.top_k, 2, self.input])?
-                .reshape(&[slots * 2, self.input])?,
-            &self.gu_trellis,
-            Some(
+                .reshape(&[pairs, self.input])?,
+            [
                 &self
                     .gu_suh
                     .take(selected, 0)?
-                    .reshape(&[slots * 2, self.input])?,
-            ),
-            Some(
+                    .reshape(&[pairs, self.input])?,
                 &self
                     .gu_svh
                     .take(selected, 0)?
-                    .reshape(&[slots * 2, self.hidden])?,
-            ),
-            selected,
-            self.hidden,
-            2,
-            self.experts * self.hidden / 16,
-            self.k,
-            self.cb,
-            false,
-            false,
+                    .reshape(&[pairs, self.hidden])?,
+            ],
+            true,
         )?
         .reshape(&[slots, 2, self.hidden])?;
         let gate = gate_up.slice(1, 0, 1)?.reshape(&[slots, self.hidden])?;
@@ -2286,18 +2395,12 @@ impl Exl3SwitchGlu {
                 1,
             )?;
         }
-        expert_mapped(
+        project(
             &hidden,
-            &self.down_trellis,
-            Some(&self.down_suh.take(selected, 0)?),
-            Some(&self.down_svh.take(selected, 0)?),
-            selected,
-            self.input,
-            1,
-            0,
-            self.down_k,
-            self.cb,
-            false,
+            [
+                &self.down_suh.take(selected, 0)?,
+                &self.down_svh.take(selected, 0)?,
+            ],
             false,
         )?
         .reshape(&[rows, self.top_k, self.input])?
@@ -4995,19 +5098,31 @@ mod tests {
             state
         };
         for e in 0..experts {
+            let mixed = [k, up_k, down_k] == [3, 4, 7] && e % 2 == 1;
+            let (k, up_k, down_k) = if mixed { (5, 6, 2) } else { (k, up_k, down_k) };
             for (name, rows, cols, bits) in [
                 ("gate_proj", input, hidden, k),
                 ("up_proj", input, hidden, up_k),
                 ("down_proj", hidden, input, down_k),
             ] {
-                let words = rows / 16 * (cols / 16) * 16 * bits;
+                if mixed {
+                    let tag = if name == "up_proj" { "mcg" } else { "mul1" };
+                    header.insert(format!("{prefix}.{e}.{name}.{tag}"),serde_json::json!({"dtype":"U16","shape":[0],"data_offsets":[payload.len(),payload.len()]}));
+                }
+                // Expert 3 also exercises a fractional gate next to integer peers.
+                let tile = if mixed && e == 3 && name == "gate_proj" {
+                    40
+                } else {
+                    16 * bits
+                };
+                let words = rows / 16 * (cols / 16) * tile;
                 let start = payload.len();
                 for _ in 0..words {
                     payload.extend((next() as u16).to_le_bytes());
                 }
                 header.insert(
                     format!("{prefix}.{e}.{name}.trellis"),
-                    serde_json::json!({"dtype":"U16","shape":[rows / 16, cols / 16, 16 * bits],
+                    serde_json::json!({"dtype":"U16","shape":[rows / 16, cols / 16, tile],
                         "data_offsets":[start, payload.len()]}),
                 );
                 for (scale, len) in [("suh", rows), ("svh", cols)] {
@@ -5044,34 +5159,17 @@ mod tests {
         })
     }
 
-    /// Width rules are checked from the safetensors metadata, before any tensor payload is read:
-    /// gate and up share one trellis and must agree, down may differ but must be a valid width.
     #[test]
-    fn split_widths_are_admitted_only_when_gate_and_up_agree() -> Result<()> {
+    fn invalid_expert_metadata_is_rejected_before_loading() -> Result<()> {
         let prefix = "model.layers.0.mlp.experts";
-        for (widths, expected) in [
-            ([3, 4, 3], Some("mixed gate/up bit widths")),
-            ([4, 3, 4], Some("mixed gate/up bit widths")),
-            ([3, 3, 7], Some("invalid down-projection bit width")),
-            ([3, 3, 9], Some("invalid down-projection bit width")),
-            (
-                [7, 7, 3],
-                Some("invalid or overflowing SwitchGLU dimensions"),
-            ),
-        ] {
+        for widths in [[9, 3, 3], [3, 9, 3], [3, 3, 9]] {
             let dir = tempfile::tempdir()?;
-            let checkpoint = split_width_checkpoint(dir.path(), prefix, 2, [128, 128], widths)?;
-            let error = match Exl3SwitchGlu::from_checkpoint(&checkpoint, prefix, 2, 1) {
-                Ok(_) => anyhow::bail!("accepted widths {widths:?}"),
-                Err(error) => format!("{error:#}"),
-            };
-            let expected = expected.context("case without expectation")?;
-            ensure!(
-                error.contains(expected),
-                "widths {widths:?}: expected {expected:?}, got {error:?}"
-            );
+            let c = split_width_checkpoint(dir.path(), prefix, 2, [128, 128], widths)?;
+            let e = Exl3SwitchGlu::from_checkpoint(&c, prefix, 2, 1)
+                .err()
+                .context("accepted K9")?;
+            ensure!(e.to_string().contains("invalid expert trellis width"));
         }
-        // one expert whose down width differs from the others is still a mixed down bank
         let dir = tempfile::tempdir()?;
         let mut checkpoint = split_width_checkpoint(dir.path(), prefix, 2, [128, 128], [3, 3, 4])?;
         checkpoint
@@ -5081,8 +5179,8 @@ mod tests {
             .shape = vec![8, 8, 48];
         let error = Exl3SwitchGlu::from_checkpoint(&checkpoint, prefix, 2, 1)
             .err()
-            .context("accepted mixed down widths")?;
-        ensure!(format!("{error:#}").contains("mixed down-projection bit widths"));
+            .context("accepted truncated down width")?;
+        ensure!(format!("{error:#}").contains("invalid expert payload length"));
         Ok(())
     }
 
@@ -5094,6 +5192,19 @@ mod tests {
     #[test]
     #[ignore = "requires an Apple GPU"]
     fn split_down_width_matches_per_expert_linears() -> Result<()> {
+        compare_widths([3, 3, 4])
+    }
+
+    #[test]
+    #[ignore = "requires an Apple GPU"]
+    fn general_exl3_mixed_widths_match_per_expert_linears() -> Result<()> {
+        for widths in [[3, 4, 7], [7, 7, 3], [1, 8, 2]] {
+            compare_widths(widths)?;
+        }
+        Ok(())
+    }
+
+    fn compare_widths(widths: [usize; 3]) -> Result<()> {
         const EXPERTS: usize = 4;
         const INPUT: i32 = 256;
         const HIDDEN: i32 = 128;
@@ -5105,7 +5216,7 @@ mod tests {
             prefix,
             EXPERTS,
             [INPUT as usize, HIDDEN as usize],
-            [3, 3, 4],
+            widths,
         )?;
         let linear = |e: usize, name: &str| {
             crate::linear::Exl3Linear::from_checkpoint(&checkpoint, &format!("{prefix}.{e}.{name}"))
@@ -5121,8 +5232,16 @@ mod tests {
             .collect::<Result<Vec<_>>>()?;
         let caps = (30.0f32, 20.0f32);
         let mut cases = 0;
-        for inkling in [false, true] {
-            let bank = if inkling {
+        for (inkling, gelu) in [(false, false), (true, false), (false, true)] {
+            let bank = if gelu {
+                Exl3SwitchGlu::from_gemma_checkpoint(
+                    &checkpoint,
+                    prefix,
+                    EXPERTS as i32,
+                    TOP_K,
+                    HIDDEN,
+                )?
+            } else if inkling {
                 Exl3SwitchGlu::from_inkling_checkpoint(
                     &checkpoint,
                     prefix,
@@ -5135,12 +5254,18 @@ mod tests {
                 Exl3SwitchGlu::from_checkpoint(&checkpoint, prefix, EXPERTS as i32, TOP_K)?
             };
             ensure!(
-                bank.k == 3 && bank.down_k == 4,
+                bank.k == widths[0] && bank.down_k == widths[2],
                 "widths not read from the checkpoint"
             );
             for rows in [1, 5, 72] {
                 let values = (0..rows * INPUT)
-                    .map(|i| f16::from_f32(((i * 37 % 101) as f32 - 50.0) / 64.0).to_bits())
+                    .map(|i| {
+                        f16::from_f32(
+                            ((i * 37 % 101) as f32 - 50.0)
+                                / if widths[0] == 1 { 512. } else { 64. },
+                        )
+                        .to_bits()
+                    })
                     .collect::<Vec<_>>();
                 let x = Array::from_f16_bits(&values, &[rows, INPUT])?;
                 let routes = (0..rows * TOP_K)
@@ -5178,7 +5303,9 @@ mod tests {
                         let [gate, up, down] = &oracle[routes[slot] as usize];
                         let g = gate.forward(&xr)?.astype(Dtype::Float32)?;
                         let u = up.forward(&xr)?.astype(Dtype::Float32)?;
-                        let h = if inkling {
+                        let h = if gelu {
+                            g.geglu(&u)?
+                        } else if inkling {
                             g.scalar_mul(1.0 / caps.0)?
                                 .tanh()?
                                 .scalar_mul(caps.0)?
@@ -5196,7 +5323,13 @@ mod tests {
                 }
                 ensure!(
                     actual.iter().chain(&expected).all(|v| v.is_finite()),
-                    "non-finite bank or oracle output"
+                    "non-finite bank or oracle output {:?} {:?} max oracle {}",
+                    actual.iter().position(|v| !v.is_finite()),
+                    expected.iter().position(|v| !v.is_finite()),
+                    expected
+                        .iter()
+                        .filter(|v| v.is_finite())
+                        .fold(0.0f32, |a, b| a.max(b.abs()))
                 );
                 let scale = expected.iter().fold(0f32, |m, v| m.max(v.abs()));
                 let worst = actual
@@ -5205,7 +5338,7 @@ mod tests {
                     .fold(0f32, |m, (a, b)| m.max((a - b).abs()));
                 let rel = worst / scale;
                 println!(
-                    "inkling={inkling} rows={rows}: max |bank - oracle| / max |oracle| = {rel:.2e}"
+                    "inkling={inkling} gelu={gelu} rows={rows}: max |bank - oracle| / max |oracle| = {rel:.2e}"
                 );
                 ensure!(
                     scale > 0.0 && rel < 2e-2,
@@ -5214,7 +5347,7 @@ mod tests {
                 cases += 1;
             }
         }
-        ensure!(cases == 6, "cases run: {cases}");
+        ensure!(cases == 9, "cases run: {cases}");
         Ok(())
     }
 
@@ -5365,7 +5498,7 @@ mod tests {
                 "{width}: {error}"
             );
         }
-        // a half-integer gate with an integer up of the same integer part is still a mixed bank
+        // Changing the declared bitrate without replacing the payload is invalid.
         let dir = tempfile::tempdir()?;
         let mut bank = fractional_checkpoint(dir.path(), prefix, 2, [128, 128], [40, 40], true, 7)?;
         bank.checkpoint
@@ -5374,10 +5507,10 @@ mod tests {
             .context("up trellis")?
             .shape = vec![8, 8, 32];
         let error = match Exl3SwitchGlu::from_checkpoint(&bank.checkpoint, prefix, 2, 1) {
-            Ok(_) => anyhow::bail!("accepted mixed 2 / 2.5 gate/up"),
+            Ok(_) => anyhow::bail!("accepted stale payload"),
             Err(error) => format!("{error:#}"),
         };
-        ensure!(error.contains("mixed gate/up bit widths"), "{error}");
+        ensure!(error.contains("invalid expert payload length"), "{error}");
         Ok(())
     }
 
@@ -5811,6 +5944,25 @@ mod tests {
                         .iter()
                         .map(|b| f64::from(f16::from_bits(*b).to_f32()))
                         .collect::<Vec<_>>();
+                    if r == 0 && rows == 1 && crate::codec::half_k(gu_words).is_some() {
+                        let gate = crate::linear::Exl3Linear::from_checkpoint(
+                            &bank.checkpoint,
+                            &format!("{prefix}.0.gate_proj"),
+                        )?;
+                        let y = gate
+                            .forward(&Array::from_f16_bits(&values, &[1, INPUT as i32])?)?
+                            .to_f32()?;
+                        let expected = linear(&x, &dense[0][0], &bank.scales[0][0], INPUT, HIDDEN);
+                        assert_eq!(y.len(), HIDDEN);
+                        assert!(y.iter().all(|v| v.is_finite()));
+                        let norm = expected.iter().map(|v| v * v).sum::<f64>();
+                        let error = y
+                            .iter()
+                            .zip(expected)
+                            .map(|(a, b)| (f64::from(*a) - b).powi(2))
+                            .sum::<f64>();
+                        assert!(norm.is_finite() && norm > 0. && (error / norm).sqrt() < 0.01);
+                    }
                     for slot in r * TOP_K..(r + 1) * TOP_K {
                         let e = routes[slot] as usize;
                         let s = &bank.scales[e];

@@ -14,7 +14,7 @@ use crate::{
     array::{Array, Dtype},
     checkpoint::{self, Checkpoint},
     lfm2::{Projection, half_weight},
-    moe::Exl3SwitchGlu,
+    moe::{ExpertBank, GluActivation},
     qwen35::ProjectionBundle,
     router,
 };
@@ -222,7 +222,7 @@ struct SparseMoe {
     gate_weight: Array,
     /// `[experts]` FP32 `e_score_correction_bias`.
     bias: Array,
-    experts: Exl3SwitchGlu,
+    experts: ExpertBank,
     shared: Option<Mlp>,
     hidden: i32,
     top_k: usize,
@@ -256,11 +256,16 @@ impl SparseMoe {
         Ok(Self {
             gate_weight,
             bias,
-            experts: Exl3SwitchGlu::from_checkpoint(
+            experts: ExpertBank::load(
                 checkpoint,
                 &format!("{prefix}.experts"),
-                config.n_routed_experts,
-                config.num_experts_per_tok as i32,
+                [
+                    config.n_routed_experts,
+                    config.num_experts_per_tok as i32,
+                    config.hidden_size,
+                    config.moe_intermediate_size,
+                ],
+                GluActivation::Silu,
             )?,
             shared,
             hidden: config.hidden_size,
@@ -556,7 +561,15 @@ impl MiniCpm5 {
         let config: Config =
             serde_json::from_reader(File::open(checkpoint.path.join("config.json"))?)?;
         config.validate()?;
-        let embeddings = crate::linear::checkpoint_array(checkpoint, "model.embed_tokens.weight")?;
+        let embeddings = if checkpoint.tensors.contains_key("model.embed_tokens.scales") {
+            half_weight(
+                checkpoint,
+                "model.embed_tokens.weight",
+                Some(&[config.vocab_size, config.hidden_size]),
+            )?
+        } else {
+            crate::linear::checkpoint_array(checkpoint, "model.embed_tokens.weight")?
+        };
         ensure!(
             embeddings.shape() == [config.vocab_size, config.hidden_size]
                 && matches!(

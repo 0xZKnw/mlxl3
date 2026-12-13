@@ -1486,6 +1486,7 @@ mod tests {
                     file: path,
                     payload_offset: 0,
                     packed: None,
+                    affine_input: None,
                     fitq: None,
                 })
             };
