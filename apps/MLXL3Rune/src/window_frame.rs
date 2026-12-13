@@ -62,6 +62,57 @@ pub fn restore(d: &Defaults) -> Option<WindowPlacement> {
     })
 }
 
+// Work in desktop points. Keep a window where the user left it if it fits.
+// When even the minimum is larger than the work area, keep the top left accessible.
+fn fit_axis(start: i32, length: u32, origin: i32, available: u32, minimum: u32) -> (i32, u32) {
+    let length = length.min(available).max(minimum);
+    let last = origin.saturating_add_unsigned(available.saturating_sub(length));
+    (start.clamp(origin, last), length)
+}
+
+#[cfg(not(kani))]
+pub fn fit(window: Option<&rune::WindowHandle>) {
+    let Some(window) = window else { return };
+    let Some(frame) = window.placement() else {
+        return;
+    };
+    if frame.minimized || frame.full_screen || frame.maximized {
+        // AppKit manages a native zoom or Space itself.
+        return;
+    }
+    let Some(screen) = window
+        .display()
+        .or_else(|| rune::displays().into_iter().find(|d| d.primary))
+    else {
+        return;
+    };
+    let ((x, y), (w, h)) = screen.work_area();
+    if w == 0 || h == 0 || !screen.scale.is_finite() || screen.scale <= 0. {
+        return;
+    }
+    let (left, top) = frame.logical_position();
+    let (width, height) = frame.logical_content_size();
+    let axis = |position: f64, size: f32, origin: i32, available: u32, min: f32| {
+        fit_axis(
+            position.round() as i32,
+            size.round() as u32,
+            (f64::from(origin) / screen.scale).round() as i32,
+            (f64::from(available) / screen.scale).floor() as u32,
+            min as u32,
+        )
+    };
+    let (new_x, new_width) = axis(left, width, x, w, MIN_SIZE.0);
+    let (new_y, new_height) = axis(top, height, y, h, MIN_SIZE.1);
+    let size = (new_width as f32, new_height as f32);
+    if size != (width.round(), height.round()) {
+        window.resize_instant(size);
+    }
+    let position = (f64::from(new_x), f64::from(new_y));
+    if position != (left.round(), top.round()) {
+        window.set_logical_position(position);
+    }
+}
+
 #[cfg(kani)]
 #[kani::proof]
 fn window_frame_bounds() {
@@ -82,12 +133,39 @@ fn window_frame_bounds() {
     kani::cover!(f.valid() && f.maximized && f.position.0 < 0 && scale == 2.);
     kani::cover!(f.valid() && !f.maximized && w == 820 && h == 600);
     kani::cover!(!f.valid() && scale.is_nan());
+
+    let (x, width, origin, available, min): (i32, u32, i32, u32, u32) = (
+        kani::any(),
+        kani::any(),
+        kani::any(),
+        kani::any(),
+        kani::any(),
+    );
+    let (left, size) = fit_axis(x, width, origin, available, min);
+    assert!(left >= origin && size >= min);
+    if available >= min {
+        assert!(i64::from(left) + i64::from(size) <= i64::from(origin) + i64::from(available));
+    } else {
+        assert!(left == origin && size == min);
+    }
+    assert_eq!(fit_axis(left, size, origin, available, min), (left, size));
+    kani::cover!(origin < 0 && left < 0 && width > available && size == available && min == 820);
+    kani::cover!(available < min && origin > 0 && left == origin);
 }
 
 #[cfg(not(kani))]
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn screen_changes_preserve_visible_frames_and_keep_the_dock_clear() {
+        assert_eq!(fit_axis(-1350, 980, -1440, 1440, 820), (-1350, 980));
+        assert_eq!(fit_axis(-1350, 980, 0, 1512, 820), (0, 980));
+        assert_eq!(fit_axis(0, 1512, 64, 1448, 820), (64, 1448));
+        assert_eq!(fit_axis(40, 1000, 32, 896, 600), (32, 896));
+        assert_eq!(fit_axis(70, 900, 24, 560, 600), (24, 600));
+    }
+
     #[test]
     fn relaunch_keeps_zoom_and_fill_but_never_restores_a_hidden_window() {
         let domain = format!("io.mlxl3.rune.window.{}", crate::store::uuid());

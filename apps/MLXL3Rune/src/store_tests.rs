@@ -507,3 +507,60 @@ fn crash_reopens_a_real_checkpoint_without_replaying_the_request() {
     assert_eq!(reply.extra["interrupted"], true);
     assert!(!reopened.generating() && !reopened.pending_send);
 }
+
+#[test]
+fn opt_in_session_restores_task_draft_and_panels_without_replaying_work() {
+    let dir = Temp::new();
+    let domain = format!("io.mlxl3.rune.resume.{}", uuid());
+    let defaults = || crate::defaults::Defaults::open(&domain).unwrap();
+    let reopen = || crate::open_session(dir.file(), false, Some(defaults()));
+    let mut s = reopen();
+    assert!(!s.prefs.resume_task);
+    s.ws = workspace();
+    let id = s.ws.conversations[0].id.clone();
+    s.select(id.clone());
+    s.draft = rune::TextEdit::new("not sent");
+    s.will_terminate();
+    assert!(reopen().selected.is_none());
+    defaults().set_f64(crate::prefs::key::RESUME_TASK, 2.);
+    assert!(reopen().selected.is_none());
+    s.prefs.resume_task = true;
+    s.sidebar = true;
+    s.inspector = true;
+    s.draft = rune::TextEdit::new("before sleep");
+    s.touch();
+    s.power_changed(rune::PowerEvent::WillSleep);
+    assert_eq!(reopen().draft.text, "before sleep");
+    s.power_changed(rune::PowerEvent::DidWake { user: false });
+    s.power_changed(rune::PowerEvent::DidWake { user: true });
+    assert!(s.dirty_at.is_none() && !s.pending_send && !s.generating());
+    s.draft = rune::TextEdit::new("not sent");
+    s.will_terminate();
+    let mut next = reopen();
+    assert_eq!(next.selected.as_deref(), Some(id.as_str()));
+    assert_eq!(next.draft.text, "not sent");
+    assert!(next.inspector && next.sidebar);
+    assert!(!next.pending_send && !next.generating() && next.studio.is_none());
+    next.new_chat();
+    next.will_terminate();
+    let home = reopen();
+    assert!(home.selected.is_none() && !home.inspector && home.draft.text.is_empty());
+    next.ws.selected = Some(uuid());
+    next.save_now();
+    assert!(reopen().selected.is_none());
+    next.select(id.clone());
+    next.prefs.resume_task = false;
+    next.will_terminate();
+    assert!(reopen().selected.is_none());
+    let mut w = workspace();
+    w.conversations[0].messages[1].was_streaming = true;
+    w.conversations
+        .push(conversation(&uuid(), &[("M3", "user")]));
+    w.selected = Some(w.conversations[1].id.clone());
+    save(&dir.file(), &w, &mut None).unwrap();
+    defaults().set_bool(crate::prefs::key::RESUME_TASK, true);
+    let recovered = reopen();
+    assert_eq!(recovered.selected, Some(id));
+    assert!(!recovered.pending_send && !recovered.generating());
+    defaults().remove_domain();
+}

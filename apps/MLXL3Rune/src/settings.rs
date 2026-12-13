@@ -574,6 +574,9 @@ fn general(s: &State, p: &Palette) -> El {
                     .on_pick(|s: &mut State, i, _| s.set_french(i == 0)).build(&kit(p).0).key("language"), p),
         ], p))
         .child(section(l("Accès rapide","Quick access"),icon::GLOBE,None,vec![
+            setting(l("Reprendre la dernière tâche", "Reopen the last task"),Some(l("Au lancement, retrouver la conversation, son brouillon et le panneau de réglages.", "Restore the conversation, its draft and the settings panel at launch.")),None,
+                switch(s.prefs.resume_task, "resume-task",l("Reprendre la dernière tâche","Reopen the last task"),
+                    |s| s.prefs.resume_task = !s.prefs.resume_task,p),p),
             setting(l("Palette flottante", "Floating palette"),Some(l("⌥⇧Espace depuis toute application. Changement au prochain lancement.","⌥⇧Space from any app. Changes apply on relaunch.")),None,
                 switch(crate::launcher::enabled(s.defaults.as_ref()), "quick-global",l("Palette flottante","Floating palette"),
                     |s| if let Some(d)=&s.defaults {d.set_bool(crate::launcher::PREF,!crate::launcher::enabled(Some(d)))},p),p),
