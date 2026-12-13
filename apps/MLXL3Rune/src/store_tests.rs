@@ -11,35 +11,68 @@ impl Temp {
         std::fs::create_dir_all(&p).unwrap();
         Temp(p)
     }
-    fn file(&self) -> PathBuf { self.0.join("conversations.json") }
+    fn file(&self) -> PathBuf {
+        self.0.join("conversations.json")
+    }
 }
-impl Drop for Temp { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 fn conversation(id: &str, messages: &[(&str, &str)]) -> Conversation {
     let mut c = Conversation::new("t");
     c.id = id.into();
-    c.messages = messages.iter().map(|(id, role)| { let mut m = Message::new(role, "x"); m.id = (*id).into(); m }).collect();
+    c.messages = messages
+        .iter()
+        .map(|(id, role)| {
+            let mut m = Message::new(role, "x");
+            m.id = (*id).into();
+            m
+        })
+        .collect();
     c
 }
 
 fn workspace() -> Workspace {
-    let mut w = Workspace::default();
-    w.conversations = vec![conversation("A0000000-0000-4000-8000-000000000001", &[("M1", "user"), ("M2", "assistant")])];
+    Workspace {
+        conversations: vec![conversation(
+            "A0000000-0000-4000-8000-000000000001",
+            &[("M1", "user"), ("M2", "assistant")],
+        )],
+        ..Workspace::default()
+    }
+}
+
+fn with(mut w: Workspace, key: &str, v: Value) -> Workspace {
+    w.extra.insert(key.into(), v);
     w
 }
 
-fn with(mut w: Workspace, key: &str, v: Value) -> Workspace { w.extra.insert(key.into(), v); w }
-
 #[test]
 fn the_packaged_app_uses_the_apps_history_and_builds_their_own() {
-    assert!(is_app_executable(Path::new("/Applications/MLXL3 Desktop.app/Contents/MacOS/MLXL3Studio")));
-    assert!(is_app_executable(Path::new("/x/dist/rune/MLXL3 Desktop.app/Contents/MacOS/MLXL3Studio")));
-    for other in ["/x/target/release/mlxl3-rune-prototype", "/x/target/debug/deps/mlxl3_rune_prototype-1", "/x/MLXL3Studio",
-                  "/x/Other/Contents/MacOS/MLXL3Studio", "/x/A.app/Contents/MacOS/Other", "/x/A.app/MacOS/MLXL3Studio", "MacOS/MLXL3Studio"] {
+    assert!(is_app_executable(Path::new(
+        "/Applications/MLXL3 Desktop.app/Contents/MacOS/MLXL3Studio"
+    )));
+    assert!(is_app_executable(Path::new(
+        "/x/dist/rune/MLXL3 Desktop.app/Contents/MacOS/MLXL3Studio"
+    )));
+    for other in [
+        "/x/target/release/mlxl3-rune-prototype",
+        "/x/target/debug/deps/mlxl3_rune_prototype-1",
+        "/x/MLXL3Studio",
+        "/x/Other/Contents/MacOS/MLXL3Studio",
+        "/x/A.app/Contents/MacOS/Other",
+        "/x/A.app/MacOS/MLXL3Studio",
+        "MacOS/MLXL3Studio",
+    ] {
         assert!(!is_app_executable(Path::new(other)), "{other}");
     }
     // Tests run outside a bundle: never the app's own file.
-    if std::env::var_os("MLXL3_CONVERSATIONS_PATH").is_none() { assert_ne!(default_path(), app_history_path()) }
+    if std::env::var_os("MLXL3_CONVERSATIONS_PATH").is_none() {
+        assert_ne!(default_path(), app_history_path())
+    }
 }
 
 #[test]
@@ -52,15 +85,27 @@ fn unchanged_history_is_not_rewritten_and_the_previous_file_is_the_backup() {
     assert_eq!(save(&path, &w, &mut written), Ok(true));
     assert!(!backup.exists(), "nothing to keep the first time");
     let first = std::fs::metadata(&path).unwrap().ino();
-    assert_eq!(save(&path, &w, &mut written), Ok(false), "same content, our file: no write");
+    assert_eq!(
+        save(&path, &w, &mut written),
+        Ok(false),
+        "same content, our file: no write"
+    );
     assert_eq!(std::fs::metadata(&path).unwrap().ino(), first);
     w.system_prompt = "changed".into();
     let before = std::fs::read(&path).unwrap();
     assert_eq!(save(&path, &w, &mut written), Ok(true));
     assert_eq!(std::fs::read(&backup).unwrap(), before);
-    assert_eq!(std::fs::metadata(&backup).unwrap().ino(), first, "the backup is the previous file, linked, not copied");
+    assert_eq!(
+        std::fs::metadata(&backup).unwrap().ino(),
+        first,
+        "the backup is the previous file, linked, not copied"
+    );
     assert_eq!(load(&path).unwrap(), Some(w.clone()));
-    assert!(std::fs::read_dir(&t.0).unwrap().all(|e| { let n = e.unwrap().file_name(); let n = n.to_string_lossy(); !n.contains(".tmp-") && !n.contains(".backup-") }));
+    assert!(std::fs::read_dir(&t.0).unwrap().all(|e| {
+        let n = e.unwrap().file_name();
+        let n = n.to_string_lossy();
+        !n.contains(".tmp-") && !n.contains(".backup-")
+    }));
     // Another process replaced the file: the same content is written again (it is not ours).
     std::fs::write(&path, serde_json::to_vec(&workspace()).unwrap()).unwrap();
     assert_eq!(save(&path, &w, &mut written), Ok(true));
@@ -92,7 +137,8 @@ fn what_the_app_refuses_to_read_or_save() {
     let ok = workspace();
     assert_eq!(validate(&ok), Ok(()));
     let mut dup = workspace();
-    dup.conversations.push(conversation("a0000000-0000-4000-8000-000000000001", &[]));
+    dup.conversations
+        .push(conversation("a0000000-0000-4000-8000-000000000001", &[]));
     let mut msg = workspace();
     msg.conversations[0].messages[1].id = "m1".into();
     let mut role = workspace();
@@ -109,35 +155,80 @@ fn what_the_app_refuses_to_read_or_save() {
     let doc = |project: &str, text: &str| json!({"id": uuid(), "projectID": project, "text": text});
     let many_drafts: Vec<Workspace> = vec![{
         let mut w = workspace();
-        w.conversations = (0..129).map(|i| conversation(&format!("C{i}"), &[])).collect();
+        w.conversations = (0..129)
+            .map(|i| conversation(&format!("C{i}"), &[]))
+            .collect();
         w.extra.insert("drafts".into(), Value::Array((0..129).map(|i| json!({"conversationID": format!("C{i}"), "text": "x", "attachments": []})).collect()));
         w
     }];
     let ok_cases = [
-        with(workspace(), "drafts", json!([draft(&"x".repeat(64 * 1024))])),
-        with(workspace(), "projects", json!([project(p, &"e\u{301}".repeat(100))])),
+        with(
+            workspace(),
+            "drafts",
+            json!([draft(&"x".repeat(64 * 1024))]),
+        ),
+        with(
+            workspace(),
+            "projects",
+            json!([project(p, &"e\u{301}".repeat(100))]),
+        ),
         with(workspace(), "labUsage", json!({"days": {}})),
-        with(with(workspace(), "projects", json!([project(p, "Site")])), "documents", json!([doc(p, &"x".repeat(crate::attachment::MAX_TEXT_BYTES))])),
+        with(
+            with(workspace(), "projects", json!([project(p, "Site")])),
+            "documents",
+            json!([doc(p, &"x".repeat(crate::attachment::MAX_TEXT_BYTES))]),
+        ),
     ];
-    for (i, w) in ok_cases.iter().enumerate() { assert_eq!(validate(w), Ok(()), "accepted case {i}") }
+    for (i, w) in ok_cases.iter().enumerate() {
+        assert_eq!(validate(w), Ok(()), "accepted case {i}")
+    }
     let bad = [
-        dup, msg, role, in_unknown,
-        with(workspace(), "drafts", json!([draft(&"x".repeat(64 * 1024 + 1))])),
+        dup,
+        msg,
+        role,
+        in_unknown,
+        with(
+            workspace(),
+            "drafts",
+            json!([draft(&"x".repeat(64 * 1024 + 1))]),
+        ),
         with(workspace(), "drafts", json!([draft("a"), draft("b")])),
-        with(workspace(), "drafts", json!([{"conversationID": "C9", "text": "x", "attachments": []}])),
-        with(workspace(), "drafts", json!([{"conversationID": c, "text": "x"}])),
+        with(
+            workspace(),
+            "drafts",
+            json!([{"conversationID": "C9", "text": "x", "attachments": []}]),
+        ),
+        with(
+            workspace(),
+            "drafts",
+            json!([{"conversationID": c, "text": "x"}]),
+        ),
         with(workspace(), "drafts", json!({})),
         with(workspace(), "projects", json!([project(p, " \n\u{200B}")])),
-        with(workspace(), "projects", json!([project(p, &"e\u{301}".repeat(101))])),
-        with(workspace(), "projects", json!([project(p, "a"), project(&p.to_lowercase(), "b")])),
+        with(
+            workspace(),
+            "projects",
+            json!([project(p, &"e\u{301}".repeat(101))]),
+        ),
+        with(
+            workspace(),
+            "projects",
+            json!([project(p, "a"), project(&p.to_lowercase(), "b")]),
+        ),
         with(workspace(), "projects", json!([{"id": p}])),
         with(workspace(), "profiles", json!([{"id": p}, {"id": p}])),
         with(workspace(), "documents", json!([doc(p, "x")])),
-        with(with(workspace(), "projects", json!([project(p, "Site")])), "documents", json!([doc(p, &"x".repeat(crate::attachment::MAX_TEXT_BYTES + 1))])),
+        with(
+            with(workspace(), "projects", json!([project(p, "Site")])),
+            "documents",
+            json!([doc(p, &"x".repeat(crate::attachment::MAX_TEXT_BYTES + 1))]),
+        ),
         with(workspace(), "labUsage", json!({"days": [1, 2]})),
         many_drafts[0].clone(),
     ];
-    for (i, w) in bad.iter().enumerate() { assert!(validate(w).is_err(), "refused case {i}") }
+    for (i, w) in bad.iter().enumerate() {
+        assert!(validate(w).is_err(), "refused case {i}")
+    }
     // A refused workspace is neither saved nor read.
     let t = Temp::new();
     assert!(save(&t.file(), &bad[0], &mut None).is_err() && !t.file().exists());
@@ -148,17 +239,212 @@ fn what_the_app_refuses_to_read_or_save() {
 #[test]
 fn drafts_keep_their_text_and_attachments() {
     use crate::attachment::{ChatAttachment, ChatImage};
-    let d = Draft { conversation: "C".into(), text: "hé".into(), attachments: vec![
-        ChatAttachment::new("a.txt", "abc", 3, None),
-        ChatAttachment::new("p.png", "", 4, Some(ChatImage { mime_type: "image/png".into(), data: vec![1, 2, 3, 4] })),
-    ] };
+    let d = Draft {
+        plan: false,
+        conversation: "C".into(),
+        text: "hé".into(),
+        attachments: vec![
+            ChatAttachment::new("a.txt", "abc", 3, None),
+            ChatAttachment::new(
+                "p.png",
+                "",
+                4,
+                Some(ChatImage {
+                    mime_type: "image/png".into(),
+                    data: vec![1, 2, 3, 4],
+                }),
+            ),
+        ],
+    };
     assert_eq!(Draft::from_json(&d.to_json()), Some(d.clone()));
     assert_eq!(d.byte_count(), 3 + 3 + 4);
     assert!(d.valid());
     let mut nine = d.clone();
-    nine.attachments = (0..9).map(|i| ChatAttachment::new(format!("{i}.txt"), "x", 1, None)).collect();
+    nine.attachments = (0..9)
+        .map(|i| ChatAttachment::new(format!("{i}.txt"), "x", 1, None))
+        .collect();
     assert!(!nine.valid());
     let mut gif = d.clone();
     gif.attachments[1].image.as_mut().unwrap().mime_type = "image/gif".into();
     assert!(!gif.valid());
+}
+
+#[test]
+fn v2_workspace_opens_without_replaying_tools_and_round_trips_with_backup() {
+    let dir = Temp::new();
+    let path = dir.file();
+    let mut w = workspace();
+    let task = w.conversations[0].id.clone();
+    w.model = Some("local-model".into());
+    let project = uuid();
+    w.conversations[0].project_id = Some(project.clone());
+    w.conversations[0].messages[1].was_streaming = true;
+    w.extra.insert(
+        "projects".into(),
+        json!([{"id":project,"name":"Tests","instructions":"retain"}]),
+    );
+    w.extra.insert(
+        "memories".into(),
+        json!([{"id":uuid(),"text":"Bonjour","createdAt":"2026-12-01T10:00:00Z"}]),
+    );
+    w.extra.insert("futureField".into(), json!({"keep":42}));
+    let original = serde_json::to_vec(&w).unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let mut s = crate::open_history(path.clone(), false);
+    assert!(s.warning.is_none(), "{:?}", s.warning);
+    assert_eq!(s.projects().len(), 1);
+    assert_eq!(s.memories().len(), 1);
+    assert_eq!(s.ws.model, w.model);
+    assert!(!s.generating());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    s.select(task.clone());
+    assert_eq!(s.conversation().unwrap().messages[1].content, "x");
+    assert!(!s.conversation().unwrap().messages[1].was_streaming);
+    s.resume_interrupted("M2");
+    assert!(!s.draft.text.is_empty() && !s.generating());
+    s.draft = rune::TextEdit::new("my own draft");
+    s.resume_interrupted("M2");
+    assert_eq!(s.draft.text, "my own draft");
+    s.save_now();
+    let backup = dir.0.join("conversations.json.backup");
+    assert_eq!(std::fs::read(&backup).unwrap(), original);
+    assert_eq!(load(&backup).unwrap(), Some(w));
+    let mut back = crate::open_history(path, false);
+    back.select(task);
+    assert_eq!(back.draft.text, "my own draft");
+    assert_eq!(back.ws.extra["futureField"]["keep"], 42);
+    assert_eq!(back.memories()[0].text, "Bonjour");
+    assert_eq!(back.ws.version, 2);
+}
+
+#[test]
+fn initial_backup_survives_rotation_and_recovery_with_undo() {
+    let t = Temp::new();
+    let path = t.file();
+    let mut original = workspace();
+    original.extra.insert("futureField".into(), json!({"n":42}));
+    let original = serde_json::to_vec_pretty(&original).unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let mut s = crate::open_history(path.clone(), false);
+    assert!(s.recovery.is_none());
+    for name in ["second", "third"] {
+        s.ws.conversations[0].title = name.into();
+        assert!(s.try_save_history());
+    }
+    let initial = t.0.join("conversations.json.initial-v3");
+    assert_eq!(std::fs::read(&initial).unwrap(), original);
+    assert_eq!(
+        load(&t.0.join("conversations.json.backup"))
+            .unwrap()
+            .unwrap()
+            .conversations[0]
+            .title,
+        "second"
+    );
+    let last = std::fs::read(&path).unwrap();
+    crate::recovery::open(&mut s);
+    let mut ui = rune::Runtime::new(s, crate::view::view, (820., 600.), rune::Env::default());
+    ui.frame(0.);
+    assert!(ui.find("recovery-panel").is_some());
+    ui.click("recovery-1");
+    ui.frame(0.1);
+    assert_eq!(std::fs::read(&path).unwrap(), last);
+    ui.click("recovery-confirm");
+    ui.frame(0.2);
+    assert!(ui.state.quit_requested && ui.state.path.is_none());
+    ui.state.will_terminate();
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert_eq!(
+        std::fs::read(t.0.join("conversations.json.before-restore")).unwrap(),
+        last
+    );
+}
+
+#[test]
+fn corrupt_primary_is_archived_and_replaced_only_after_confirmation() {
+    let t = Temp::new();
+    let path = t.file();
+    std::fs::write(&path, b"{").unwrap();
+    let copy = t.0.join("conversations.json.backup");
+    let expected = serde_json::to_vec(&workspace()).unwrap();
+    std::fs::write(&copy, &expected).unwrap();
+    let s = crate::open_history(path.clone(), false);
+    let mut ui = rune::Runtime::new(s, crate::view::view, (1180., 780.), rune::Env::default());
+    ui.frame(0.);
+    ui.click("recovery-0");
+    ui.frame(0.1);
+    std::fs::write(&copy, b"{}").unwrap();
+    ui.click("recovery-confirm");
+    ui.frame(0.2);
+    assert!(!ui.state.quit_requested);
+    assert_eq!(std::fs::read(&path).unwrap(), b"{");
+    ui.click("recovery-close");
+    ui.frame(0.3);
+    std::fs::write(&copy, &expected).unwrap();
+    ui.update(|s, _| crate::recovery::open(s));
+    ui.frame(0.4);
+    ui.click("recovery-0");
+    ui.frame(0.5);
+    ui.click("recovery-confirm");
+    ui.frame(0.6);
+    assert!(ui.state.quit_requested);
+    assert_eq!(std::fs::read(&path).unwrap(), expected);
+    assert!(
+        std::fs::read_dir(&t.0).unwrap().flatten().any(|e| e
+            .file_name()
+            .to_string_lossy()
+            .contains(".damaged-")
+            && std::fs::read(e.path()).unwrap() == b"{")
+    );
+}
+
+#[test]
+fn recovery_never_offers_to_replace_a_future_version() {
+    let t = Temp::new();
+    let path = t.file();
+    std::fs::write(&path, br#"{"version":99}"#).unwrap();
+    std::fs::write(
+        t.0.join("conversations.json.backup"),
+        serde_json::to_vec(&workspace()).unwrap(),
+    )
+    .unwrap();
+    let s = crate::open_history(path.clone(), false);
+    let mut ui = rune::Runtime::new(s, crate::view::view, (820., 600.), rune::Env::default());
+    ui.frame(0.);
+    assert!(ui.find("recovery-panel").is_some() && ui.find("recovery-confirm").is_none());
+    ui.click("recovery-close");
+    ui.frame(0.1);
+    assert!(!ui.state.try_save_history());
+    assert_eq!(std::fs::read(path).unwrap(), br#"{"version":99}"#);
+}
+
+#[test]
+fn home_draft_survives_relaunch_and_clears_after_removal() {
+    let t = Temp::new();
+    let path = t.file();
+    let mut s = crate::open_history(path.clone(), false);
+    s.draft = rune::TextEdit::new("pas encore envoyé");
+    s.attach.drafts.insert(
+        String::new(),
+        vec![crate::attachment::ChatAttachment::new(
+            "notes.txt",
+            "abc",
+            3,
+            None,
+        )],
+    );
+    assert!(s.try_save_history());
+    let mut s = crate::open_history(path.clone(), false);
+    assert_eq!(s.draft.text, "pas encore envoyé");
+    assert_eq!(s.pending_attachments()[0].text, "abc");
+    s.draft = rune::TextEdit::new("");
+    s.clear_attachment_draft("");
+    assert!(s.try_save_history());
+    assert!(
+        !load(&path)
+            .unwrap()
+            .unwrap()
+            .extra
+            .contains_key("trellisHomeDraft")
+    );
 }

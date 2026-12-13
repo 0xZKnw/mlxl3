@@ -2869,3 +2869,25 @@ async fn serve_resumes_one_prompt_cache_and_reports_cached_tokens() {
     );
     fixture.finish().await;
 }
+
+#[test]
+fn desktop_progress_accepts_only_consistent_prefill_counts() {
+    for (done, total, expected) in [
+        (0, 1, true),
+        (9, 9, true),
+        (1, 0, false),
+        (10, 9, false),
+        (-1, 4, false),
+        (1, 2147483648_i64, false),
+    ] {
+        let v = json!({"phase":"prefill", "completed":done, "total":total});
+        assert_eq!(super::prefill_counts(&v).is_some(), expected);
+    }
+    for v in [
+        json!({"phase":"prefill"}),
+        json!({"completed":1,"total":3}),
+        json!({"phase":"tool","completed":2,"total":4}),
+    ] {
+        assert_eq!(super::prefill_counts(&v), None);
+    }
+}

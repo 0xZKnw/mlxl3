@@ -117,7 +117,7 @@ fn stats_expand_and_collapse_without_hiding_actions() {
 }
 
 #[test]
-fn search_reopens_the_sidebar_and_downloads_open_the_popover() {
+fn search_preserves_the_hidden_sidebar_and_downloads_open_the_popover() {
     let mut ui = window(scene_home, 1000.0);
     ui.click("toggle-sidebar");
     ui.frame(0.1);
@@ -134,8 +134,14 @@ fn search_reopens_the_sidebar_and_downloads_open_the_popover() {
     assert!(
         ui.elements()
             .iter()
-            .any(|e| e.focused && e.key.as_deref() == Some("search"))
+            .any(|e| e.focused && e.key.as_deref() == Some("quick-query"))
     );
+    assert!(!ui.state.sidebar);
+    ui.update(|s, tx| assert!(crate::on_key(s, &event, tx)));
+    ui.frame(0.25);
+    assert!(ui.find("quick-query").is_none() && !ui.state.sidebar);
+    ui.click("toggle-sidebar");
+    ui.frame(0.27);
     ui.click("downloads");
     ui.frame(0.3);
     assert!(ui.find("downloads-popover").is_some());
@@ -173,4 +179,702 @@ fn a_long_home_draft_with_files_keeps_send_and_folder_reachable() {
         y >= top && y + h <= top + height + 1.0,
         "caret at {y} + {h} outside {top} + {height}"
     );
+}
+
+#[test]
+fn first_model_links_are_visible_and_open_details_without_downloading() {
+    for width in [820.0, 1180.0] {
+        let mut ui = window(crate::scene_recommendations, width);
+        for i in 0..3 {
+            let ([x, y, w, h], _) = ui.presented(&format!("first-model-{i}")).unwrap();
+            assert!(x > 0. && x + w <= width && y >= 0. && y + h <= 600.);
+        }
+        ui.click("first-model-0");
+        ui.frame(0.1);
+        assert!(ui.state.lib.tab == crate::models::Tab::Hub);
+        assert!(ui.state.lib_detail_op().is_some());
+        assert!(!ui.state.lib.install.working());
+    }
+}
+
+#[test]
+fn local_search_opens_a_command_by_keyboard() {
+    let mut ui = window(scene_home, 820.);
+    ui.click("search");
+    ui.key(KeyEvent {
+        key: Key::Text(crate::i18n::l("Réglages", "Settings").into()),
+        mods: Mods::default(),
+    });
+    ui.frame(0.1);
+    assert!(ui.find("search-hit-0").is_some());
+    ui.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    ui.frame(0.2);
+    assert_eq!(ui.state.page, Page::Settings);
+    assert!(ui.state.search.text.is_empty());
+}
+
+#[test]
+fn first_run_recommends_without_downloading_or_losing_the_draft() {
+    for width in [820., 1180.] {
+        let mut ui = window(scene_first_launch, width);
+        ui.click("composer");
+        ui.key(KeyEvent {
+            key: Key::Text("Bonjour".into()),
+            mods: Mods::default(),
+        });
+        ui.frame(0.1);
+        let ([x, y, w, h], _) = ui.presented("starter-details").unwrap();
+        assert!(x >= 280. && x + w <= width && y > 0. && y + h < 600.);
+        ui.click("starter-details");
+        ui.frame(0.2);
+        assert!(ui.state.page == Page::Models && ui.state.lib.tab == crate::models::Tab::Hub);
+        assert!(ui.state.lib_detail_op().is_some() && !ui.state.lib.install.working());
+        assert_eq!(ui.state.draft.text, "Bonjour");
+    }
+    assert!(window(scene_home, 820.).find("starter-details").is_none());
+}
+
+#[test]
+fn global_search_from_settings_supports_keyboard_and_cancel() {
+    let mut ui = window(scene_home, 820.);
+    ui.update(|s, tx| {
+        s.page = Page::Settings;
+        s.draft = rune::TextEdit::new("kept");
+        crate::search::open(s, tx)
+    });
+    ui.frame(0.1);
+    ui.click("quick-query");
+    ui.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    });
+    ui.frame(0.2);
+    assert_eq!(ui.state.search_index, 1);
+    ui.click("quick-close");
+    ui.frame(0.3);
+    assert!(ui.state.page == Page::Settings && ui.state.quick_find.is_none());
+    assert_eq!(ui.state.draft.text, "kept");
+    ui.update(crate::search::open);
+    ui.frame(0.4);
+    ui.click("quick-query");
+    ui.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    });
+    ui.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    ui.frame(0.5);
+    assert!(ui.state.page == Page::Models && ui.state.quick_find.is_none());
+}
+
+#[test]
+fn search_reveals_a_distant_message_and_preserves_the_composer() {
+    for width in [820., 1180.] {
+        let mut ui = window(crate::scene_long, width);
+        ui.update(|s, tx| {
+            let c = &mut s.ws.conversations[0];
+            c.messages[12].content = "Décision pour le café de la gare".into();
+            c.messages[31].content = "Deuxième décision".into();
+            s.draft = rune::TextEdit::new("Ne pas perdre");
+            crate::search::open(s, tx);
+        });
+        ui.frame(0.1);
+        ui.click("quick-query");
+        ui.key(KeyEvent {
+            key: Key::Text("decision".into()),
+            mods: Mods::default(),
+        });
+        ui.frame(0.2);
+        assert!(ui.find("search-hit-1").is_some());
+        ui.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods::default(),
+        });
+        ui.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        ui.frame(0.3);
+        ui.frame(0.5);
+        let target = &ui.state.ws.conversations[0].messages[31].id;
+        assert_eq!(ui.state.match_message.as_ref(), Some(target));
+        let ([_, y, _, height], _) = ui.presented("found-message").unwrap_or_else(|| {
+            panic!(
+                "missing {target}, visible {:?}",
+                ui.elements()
+                    .iter()
+                    .filter_map(|e| e.key.as_ref())
+                    .filter(|k| k.contains("msg-") || k.contains("actions-") || k.contains("rows-"))
+                    .take(16)
+                    .collect::<Vec<_>>()
+            )
+        });
+        let ([_, top, _, h], _) = ui.presented("messages").unwrap();
+        assert!(y + height > top && y < top + h, "{y} outside {top} + {h}");
+        assert_eq!(ui.state.draft.text, "Ne pas perdre");
+    }
+}
+
+#[test]
+fn document_result_selects_the_second_occurrence() {
+    let mut ui = window(scene_home, 820.);
+    let body = format!("Café\n{}\nCAFE\u{301} final", "information\n".repeat(150));
+    ui.update(|s,tx|{
+        s.add_project("Dossier");
+        let project=s.project.clone().unwrap();
+        s.ws.extra.insert("documents".into(),serde_json::json!([{"id":"d","projectID":project,"fileName":"Notes.txt","originalPath":"","text":body}]));
+        crate::search::open(s,tx);
+        s.quick_find=Some(rune::TextEdit::new("cafe"));
+    });
+    ui.frame(0.1);
+    ui.click("search-hit-1");
+    ui.frame(0.2);
+    assert!(ui.find("source-sheet").is_some());
+    let r = ui.state.projects_page.search_mark.clone().unwrap();
+    assert_eq!(&body[r], "CAFE\u{301}");
+    assert!(ui.state.quick_find.is_none());
+}
+
+fn command(ui: &mut Runtime<State>, ch: char) {
+    let event = KeyEvent {
+        key: Key::Command(ch),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    ui.update(|s, tx| assert!(crate::on_key(s, &event, tx)));
+}
+
+#[test]
+fn beta9_new_task_leaves_search_and_preserves_the_previous_draft() {
+    let mut ui = window(crate::scene_search, 820.);
+    let id = ui.state.selected.clone().unwrap();
+    ui.update(|s, _| s.draft = rune::TextEdit::new("not sent"));
+    ui.click("new-chat");
+    ui.frame(0.1);
+    assert!(ui.state.search.text.is_empty());
+    assert!(ui.find("search-results").is_none());
+    assert!(ui.find("welcome").is_some());
+    // Rune uses the virtual row key in the accessibility tree.
+    let key = format!("task-{id}");
+    let marker = crate::i18n::l("Brouillon", "Draft");
+    let marked = |ui: &Runtime<State>| {
+        ui.elements().iter().any(|e| {
+            e.key.as_deref() == Some(key.as_str())
+                && e.label.as_deref().is_some_and(|v| v.ends_with(marker))
+        })
+    };
+    assert!(marked(&ui));
+    ui.click(&key);
+    ui.frame(0.3);
+    assert!(!marked(&ui));
+    assert_eq!(ui.state.draft.text, "not sent");
+}
+
+#[test]
+fn beta9_mode_shortcuts_respect_generation() {
+    let mut ui = window(crate::scene_streaming, 820.);
+    assert!(ui.state.generating());
+    command(&mut ui, '2');
+    assert_eq!(ui.state.page, Page::Agent);
+    assert!(ui.state.generating());
+    let mut idle = window(scene_chat, 820.);
+    command(&mut idle, '2');
+    assert_eq!(idle.state.page, Page::Decision);
+}
+
+#[test]
+fn beta9_new_task_leaves_images_so_settings_back_returns_to_agent() {
+    let mut ui = window(scene_home, 820.);
+    ui.update(|s, _| s.open_images());
+    assert_eq!(ui.state.page, Page::Image);
+    command(&mut ui, 'n');
+    ui.frame(0.1);
+    assert!(!ui.state.image.shown);
+    assert_eq!(ui.state.base_page(), Page::Agent);
+    assert!(ui.find("composer").is_some());
+}
+
+#[test]
+fn beta9_home_resume_and_find_keep_position_project_and_text() {
+    for width in [820., 1180.] {
+        let mut ui = window(scene_home, width);
+        let id = ui.state.ws.conversations[0].id.clone();
+        ui.update(|s, _| {
+            let mut unrelated = crate::store::Conversation::new("Other project");
+            unrelated.project_id = Some("other".into());
+            unrelated.updated_at = Some("2099-12-10T00:00:00Z".into());
+            unrelated
+                .messages
+                .push(crate::store::Message::new("user", "elsewhere"));
+            s.ws.conversations.push(unrelated);
+        });
+        ui.frame(0.1);
+        let before = ui.presented("composer").unwrap().0;
+        ui.click("composer");
+        ui.key(KeyEvent {
+            key: Key::Text("Draft".into()),
+            mods: Mods::default(),
+        });
+        ui.frame(0.2);
+        assert_eq!(before, ui.presented("composer").unwrap().0);
+        ui.click("home-find");
+        ui.frame(0.3);
+        assert!(ui.find("quick-query").is_some());
+        ui.click("quick-close");
+        ui.frame(0.5);
+        ui.settle_all();
+        ui.frame(0.6);
+        ui.click("resume-task");
+        ui.frame(0.8);
+        assert_eq!(ui.state.selected.as_ref(), Some(&id));
+        ui.update(|s, _| s.new_chat());
+        assert_eq!(ui.state.draft.text, "Draft");
+    }
+    assert!(
+        window(scene_first_launch, 820.)
+            .find("resume-task")
+            .is_none()
+    );
+}
+
+#[test]
+fn beta9_compact_toolbar_keeps_controls_accessible() {
+    for width in [820., 919., 920., 1000., 1280.] {
+        let mut ui = window(scene_chat, width);
+        assert_eq!(ui.find("toolbar.mtp").is_some(), width >= 920.);
+        let [x, _, w, _] = ui.presented("workspace-title").unwrap().0;
+        let [model, _, mw, _] = ui.presented("model").unwrap().0;
+        assert!(x >= 280. && w > 0. && x + w <= model && mw >= 140. && model + mw <= width);
+        ui.click("generation");
+        ui.frame(0.2);
+        assert!(ui.state.inspector);
+        assert!(ui.find("mtp-tuning").is_some());
+    }
+}
+
+#[test]
+fn beta9_reduced_motion_removes_only_the_background_effect() {
+    for (scene, key) in [
+        (scene_home as fn(&mut State), "home-texture"),
+        (crate::scene_aurora_ascii, "aurora"),
+    ] {
+        let mut ui = window(scene, 920.);
+        if key == "home-texture" {
+            ui.update(|s, _| s.set_style(crate::prefs::Style::Graphite));
+        }
+        ui.frame(0.1);
+        assert!(ui.find(key).is_some());
+        ui.set_system_reduced_motion(true);
+        ui.frame(0.2);
+        assert!(ui.find(key).is_none());
+        assert!(ui.find("composer").is_some());
+        ui.set_system_reduced_motion(false);
+        ui.frame(0.3);
+        assert!(ui.find(key).is_some());
+    }
+}
+
+#[test]
+fn beta9_default_is_neutral_in_both_themes() {
+    let prefs = crate::prefs::Prefs::default();
+    assert_eq!(prefs.accent, crate::prefs::Accent::Neutral);
+    crate::view::set_appearance(&prefs);
+    for dark in [true, false] {
+        let p = crate::view::palette(dark, prefs.style.look());
+        assert_eq!(p.signal(), p.accent());
+        for c in [p.signal(), p.canvas, p.sidebar, p.composer, p.ink] {
+            assert!(c.b <= c.r + 0.001 && c.g <= c.r + 0.001);
+        }
+    }
+}
+
+#[test]
+fn beta9_command_palette_routes_to_tools_and_respects_availability() {
+    for (query, page) in [
+        (
+            crate::i18n::l("Projets et profils", "Projects and profiles"),
+            Page::Projects,
+        ),
+        ("decision", Page::Decision),
+        (
+            crate::i18n::l("Serveur local", "Local server"),
+            Page::Server,
+        ),
+        (
+            crate::i18n::l("Générer une image", "Generate an image"),
+            Page::Image,
+        ),
+    ] {
+        let mut ui = window(scene_home, 820.);
+        ui.click("home-find");
+        ui.frame(0.1);
+        ui.key(KeyEvent {
+            key: Key::Text(query.into()),
+            mods: Mods::default(),
+        });
+        ui.frame(0.2);
+        ui.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        ui.frame(0.3);
+        assert_eq!(ui.state.page, page, "{query}");
+        assert!(ui.state.quick_find.is_none());
+    }
+    let mut ui = window(scene_home, 820.);
+    ui.update(|s, tx| {
+        s.image.supported = false;
+        crate::search::open(s, tx);
+        s.quick_find = Some(rune::TextEdit::new(crate::i18n::l(
+            "Générer une image",
+            "Generate an image",
+        )));
+    });
+    ui.frame(0.1);
+    assert!(ui.find("search-hit-0").is_none());
+}
+
+#[test]
+fn beta9_both_aurora_styles_can_be_disabled_live() {
+    let mut ui = window(crate::scene_aurora, 1180.);
+    assert!(ui.find("aurora").is_some());
+    ui.set_system_reduced_motion(true);
+    ui.frame(0.1);
+    assert!(ui.find("aurora").is_none());
+    ui.update(|s, _| s.set_style(crate::prefs::Style::AuroraAscii));
+    ui.frame(0.2);
+    assert!(ui.find("aurora").is_none());
+    ui.set_system_reduced_motion(false);
+    ui.frame(0.3);
+    assert!(ui.find("aurora").is_some());
+}
+
+#[test]
+fn estampe_rail_search_resume_and_reduce_motion() {
+    for width in [820., 960., 1180., 1440.] {
+        let mut ui = window(crate::scene_estampe, width);
+        assert!(ui.find("rail").is_some() && ui.find("sidebar").is_none());
+        assert!(ui.find("estampe-lake").is_some());
+        ui.set_system_reduced_motion(true);
+        ui.frame(0.1);
+        assert!(ui.find("estampe-still").is_some() && ui.find("estampe-lake").is_none());
+        ui.set_system_reduced_motion(false);
+        ui.frame(0.2);
+        ui.click("home-find");
+        ui.frame(0.3);
+        assert!(ui.find("quick-query").is_some());
+        ui.click("quick-close");
+        ui.frame(0.4);
+        ui.settle_all();
+        ui.frame(0.5);
+        ui.click("composer");
+        ui.key(KeyEvent {
+            key: Key::Text("Draft".into()),
+            mods: Mods::default(),
+        });
+        ui.frame(0.6);
+        let id = ui.state.latest_task(true).unwrap().id.clone();
+        ui.click("resume-task");
+        ui.frame(0.7);
+        assert_eq!(ui.state.selected.as_ref(), Some(&id));
+        assert!(ui.find("estampe-lake").is_none());
+        ui.click("new-chat");
+        ui.frame(0.8);
+        assert_eq!(ui.state.draft.text, "Draft");
+        ui.click("toggle-sidebar");
+        ui.frame(0.9);
+        ui.settle_all();
+        ui.frame(1.);
+        assert!(ui.find("sidebar").is_some() && ui.find("rail").is_none());
+        ui.click("toggle-sidebar");
+        ui.frame(1.1);
+        assert!(ui.find("rail").is_some());
+    }
+}
+
+#[test]
+fn estampe_native_menus_and_project_routing() {
+    let mut ui = window(crate::scene_estampe, 960.);
+    let id = ui.state.latest_task(true).unwrap().id.clone();
+    ui.click("rail-history");
+    ui.frame(0.1);
+    ui.resolve_popup(Some(&format!("task:{id}"))).unwrap();
+    ui.frame(0.2);
+    assert_eq!(ui.state.selected.as_ref(), Some(&id));
+    ui.click("new-chat");
+    ui.frame(0.3);
+    ui.click("home-mode");
+    ui.frame(0.4);
+    ui.resolve_popup(None).unwrap();
+    ui.frame(0.5);
+    assert!(ui.state.on_home());
+    ui.click("home-mode");
+    ui.frame(0.6);
+    ui.resolve_popup(Some("decision")).unwrap();
+    ui.frame(0.7);
+    assert_eq!(ui.state.page, Page::Decision);
+    assert!(ui.find("estampe-lake").is_none());
+    let mut ui = window(crate::scene_estampe, 820.);
+    ui.click("rail-projects");
+    ui.frame(0.1);
+    assert_eq!(ui.state.page, Page::Projects);
+}
+
+#[test]
+fn estampe_controls_fit_with_sidebar_and_long_folder() {
+    for scene in [
+        crate::scene_estampe,
+        crate::scene_estampe_first,
+        crate::scene_estampe_light,
+        crate::scene_home_draft,
+    ] {
+        let mut ui = window(scene, 820.);
+        for open in [true, false] {
+            ui.update(|s, _| {
+                s.set_style(crate::prefs::Style::Estampe);
+                s.sidebar = open;
+                s.work_in_folder(Some(format!("/tmp/{}", "VeryLongFolder".repeat(25))));
+            });
+            ui.frame(if open { 0.1 } else { 0.3 });
+            ui.settle_all();
+            ui.frame(if open { 0.2 } else { 0.4 });
+            let [card, top, w, h] = ui.presented("composer-card").unwrap().0;
+            assert!(card >= if open { 280. } else { 56. });
+            assert!(card + w <= 820. && top >= 42. && top + h <= 600.);
+            let mut end = card;
+            for key in [
+                "attach-files",
+                "agent-folder",
+                "home-mode",
+                "dictate",
+                "send",
+            ] {
+                let [x, y, width, height] = ui.presented(key).unwrap().0;
+                assert!(
+                    x >= end
+                        && x + width <= card + w + 0.1
+                        && y >= top
+                        && y + height <= top + h + 0.1
+                        && width >= 28.,
+                    "{key} at {x},{y} {width}×{height} in {card}..{} after {end}",
+                    card + w
+                );
+                end = x + width;
+            }
+        }
+    }
+}
+
+#[test]
+fn estampe_switches_in_appearance_without_losing_graphite() {
+    let mut ui = window(crate::scene_settings_appearance, 820.);
+    for (n, chosen) in [
+        (4, crate::prefs::Style::Estampe),
+        (0, crate::prefs::Style::Graphite),
+    ] {
+        ui.click(&format!("style-{n}"));
+        ui.frame(if n == 4 { 0.1 } else { 0.2 });
+        assert_eq!(ui.state.prefs.style, chosen);
+        assert_eq!(ui.state.sidebar, n == 0);
+    }
+}
+
+#[test]
+fn estampe_window_buttons_clear_the_rail_divider() {
+    for width in [820., 1505.] {
+        let mut ui = window(crate::scene_estampe, width);
+        for in_chat in [false, true] {
+            if in_chat {
+                ui.click("resume-task");
+                ui.frame(0.1);
+                ui.settle_all();
+                ui.frame(0.2);
+                assert!(ui.state.conversation().is_some());
+            }
+            let [x, y, w, h] = ui.presented("rail-divider").unwrap().0;
+            let [left, top, _, height] = ui.presented("toolbar").unwrap().0;
+            let [title_x, ..] = ui.presented("workspace-title").unwrap().0;
+            // Keep the 80 × 32 pt native title-bar area clear, including the zoom button.
+            assert!(y >= 32., "divider starts at {y} in the window controls");
+            assert!(title_x >= 80.);
+            assert_eq!((x, w), (56., 1.));
+            assert_eq!((x + w, y), (left, top + height));
+            assert_eq!(y + h, 600.);
+        }
+        ui.click("toggle-sidebar");
+        ui.frame(0.3);
+        assert!(ui.find("rail-divider").is_none());
+    }
+}
+
+#[test]
+fn beta12_agent_activity_and_plan_fit_and_return_to_the_draft() {
+    for width in [820., 1180., 1505.] {
+        let mut ui = window(crate::scene_estampe, width);
+        ui.click("home-mode");
+        ui.frame(0.1);
+        ui.resolve_popup(Some("plan")).unwrap();
+        ui.frame(0.2);
+        assert!(ui.state.plan_selected());
+        ui.click("activity-open");
+        ui.frame(0.3);
+        ui.settle_all();
+        ui.frame(0.5);
+        for key in ["activity-close", "activity-copy", "activity-notify"] {
+            let [x, y, w, h] = ui.presented(key).unwrap().0;
+            assert!(
+                x >= 0. && y >= 0. && x + w <= width && y + h <= 600.,
+                "{key} {x} {y} {w} {h}"
+            );
+        }
+        ui.click("activity-close");
+        ui.frame(0.7);
+        assert!(!ui.state.activity.open && ui.state.plan_selected());
+    }
+}
+
+#[test]
+fn beta12_activity_resumes_a_partial_download_and_warns_on_pressure() {
+    let mut ui = window(crate::scene_estampe, 820.);
+    ui.update(|s, _| {
+        s.activity.pressure = true;
+        s.lib.pending = vec![crate::models::PendingDownload {
+            id: "p".into(),
+            repo: "owner/example".into(),
+            size_bytes: 100,
+            retained_bytes: 33,
+        }];
+    });
+    ui.frame(0.1);
+    ui.click("memory-activity");
+    ui.frame(0.2);
+    ui.settle_all();
+    ui.frame(0.4);
+    ui.click("activity-resume-p");
+    ui.frame(0.6);
+    assert_eq!(ui.state.lib.downloading.as_deref(), Some("owner/example"));
+    assert!(ui.find("activity-pause").is_some());
+}
+
+#[test]
+fn beta12_project_notes_follow_project_switches() {
+    let mut ui = window(crate::scene_projects, 1180.);
+    let first = ui.state.project.clone().unwrap();
+    ui.update(|s, _| {
+        s.projects_page.notes = crate::TextEdit::new("One project only");
+        s.sync_project_fields();
+        assert_eq!(
+            s.current_project().unwrap()["trellisNotes"],
+            "One project only"
+        );
+        s.project = Some(s.project_objects()[1]["id"].as_str().unwrap().into());
+        s.sync_project_fields();
+        assert!(s.projects_page.notes.text.is_empty());
+        s.project = Some(first);
+        s.sync_project_fields();
+        assert_eq!(s.projects_page.notes.text, "One project only");
+    });
+}
+
+#[test]
+fn beta12_interrupted_and_regenerated_plans_stay_tool_free() {
+    let mut s = State::default();
+    scene_chat(&mut s);
+    let id = s.selected.clone().unwrap();
+    let c = s.conversation_mut(&id).unwrap();
+    c.messages.truncate(2);
+    c.messages[0]
+        .extra
+        .insert("trellisPlan".into(), true.into());
+    c.messages[1]
+        .extra
+        .insert("interrupted".into(), true.into());
+    let reply = c.messages[1].id.clone();
+    s.resume_interrupted(&reply);
+    assert!(s.plan_selected() && !s.draft.text.is_empty());
+    s.new_task_in(None);
+    assert!(!s.plan_selected());
+    assert!(!s.store_drafts());
+    s.attach.plans.clear();
+    s.restore_drafts();
+    s.select(id);
+    assert!(s.plan_selected() && !s.draft.text.is_empty());
+    s.set_plan(false);
+    s.engine = crate::EngineState::Loading("m".into());
+    s.regenerate(&reply, &mut rune::Tx::default());
+    let a = &s.active.clone().unwrap();
+    assert!(s.planning(a));
+    assert_eq!(
+        s.generate_request(a)["allowed_tools"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn beta12_large_project_keyboard_search_finds_the_last_task() {
+    let mut ui = window(crate::scene_projects, 820.);
+    ui.update(|s, tx| {
+        let doc = s.ws.extra["documents"][0].clone();
+        s.ws.extra.insert(
+            "documents".into(),
+            serde_json::Value::Array(
+                (0..100)
+                    .map(|i| {
+                        let mut d = doc.clone();
+                        d["id"] = crate::store::uuid().into();
+                        d["fileName"] = format!("chapitre-{i}.md").into();
+                        d
+                    })
+                    .collect(),
+            ),
+        );
+        s.ws.conversations = (0..500)
+            .map(|i| {
+                let mut c = crate::store::Conversation::new(format!("Étude {i}"));
+                c.project_id = s.project.clone();
+                c.messages = (0..10)
+                    .map(|j| {
+                        crate::store::Message::new(
+                            if j % 2 == 0 { "user" } else { "assistant" },
+                            format!("Analyse des données de terrain, série {i}, station {j}."),
+                        )
+                    })
+                    .collect();
+                c
+            })
+            .collect();
+        s.ws.conversations[499].messages[9]
+            .content
+            .push_str(" Échantillon-zèbre");
+        s.select(s.ws.conversations[0].id.clone());
+        s.draft = rune::TextEdit::new("Retour au projet");
+        crate::search::open(s, tx);
+    });
+    let first = ui.state.ws.conversations[0].id.clone();
+    let target = ui.state.ws.conversations[499].messages[9].id.clone();
+    ui.frame(0.1);
+    ui.click("quick-query");
+    ui.key(KeyEvent {
+        key: Key::Text("echantillon-zebre".into()),
+        mods: Mods::default(),
+    });
+    ui.frame(0.2);
+    assert!(ui.find("search-hit-0").is_some() && ui.find("search-hit-1").is_none());
+    ui.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    ui.frame(0.3);
+    ui.frame(0.5);
+    assert_eq!(ui.state.match_message.as_ref(), Some(&target));
+    assert!(ui.presented("found-message").is_some());
+    ui.update(|s, _| s.select(first));
+    assert_eq!(ui.state.draft.text, "Retour au projet");
 }

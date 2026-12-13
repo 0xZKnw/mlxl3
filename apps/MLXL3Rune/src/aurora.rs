@@ -11,7 +11,9 @@ pub const ATLAS_SCALE: usize = 4;
 pub const ATLAS_W: usize = 5 * ATLAS_SCALE * ALPHABET.len();
 pub const ATLAS_H: usize = 8 * ATLAS_SCALE;
 
-fn clamp01(v: f32) -> f32 { v.clamp(0.0, 1.0) }
+fn clamp01(v: f32) -> f32 {
+    v.clamp(0.0, 1.0)
+}
 
 /// The light. `x` in [-1, 1] (left to right), `y` in [0, 1] (top to bottom). Straight colour and
 /// alpha: a violet column fanning out above a curved white-hot foot.
@@ -31,25 +33,68 @@ pub fn light(x: f32, y: f32) -> ([f32; 3], f32) {
         clamp01(0.98 - 0.55 * rim - 0.61 * hot),
     ];
     let fade = clamp01(y * 8.0) * clamp01((1.0 - x.abs()) * 8.0) * clamp01((1.0 - y) * 9.0);
-    let alpha = (0.91 * column + 0.94 * rim + 0.24 * haze).min(1.0) * fade * (-sq((-d).max(0.0) / 0.09)).exp();
+    let alpha = (0.91 * column + 0.94 * rim + 0.24 * haze).min(1.0)
+        * fade
+        * (-sq((-d).max(0.0) / 0.09)).exp();
     (rgb, alpha)
 }
 
-struct Curtain { x: f32, scale: f32, hue: f32, strength: f32, y: f32 }
+struct Curtain {
+    x: f32,
+    scale: f32,
+    hue: f32,
+    strength: f32,
+    y: f32,
+}
 
 const CURTAINS: [Curtain; 4] = [
-    Curtain { x: 0.045, scale: 0.91, hue: -38.0, strength: 0.61, y: 0.64 },
-    Curtain { x: 0.77, scale: 1.08, hue: 0.0, strength: 1.0, y: 0.64 },
-    Curtain { x: 1.05, scale: 0.93, hue: 9.0, strength: 0.61, y: 0.64 },
-    Curtain { x: 0.34, scale: 0.67, hue: -26.0, strength: 0.52, y: -0.03 },
+    Curtain {
+        x: 0.045,
+        scale: 0.91,
+        hue: -38.0,
+        strength: 0.61,
+        y: 0.64,
+    },
+    Curtain {
+        x: 0.77,
+        scale: 1.08,
+        hue: 0.0,
+        strength: 1.0,
+        y: 0.64,
+    },
+    Curtain {
+        x: 1.05,
+        scale: 0.93,
+        hue: 9.0,
+        strength: 0.61,
+        y: 0.64,
+    },
+    Curtain {
+        x: 0.34,
+        scale: 0.67,
+        hue: -26.0,
+        strength: 0.52,
+        y: -0.03,
+    },
 ];
 
 /// Where one curtain lands, in points: centre, size, hue rotation and strength.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Frame { pub cx: f32, pub cy: f32, pub width: f32, pub height: f32, pub hue: f32, pub strength: f32 }
+pub struct Frame {
+    pub cx: f32,
+    pub cy: f32,
+    pub width: f32,
+    pub height: f32,
+    pub hue: f32,
+    pub strength: f32,
+}
 
 pub fn curtain_frames(width: f32, height: f32, full_height: bool) -> [Frame; 4] {
-    let plate = if full_height { height * 0.79 } else { (height * 0.48).min(width * 0.42) };
+    let plate = if full_height {
+        height * 0.79
+    } else {
+        (height * 0.48).min(width * 0.42)
+    };
     std::array::from_fn(|i| {
         let c = &CURTAINS[i];
         let w = (width * if full_height { 0.66 } else { 0.68 }).min(plate * 2.1) * c.scale;
@@ -58,19 +103,30 @@ pub fn curtain_frames(width: f32, height: f32, full_height: bool) -> [Frame; 4] 
         Frame {
             cx: width * (c.x + 0.026 * wobble),
             cy: h * (if full_height { c.y } else { 0.31 } + 0.035 * wobble),
-            width: w, height: h, hue: c.hue, strength: c.strength,
+            width: w,
+            height: h,
+            hue: c.hue,
+            strength: c.strength,
         }
     })
 }
 
 /// CSS `hue-rotate(deg)` on a straight colour, clamped like a canvas.
 pub fn rotate_hue(rgb: [f32; 3], degrees: f32) -> [f32; 3] {
-    if degrees == 0.0 { return rgb }
+    if degrees == 0.0 {
+        return rgb;
+    }
     let (s, c) = degrees.to_radians().sin_cos();
     let m = [
-        0.213 + 0.787 * c - 0.213 * s, 0.715 - 0.715 * c - 0.715 * s, 0.072 - 0.072 * c + 0.928 * s,
-        0.213 - 0.213 * c + 0.143 * s, 0.715 + 0.285 * c + 0.140 * s, 0.072 - 0.072 * c - 0.283 * s,
-        0.213 - 0.213 * c - 0.787 * s, 0.715 - 0.715 * c + 0.715 * s, 0.072 + 0.928 * c + 0.072 * s,
+        0.213 + 0.787 * c - 0.213 * s,
+        0.715 - 0.715 * c - 0.715 * s,
+        0.072 - 0.072 * c + 0.928 * s,
+        0.213 - 0.213 * c + 0.143 * s,
+        0.715 + 0.285 * c + 0.140 * s,
+        0.072 - 0.072 * c - 0.283 * s,
+        0.213 - 0.213 * c - 0.787 * s,
+        0.715 - 0.715 * c + 0.715 * s,
+        0.072 + 0.928 * c + 0.072 * s,
     ];
     let [r, g, b] = rgb;
     [
@@ -83,6 +139,8 @@ pub fn rotate_hue(rgb: [f32; 3], degrees: f32) -> [f32; 3] {
 /// Which light a view prints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Look {
+    /// A landscape sampled on the glyph grid, without a halo.
+    Estampe,
     /// Graphite (default since 2.1): one plate, monochrome type in the ink colour, on the home
     /// screen only, rising from the bottom (`StudioAurora.homePrint`, placement `.home`).
     GraphiteHome,
@@ -94,13 +152,21 @@ pub enum Look {
 pub fn home_frame(width: f32, height: f32) -> Frame {
     let w = width * 1.35;
     let depth = w * 620.0 / 740.0;
-    Frame { cx: width * 0.5, cy: height + depth * (0.5 - 0.74), width: w, height: depth, hue: 0.0, strength: 1.0 }
+    Frame {
+        cx: width * 0.5,
+        cy: height + depth * (0.5 - 0.74),
+        width: w,
+        height: depth,
+        hue: 0.0,
+        strength: 1.0,
+    }
 }
 
 /// The plates a look prints over a view of `width`×`height` points.
 pub fn frames(look: Look, width: f32, height: f32) -> Vec<Frame> {
     match look {
         Look::GraphiteHome => vec![home_frame(width, height)],
+        Look::Estampe => vec![],
         Look::AuroraAscii => curtain_frames(width, height, true).to_vec(),
     }
 }
@@ -121,17 +187,28 @@ pub fn halo(width: f32, height: f32, texels: (usize, usize), frames: &[Frame]) -
         let r1 = (((top + f.height) / sy).ceil().max(0.0) as usize).min(th);
         for row in r0..r1 {
             let y = ((row as f32 + 0.5) * sy - top) / f.height;
-            if !(0.0..=1.0).contains(&y) { continue }
+            if !(0.0..=1.0).contains(&y) {
+                continue;
+            }
             for col in c0..c1 {
                 let x = 2.0 * ((col as f32 + 0.5) * sx - left) / f.width - 1.0;
-                if !(-1.0..=1.0).contains(&x) { continue }
+                if !(-1.0..=1.0).contains(&x) {
+                    continue;
+                }
                 let (rgb, alpha) = light(x, y);
-                if alpha <= 0.0 { continue }
+                if alpha <= 0.0 {
+                    continue;
+                }
                 let rgb = rotate_hue(rgb, f.hue);
                 let a = alpha * f.strength;
                 let dst = &mut acc[row * tw + col];
                 let keep = 1.0 - a;
-                *dst = [rgb[0] * a + dst[0] * keep, rgb[1] * a + dst[1] * keep, rgb[2] * a + dst[2] * keep, a + dst[3] * keep];
+                *dst = [
+                    rgb[0] * a + dst[0] * keep,
+                    rgb[1] * a + dst[1] * keep,
+                    rgb[2] * a + dst[2] * keep,
+                    a + dst[3] * keep,
+                ];
             }
         }
     }
@@ -147,7 +224,8 @@ pub fn halo(width: f32, height: f32, texels: (usize, usize), frames: &[Frame]) -
 
 fn segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     let (ab, ap) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
-    let t = ((ap[0] * ab[0] + ap[1] * ab[1]) / (ab[0] * ab[0] + ab[1] * ab[1]).max(1e-6)).clamp(0.0, 1.0);
+    let t = ((ap[0] * ab[0] + ap[1] * ab[1]) / (ab[0] * ab[0] + ab[1] * ab[1]).max(1e-6))
+        .clamp(0.0, 1.0);
     let (dx, dy) = (ap[0] - t * ab[0], ap[1] - t * ab[1]);
     (dx * dx + dy * dy).sqrt()
 }
@@ -194,16 +272,32 @@ pub fn alphabet_atlas() -> Vec<u8> {
 /// 2 while generating; back-in/out over 2 s up, quartic ease-out over 2.6 s down.
 /// Port of `AuroraPlayback` (StudioAurora.swift), same constants.
 #[derive(Clone, Copy, Debug)]
-pub struct Playback { start: f64, origin: f64, from: f64, target: f64, duration: f64 }
+pub struct Playback {
+    start: f64,
+    origin: f64,
+    from: f64,
+    target: f64,
+    duration: f64,
+}
 
 impl Default for Playback {
-    fn default() -> Self { Playback { start: 0.0, origin: 0.0, from: 1.0, target: 1.0, duration: 2.0 } }
+    fn default() -> Self {
+        Playback {
+            start: 0.0,
+            origin: 0.0,
+            from: 1.0,
+            target: 1.0,
+            duration: 2.0,
+        }
+    }
 }
 
 impl Playback {
     pub fn set_generating(&mut self, busy: bool, time: f64) {
         let next = if busy { 2.0 } else { 1.0 };
-        if next == self.target { return }
+        if next == self.target {
+            return;
+        }
         let progress = ((time - self.start) / self.duration).clamp(0.0, 1.0);
         self.origin = self.phase(time);
         self.from += (self.target - self.from) * self.curve(progress);
@@ -215,16 +309,23 @@ impl Playback {
     pub fn phase(&self, time: f64) -> f64 {
         let elapsed = (time - self.start).max(0.0);
         let p = (elapsed / self.duration).min(1.0);
-        self.origin + self.duration * (self.from * p + (self.target - self.from) * self.integral(p))
+        self.origin
+            + self.duration * (self.from * p + (self.target - self.from) * self.integral(p))
             + (elapsed - self.duration).max(0.0) * self.target
     }
 
     fn back(&self) -> f64 {
-        if self.from < self.target && self.from - 0.11 * (self.target - self.from) >= 0.12 { 1.70158 * 1.525 } else { 0.0 }
+        if self.from < self.target && self.from - 0.11 * (self.target - self.from) >= 0.12 {
+            1.70158 * 1.525
+        } else {
+            0.0
+        }
     }
 
     fn curve(&self, p: f64) -> f64 {
-        if self.target == 1.0 { return 1.0 - (1.0 - p).powi(4) }
+        if self.target == 1.0 {
+            return 1.0 - (1.0 - p).powi(4);
+        }
         let c = self.back();
         let u = if p < 0.5 { 2.0 * p } else { 2.0 * (1.0 - p) };
         let value = u * u * ((c + 1.0) * u - c) / 2.0;
@@ -232,7 +333,9 @@ impl Playback {
     }
 
     fn integral(&self, p: f64) -> f64 {
-        if self.target == 1.0 { return p + ((1.0 - p).powi(5) - 1.0) / 5.0 }
+        if self.target == 1.0 {
+            return p + ((1.0 - p).powi(5) - 1.0) / 5.0;
+        }
         let c = self.back();
         let u = p.min(1.0 - p);
         let leading = (c + 1.0) * u.powi(4) - (2.0 * c / 3.0) * u.powi(3);
@@ -247,22 +350,42 @@ mod tests {
     #[test]
     fn the_light_is_hot_at_the_foot_and_dark_off_the_plate() {
         let (rgb, a) = light(0.0, 0.70 - 0.055);
-        assert!(a > 0.9 && rgb[0] > 0.9 && rgb[1] > 0.5, "white-hot foot: {rgb:?} {a}");
+        assert!(
+            a > 0.9 && rgb[0] > 0.9 && rgb[1] > 0.5,
+            "white-hot foot: {rgb:?} {a}"
+        );
         assert_eq!(light(0.0, 1.0).1, 0.0, "nothing on the bottom edge");
         assert_eq!(light(1.0, 0.4).1, 0.0, "nothing on the side edge");
-        assert!(light(0.0, 0.95).1 < 1e-3 && light(0.0, 0.95).1 < light(0.0, 0.70).1 / 100.0, "the bottom edge under the foot is sharp");
+        assert!(
+            light(0.0, 0.95).1 < 1e-3 && light(0.0, 0.95).1 < light(0.0, 0.70).1 / 100.0,
+            "the bottom edge under the foot is sharp"
+        );
         let (violet, _) = light(0.0, 0.25);
-        assert!(violet[2] > violet[0] && violet[2] > violet[1], "violet column above: {violet:?}");
+        assert!(
+            violet[2] > violet[0] && violet[2] > violet[1],
+            "violet column above: {violet:?}"
+        );
     }
 
     #[test]
     fn the_halo_is_premultiplied_and_empty_where_no_curtain_falls() {
         let (w, h) = (300usize, 200usize);
-        let px = halo(1200.0, 800.0, (w, h), &frames(Look::AuroraAscii, 1200.0, 800.0));
+        let px = halo(
+            1200.0,
+            800.0,
+            (w, h),
+            &frames(Look::AuroraAscii, 1200.0, 800.0),
+        );
         assert_eq!(px.len(), w * h * 4);
-        assert!(px.chunks(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
+        assert!(
+            px.chunks(4)
+                .all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3])
+        );
         let lit = px.chunks(4).filter(|p| p[3] > 0).count();
-        assert!(lit > w * h / 10 && lit < w * h, "the curtains cover part of the view: {lit}");
+        assert!(
+            lit > w * h / 10 && lit < w * h,
+            "the curtains cover part of the view: {lit}"
+        );
         // The bottom-left corner sits under no curtain's plate.
         let corner = &px[((h - 1) * w) * 4..((h - 1) * w) * 4 + 4];
         assert_eq!(corner, [0, 0, 0, 0]);
@@ -271,27 +394,59 @@ mod tests {
     #[test]
     fn the_graphite_plate_rises_from_the_bottom_only() {
         let (w, h) = (200usize, 150usize);
-        let px = halo(1000.0, 750.0, (w, h), &frames(Look::GraphiteHome, 1000.0, 750.0));
-        let row_alpha = |r: usize| (0..w).map(|c| px[(r * w + c) * 4 + 3] as u32).max().unwrap();
+        let px = halo(
+            1000.0,
+            750.0,
+            (w, h),
+            &frames(Look::GraphiteHome, 1000.0, 750.0),
+        );
+        let row_alpha = |r: usize| {
+            (0..w)
+                .map(|c| px[(r * w + c) * 4 + 3] as u32)
+                .max()
+                .unwrap()
+        };
         // The plate covers the whole view; the shader's `homeMask` clears the top half.
         let brightest = (0..h).max_by_key(|&r| row_alpha(r)).unwrap();
-        assert!(brightest > h * 3 / 4, "the foot of the light sits near the bottom: row {brightest} of {h}");
-        assert!(row_alpha(h - 1) > 128, "and the light reaches the bottom edge");
+        assert!(
+            brightest > h * 3 / 4,
+            "the foot of the light sits near the bottom: row {brightest} of {h}"
+        );
+        assert!(
+            row_alpha(h - 1) > 128,
+            "and the light reaches the bottom edge"
+        );
         let f = home_frame(1000.0, 750.0);
-        assert!((f.cy + f.height / 2.0 - (750.0 + 0.26 * f.height)).abs() < 1e-3, "26 % of the plate is below the edge");
+        assert!(
+            (f.cy + f.height / 2.0 - (750.0 + 0.26 * f.height)).abs() < 1e-3,
+            "26 % of the plate is below the edge"
+        );
     }
 
     #[test]
     fn glyph_density_rises_along_the_alphabet() {
         let atlas = alphabet_atlas();
-        let ink: Vec<u32> = (0..ALPHABET.len()).map(|i| {
-            (0..ATLAS_H).flat_map(|y| (0..5 * ATLAS_SCALE).map(move |x| (y, x)))
-                .map(|(y, x)| atlas[y * ATLAS_W + i * 5 * ATLAS_SCALE + x] as u32).sum()
-        }).collect();
-        assert!(ink.windows(2).all(|w| w[0] < w[1]), "monotone density ramp: {ink:?}");
+        let ink: Vec<u32> = (0..ALPHABET.len())
+            .map(|i| {
+                (0..ATLAS_H)
+                    .flat_map(|y| (0..5 * ATLAS_SCALE).map(move |x| (y, x)))
+                    .map(|(y, x)| atlas[y * ATLAS_W + i * 5 * ATLAS_SCALE + x] as u32)
+                    .sum()
+            })
+            .collect();
+        assert!(
+            ink.windows(2).all(|w| w[0] < w[1]),
+            "monotone density ramp: {ink:?}"
+        );
         // A margin round every cell keeps neighbours from bleeding into each other.
         for i in 0..ALPHABET.len() {
-            for y in 0..ATLAS_H { assert_eq!(atlas[y * ATLAS_W + i * 5 * ATLAS_SCALE], 0, "glyph {i} left edge") }
+            for y in 0..ATLAS_H {
+                assert_eq!(
+                    atlas[y * ATLAS_W + i * 5 * ATLAS_SCALE],
+                    0,
+                    "glyph {i} left edge"
+                )
+            }
         }
     }
 
@@ -310,7 +465,10 @@ mod tests {
                 assert!((p.phase(t) - before).abs() < 1e-9, "continuous at {t}");
                 // The speed changes smoothly too: no jump in rate when retargeting mid-ramp.
                 let rate_after = (p.phase(t + 1e-4) - p.phase(t)) / 1e-4;
-                assert!((rate_after - rate_before).abs() < 0.01, "rate jumps at {t}: {rate_before} → {rate_after}");
+                assert!(
+                    (rate_after - rate_before).abs() < 0.01,
+                    "rate jumps at {t}: {rate_before} → {rate_after}"
+                );
                 next += 1;
             }
             t += 0.01;
@@ -323,6 +481,9 @@ mod tests {
         assert!((rate(&p, 11.0) - 1.0).abs() < 1e-6, "idle: 1 unit/s");
         let mut busy = Playback::default();
         busy.set_generating(true, 0.0);
-        assert!((rate(&busy, 3.0) - 2.0).abs() < 1e-6, "generating: 2 units/s");
+        assert!(
+            (rate(&busy, 3.0) - 2.0).abs() < 1e-6,
+            "generating: 2 units/s"
+        );
     }
 }

@@ -2,8 +2,9 @@
 
 The macOS app for Trellis 3.0 uses [Rune](https://github.com/anomalyco/rune). Windows uses Tauri. Build the macOS release with `scripts/build-rune-dmg.sh`.
 
-- Design reference: the Mac app at `main` 62754f63a (Desktop 2.5.20), **Graphite** style. The 2.0
-  Aurora ASCII style is a setting (and the `aurora-ascii` scene).
+- Beta 12 defaults to **Woodcut** (Estampe). Preview the home screen with the `estampe`,
+  `estampe-light` and `estampe-first` scenes. The compact rail expands to the full task list.
+  Graphite and Aurora ASCII remain available in Appearance and as scenes.
 - Rune pinned at `dev` rev `6365b8198c58fc295ca0a532d671b5c98f9c8cb3`, with `rune-kit` (markdown,
   sliders, segmented controls, switches, copy button); toolchain 1.99.1.
 - Own `[workspace]`: Rune's `[patch.crates-io]` stays out of the engine workspace.
@@ -24,15 +25,17 @@ The Chat path end to end:
   `~/Library/Application Support/io.mlxl3.rune-prototype/`; `MLXL3_CONVERSATIONS_PATH` overrides.
 - **Window** (`src/view.rs`): sidebar (new, search, modes, scope menu, history with pin/delete
   context menu, models/more/settings), toolbar with the model menu (native popup) and the
-  generation inspector, home screen with the Graphite texture, conversation (user bubbles,
+  generation inspector, home screen with the Woodcut landscape, conversation (user bubbles,
   collapsible reasoning "Thinking" / "Thought for N s", markdown with highlighted code and tables,
   stats line and copy button, error line), composer with send/stop, Models and Settings pages
   (style, theme, sampling, system prompt, data path).
 - **Shortcuts**: ⌘N new, ⌘K search, ⌘, settings, ⌃⌘S sidebar, ⌘1–4 modes, Esc stops a reply.
-- Agent, Decision, Server, Image, Lab, Projects and MCP are placeholder pages.
+- **Activity** (⌘⇧J) shows current operations, memory pressure and calibration. The global
+  launcher (⌥⇧Space) opens a separate Rune panel while the app runs.
+- **Agent** uses the bundled pi process and the local server. Direct generation uses the bridge.
+  Plan disables tools for a single question. The Plan flag follows saved drafts and retries.
 
-Unlike the 2.5.20 app, whose conversation runs through the Agent path (`mlxl3 serve` driven by
-the bundled pi agent), the prototype talks to `mlxl3 bridge` directly.
+See [the desktop guide](../../docs/desktop/trellis-v3.md) for project notes, previews and the Lab.
 
 ## Run
 

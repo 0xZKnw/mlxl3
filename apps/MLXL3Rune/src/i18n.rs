@@ -14,23 +14,37 @@ thread_local! { static FRENCH: std::cell::Cell<bool> = const { std::cell::Cell::
 
 /// `MLXL3_LANGUAGE=en` (or `fr`) at launch; the Settings choice later on.
 pub fn init_from_env() {
-    if let Ok(v) = std::env::var("MLXL3_LANGUAGE") { set_french(v != "en") }
+    if let Ok(v) = std::env::var("MLXL3_LANGUAGE") {
+        set_french(v != "en")
+    }
 }
 
 #[cfg(not(test))]
-pub fn set_french(on: bool) { FRENCH.store(on, Ordering::Relaxed) }
+pub fn set_french(on: bool) {
+    FRENCH.store(on, Ordering::Relaxed)
+}
 #[cfg(not(test))]
-pub fn french() -> bool { FRENCH.load(Ordering::Relaxed) }
+pub fn french() -> bool {
+    FRENCH.load(Ordering::Relaxed)
+}
 
 #[cfg(test)]
-pub fn set_french(on: bool) { FRENCH.with(|f| f.set(on)) }
+pub fn set_french(on: bool) {
+    FRENCH.with(|f| f.set(on))
+}
 #[cfg(test)]
-pub fn french() -> bool { FRENCH.with(std::cell::Cell::get) }
+pub fn french() -> bool {
+    FRENCH.with(std::cell::Cell::get)
+}
 
-pub fn l(fr: &'static str, en: &'static str) -> &'static str { if french() { fr } else { en } }
+pub fn l(fr: &'static str, en: &'static str) -> &'static str {
+    if french() { fr } else { en }
+}
 
 /// For strings built at run time (`format!` on each side).
-pub fn ls(fr: String, en: String) -> String { if french() { fr } else { en } }
+pub fn ls(fr: String, en: String) -> String {
+    if french() { fr } else { en }
+}
 
 #[cfg(test)]
 mod tests {

@@ -2822,7 +2822,7 @@
     "config MLXL3_QWEN4_PROMPT_CACHE": 1,
     "config MLXL3_QWEN4_TEST_MODEL": 3,
     "config MLXL3_RETAIN_LOAD_CACHE": 1,
-    "mlx": 402,
+    "mlx": 404,
     "mlx_enabled": 1
   },
   "native/src/mcp.rs": {
@@ -3061,6 +3061,7 @@
     ".start": 2,
     ".take": 19,
     ".transpose": 1,
+    "config MLXL3_DESKTOP_PROGRESS": 1,
     "config MLXL3_TEST_PYTHON": 3,
     "config MLXL3_TOKENIZER_MODEL": 3,
     "mlx": 1

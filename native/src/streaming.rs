@@ -79,6 +79,12 @@ impl ThinkingSplitter {
         }
     }
 
+    /// LFM3 sometimes repeats the close token after the template has already
+    /// closed an empty reasoning block. Only a declared token can end a round.
+    pub fn ends_disabled_lfm3_answer(&self, control: Option<&str>) -> bool {
+        self.answer_written && self.mode == Channel::Answer && control == Some("</think>")
+    }
+
     /// The marker that would close the thinking block in progress; `None` in the answer.
     pub fn thinking_close(&self) -> Option<&'static str> {
         (self.mode == Channel::Thinking).then_some(self.close)
@@ -232,9 +238,50 @@ impl ThinkingSplitter {
     }
 }
 
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(12)]
+fn lfm3_close_requires_answer_and_control() {
+    let written: bool = kani::any();
+    let thinking: bool = kani::any();
+    let marker: u8 = kani::any();
+    let mut splitter = ThinkingSplitter::new("");
+    splitter.answer_written = written;
+    splitter.mode = if thinking {
+        Channel::Thinking
+    } else {
+        Channel::Answer
+    };
+    let control = match marker {
+        0 => Some("</think>"),
+        1 => Some("<think>"),
+        2 => Some("<channel|>"),
+        _ => None,
+    };
+    let stop = splitter.ends_disabled_lfm3_answer(control);
+    assert_eq!(stop, written && !thinking && marker == 0);
+    kani::cover!(stop);
+    kani::cover!(!stop && thinking && written && marker == 0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn disabled_lfm3_only_stops_on_a_second_orphan_control_after_text() {
+        let mut s = ThinkingSplitter::new("assistant\n<think></think>");
+        let close = Some("</think>");
+        assert!(!s.ends_disabled_lfm3_answer(close));
+        assert_eq!(s.feed_token("Paris", None)[0].text, "Paris");
+        assert!(s.ends_disabled_lfm3_answer(close));
+        assert!(!s.ends_disabled_lfm3_answer(None));
+        assert_eq!(s.feed_token("</think>", None)[0].text, "</think>");
+        assert!(!s.ends_disabled_lfm3_answer(Some("<think>")));
+        s.feed_token("<think>", Some("<think>"));
+        assert!(!s.ends_disabled_lfm3_answer(close));
+        assert!(s.feed_token("</think>", close).is_empty());
+    }
+
     #[test]
     fn literal_markers_preserve_every_chunk_boundary() {
         let input = "En XML, `</think>` est littéral. <think>code<channel|> </think>";

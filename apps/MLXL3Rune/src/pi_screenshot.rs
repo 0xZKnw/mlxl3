@@ -11,6 +11,8 @@ pub fn install(directory: &Path) -> std::io::Result<PathBuf> {
     let folder = directory.join("mlxl3");
     std::fs::create_dir_all(&folder)?;
     let url = folder.join(FILE_NAME);
-    if std::fs::read_to_string(&url).ok().as_deref() != Some(SOURCE) { crate::store::atomic_write(&url, SOURCE.as_bytes())? }
+    if std::fs::read_to_string(&url).ok().as_deref() != Some(SOURCE) {
+        crate::store::atomic_write(&url, SOURCE.as_bytes())?
+    }
     Ok(url)
 }
