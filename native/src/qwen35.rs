@@ -71,7 +71,9 @@ impl ProjectionBundle {
         outputs: Vec<(String, i32)>,
     ) -> Result<Self> {
         if outputs.iter().all(|(prefix, _)| {
-            checkpoint.modules.contains(prefix)
+            checkpoint
+                .tensors
+                .contains_key(&format!("{prefix}.trellis"))
                 && checkpoint.packed(prefix).is_none()
                 && checkpoint.fitq(prefix).is_none()
                 && !checkpoint.tensors.contains_key(&format!("{prefix}.q8"))
@@ -147,6 +149,7 @@ fn sanitized_norm(checkpoint: &Checkpoint, name: &str, expected: &[i32]) -> Resu
 
 enum RoutedExperts {
     Exl3(Box<Exl3SwitchGlu>),
+    Other(Box<crate::moe::OtherBank>),
     Fitq(Box<crate::trellis::fitq::Experts>),
     Exlr8(Box<crate::trellis::exlr8::Experts>),
 }
@@ -164,31 +167,37 @@ impl RoutedExperts {
         let exlr8 = c
             .tensors
             .contains_key(&format!("{prefix}.trellis.gate.mul1"));
-        if fitq || exlr8 {
-            ensure!(
-                fitq != exlr8
-                    && c.model_type == "qwen4_moe"
-                    && (hidden, inner, count, k) == (2048, 512, 256, 8),
-                "unsupported Qwen4 expert bank"
-            );
-            if fitq {
-                return Ok(Self::Fitq(Box::new(crate::trellis::fitq::Experts::load(
-                    c, prefix,
-                )?)));
-            }
+        let q4 = c.model_type == "qwen4_moe" && (hidden, inner, count, k) == (2048, 512, 256, 8);
+        if exlr8 {
+            ensure!(q4 && !fitq, "unsupported Qwen4 expert bank");
             return Ok(Self::Exlr8(Box::new(crate::trellis::exlr8::Experts::load(
                 c, prefix,
             )?)));
         }
-        Ok(Self::Exl3(Box::new(Exl3SwitchGlu::from_checkpoint(
-            c, prefix, count, k as i32,
-        )?)))
+        if fitq && q4 && crate::trellis::fitq::Experts::compatible(c, prefix) {
+            return Ok(Self::Fitq(Box::new(crate::trellis::fitq::Experts::load(
+                c, prefix,
+            )?)));
+        }
+        use crate::moe::{ExpertBank, GluActivation};
+        Ok(
+            match ExpertBank::load(
+                c,
+                prefix,
+                [count, i32::try_from(k)?, hidden, inner],
+                GluActivation::Silu,
+            )? {
+                ExpertBank::Exl3(bank) => Self::Exl3(bank),
+                ExpertBank::Other(bank) => Self::Other(bank),
+            },
+        )
     }
 
     fn forward(&self, x: &Array, ids: &Array, scores: &Array) -> Result<Array> {
         match self {
             Self::Exl3(bank) => bank.forward(x, ids, scores),
             Self::Fitq(bank) => bank.forward(x, ids, scores),
+            Self::Other(bank) => bank.forward(x, ids, scores),
             Self::Exlr8(bank) => bank.forward(x, ids, scores),
         }
     }

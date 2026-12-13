@@ -80,7 +80,7 @@ fn splash_q4_matches_scalar_quantization_and_independent_dot() -> Result<()> {
             .map(|i| bf16::from_f32(((i * 17 % 101) as f32 - 50.) / 64.).to_f32())
             .collect();
         let x = Array::from_f32(&input, &[rows as i32, 256])?.astype(Dtype::BFloat16)?;
-        let actual = finite_values(&x.affine4(&w, &s, &b, None)?)?;
+        let actual = finite_values(&x.affine(&w, &s, &b, None)?)?;
         let mut expected = vec![0.; rows * 16];
         let mut wrong = expected.clone();
         for row in 0..rows {

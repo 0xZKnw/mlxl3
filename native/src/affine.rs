@@ -1,4 +1,4 @@
-//! MLX affine 4-bit projections used by native Qwen MTP sidecars.
+//! MLX affine projections with per-matrix group sizes and bit widths.
 //! The backend's QMM/gather-QMM kernels run on every supported Apple GPU.
 use crate::{
     array::{Array, Dtype},
@@ -29,25 +29,36 @@ impl AffineLinear {
         experts: Option<i32>,
     ) -> Result<Self> {
         ensure!(
-            input > 0 && input % 64 == 0 && output > 0 && experts.is_none_or(|n| n > 0),
+            input > 0 && output > 0 && experts.is_none_or(|n| n > 0),
             "invalid affine dimensions"
         );
         let weight = checkpoint_array(checkpoint, &format!("{prefix}.weight"))?;
-        let scales =
-            checkpoint_array(checkpoint, &format!("{prefix}.scales"))?.astype(Dtype::Float16)?;
-        let biases =
-            checkpoint_array(checkpoint, &format!("{prefix}.biases"))?.astype(Dtype::Float16)?;
+        let scales = checkpoint_array(checkpoint, &format!("{prefix}.scales"))?;
+        let biases = checkpoint_array(checkpoint, &format!("{prefix}.biases"))?;
+        let words = weight.shape().last().copied().unwrap_or(0);
+        let count = scales.shape().last().copied().unwrap_or(0);
         let mut packed = experts.into_iter().collect::<Vec<_>>();
-        packed.extend([output, input / 8]);
+        packed.extend([output, words]);
         let mut groups = experts.into_iter().collect::<Vec<_>>();
-        groups.extend([output, input / 64]);
+        groups.extend([output, count]);
         ensure!(
-            weight.dtype() == Dtype::UInt32
+            checkpoint.tensors[&format!("{prefix}.weight")]
+                .affine_input
+                .is_none_or(|dim| dim == input)
+                && crate::codec::affine_layout(input, words, count).is_some()
+                && matches!(
+                    scales.dtype(),
+                    Dtype::Float16 | Dtype::BFloat16 | Dtype::Float32
+                )
+                && biases.dtype() == scales.dtype()
+                && weight.dtype() == Dtype::UInt32
                 && weight.shape() == packed
                 && scales.shape() == groups
                 && biases.shape() == groups,
             "{prefix}: invalid affine weights"
         );
+        let scales = scales.astype(Dtype::Float16)?;
+        let biases = biases.astype(Dtype::Float16)?;
         weight.eval()?;
         scales.eval()?;
         biases.eval()?;
@@ -65,10 +76,12 @@ impl AffineLinear {
         ensure!(
             self.experts.is_none()
                 && x.shape().last() == Some(&self.input)
-                && x.dtype() == Dtype::Float16,
+                && matches!(x.dtype(), Dtype::Float16 | Dtype::BFloat16 | Dtype::Float32),
             "invalid affine input"
         );
-        x.affine4(&self.weight, &self.scales, &self.biases, None)
+        x.astype(Dtype::Float16)?
+            .affine(&self.weight, &self.scales, &self.biases, None)?
+            .astype(x.dtype())
     }
 
     pub fn gather(&self, x: &Array, indices: &Array) -> Result<Array> {
@@ -88,7 +101,7 @@ impl AffineLinear {
                 .all(|&id| id < self.experts.unwrap() as u32),
             "affine expert outside range"
         );
-        x.affine4(&self.weight, &self.scales, &self.biases, Some(indices))
+        x.affine(&self.weight, &self.scales, &self.biases, Some(indices))
     }
 
     pub fn output_dims(&self) -> i32 {
@@ -108,7 +121,7 @@ impl AffineLinear {
                 && x.dtype() == Dtype::Float16,
             "affine routes do not match expert weights/input"
         );
-        x.affine4(
+        x.affine(
             &self.weight,
             &self.scales,
             &self.biases,

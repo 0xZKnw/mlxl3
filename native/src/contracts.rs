@@ -29,7 +29,6 @@ pub fn switch_glu_layout(
         || input % 128 != 0
         || hidden % 128 != 0
         || !(1..=8).contains(&k)
-        || k == 7
     {
         return None;
     }
@@ -61,7 +60,9 @@ fn switch_glu_layout_rejects_invalid_and_overflowing_banks() {
     for k in 0..=9 {
         assert_eq!(
             switch_glu_layout(256, 8, 2048, 512, k),
-            ((1..=8).contains(&k) && k != 7).then_some([16384, 32768, (16 * k) as i32])
+            (1..=8)
+                .contains(&k)
+                .then_some([16384, 32768, (16 * k) as i32])
         );
     }
     for bad in [i32::MIN, -128, 0, 1, 127, i32::MAX] {
@@ -98,7 +99,7 @@ fn switch_glu_bank_layout_bounds_real_trellis_dimensions() {
     let result = switch_glu_layout(e, t, i, h, k);
     if let Some([gu, down, packed]) = result {
         assert!(e > 0 && t > 0 && t <= e && i > 0 && h > 0);
-        assert!(i % 128 == 0 && h % 128 == 0 && (1..=8).contains(&k) && k != 7);
+        assert!(i % 128 == 0 && h % 128 == 0 && (1..=8).contains(&k));
         assert_eq!(i64::from(gu) * 8, i64::from(e) * i64::from(h));
         assert_eq!(i64::from(down) * 16, i64::from(e) * i64::from(i));
         assert_eq!(packed as usize, k * 16);
@@ -106,6 +107,7 @@ fn switch_glu_bank_layout_bounds_real_trellis_dimensions() {
     }
     kani::cover!(result.is_some() && e == 256 && k == 2);
     kani::cover!(result.is_some() && e == 256 && k == 3);
+    kani::cover!(result.is_some() && k == 7);
     kani::cover!(result.is_none() && e == i32::MAX && i == 2048 && h == 512);
 }
 

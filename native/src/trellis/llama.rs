@@ -187,7 +187,11 @@ impl Llama {
                 Projection::load(cp, "lm_head", h, c.vocab_size, false)?,
             )
         } else {
-            let e = weight("model.embed_tokens.weight", &[c.vocab_size, h])?;
+            let e = if cp.tensors.contains_key("model.embed_tokens.scales") {
+                crate::lfm2::half_weight(cp, "model.embed_tokens.weight", Some(&[c.vocab_size, h]))?
+            } else {
+                weight("model.embed_tokens.weight", &[c.vocab_size, h])?
+            };
             let head = if c.tie_word_embeddings
                 && cp.fitq("lm_head").is_none()
                 && cp.packed("lm_head").is_none()

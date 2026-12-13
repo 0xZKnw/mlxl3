@@ -305,7 +305,7 @@ pub fn kv_bytes_per_token(layers: u64, heads: u64, dimension: u64) -> Option<u64
         .checked_mul(4)
 }
 
-fn model_type_supported(model_type: Option<&str>) -> bool {
+pub(crate) fn model_type_supported(model_type: Option<&str>) -> bool {
     matches!(
         model_type,
         Some(
@@ -335,6 +335,8 @@ fn embedded_exl3(config: &Value) -> bool {
 
 fn embedded_trellis(config: &Value) -> bool {
     embedded_exl3(config)
+        || crate::checkpoint::is_affine(&config["quantization_config"])
+        || crate::checkpoint::is_affine(&config["quantization"])
         || config["quantization_config"]["quant_method"] == "fitq"
         || config["quip_params"]["codebook"] == "bitshift"
         || (config["quantization_config"]["quant_method"] == "glq"
@@ -344,13 +346,7 @@ fn embedded_trellis(config: &Value) -> bool {
 fn model_preview(config: &Value) -> ModelPreview {
     let text = config.get("text_config").unwrap_or(config);
     let model_type = config["model_type"].as_str().map(str::to_owned);
-    let architecture_supported = if config["quantization_config"]["quant_method"] == "fitq" {
-        model_type
-            .as_deref()
-            .is_some_and(crate::trellis::fitq::supports_architecture)
-    } else {
-        model_type_supported(model_type.as_deref())
-    };
+    let architecture_supported = model_type_supported(model_type.as_deref());
     let qwen_cache = || -> Option<(u64, u64)> {
         let kinds = text["layer_types"].as_array()?;
         if kinds.len() as u64 != text["num_hidden_layers"].as_u64()?
@@ -1685,14 +1681,7 @@ fn preview_variants(
             previews.insert(path.clone(), config);
         }
         if let Some(Some((preview, packed))) = previews.get(path) {
-            let mut preview = preview.clone();
-            if fitq {
-                preview.architecture_supported = preview
-                    .model_type
-                    .as_deref()
-                    .is_some_and(crate::trellis::fitq::supports_architecture);
-            }
-            variant.preview = Some(preview);
+            variant.preview = Some(preview.clone());
             return described || *packed;
         }
         described
@@ -2495,6 +2484,12 @@ mod tests {
         ] {
             assert_eq!(embedded_trellis(&config), expected);
         }
+        assert!(embedded_trellis(
+            &serde_json::json!({"quantization":{"bits":5,"group_size":128}})
+        ));
+        assert!(!embedded_trellis(
+            &serde_json::json!({"quantization":{"bits":4,"group_size":32,"mode":"mxfp4"}})
+        ));
         let files = BTreeMap::from([
             ("config.json".to_owned(), 2),
             ("dense/exlr8-vocab.safetensors".into(), 100),
@@ -2532,7 +2527,7 @@ mod tests {
         assert_eq!(choices[0].label, "FITQ");
         assert_eq!(choices[0].files.len(), 6);
         assert_eq!(choices[0].size_bytes, 60);
-        for (model, supported) in [("lfm3", true), ("qwen4_moe", false)] {
+        for (model, supported) in [("lfm3", true), ("qwen4_moe", true), ("unknown", false)] {
             preview_variants(&mut choices, |_| {
                 Some(serde_json::json!({"model_type": model}))
             });
@@ -2543,7 +2538,7 @@ mod tests {
         }
         let safetensors = serde_json::json!({"model_type":"qwen3_5_moe","quantization_config":{"quant_method":"fitq"}});
         assert!(embedded_trellis(&safetensors));
-        assert!(!model_preview(&safetensors).architecture_supported);
+        assert!(model_preview(&safetensors).architecture_supported);
         let mut ambiguous = files.clone();
         ambiguous.insert("second.fitq".into(), 20);
         assert!(variants(&ambiguous).is_empty());

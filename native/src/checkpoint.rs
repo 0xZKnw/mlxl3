@@ -27,6 +27,10 @@ pub struct TensorInfo {
     pub(crate) fitq: Option<Arc<crate::trellis::fitq::Spec>>,
     #[serde(skip)]
     pub(crate) packed: Option<crate::trellis::Packed>,
+    /// Logical input derived from the declared group size. The packed shape
+    /// alone can describe multiple bit widths at different input sizes.
+    #[serde(skip)]
+    pub(crate) affine_input: Option<i32>,
 }
 
 pub(crate) fn dtype_size(dtype: &str) -> Result<u64> {
@@ -271,11 +275,25 @@ impl Checkpoint {
         {
             return "FITQ";
         }
+        if self.modules.first().is_some_and(|p| {
+            self.tensors
+                .get(&format!("{p}.weight"))
+                .is_some_and(|t| t.affine_input.is_some())
+        }) {
+            return "MLX affine";
+        }
         self.modules
             .first()
             .and_then(|name| self.packed(name))
             .map_or("EXL3", |s| s.family.name())
     }
+}
+
+pub(crate) fn is_affine(v: &Value) -> bool {
+    v.get("quant_method").is_none_or(|m| m == "affine")
+        && v.get("mode").is_none_or(|m| m == "affine")
+        && matches!(v["bits"].as_u64(), Some(2 | 3 | 4 | 5 | 6 | 8))
+        && matches!(v["group_size"].as_u64(), Some(32 | 64 | 128))
 }
 
 pub fn inspect(path: &Path) -> Result<Checkpoint> {
@@ -296,13 +314,8 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
             fitq_files.next().is_none(),
             "ambiguous model folder: multiple .fitq files"
         );
-        // Qwen4 requires the routed banks of the native container. Leave the
-        // standalone safetensors and Hub allow-list unchanged.
         ensure!(
-            config["model_type"] == "qwen4_moe"
-                || config["model_type"]
-                    .as_str()
-                    .is_some_and(crate::trellis::fitq::supports_architecture),
+            crate::hub::model_type_supported(config["model_type"].as_str()),
             "unsupported FITQ architecture {}",
             config["model_type"]
         );
@@ -324,17 +337,48 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
     );
     let descriptor = path.join("quantization_config.json");
     let mut fitq = embedded_fitq;
+    let mut affine = config
+        .get("quantization")
+        .filter(|v| is_affine(v))
+        .or_else(|| config.get("quantization_config").filter(|v| is_affine(v)))
+        .cloned();
+    if let Some(layout) = &affine {
+        ensure!(
+            ["quantization", "quantization_config"]
+                .into_iter()
+                .all(|key| config.get(key).is_none_or(|v| v.is_null() || v == layout)),
+            "conflicting affine quantization descriptors"
+        );
+        ensure!(
+            !bitshift && !fitq,
+            "conflicting affine quantization descriptors"
+        );
+    }
     let quant: Option<Value> = if descriptor.exists() {
         ensure!(!bitshift, "conflicting checkpoint quantization descriptors");
         let quant: Value = serde_json::from_reader(BufReader::new(File::open(descriptor)?))?;
         fitq = quant["quant_method"] == "fitq";
+        if is_affine(&quant) {
+            ensure!(
+                ["quantization", "quantization_config"]
+                    .into_iter()
+                    .all(|key| config.get(key).is_none_or(|v| v.is_null() || *v == quant)),
+                "conflicting affine quantization descriptors"
+            );
+            affine = Some(quant.clone());
+        } else {
+            ensure!(
+                affine.is_none(),
+                "conflicting affine quantization descriptors"
+            );
+        }
         ensure!(
             !embedded_fitq || fitq,
             "conflicting checkpoint quantization descriptors"
         );
         ensure!(
-            fitq || quant["quant_method"] == "exl3",
-            "expected quant_method='exl3' or 'fitq'"
+            fitq || affine.is_some() || quant["quant_method"] == "exl3",
+            "expected EXL3, FITQ or an MLX affine descriptor"
         );
         if fitq && let Some(method) = config["quantization_config"].get("quant_method") {
             ensure!(
@@ -348,7 +392,7 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
         let embedded = config
             .get("quantization_config")
             .filter(|quant| quant.is_object());
-        if let Some(embedded) = embedded.filter(|_| !bitshift && !fitq) {
+        if let Some(embedded) = embedded.filter(|_| !bitshift && !fitq && affine.is_none()) {
             ensure!(
                 embedded["quant_method"] == "exl3",
                 "expected quant_method='exl3'"
@@ -422,9 +466,76 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
             );
         }
     }
+    if let Some(desc) = affine {
+        ensure!(
+            crate::hub::model_type_supported(Some(&model_type)),
+            "unsupported affine architecture {model_type}"
+        );
+        let mut layouts = Vec::new();
+        for (name, w) in &tensors {
+            let Some(p) = name.strip_suffix(".weight").filter(|_| w.dtype == "U32") else {
+                continue;
+            };
+            let scales = tensors
+                .get(&format!("{p}.scales"))
+                .with_context(|| format!("{p}: missing affine scales"))?;
+            let biases = tensors
+                .get(&format!("{p}.biases"))
+                .with_context(|| format!("{p}: missing affine biases"))?;
+            let layout = desc.get(p).unwrap_or(&desc);
+            let bits = layout["bits"]
+                .as_i64()
+                .context("missing affine bit width")?;
+            let group = layout["group_size"]
+                .as_i64()
+                .context("missing affine group size")?;
+            ensure!(
+                is_affine(layout)
+                    && matches!(w.shape.len(), 2 | 3)
+                    && w.shape.len() == scales.shape.len()
+                    && scales.shape == biases.shape
+                    && scales.dtype == biases.dtype
+                    && matches!(scales.dtype.as_str(), "F16" | "BF16" | "F32")
+                    && !w.shape.contains(&0)
+                    && w.shape[..w.shape.len() - 1] == scales.shape[..scales.shape.len() - 1],
+                "{p}: invalid affine tensors"
+            );
+            let groups = i32::try_from(scales.shape[scales.shape.len() - 1])?;
+            let group = i32::try_from(group)?;
+            let input = groups
+                .checked_mul(group)
+                .context("affine dimension overflow")?;
+            ensure!(
+                crate::codec::affine_layout(
+                    input,
+                    i32::try_from(w.shape[w.shape.len() - 1])?,
+                    groups
+                ) == Some((group, i32::try_from(bits)?)),
+                "{p}: invalid affine dimensions or bit width"
+            );
+            layouts.push((p.to_owned(), input));
+        }
+        ensure!(!layouts.is_empty(), "no affine matrices");
+        let mut modules = Vec::with_capacity(layouts.len());
+        for (p, input) in layouts {
+            tensors
+                .get_mut(&format!("{p}.weight"))
+                .context("missing affine weight")?
+                .affine_input = Some(input);
+            modules.push(p);
+        }
+        return Ok(Checkpoint {
+            path,
+            model_type,
+            bits: desc["bits"].as_f64(),
+            size_bytes,
+            modules,
+            tensors,
+        });
+    }
     if fitq {
         ensure!(
-            crate::trellis::fitq::supports_architecture(&model_type),
+            crate::hub::model_type_supported(Some(&model_type)),
             "unsupported FITQ architecture {model_type}"
         );
         let (modules, bits) = crate::trellis::fitq::safetensors(&mut tensors)?;
@@ -439,7 +550,7 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
     }
     if bitshift {
         ensure!(
-            matches!(model_type.as_str(), "llama" | "qwen3" | "qwen3_5"),
+            crate::hub::model_type_supported(Some(&model_type)),
             "unsupported bitshift model architecture {model_type}"
         );
         let (modules, bits) = crate::trellis::bitshift_modules(&config, &mut tensors)?;
@@ -498,11 +609,15 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
             matches!(t.dtype.as_str(), "U16" | "I16")
                 && t.shape.len() == 3
                 && t.shape.iter().all(|&n| n > 0)
-                && t.shape[2] <= 128
-                // ENGINE-2026-12-04-QWEN4-FRAC-TRELLIS: half-integer K (16 KA + 8 words) exists only with mul1
-                && (t.shape[2].is_multiple_of(16)
-                    || (crate::codec::half_k(t.shape[2]).is_some()
-                        && tensors.contains_key(&format!("{prefix}.mul1")))),
+                && crate::codec::tile_rate(
+                    t.shape[2],
+                    if tensors.contains_key(&format!("{prefix}.mul1")) {
+                        crate::codec::Codebook::Mul1
+                    } else {
+                        crate::codec::Codebook::Default
+                    }
+                )
+                .is_some(),
             "invalid EXL3 trellis {prefix}"
         );
         for (axis, primary, legacy) in [(0, "suh", "su"), (1, "svh", "sv")] {

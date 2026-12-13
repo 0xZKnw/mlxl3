@@ -175,6 +175,7 @@ pub(super) fn sidecar(
             data_offsets: [0, desc.file_bytes],
             fitq: None,
             packed: None,
+            affine_input: None,
         },
         nf4.then_some(expected),
     )))

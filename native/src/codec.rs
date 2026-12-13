@@ -22,6 +22,48 @@ impl TryFrom<u32> for Codebook {
     }
 }
 
+/// Infer the MLX affine layout from this matrix, including per-layer overrides.
+/// All dimensions are counts of elements, not byte offsets.
+pub(crate) fn affine_layout(input: i32, words: i32, groups: i32) -> Option<(i32, i32)> {
+    if input <= 0 || words <= 0 || groups <= 0 || input % groups != 0 {
+        return None;
+    }
+    let group = input / groups;
+    let packed = i64::from(words) * 32;
+    if !matches!(group, 32 | 64 | 128) || packed % i64::from(input) != 0 {
+        return None;
+    }
+    match packed / i64::from(input) {
+        b @ (2 | 3 | 4 | 5 | 6 | 8) => Some((group, b as i32)),
+        _ => None,
+    }
+}
+
+/// EXL3 tile width in u16 words. Fractional rates use the mul1 ring only.
+pub(crate) fn tile_rate(words: usize, mode: Codebook) -> Option<(usize, bool)> {
+    if words.is_multiple_of(16) && valid_k(words / 16) {
+        Some((words / 16, false))
+    } else if mode == Codebook::Mul1 {
+        half_k(words).map(|ka| (ka, true))
+    } else {
+        None
+    }
+}
+
+#[cfg(any(feature = "mlx", test, kani))]
+pub(crate) fn packed_end(
+    base: u32,
+    rows: u32,
+    cols: u32,
+    words: usize,
+    mode: Codebook,
+) -> Option<u32> {
+    tile_rate(words, mode)?;
+    let len = rows.checked_mul(cols)?.checked_mul((words / 2) as u32)?;
+    let end = base.checked_add(len)?;
+    (len > 0 && end <= i32::MAX as u32).then_some(end)
+}
+
 pub fn check_k(k: usize) -> Result<()> {
     ensure!(valid_k(k), "K must be in 1..=8, got {k}");
     Ok(())
@@ -409,6 +451,32 @@ mod tests {
     }
 
     #[test]
+    fn packed_limits_and_affine_geometry() {
+        let end = |base, r, c, w| packed_end(base, r, c, w, Codebook::Mul1);
+        assert_eq!(end(1, 2, 3, 40), Some(121));
+        assert_eq!(end(i32::MAX as u32 - 8, 1, 1, 16), Some(i32::MAX as u32));
+        assert_eq!(end(i32::MAX as u32 - 7, 1, 1, 16), None);
+        assert_eq!(end(u32::MAX, 1, 1, 24), None);
+        assert_eq!(end(0, u32::MAX, 2, 16), None);
+        assert_eq!(end(0, 0, 1, 16), None);
+        for words in 0..=64 {
+            for groups in 0..=8 {
+                let expected = [32, 64, 128]
+                    .into_iter()
+                    .find(|g| g * groups == 128)
+                    .and_then(|group| {
+                        [2, 3, 4, 5, 6, 8]
+                            .into_iter()
+                            .find(|b| b * 4 == words)
+                            .map(|bits| (group, bits))
+                    });
+                assert_eq!(affine_layout(128, words, groups), expected);
+            }
+        }
+        assert_eq!(affine_layout(i32::MIN, i32::MAX, -1), None);
+    }
+
+    #[test]
     fn pack_tail_biting_all_bitrates() {
         let input: Vec<_> = (0..768).map(|i| (i * 391 + 1729) as u16).collect();
         for k in 1..=8 {
@@ -523,6 +591,50 @@ mod verification {
         assert_eq!(valid_k(k), (1..=8).contains(&k));
         kani::cover!(valid_k(k));
         kani::cover!(!valid_k(k));
+        let mul: bool = kani::any();
+        let rate = tile_rate(
+            k,
+            if mul {
+                Codebook::Mul1
+            } else {
+                Codebook::Default
+            },
+        );
+        assert_eq!(
+            rate.is_some(),
+            matches!(k, 16 | 32 | 48 | 64 | 80 | 96 | 112 | 128)
+                || mul && matches!(k, 24 | 40 | 56)
+        );
+        kani::cover!(rate.is_some_and(|(_, half)| half));
+        let input: i32 = kani::any();
+        let words: i32 = kani::any();
+        let groups: i32 = kani::any();
+        let layout = affine_layout(input, words, groups);
+        if let Some((group, bits)) = layout {
+            assert!(
+                input > 0
+                    && matches!(group, 32 | 64 | 128)
+                    && matches!(bits, 2 | 3 | 4 | 5 | 6 | 8)
+            );
+            assert_eq!(i64::from(input), i64::from(groups) * i64::from(group));
+            assert_eq!(i64::from(words) * 32, i64::from(input) * i64::from(bits));
+        }
+        kani::cover!(layout == Some((32, 3)));
+        kani::cover!(layout.is_none());
+        let base: u32 = kani::any();
+        let rows: u32 = kani::any();
+        let cols: u32 = kani::any();
+        let end = packed_end(base, rows, cols, k, Codebook::Mul1);
+        if let Some(limit) = end {
+            assert!(limit > base && limit <= i32::MAX as u32 && rows > 0 && cols > 0);
+            assert!(k >= 16 && k <= 128 && k % 8 == 0);
+            assert_eq!(
+                u64::from(limit - base),
+                u64::from(rows) * u64::from(cols) * (k as u64 / 2)
+            );
+        }
+        kani::cover!(end == Some(i32::MAX as u32) && k == 112);
+        kani::cover!(end.is_none() && base == u32::MAX && k == 40 && rows > 0 && cols > 0);
     }
 
     #[kani::proof]

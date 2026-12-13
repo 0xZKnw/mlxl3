@@ -11,7 +11,7 @@ use crate::{
     array::{Array, Dtype},
     checkpoint::{self, Checkpoint},
     lfm2::{Projection, half_weight},
-    moe::Exl3SwitchGlu,
+    moe::{ExpertBank, GluActivation},
     qwen35::ProjectionBundle,
     router,
 };
@@ -189,7 +189,7 @@ impl Mlp {
 struct SparseMoe {
     /// (hidden, experts) FP32
     gate_weight: Array,
-    experts: Exl3SwitchGlu,
+    experts: ExpertBank,
     shared: Mlp,
     hidden: i32,
     top_k: usize,
@@ -207,11 +207,16 @@ impl SparseMoe {
         gate_weight.eval()?;
         Ok(Self {
             gate_weight,
-            experts: Exl3SwitchGlu::from_checkpoint(
+            experts: ExpertBank::load(
                 checkpoint,
                 &format!("{prefix}.experts"),
-                config.n_routed_experts,
-                config.num_experts_per_tok as i32,
+                [
+                    config.n_routed_experts,
+                    config.num_experts_per_tok as i32,
+                    config.hidden_size,
+                    config.moe_intermediate_size,
+                ],
+                GluActivation::Silu,
             )?,
             shared: Mlp::load(
                 checkpoint,

@@ -794,7 +794,10 @@ fn inkling_widths(
         i32::try_from(hidden)?,
         i32::try_from(intermediate)?,
     );
+    // K7 now decodes through the compatibility kernel. Preserve the existing
+    // conversion policy and budgets until that profile is separately qualified.
     let supported: Vec<u32> = (2..=8)
+        .filter(|&bits| bits != 7)
         .filter(|&bits| crate::contracts::switch_glu_layout(e, k, i, h, bits as usize).is_some())
         .collect();
     let lower = supported

@@ -410,6 +410,7 @@ pub(crate) fn inspect(root: &Path, path: &Path, config: &Value) -> Result<Checkp
                     payload_offset: payload,
                     handle: Some(Arc::clone(&file)),
                     packed: None,
+                    affine_input: None,
                     fitq: None,
                 },
             );
@@ -598,6 +599,7 @@ mod tests {
                 data_offsets: [0, (spec.output * stride * 4) as u64],
                 payload_offset: 0,
                 packed: None,
+                affine_input: None,
                 fitq: None,
             };
             check_row_padding(&t, spec)?;

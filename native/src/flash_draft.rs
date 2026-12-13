@@ -338,7 +338,7 @@ impl Draft {
     }
     fn linear(&self, x: &Array, prefix: &str) -> Result<Array> {
         if let Some((w, s, b)) = self.quantized.get(&format!("{prefix}.weight")) {
-            return x.affine4(w, s, b, None);
+            return x.affine(w, s, b, None);
         }
         x.matmul(
             &self

@@ -453,11 +453,11 @@ pub(crate) fn inspect(path: PathBuf, config: &Value) -> Result<Checkpoint> {
     let family = config["model_type"]
         .as_str()
         .context("missing architecture")?;
-    if family == "qwen4_moe" {
+    if family == "qwen4_moe" && path.join("experts").is_dir() {
         return qwen4::inspect(path, config);
     }
     ensure!(
-        matches!(family, "llama" | "qwen3" | "qwen3_5"),
+        crate::hub::model_type_supported(Some(family)),
         "unsupported EXLR8 text architecture {family}"
     );
     ensure!(
