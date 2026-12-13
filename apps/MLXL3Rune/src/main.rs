@@ -669,6 +669,75 @@ impl State {
         );
     }
 
+    /// Keep a separate set of sampling controls for each registry entry. Never
+    /// copy per-request token limits, project instructions or tools across models.
+    fn switch_sampling_model(&mut self, next: Option<String>) {
+        if self.ws.model == next {
+            return;
+        }
+        let old = self.ws.model.take();
+        if let Some(ref key) = old {
+            let sp = &self.sampling;
+            let fields = serde_json::json!([
+                sp.temperature,
+                sp.top_k,
+                sp.top_p,
+                sp.repetition_penalty,
+                sp.presence_penalty
+            ]);
+            let entries = self
+                .ws
+                .extra
+                .entry("modelSampling".to_string())
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(map) = entries.as_object_mut() {
+                map.insert(key.clone(), fields);
+            }
+        }
+        self.ws.model = next;
+        let saved = self
+            .ws
+            .model
+            .as_ref()
+            .and_then(|key| self.ws.extra.get("modelSampling")?.get(key))
+            .and_then(|v| serde_json::from_value::<(f64, i64, f64, f64, f64)>(v.clone()).ok())
+            .map(
+                |(temperature, top_k, top_p, repetition_penalty, presence_penalty)| {
+                    presets::Preset {
+                        id: "saved",
+                        french: "",
+                        english: "",
+                        temperature,
+                        top_k,
+                        top_p,
+                        repetition_penalty,
+                        presence_penalty,
+                    }
+                },
+            )
+            .filter(presets::Preset::valid);
+        if let Some(p) = saved {
+            let sp = &mut self.sampling;
+            (
+                sp.temperature,
+                sp.top_k,
+                sp.top_p,
+                sp.repetition_penalty,
+                sp.presence_penalty,
+            ) = (
+                p.temperature,
+                p.top_k,
+                p.top_p,
+                p.repetition_penalty,
+                p.presence_penalty,
+            );
+        } else if old.is_some() {
+            self.sampling = engine::Sampling::default();
+        }
+        self.sync_sampling();
+        self.touch();
+    }
+
     /// The sliders' values as the workspace file keeps them (`temperature`, `topK`,
     /// `repetitionPenalty`, `topP`, `presencePenalty`), so both apps share them.
     fn sync_sampling(&mut self) {
@@ -1011,6 +1080,67 @@ impl State {
         }
     }
 
+    fn context_action(&self) -> Option<bool> {
+        if self.generating()
+            || self.has_draft_content()
+            || self.importing_files()
+            || self.server_holds_model()
+            || self.serve.transition()
+        {
+            return None;
+        }
+        let c = self.conversation()?;
+        let reply = c.messages.last()?;
+        if reply.user()
+            || reply.error.is_some()
+            || reply.was_streaming
+            || reply.extra.contains_key("interrupted")
+        {
+            return None;
+        }
+        if c.messages.iter().rev().nth(1).is_some_and(|q| {
+            q.is_plan() && q.extra.get("summaryRequest").and_then(|v| v.as_bool()) == Some(true)
+        }) {
+            return (!reply.content.trim().is_empty()
+                && reply.content.len() <= 65536
+                && self.draft_text("").is_empty()
+                && self.attach.drafts.get("").is_none_or(Vec::is_empty)
+                && !self.attach.plans.contains(""))
+            .then_some(true);
+        }
+        guidance::summary_due(self.context_used()?, self.context_limit()?).then_some(false)
+    }
+
+    fn summary_request() -> &'static str {
+        i18n::l(
+            "Résume cette conversation pour une nouvelle tâche. Conserve les objectifs, décisions, contraintes, fichiers concernés et prochaines étapes. Signale les incertitudes. Ne lance aucune action.",
+            "Summarize this conversation for a new task. Keep the goals, decisions, constraints, relevant files and next steps. Flag uncertainties. Take no actions.",
+        )
+    }
+
+    fn prepare_summary(&mut self) {
+        match self.context_action() {
+            Some(false) => {
+                self.set_plan(true);
+                self.draft = TextEdit::new(Self::summary_request());
+            }
+            Some(true) => {
+                let Some(c) = self.conversation() else { return };
+                let Some(reply) = c.messages.last() else {
+                    return;
+                };
+                let summary = reply.content.clone();
+                let folder = c.agent_folder.clone();
+                self.project = c.project_id.clone();
+                self.new_task_in(folder);
+                // Review the handoff in Plan. No messages, file copies or commands are replayed.
+                self.set_plan(true);
+                self.draft = TextEdit::new(summary);
+            }
+            None => {}
+        }
+    }
+
     pub fn resume_interrupted(&mut self, message: &str) {
         if self.generating()
             || !self.draft.text.trim().is_empty()
@@ -1344,6 +1474,9 @@ impl State {
         }
         let mut question = Message::new("user", prompt);
         if plan {
+            if question.content == Self::summary_request() {
+                question.extra.insert("summaryRequest".into(), true.into());
+            }
             question.extra.insert("trellisPlan".into(), true.into());
         }
         if !attachments.is_empty() {
@@ -1388,6 +1521,10 @@ impl State {
         self.accel.dflash_active = None;
         self.draft.clear();
         self.touch();
+        // Commit the question and interruption marker before dispatching tools.
+        if self.path.is_some() {
+            self.save_now();
+        }
         tx.scroll_to_bottom("messages");
         match &self.engine {
             EngineState::Ready { .. } => self.dispatch(),
@@ -1614,7 +1751,7 @@ impl State {
         {
             return;
         }
-        self.ws.model = Some(name.to_string());
+        self.switch_sampling_model(Some(name.to_string()));
         self.refresh_reasoning();
         self.touch();
         self.load_model();
@@ -1738,7 +1875,7 @@ impl State {
                     if self.bridge.is_some() {
                         self.eject()
                     }
-                    self.ws.model = None;
+                    self.switch_sampling_model(None);
                     self.engine = EngineState::Idle;
                     return;
                 }
@@ -1752,13 +1889,13 @@ impl State {
                         self.engine = EngineState::Idle;
                         return;
                     };
-                    self.ws.model = Some(name);
+                    self.switch_sampling_model(Some(name));
                 }
                 if !chat.iter().any(|(n, _)| Some(n) == self.ws.model.as_ref()) {
                     if self.bridge.is_some() {
                         self.eject()
                     }
-                    self.ws.model = Some(chat[0].0.clone());
+                    self.switch_sampling_model(Some(chat[0].0.clone()));
                 }
                 self.refresh_reasoning();
                 if self.autoload
@@ -1823,7 +1960,8 @@ impl State {
                 if let Some(id) = fold {
                     self.thought_for.entry(id).or_insert(clock - started);
                 }
-                self.revision += 1;
+                // Coalesce deltas using the same bounded save timer as draft edits.
+                self.touch();
             }
             Event::Status {
                 request_id,
@@ -2107,6 +2245,7 @@ impl State {
         if self.recovery.is_some() {
             return false;
         }
+        self.sync_sampling();
         self.dirty_at = None;
         let Some(path) = self.path.clone() else {
             return true;
@@ -3605,6 +3744,7 @@ fn scene_models_storage(s: &mut State) {
     ];
     let selected = items[1].id.clone();
     s.storage.inventory = Some(storage::Inventory {
+        unregistered: Vec::new(),
         total_bytes: items.iter().map(|i| i.allocated_bytes).sum::<i64>() - 410_000_000,
         shared_bytes: 410_000_000,
         items,
@@ -3965,8 +4105,21 @@ fn open_history(path: PathBuf, import: bool) -> State {
     s.restore_sampling();
     s.warning = warning;
     s.path = Some(path);
-    // Launch on the same empty composer as ⌘N. Saved drafts still belong to their conversations.
-    s.ws.selected = None;
+    // A durable in-flight reply marks an unclean shutdown. Reopen just that task
+    // before restoring drafts. A clean launch still opens the empty composer.
+    let interrupted =
+        s.ws.conversations
+            .iter()
+            .filter(|c| {
+                c.messages
+                    .last()
+                    .is_some_and(|m| m.was_streaming && !m.user())
+            })
+            .max_by_key(|c| c.last_activity())
+            .map(|c| c.id.clone());
+    s.selected = interrupted.filter(|_| s.recovery.is_none() && s.warning.is_none());
+    s.ws.selected = s.selected.clone();
+    s.project = s.conversation().and_then(|c| c.project_id.clone());
     s.restore_drafts();
     // The unified app keeps every conversation as an Agent task (`StudioModel.adopted`).
     for c in &mut s.ws.conversations {

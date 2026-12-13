@@ -297,7 +297,7 @@ fn v2_workspace_opens_without_replaying_tools_and_round_trips_with_backup() {
     assert_eq!(s.ws.model, w.model);
     assert!(!s.generating());
     assert_eq!(std::fs::read(&path).unwrap(), original);
-    s.select(task.clone());
+    assert_eq!(s.selected.as_ref(), Some(&task));
     assert_eq!(s.conversation().unwrap().messages[1].content, "x");
     assert!(!s.conversation().unwrap().messages[1].was_streaming);
     s.resume_interrupted("M2");
@@ -447,4 +447,63 @@ fn home_draft_survives_relaunch_and_clears_after_removal() {
             .extra
             .contains_key("trellisHomeDraft")
     );
+}
+
+#[test]
+fn sampling_switch_is_independent_and_survives_restart() {
+    let dir = Temp::new();
+    let mut s = crate::open_history(dir.file(), false);
+    s.switch_sampling_model(Some("alpha".into()));
+    s.sampling.temperature = 0.73;
+    s.sampling.top_k = 12;
+    s.switch_sampling_model(Some("beta".into()));
+    assert_eq!(
+        s.sampling.temperature,
+        crate::engine::Sampling::default().temperature
+    );
+    s.sampling.temperature = 0.8;
+    s.save_now();
+    let mut b = crate::open_history(dir.file(), false);
+    assert_eq!(b.sampling.temperature, 0.8);
+    b.switch_sampling_model(Some("alpha".into()));
+    assert_eq!((b.sampling.temperature, b.sampling.top_k), (0.73, 12));
+    b.ws.extra.get_mut("modelSampling").unwrap()["bad"] = json!([50, 42, 1, 1, 0]);
+    b.switch_sampling_model(Some("bad".into()));
+    assert_eq!(
+        b.sampling.temperature,
+        crate::engine::Sampling::default().temperature
+    );
+}
+
+#[test]
+fn crash_reopens_a_real_checkpoint_without_replaying_the_request() {
+    let dir = Temp::new();
+    let mut s = crate::State::default();
+    crate::scene_estampe_qwen(&mut s);
+    s.path = Some(dir.file());
+    s.engine = crate::EngineState::Loading(s.ws.model.clone().unwrap());
+    s.draft = rune::TextEdit::new("Continue the review");
+    let mut tx = rune::Tx::default();
+    s.send(&mut tx);
+    let active = s.active.as_ref().unwrap();
+    let id = active.request_id.clone();
+    let first = crate::open_history(dir.file(), false);
+    assert_eq!(first.selected, s.selected);
+    assert_eq!(
+        first.conversation().unwrap().messages[0].content,
+        "Continue the review"
+    );
+    assert!(!first.generating() && !first.pending_send);
+    s.clock = 2.;
+    s.apply(crate::engine::Event::Delta {
+        request_id: id,
+        phase: crate::engine::Phase::Answer,
+        text: "Saved partial reply".into(),
+    });
+    crate::poll(&mut s, 3.1, &mut tx);
+    let reopened = crate::open_history(dir.file(), false);
+    let reply = &reopened.conversation().unwrap().messages[1];
+    assert_eq!(reply.content, "Saved partial reply");
+    assert_eq!(reply.extra["interrupted"], true);
+    assert!(!reopened.generating() && !reopened.pending_send);
 }

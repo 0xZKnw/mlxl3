@@ -32,6 +32,21 @@ pub fn close(s: &mut State) {
     s.activity.open = false;
 }
 
+fn update_pressure(s: &mut State, pressure: bool) -> bool {
+    if pressure == s.activity.pressure {
+        return false;
+    }
+    s.activity.pressure = pressure;
+    if pressure {
+        if s.auto_tune_active() {
+            s.cancel_tuning();
+        }
+    } else {
+        s.schedule_auto_tune(None);
+    }
+    true
+}
+
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.accel.dry_run {
         return false;
@@ -43,17 +58,97 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if now >= s.activity.next_sample {
         let pressure = crate::profiles::under_pressure();
-        changed = s.activity.pressure != pressure;
-        s.activity.pressure = pressure;
-        if changed && !pressure {
-            s.schedule_auto_tune(None);
-        }
+        changed = update_pressure(s, pressure);
         s.activity.next_sample = now + 10.;
     }
     tx.wake_after(Duration::from_secs_f64(
         (s.activity.next_sample - now).clamp(0.1, 10.),
     ));
     changed
+}
+
+/// Only fixed codes leave this view. The original error may contain paths or credentials.
+pub(crate) fn diagnosis(error: &str) -> (&'static str, &'static str) {
+    let lower = error.to_ascii_lowercase();
+    let has = |terms: &[&str]| terms.iter().any(|t| lower.contains(t));
+    if has(&["no space", "disk full", "enospc", "espace disque"]) {
+        (
+            "disk",
+            l(
+                "Disque plein. Vérifiez les téléchargements partiels dans Stockage.",
+                "Disk full. Review partial downloads in Storage.",
+            ),
+        )
+    } else if has(&[
+        "out of memory",
+        "allocat",
+        "memory pressure",
+        "mémoire",
+        "insufficient memory",
+        "working set",
+    ]) {
+        (
+            "memory",
+            l(
+                "Mémoire insuffisante. Réduisez le contexte ou choisissez une variante plus légère.",
+                "Low memory. Reduce context or choose a smaller variant.",
+            ),
+        )
+    } else if has(&["checksum", "digest", "sha256", "truncated", "corrupt"]) {
+        (
+            "integrity",
+            l(
+                "Poids incomplets ou altérés. Vérifiez les fichiers de la révision avant de réessayer.",
+                "Incomplete or damaged weights. Check the revision files before retrying.",
+            ),
+        )
+    } else if has(&[
+        "unsupported",
+        "not supported",
+        "incompatible",
+        "unknown architecture",
+        "non pris en charge",
+    ]) {
+        (
+            "format",
+            l(
+                "Format non pris en charge. Vérifiez la famille et la quantification dans Modèles.",
+                "Unsupported format. Check family and quantization in Models.",
+            ),
+        )
+    } else if has(&["tokenizer", "chat_template"]) {
+        (
+            "tokenizer",
+            l(
+                "Vérifiez le tokenizer et le modèle de conversation de cette révision.",
+                "Check the tokenizer and chat template for this revision.",
+            ),
+        )
+    } else if has(&["missing", "not found", "no such file", "introuvable"]) {
+        (
+            "missing",
+            l(
+                "Fichiers manquants. Vérifiez le dossier ou reprenez le téléchargement.",
+                "Missing files. Check the folder or resume the download.",
+            ),
+        )
+    } else if has(&["timed out", "timeout", "délai"]) {
+        (
+            "timeout",
+            l(
+                "Délai dépassé. Fermez les tâches lourdes puis rechargez le modèle.",
+                "Timed out. Close demanding tasks and reload the model.",
+            ),
+        )
+    } else {
+        (
+            "unknown",
+            l(
+                "Chargement interrompu. Consultez le diagnostic et vérifiez le modèle sélectionné.",
+                "Loading failed. Review diagnostics and check the selected model.",
+            ),
+        )
+    }
 }
 
 // Construct the report from an allow-list. Even error strings can include user data.
@@ -64,6 +159,7 @@ fn report(s: &State) -> String {
         "ram_gib":models::physical_memory() >> 30, "memory_pressure":s.activity.pressure,
         "engine":match s.engine {EngineState::Idle=>"idle", EngineState::Loading(_)=>"loading",
                 EngineState::Ready{..}=>"ready", EngineState::Failed(_)=>"failed"},
+        "load_issue": if let EngineState::Failed(e)=&s.engine{Some(diagnosis(e).0)}else{None},
         "context_limit":s.context_limit(), "generation":s.active.is_some(),
         "mtp":s.accel.mtp_enabled,"dflash":s.accel.dflash_enabled,
         "tuning":s.tuning(),"download":s.lib.downloading.is_some(),
@@ -131,6 +227,29 @@ fn reduction(s: &State) -> Option<u64> {
 pub fn dialog(s: &State, p: &Palette) -> El {
     let stop = l("Arrêter", "Stop");
     let mut tasks = col().w_full();
+    if let EngineState::Failed(e) = &s.engine {
+        let (kind, detail) = diagnosis(e);
+        let disk = kind == "disk";
+        let action = if disk {
+            l("Stockage", "Storage")
+        } else {
+            l("Modèles", "Models")
+        };
+        tasks = tasks.child(entry(
+            l("Échec du chargement", "Load failed"),
+            detail,
+            Some(
+                button("diagnose-open", action, None, p).on_press(move |s: &mut State| {
+                    close(s);
+                    s.open_models();
+                    if disk {
+                        s.open_storage(None)
+                    }
+                }),
+            ),
+            p,
+        ));
+    }
     if let Some(active) = &s.active {
         tasks = tasks.child(entry(
             if s.planning(active) { "Plan" } else { "Agent" },
@@ -223,7 +342,7 @@ pub fn dialog(s: &State, p: &Palette) -> El {
             p,
         ));
     }
-    if !busy(s) && s.lib.pending.is_empty() {
+    if !busy(s) && s.lib.pending.is_empty() && !matches!(s.engine, EngineState::Failed(_)) {
         tasks = tasks.child(
             text(l("Aucune tâche en cours", "No active tasks"))
                 .font(style(13., 400.))
@@ -418,4 +537,42 @@ fn beta12_diagnostic_has_no_untrusted_strings() {
     let json: serde_json::Value = serde_json::from_str(&data).unwrap();
     assert_eq!(json["engine"], "failed");
     assert_eq!(json["warning"], true);
+}
+
+#[test]
+fn diagnostic_categories_do_not_export_error_details() {
+    for (error, kind) in [
+        ("Out of memory", "memory"),
+        ("missing tokenizer", "tokenizer"),
+        ("failed checksum", "integrity"),
+        ("unsupported codec", "format"),
+        ("no space left", "disk"),
+        ("not found", "missing"),
+        ("timeout", "timeout"),
+        ("other", "unknown"),
+    ] {
+        let mut s = State::default();
+        s.engine = EngineState::Failed(format!("{error} /private/example"));
+        let data = report(&s);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&data).unwrap()["load_issue"],
+            kind
+        );
+        assert!(!data.contains("/private"));
+    }
+}
+
+#[test]
+fn pressure_stops_only_background_calibration() {
+    for automatic in [false, true] {
+        let mut s = State::default();
+        crate::scene_tune(&mut s);
+        s.demo_tune(false, automatic);
+        assert!(s.tuning());
+        assert!(update_pressure(&mut s, true));
+        assert_eq!(s.tuning(), !automatic);
+        assert!(!update_pressure(&mut s, true));
+        assert!(update_pressure(&mut s, false));
+        assert!(s.ready_info().is_some());
+    }
 }

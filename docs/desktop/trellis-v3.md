@@ -2,6 +2,28 @@
 
 Trellis 3 for Apple Silicon uses Rune. It needs macOS 26.2 or later. The macOS build uses an ad-hoc signature and has no Apple notarization. Windows still uses the separate Tauri app and its ExLlamaV3 backend.
 
+## In the development build
+
+### Choosing a model
+
+Open Models to review a variant before download. Trellis compares the reported size with space on the model volume. Resuming a download takes retained bytes into account. If there is too little space, free up space and retry. A missing size or unknown architecture leaves the assessment incomplete. Only the engine can inspect the downloaded tensors.
+
+The selector uses the catalog rate when available. For example, **Qwen4 35B A3B · 2 bpw** identifies the nominal quantization. The measured mean across weights can differ. The model directory, registry identifier, installed files and saved settings keep their original names.
+
+Temperature, top K, top P, repetition and presence penalties follow the selected installation. Use the generation inspector to change them. Project settings can override the model settings. Open Lab for the existing per-model activity and speed history.
+
+### Continuing work
+
+When context fills up, choose **Prepare summary** with an empty composer. Review the Plan prompt before sending. Sending the suggested prompt unchanged makes the completed summary available as a draft for a new task. Check it before continuing. The original conversation remains in history.
+
+Trellis saves the question before dispatch and checkpoints the streaming response. After an unexpected exit, the last interrupted task opens with its saved text. Recent unsaved tokens can be missing. Review any changes in the working folder before resuming. Trellis does not automatically retry commands or undo file changes.
+
+### Recovering space and diagnosing problems
+
+Review partial downloads and possible duplicates in Storage. Matching sizes and labels are hints. Check the paths before removing anything. Folders with a model configuration outside the registry can be revealed in Finder for inspection. Trellis leaves them in place.
+
+Activity shows a suggested action for a failed load. The diagnostic summary includes platform, memory pressure, engine status, context limit and a failure category. It excludes prompts, model paths and raw errors. Review any additional logs or screenshots separately before sharing them.
+
 ## Navigate Beta 12 on macOS
 
 - Press **⌥⇧Space** while Trellis is running to search, open Activity or prepare a draft. The panel never sends a message. If the Agent composer is busy, already contains a draft or has attachments, the draft action opens search instead. Turn the shortcut off in **Settings → General** and relaunch.

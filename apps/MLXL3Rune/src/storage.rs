@@ -99,6 +99,8 @@ impl Item {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Inventory {
     pub items: Vec<Item>,
+    /// Review only. These paths never participate in the removal authorization.
+    pub unregistered: Vec<PathBuf>,
     pub total_bytes: i64,
     pub shared_bytes: i64,
 }
@@ -176,6 +178,26 @@ pub fn default_hub_cache() -> PathBuf {
     env_path("XDG_CACHE_HOME")
         .unwrap_or_else(|| PathBuf::from(home()).join(".cache"))
         .join("huggingface/hub")
+}
+
+/// Use the actual target volume, including a custom models folder.
+pub fn free_disk() -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let root = default_managed_root();
+    let parent = root.ancestors().find(|p| p.is_dir())?;
+    let path = std::ffi::CString::new(parent.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: NUL-terminated path, valid output pointer, read only on success.
+    let data = unsafe {
+        if libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stat.assume_init()
+    };
+    (data.f_bavail as u128)
+        .checked_mul(data.f_frsize as u128)?
+        .try_into()
+        .ok()
 }
 
 fn lstat(path: &str) -> Option<libc::stat> {
@@ -478,7 +500,57 @@ fn walk(root: &str, out: &mut Vec<String>, complete: &mut bool) {
     }
 }
 
+/// Review only. Don't follow links or infer that unregistered files are safe to delete.
+fn unregistered_folders(root: &Path, rows: &[Item]) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return vec![];
+    };
+    let mut found = Vec::new();
+    for dir in entries.flatten() {
+        if dir.file_name().as_encoded_bytes().starts_with(b".")
+            || !dir.file_type().is_ok_and(|t| t.is_dir())
+        {
+            continue;
+        }
+        let path = dir.path();
+        if !regular_file(&path.join("config.json").to_string_lossy()) {
+            continue;
+        }
+        let resolved = resolve(&path.to_string_lossy());
+        if !rows
+            .iter()
+            .any(|r| contains(&resolved, &r.path) || contains(&r.path, &resolved))
+        {
+            found.push(path);
+        }
+    }
+    found.sort();
+    found
+}
+
 impl Inventory {
+    pub fn possible_duplicates(&self, models: &[LocalModel]) -> Vec<String> {
+        let mut paths = HashMap::new();
+        let mut names = HashMap::new();
+        let mut found = BTreeSet::new();
+        for row in &self.items {
+            let Some(name) = row.registry_name.as_ref() else {
+                continue;
+            };
+            let Some(m) = models.iter().find(|m| &m.name == name) else {
+                continue;
+            };
+            let alias = paths.insert(&row.path, name);
+            let similar = (m.size_bytes > 0)
+                .then(|| names.insert((m.label(), m.size_bytes, &m.model_type, &m.format), name))
+                .flatten();
+            if let Some(first) = alias.or(similar) {
+                found.insert(format!("{first} / {name}"));
+            }
+        }
+        found.into_iter().collect()
+    }
+
     /// `validateRemoval`: the reviewed row is still exactly what is on disk.
     pub fn validate_removal(&self, preview: &Item) -> Result<(), String> {
         let changed = || {
@@ -761,7 +833,13 @@ impl Inventory {
                 .map(|s| s.into_iter().collect())
                 .unwrap_or_default()
         }
+        let unregistered = if valid_root {
+            unregistered_folders(managed_root, &rows)
+        } else {
+            Vec::new()
+        };
         Ok(Inventory {
+            unregistered,
             items: rows,
             total_bytes: total,
             shared_bytes: shared,
@@ -1392,6 +1470,21 @@ mod tests {
     }
 
     #[test]
+    fn unmanaged_review_ignores_links_hidden_and_incomplete_directories() {
+        let dir = scratch("review");
+        for name in ["review", ".pending", "empty"] {
+            std::fs::create_dir(dir.join(name)).unwrap();
+            if name != "empty" {
+                std::fs::write(dir.join(name).join("config.json"), "{}").unwrap();
+            }
+        }
+        std::os::unix::fs::symlink(dir.join("review"), dir.join("alias")).unwrap();
+        assert_eq!(unregistered_folders(&dir, &[]), vec![dir.join("review")]);
+        assert!(dir.join("review/config.json").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_removal_waits_for_running_work_and_says_so() {
         let mut s = state();
         let m = model("m", "/nowhere/m");
@@ -1554,6 +1647,7 @@ mod tests {
             &[],
         );
         s.storage.inventory = Some(Inventory {
+            unregistered: Vec::new(),
             items: vec![item.clone()],
             total_bytes: 10,
             shared_bytes: 0,
@@ -1624,6 +1718,7 @@ mod tests {
             &[],
         );
         s.storage.inventory = Some(Inventory {
+            unregistered: Vec::new(),
             items: vec![item.clone()],
             total_bytes: 10,
             shared_bytes: 0,
