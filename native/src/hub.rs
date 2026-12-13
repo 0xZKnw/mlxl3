@@ -1363,6 +1363,76 @@ const SIDECARS: [&str; 3] = [
     "mtp.safetensors",
 ];
 
+/// Kindling's routed Qwen4 releases have a common trunk and one calibrated
+/// overlay per variant. Include both banks for mixed manifests. The loader
+/// resolves the projection map inside the selected overlay at inspection time.
+fn routed_exlr8_variants(files: &BTreeMap<String, u64>) -> Vec<Variant> {
+    let mut shared = BTreeMap::new();
+    for path in [
+        "config.json",
+        "dense/exlr8-dense.safetensors",
+        "dense/exlr8-vocab.safetensors",
+        "ple/exlr8-ple-L001.bin",
+        "ple/exlr8-ple-L001.json",
+        "tokenizer-compat/tokenizer.json",
+        "tokenizer-compat/chat_template.jinja",
+    ] {
+        if !files.contains_key(path) {
+            return vec![];
+        }
+        shared.insert(path.to_owned(), path.to_owned());
+    }
+    for path in [
+        "generation_config.json",
+        "tokenizer_config.json",
+        "tiktoken.model",
+        "tokenizer-compat/tokenizer_config.json",
+        "tokenizer-compat/vocab.json",
+        "tokenizer-compat/merges.txt",
+    ] {
+        if files.contains_key(path) {
+            shared.insert(path.to_owned(), path.to_owned());
+        }
+    }
+    files
+        .keys()
+        .filter_map(|path| {
+            let name = path
+                .strip_prefix("manifests/exlr8-manifest-")?
+                .strip_suffix(".safetensors")?;
+            let banks: &[&str] = match name {
+                "k2" => &["k2"],
+                "k3" => &["k3"],
+                "k4" => &["k4"],
+                "k4.5" => &["k4p5"],
+                "bit225" | "bit250" | "bit275" => &["k2", "k3"],
+                "bit325" | "bit350" | "bit375" => &["k3", "k4"],
+                "bit425" => &["k4", "k4p5"],
+                _ => return None,
+            };
+            let mut selected = shared.clone();
+            selected.insert(path.clone(), path.clone());
+            for layer in 0..40 {
+                for key in std::iter::once("index").chain(banks.iter().copied()) {
+                    let file = format!("experts/exlr8-layer-{layer:03}.{key}.safetensors");
+                    files.get(&file)?;
+                    selected.insert(file.clone(), file);
+                }
+            }
+            let size_bytes = selected
+                .values()
+                .try_fold(0u64, |sum, n| sum.checked_add(files[n]))?;
+            Some(Variant {
+                id: path.clone(),
+                label: format!("EXLR8 · {name}"),
+                files: selected,
+                size_bytes,
+                preview: None,
+            })
+        })
+        .collect()
+}
+
 /// Canonical EXLR8 dense releases keep layer files in dense/ and can publish several selectable manifests.
 fn exlr8_variants(files: &BTreeMap<String, u64>) -> Vec<Variant> {
     let dense = if files.contains_key("dense/exlr8-vocab.safetensors") {
@@ -1511,6 +1581,7 @@ pub fn variants(files: &BTreeMap<String, u64>) -> Vec<Variant> {
         .collect();
     anchors.extend(standalone.into_iter().map(|folder| (folder, None, &None)));
     let mut result = exlr8_variants(&files);
+    result.extend(routed_exlr8_variants(&files));
     result.extend(fitq_variants(&files));
     for (folder, descriptor, quant_label) in anchors {
         let mut weights: Vec<_> = files
@@ -2035,7 +2106,11 @@ fn run_download(
             .content_identity()?;
     }
     // Resolve before any transfer: a checkpoint without tokenizer.json can never load.
-    let companions = if selected.files.contains_key("tokenizer.json") {
+    let companions = if selected.files.contains_key("tokenizer.json")
+        || selected
+            .files
+            .contains_key("tokenizer-compat/tokenizer.json")
+    {
         None
     } else {
         let missing = [
@@ -2462,6 +2537,41 @@ mod tests {
         assert!(choices[1].preview.as_ref().unwrap().architecture_supported);
     }
 
+    #[test]
+    fn routed_variants_isolate_the_selected_overlay_and_all_required_experts() {
+        let mut files = BTreeMap::new();
+        for n in [
+            "config.json",
+            "dense/exlr8-dense.safetensors",
+            "dense/exlr8-vocab.safetensors",
+            "ple/exlr8-ple-L001.bin",
+            "ple/exlr8-ple-L001.json",
+            "tokenizer-compat/tokenizer.json",
+            "tokenizer-compat/chat_template.jinja",
+            "manifests/exlr8-manifest-k3.safetensors",
+            "manifests/exlr8-manifest-bit250.safetensors",
+            "manifests/exlr8-manifest-unknown.safetensors",
+            "dense/exlr8-extra-vision.safetensors",
+        ] {
+            files.insert(n.to_string(), 1);
+        }
+        for i in 0..40 {
+            for k in ["index", "k2", "k3"] {
+                files.insert(format!("experts/exlr8-layer-{i:03}.{k}.safetensors"), 1);
+            }
+        }
+        let choices = variants(&files);
+        assert_eq!(choices.len(), 2);
+        for v in choices {
+            assert!(v.files.contains_key(&v.id));
+            assert_eq!(v.size_bytes, if v.id.contains("bit250") { 128 } else { 88 });
+            assert!(!v.files.contains_key("dense/exlr8-extra-vision.safetensors"));
+        }
+        files.remove("experts/exlr8-layer-039.k2.safetensors");
+        assert_eq!(variants(&files).len(), 1);
+        files.remove("experts/exlr8-layer-000.index.safetensors");
+        assert!(variants(&files).is_empty());
+    }
     #[test]
     fn packed_catalogue_recognizes_only_trellis_profiles_and_keeps_manifest_paths() {
         for (config, expected) in [

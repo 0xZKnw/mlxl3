@@ -166,7 +166,7 @@ impl RoutedExperts {
         let fitq = c.fitq(&format!("{prefix}.0.gate_up")).is_some();
         let exlr8 = c
             .tensors
-            .contains_key(&format!("{prefix}.trellis.gate.mul1"));
+            .contains_key(&format!("{prefix}.trellis.gate.codes"));
         let q4 = c.model_type == "qwen4_moe" && (hidden, inner, count, k) == (2048, 512, 256, 8);
         if exlr8 {
             ensure!(q4 && !fitq, "unsupported Qwen4 expert bank");

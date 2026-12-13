@@ -1,3 +1,4 @@
+use super::super::qwen4::B;
 use super::*;
 use half::f16;
 
@@ -62,9 +63,23 @@ fn codebook() -> Vec<f64> {
 }
 
 fn expand(codes: &[u8], input: usize, output: usize, down: bool, book: &[f64]) -> Vec<f64> {
-    assert_eq!(codes.len() * 4, input * output);
+    expand_rate(codes, input, output, down, book, Rate::K2)
+}
+
+fn expand_rate(
+    codes: &[u8],
+    input: usize,
+    output: usize,
+    down: bool,
+    book: &[f64],
+    rate: Rate,
+) -> Vec<f64> {
+    let tile_bytes = 16 * rate as usize;
+    let bits = tile_bytes * 8;
+    let (state_bits, vector) = if rate.paired() { (20, 2) } else { (16, 1) };
+    assert_eq!(codes.len() * 256, input * output * tile_bytes);
     let mut w = vec![0.; input * output];
-    for (which, tile) in codes.as_chunks::<64>().0.iter().enumerate() {
+    for (which, tile) in codes.chunks_exact(tile_bytes).enumerate() {
         let (tr, tc) = if down {
             let unit = which / (output / 128 * 64);
             (
@@ -77,8 +92,8 @@ fn expand(codes: &[u8], input: usize, output: usize, down: bool, book: &[f64]) -
         };
         for s in 0..256 {
             let mut state = 0usize;
-            for b in 0..16 {
-                let bit = (2 * (s + 1) + 512 - 16 + b) % 512;
+            for b in 0..state_bits {
+                let bit = ((s / vector + 1) * bits * vector / 256 + bits - state_bits + b) % bits;
                 let pos = ((bit / 16) ^ 1) * 2;
                 let word = u16::from_le_bytes([tile[pos], tile[pos + 1]]);
                 state = (state << 1) | usize::from((word >> (15 - bit % 16)) & 1);
@@ -86,7 +101,18 @@ fn expand(codes: &[u8], input: usize, output: usize, down: bool, book: &[f64]) -
             let (t, j) = (s / 8, s % 8);
             let r = 2 * (t % 4) + (j & 1) + 8 * ((j >> 1) & 1);
             let c = t / 4 + 8 * (j / 4);
-            w[(tr * 16 + r) * output + tc * 16 + c] = book[state];
+            w[(tr * 16 + r) * output + tc * 16 + c] = if rate.paired() {
+                let a = (state as u32).wrapping_mul(0x13755ec1).to_le_bytes();
+                let b = (state as u32).wrapping_mul(0xf8d9b559).to_le_bytes();
+                let (lo, hi) = if s % 2 == 0 { (a, b) } else { (b, a) };
+                let sum = [lo[0], lo[1], hi[2], hi[3]]
+                    .into_iter()
+                    .map(i32::from)
+                    .sum::<i32>();
+                f64::from((sum - 510) as f32 * f16::from_bits(0x1eee).to_f32())
+            } else {
+                book[state]
+            };
         }
     }
     w
@@ -117,26 +143,41 @@ fn linear(x: &[f64], w: &[f64], input_scale: &[f64], output_scale: &[f64]) -> Ve
 #[test]
 #[ignore = "requires a physical Apple GPU"]
 fn qwen4_k2_routed_experts_match_independent_scalar() -> Result<()> {
+    routed_oracle([Rate::K2; 2])
+}
+#[test]
+#[ignore = "requires a physical Apple GPU"]
+fn qwen4_multirate_routed_experts_match_independent_scalar() -> Result<()> {
+    for pair in [
+        [Rate::K2, Rate::K3],
+        [Rate::K3; 2],
+        [Rate::K4; 2],
+        [Rate::K45; 2],
+    ] {
+        routed_oracle(pair)?;
+    }
+    Ok(())
+}
+fn routed_oracle(pair: [Rate; 2]) -> Result<()> {
     let mut seed = 86u32;
-    let mut gen_codes = || {
-        (0..NE * N * N / 4)
+    let mut gen_codes = |r: Rate| {
+        (0..NE * N * N * r as usize / 16)
             .map(|_| {
                 seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
                 (seed >> 24) as u8
             })
             .collect::<Vec<_>>()
     };
-    let raw = [gen_codes(), gen_codes(), gen_codes()];
+    let rates = [pair[0], pair[0], pair[1]];
+    let raw = rates.map(&mut gen_codes);
     let book = codebook();
     let mats = raw
         .each_ref()
         .into_iter()
         .enumerate()
         .map(|(p, r)| {
-            r.as_chunks::<{ N * N / 4 }>()
-                .0
-                .iter()
-                .map(|c| expand(c, N, N, p == 2, &book))
+            r.chunks_exact(N * N * rates[p] as usize / 16)
+                .map(|c| expand_rate(c, N, N, p == 2, &book, rates[p]))
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
@@ -158,7 +199,7 @@ fn qwen4_k2_routed_experts_match_independent_scalar() -> Result<()> {
     let chans = [scales(N, 4), scales(N, 5), scales(N, 6)];
     let load = |v: &Vec<f64>, n| as_array(v, &[NE as i32, n])?.astype(Dtype::Float16);
     let mut bank = Experts {
-        kernel: KernelShape::new(N as i32, N as i32, NE as i32, 2, false),
+        kernel: KernelShape::for_rates(N as i32, N as i32, NE as i32, 2, false, pair),
         weights: raw
             .each_ref()
             .map(|r| Array::from_bytes(r, &[r.len() as i32], Dtype::UInt8))
@@ -229,6 +270,9 @@ fn qwen4_k2_routed_experts_match_independent_scalar() -> Result<()> {
             actual.is_finite() && (actual - want).abs() <= 2e-5 + 2e-5 * want.abs(),
             "routed output {i}: {actual} vs {want}"
         );
+    }
+    if pair != [Rate::K2; 2] {
+        return Ok(());
     }
     for mode in [Routing::Group4, Routing::Segmented16, Routing::Panel16] {
         assert_eq!(
