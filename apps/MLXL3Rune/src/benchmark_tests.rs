@@ -7,6 +7,10 @@ use super::*;
 #[test]
 fn names_versions_hardware_and_text() {
     assert_eq!(
+        display_name("/models/Qwen4-35B-A3B-EXL3-v2-12GB-0989dd0c"),
+        "Qwen4 35B A3B · 2 bpw"
+    );
+    assert_eq!(
         display_name("/models/Qwen3.6-35B-exl3-1234abcd"),
         "Qwen3.6-35B-exl3"
     );

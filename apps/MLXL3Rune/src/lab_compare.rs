@@ -22,10 +22,12 @@ pub const THINKING_OUTPUT_LIMIT: i64 = 16_384;
 pub const BUDGETS: [i64; 6] = [128, 256, 512, 1024, 2048, 4096];
 const OVERALL: Duration = Duration::from_secs(3600);
 /// `NativeChatModel.from_checkpoint`'s text families; decision models use a separate engine.
-const FAMILIES: [&str; 13] = [
+const FAMILIES: [&str; 15] = [
     "llama",
     "qwen3",
     "qwen4_exp",
+    "qwen4_moe",
+    "lfm3_omni",
     "gemma4",
     "bailing_hybrid",
     "inkling2_loop",

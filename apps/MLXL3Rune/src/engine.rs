@@ -35,6 +35,107 @@ pub struct LocalModel {
     pub installation_id: Option<String>,
 }
 
+impl LocalModel {
+    /// Display only. The registry name remains the key for all actions and saved preferences.
+    pub fn label(&self) -> String {
+        model_label(&self.name, self.bits, self.installation_id.is_some())
+    }
+}
+
+/// Also used before the registry finishes loading and for historical Lab entries.
+pub fn model_label(raw: &str, bits: Option<f64>, installed: bool) -> String {
+    let name = raw
+        .rsplit_once('-')
+        .filter(|(stem, id)| {
+            !stem.is_empty()
+                && id.len() == 8
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+                && (installed
+                    || stem.to_ascii_lowercase().contains("exl3")
+                    || stem.ends_with("bpw"))
+        })
+        .map_or(raw, |(stem, _)| stem);
+    let lower = name.to_ascii_lowercase();
+    let Some(pos) = lower.find("-exl3") else {
+        return name.to_owned();
+    };
+    let family = &name[..pos];
+    let tail = &lower[pos + 5..];
+    if family.is_empty() || (!tail.is_empty() && !tail.starts_with('-')) {
+        return name.to_owned();
+    }
+    let quant = tail.trim_start_matches('-');
+    // The catalog advertises the expert rate. The measured mean also includes other weights.
+    let rate = if quant.ends_with("gb") {
+        crate::models::FAMILIES
+            .iter()
+            .flat_map(|(_, family)| family.iter().flat_map(|m| m.choices))
+            .find(|c| {
+                c.id.rsplit('/')
+                    .next()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(name))
+            })
+            .and_then(|c| c.label.split_once(" bpw"))
+            .and_then(|(rate, _)| rate.parse::<f64>().ok())
+            .or(bits)
+    } else if let Some(bpw) = quant.strip_suffix("bpw") {
+        bpw.parse::<f64>().ok()
+    } else if quant.is_empty() {
+        bits
+    } else {
+        None
+    };
+    let Some(rate) = rate.filter(|r| r.is_finite() && *r > 0. && *r <= 32.) else {
+        return name.to_owned();
+    };
+    let mut title = String::new();
+    for token in family.split('-') {
+        if !title.is_empty() {
+            title.push(
+                if token.starts_with(|c: char| c.is_ascii_digit())
+                    || token.starts_with('A') && token.ends_with('B')
+                {
+                    ' '
+                } else {
+                    '-'
+                },
+            );
+        }
+        title.push_str(token);
+    }
+    let rate = format!("{rate:.2}");
+    format!(
+        "{title} · {} bpw",
+        rate.trim_end_matches('0').trim_end_matches('.')
+    )
+}
+#[test]
+fn model_labels_keep_identity_and_fractional_rates() {
+    for (name, expected) in [
+        (
+            "Qwen4-35B-A3B-EXL3-v2-12GB-0989dd0c",
+            "Qwen4 35B A3B · 2 bpw",
+        ),
+        (
+            "Cyber-Frost-35B-EXL3-v2-12GB-c9a01608",
+            "Cyber-Frost 35B · 2 bpw",
+        ),
+        (
+            "Qwen3.6-35B-A3B-exl3-2.49bpw-deadbeef",
+            "Qwen3.6 35B A3B · 2.49 bpw",
+        ),
+        ("custom-20261213", "custom-20261213"),
+        ("modèle-EXL3-finetune", "modèle-EXL3-finetune"),
+    ] {
+        let m: LocalModel =
+            serde_json::from_value(serde_json::json!({"name":name,"path":"/tmp/test","bits":2.13}))
+                .unwrap();
+        assert_eq!(m.label(), expected);
+        assert_eq!(m.name, name);
+        assert_eq!(model_label(name, None, false), expected);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Thinking,
@@ -1221,6 +1322,95 @@ mod tests {
             None,
             "no limit, no usage"
         );
+    }
+
+    #[test]
+    #[ignore = "requires an Apple GPU, MLXL3_TEST_DESKTOP_APP and MLXL3_TEST_CHECKPOINT"]
+    fn packaged_model_generates_through_rune_bridge() {
+        use std::time::{Duration, Instant};
+        let exe = PathBuf::from(std::env::var_os("MLXL3_TEST_DESKTOP_APP").unwrap())
+            .join("Contents/Resources/runtime/mlxl3");
+        let checkpoint = std::env::var("MLXL3_TEST_CHECKPOINT").unwrap();
+        let inbox = Inbox::new(Arc::new(|| {}));
+        let _guard = InboxGuard(inbox.clone());
+        let mut bridge = Bridge::launch(
+            &exe,
+            &[
+                "bridge".into(),
+                checkpoint,
+                "--context-length".into(),
+                "4096".into(),
+            ],
+            &inbox,
+        )
+        .unwrap();
+        let result = (|| -> Result<(), String> {
+            let start = Instant::now();
+            let mut sent = false;
+            let mut response = String::new();
+            while start.elapsed() < Duration::from_secs(120) {
+                for event in inbox.drain() {
+                    match event {
+                        Event::Ready { .. } if !sent => {
+                            bridge.send(&generate_request(
+                                "r1",
+                                "c1",
+                                &[(
+                                    "user".into(),
+                                    "Answer with the number only. What is two plus two?".into(),
+                                )],
+                                &Sampling {
+                                    temperature: 0.,
+                                    max_tokens: 96,
+                                    ..Sampling::default()
+                                },
+                            ))?;
+                            sent = true;
+                        }
+                        Event::Delta {
+                            request_id, text, ..
+                        } if request_id == "r1" => response.push_str(&text),
+                        Event::Complete {
+                            request_id,
+                            stats,
+                            answer,
+                            context_full,
+                            ..
+                        } if sent && request_id == "r1" => {
+                            let tokens = stats
+                                .as_ref()
+                                .and_then(|v| v["generated_tokens"].as_u64())
+                                .unwrap_or_default();
+                            let output = answer.as_deref().unwrap_or(&response);
+                            if context_full
+                                || !(1..=96).contains(&tokens)
+                                || output.trim().is_empty()
+                            {
+                                return Err(format!(
+                                    "Missing or incomplete answer ({tokens} tokens)"
+                                ));
+                            }
+                            println!("Generated {tokens} tokens. Output: {output}");
+                            return Ok(());
+                        }
+                        Event::Error { message, .. } => return Err(message),
+                        Event::Exited { message, .. } => {
+                            return Err(format!("Engine exited: {message:?}"));
+                        }
+                        _ => {}
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err("Timed out waiting for packaged engine".into())
+        })();
+        let stopped = bridge.stop();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "engine still running");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        result.unwrap();
     }
 
     #[test]

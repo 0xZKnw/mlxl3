@@ -141,6 +141,7 @@ impl State {
         let state = match &self.engine {
             EngineState::Idle => l("Modèle éjecté", "Model unloaded").to_string(),
             EngineState::Loading(m) => {
+                let m = self.model_label(m);
                 crate::i18n::ls(format!("Chargement de {m}…"), format!("Loading {m}…"))
             }
             EngineState::Ready { .. } if self.generating() => {
@@ -150,8 +151,9 @@ impl State {
             EngineState::Failed(_) => l("Indisponible", "Unavailable").to_string(),
         };
         let model = match &self.engine {
-            EngineState::Ready { model, .. } => Some(model.clone()),
-            EngineState::Loading(_) => self.ws.model.clone(),
+            EngineState::Ready { model, .. } | EngineState::Loading(model) => {
+                Some(self.model_label(model))
+            }
             _ => None,
         }
         .unwrap_or_else(|| l("Aucun modèle chargé", "No model loaded").into());

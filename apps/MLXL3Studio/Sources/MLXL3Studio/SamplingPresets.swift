@@ -1,6 +1,6 @@
 import Foundation
 
-/// Official sampling settings published on the Hugging Face card (or the
+/// Sampling settings from the base model card, a labeled neutral fallback, or the
 /// `generation_config.json`) of a recommended catalog model. Models outside the
 /// catalog intentionally have none.
 struct SamplingPreset: Identifiable, Equatable, Sendable {
@@ -77,6 +77,10 @@ enum SamplingPresets {
               temperature: 0.7, topK: 0, topP: 0.95, repetitionPenalty: 1.05),
     ]
 
+    private static let neutral: [SamplingPreset] = [
+        .init(id: "neutral", french: "Neutre", english: "Neutral", temperature: 1, topK: 0),
+    ]
+
     /// Every catalog repository, including the alternative quantizations.
     static let byRepository: [String: [SamplingPreset]] = [
         "0xzknw/LFM3-1.7B-Heretic-NX-EXL3-8bpw": lfm3Heretic,
@@ -88,6 +92,10 @@ enum SamplingPresets {
         "0xzknw/LFM3-VL-2B-EXL3-4bpw": lfm3VL,
         "0xzknw/LFM2.5-24B-A2B-EXL3-4bpw": lfm25,
         "UnstableLlama/Qwen3.6-35B-A3B-exl3-2.49bpw": qwen36,
+        "kindlingai/qwen3.8-27b-exlr8-bit235": qwen38,
+        "needmorevramog/LFM3-1.7B-FITQ-4.0bpw": lfm3,
+        "relaxml/Llama-2-7b-QTIP-2Bit": neutral,
+        "xv0y5ncu/SmolLM2-360M-Instruct-GLQ-trellis-3inst-6bpw": neutral,
         "turboderp/Qwen3.8-27B-exl3": qwen38,
         "turboderp/Qwen3.8-Flash-Next-exl3": qwen38,
         "turboderp/Qwen4-35B-A3B-exl3": qwen38,
