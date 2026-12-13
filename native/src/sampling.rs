@@ -9,7 +9,7 @@
 
 use crate::speculative::GreedyAcceptance;
 use anyhow::{Context, Result, ensure};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Most recent generated tokens penalized by `repetition_penalty`.
 pub const REPETITION_WINDOW: usize = 20;
@@ -108,6 +108,10 @@ pub struct Sampler {
     pub top_k: usize,
     /// Nucleus mass in (0, 1]; 1 disables it.
     pub top_p: f32,
+    /// Minimum weight relative to the most likely token, before nucleus selection.
+    pub min_p: f32,
+    /// Subtracted for each occurrence in the generated history.
+    pub frequency_penalty: f32,
     pub repetition_penalty: f32,
     /// Subtracted once from every token already generated; 0 disables it.
     pub presence_penalty: f32,
@@ -141,9 +145,25 @@ impl Sampler {
             temperature,
             top_k,
             top_p,
+            min_p: 0.,
+            frequency_penalty: 0.,
             repetition_penalty,
             presence_penalty,
         })
+    }
+
+    pub fn with_filters(mut self, min_p: f32, frequency_penalty: f32) -> Result<Self> {
+        ensure!(
+            (0.0..=1.0).contains(&min_p),
+            "min_p must be between 0 and 1"
+        );
+        ensure!(
+            (-2.0..=2.0).contains(&frequency_penalty),
+            "frequency_penalty must be between -2 and 2"
+        );
+        self.min_p = min_p;
+        self.frequency_penalty = frequency_penalty;
+        Ok(self)
     }
 
     pub const fn greedy() -> Self {
@@ -151,6 +171,8 @@ impl Sampler {
             temperature: 0.,
             top_k: 1,
             top_p: 1.,
+            min_p: 0.,
+            frequency_penalty: 0.,
             repetition_penalty: 1.,
             presence_penalty: 0.,
         }
@@ -160,7 +182,10 @@ impl Sampler {
     /// and no randomness is consumed. Speculative paths keep their exact
     /// greedy verification in this case.
     pub fn is_greedy(&self) -> bool {
-        self.deterministic() && self.repetition_penalty == 1. && self.presence_penalty == 0.
+        self.deterministic()
+            && self.repetition_penalty == 1.
+            && self.presence_penalty == 0.
+            && self.frequency_penalty == 0.
     }
 
     pub(crate) fn deterministic(&self) -> bool {
@@ -173,7 +198,10 @@ impl Sampler {
     /// deterministic choice, `top_k` otherwise. Used by certified heads that
     /// compute only the best rows exactly.
     pub fn certified_k(&self, max: usize) -> Option<usize> {
-        if !(self.repetition_penalty >= 1. && self.presence_penalty >= 0.) {
+        if !(self.repetition_penalty >= 1.
+            && self.presence_penalty >= 0.
+            && self.frequency_penalty >= 0.)
+        {
             return None;
         }
         if self.deterministic() {
@@ -230,14 +258,18 @@ impl Sampler {
             .max_by(f32::total_cmp)
             .context("model returned no finite logits")?;
         let mut total = 0f64;
-        let mut weights: Vec<_> = candidates
-            .iter()
-            .map(|(_, value)| {
-                let weight = (((*value - maximum) / self.temperature) as f64).exp();
-                total += weight;
-                weight
-            })
-            .collect();
+        // Subtracting the maximum makes the largest weight exactly one, so
+        // the relative cutoff needs no normalization or extra softmax pass.
+        let mut weights = Vec::with_capacity(candidates.len());
+        candidates.retain(|(_, value)| {
+            let weight = f64::from((*value - maximum) / self.temperature).exp();
+            if weight < f64::from(self.min_p) {
+                return false;
+            }
+            total += weight;
+            weights.push(weight);
+            true
+        });
         ensure!(
             total.is_finite() && total > 0.,
             "invalid sampling distribution"
@@ -298,15 +330,25 @@ impl Sampler {
                 apply(token, &repeat);
             }
         }
-        if self.presence_penalty != 0. {
-            let penalty = self.presence_penalty;
-            let present = move |value: f32| value - penalty;
-            for &token in &history.seen {
-                apply(token, &present);
+        if self.presence_penalty != 0. || self.frequency_penalty != 0. {
+            // Include the accepted prefix of a speculative round exactly as if
+            // it had been appended to History, including duplicates.
+            let mut penalize = |token, count: usize| {
+                let repeats = if self.frequency_penalty == 0. {
+                    0
+                } else {
+                    extra.iter().filter(|&&id| id == token).count()
+                };
+                let penalty =
+                    self.presence_penalty + self.frequency_penalty * (count + repeats) as f32;
+                apply(token, &|value| value - penalty);
+            };
+            for (&token, &count) in &history.counts {
+                penalize(token, count);
             }
             for (index, &token) in extra.iter().enumerate() {
-                if !history.seen.contains(&token) && !extra[..index].contains(&token) {
-                    apply(token, &present);
+                if !history.counts.contains_key(&token) && !extra[..index].contains(&token) {
+                    penalize(token, 0);
                 }
             }
         }
@@ -645,7 +687,7 @@ pub fn log_prob_rows(logits: &crate::array::Array) -> Result<Vec<Vec<f32>>> {
 #[derive(Clone, Debug, Default)]
 pub struct History {
     recent: VecDeque<u32>,
-    seen: HashSet<u32>,
+    counts: HashMap<u32, usize>,
 }
 
 impl History {
@@ -660,7 +702,7 @@ impl History {
             self.recent.pop_front();
         }
         self.recent.push_back(token);
-        self.seen.insert(token);
+        *self.counts.entry(token).or_default() += 1;
     }
 }
 
@@ -1086,9 +1128,91 @@ impl Distribution {
     }
 }
 
+#[cfg(kani)]
+#[kani::proof]
+fn sampling_filter_gates() {
+    let mut s = Sampler::greedy();
+    s.min_p = kani::any();
+    s.frequency_penalty = kani::any();
+    s.temperature = kani::any();
+    s.top_k = kani::any();
+    s.repetition_penalty = kani::any();
+    s.presence_penalty = kani::any();
+    if s.frequency_penalty != 0. {
+        assert!(!s.is_greedy());
+    }
+    if s.frequency_penalty < 0. {
+        assert!(s.certified_k(SPARSE_MAX_K).is_none());
+    }
+    if let Some(k) = s.certified_k(SPARSE_MAX_K) {
+        assert!(k > 0 && k <= SPARSE_MAX_K && s.frequency_penalty >= 0.);
+    }
+    kani::cover!(s.is_greedy() && s.min_p == 1.);
+    kani::cover!(s.frequency_penalty == 2. && s.certified_k(SPARSE_MAX_K) == Some(256));
+    kani::cover!(s.frequency_penalty < 0. && s.top_k == 1 && !s.is_greedy());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_cutoff_and_frequency_match_normalized_reference() -> Result<()> {
+        // Exhaust every history of four tokens over three IDs, including
+        // every split between committed and speculative tokens.
+        for code in 0..81 {
+            let ids = (0..4).map(|i| (code / 3u32.pow(i)) % 3).collect::<Vec<_>>();
+            for frequency in [-0.5, 0., 0.25] {
+                for cutoff in [0., 0.2, 0.7, 1.] {
+                    let s = Sampler::new(0.5, 0, 1., 1., 0.25)?.with_filters(cutoff, frequency)?;
+                    let logits = [1., 0.5, -0.5];
+                    let raw: Vec<_> = (0..3)
+                        .map(|i| {
+                            let n = ids.iter().filter(|&&id| id == i as u32).count();
+                            let penalty = if n == 0 {
+                                0.
+                            } else {
+                                0.25 + f64::from(frequency) * n as f64
+                            };
+                            ((f64::from(logits[i]) - penalty) * 2.).exp()
+                        })
+                        .collect();
+                    let limit = raw.iter().copied().fold(0., f64::max) * f64::from(cutoff);
+                    let total: f64 = raw.iter().filter(|&&v| v >= limit).sum();
+                    for split in 0..=ids.len() {
+                        let law = s.distribution(
+                            logits.to_vec(),
+                            &History::from_tokens(&ids[..split]),
+                            &ids[split..],
+                        )?;
+                        for (id, &w) in raw.iter().enumerate() {
+                            let expected = if w >= limit { w / total } else { 0. };
+                            assert!((law.probability(id as u32) - expected).abs() < 1e-12);
+                        }
+                    }
+                }
+            }
+        }
+        let history = History::from_tokens(&[0; REPETITION_WINDOW + 1]);
+        let s = Sampler::greedy().with_filters(1., 0.5)?;
+        assert!(!s.is_greedy());
+        assert_eq!(
+            s.distribution(vec![10.25, 0.], &history, &[])?,
+            Distribution::Point(1)
+        );
+        assert_eq!(s.with_filters(0., -0.1)?.certified_k(32), None);
+        // min-p first removes the third weight. The first then exceeds 70%.
+        let s = Sampler::new(1., 3, 0.7, 1., 0.)?.with_filters(0.25, 0.)?;
+        let law = s.distribution(vec![0., -1., -2., -3.], &History::default(), &[])?;
+        assert_eq!(law.probability(0), 1.);
+        for bad in [f32::NAN, f32::INFINITY, -0.01, 1.01] {
+            assert!(s.with_filters(bad, 0.).is_err());
+        }
+        for bad in [f32::NAN, f32::NEG_INFINITY, -2.01, 2.01] {
+            assert!(s.with_filters(0., bad).is_err());
+        }
+        Ok(())
+    }
 
     /// Previous host path, starting just after log_probs().to_f32(): split all
     /// rows, then copy each requested one into the ordinary sampler.

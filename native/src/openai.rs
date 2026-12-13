@@ -100,7 +100,8 @@ impl Speculation {
         } else if let Some(draft) = &self.dflash_draft {
             let greedy = request["temperature"].as_f64() == Some(0.0)
                 && request["repetition_penalty"].as_f64() == Some(1.0)
-                && request["presence_penalty"].as_f64() == Some(0.0);
+                && request["presence_penalty"].as_f64() == Some(0.0)
+                && request["frequency_penalty"].as_f64().unwrap_or_default() == 0.;
             if greedy || bridge_info["dflash_sampling_supported"] == true {
                 request["dflash2"] = json!(true);
                 request["dflash_draft_path"] = json!(draft);
@@ -465,7 +466,7 @@ fn api_capabilities(state: &State) -> Value {
     json!({"schema":1,"model":state.model,
         "api":{"chat_completions":true,"stream":true,"stream_usage":true,"text_only":!images,
             "sampling":{"temperature":true,"top_k":true,"repetition_penalty":true,
-                "top_p":true,"frequency_penalty":false,"presence_penalty":true},
+                "top_p":true,"min_p":true,"frequency_penalty":true,"presence_penalty":true},
             "stop_sequences":true,"tool_calls":true,"tool_choice":["auto","none"],"json_schema":true,"validated_json":true,"constrained_decoding":false,
             "response_formats":["text","json_object","json_schema"],"images":images,
             "seed":true,"logit_bias":false,"multiple_choices":false,
@@ -1460,6 +1461,7 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
                 | "repeat_penalty"
                 | "repetition_penalty"
                 | "top_p"
+                | "min_p"
                 | "frequency_penalty"
                 | "presence_penalty"
                 | "stop"
@@ -1536,12 +1538,6 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
         Some(_) => return Err("stop must be a string or an array of strings".into()),
     };
     mlxl3_native::stop_sequences::validate(&stops)?;
-    if input
-        .get("frequency_penalty")
-        .is_some_and(|value| !value.is_null() && value.as_f64() != Some(0.0))
-    {
-        return Err("frequency_penalty is not supported by MLXL3".into());
-    }
     if input
         .get("n")
         .is_some_and(|value| !value.is_null() && value.as_u64() != Some(1))
@@ -1688,6 +1684,18 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
     {
         return Err("Invalid MLXL3 sampling parameters".into());
     }
+    let bounded = |key: &str, low: f64, high: f64| {
+        let value = &input[key];
+        if value.is_null() {
+            return Ok(0.);
+        }
+        value
+            .as_f64()
+            .filter(|&n| (low..=high).contains(&n) && (n == 0. || n as f32 != 0.))
+            .ok_or_else(|| format!("{key} must be a number between {low} and {high}"))
+    };
+    let min_p = bounded("min_p", 0., 1.)?;
+    let frequency_penalty = bounded("frequency_penalty", -2., 2.)?;
     let temperature = input["temperature"].as_f64().unwrap_or(0.0);
     let top_k = input["top_k"].as_u64().unwrap_or(0);
     let penalty = input["repeat_penalty"]
@@ -1717,6 +1725,7 @@ fn bridge_request(input: &Value, model: &str) -> Result<Value, String> {
     let reasoning_effort = reasoning_effort(input)?;
     let mut request = json!({"type":"generate","request_id":NEXT_REQUEST.fetch_add(1, Ordering::Relaxed).to_string(),
         "messages":messages,"max_tokens":max_tokens,"temperature":temperature,
+        "min_p":min_p,"frequency_penalty":frequency_penalty,
         "top_k":top_k,"repetition_penalty":penalty,"top_p":top_p,"presence_penalty":presence_penalty,
         "response_schema":response_schema,
         // SPEED-2026-12-05-SERVE-PCACHE: one stable key, so the bridge resumes its prompt cache from
@@ -2812,7 +2821,12 @@ for line in sys.stdin:
     fn malformed_and_silently_ignored_options_are_rejected() {
         let base = json!({"model":"small","messages":[{"role":"user","content":"Hi"}]});
         for (key, value) in [
-            ("min_p", json!(0.1)),
+            ("min_p", json!(-0.1)),
+            ("min_p", json!(1.000000001)),
+            ("min_p", json!("0.1")),
+            ("min_p", json!(1e-50)),
+            ("frequency_penalty", json!(true)),
+            ("frequency_penalty", json!(-2.01)),
             ("max_tokens", json!("many")),
             ("max_tokens", json!(0)),
             ("temperature", json!(3)),
@@ -2915,7 +2929,7 @@ for line in sys.stdin:
         );
         let invalid = handle(Request::builder().method("POST").uri("/v1/chat/completions")
             .header("authorization", "Bearer secret")
-            .body(Body::from(json!({"model":"small","messages":[{"role":"user","content":"Hi"}],"min_p":0.1}).to_string())).unwrap(), state.clone()).await.unwrap();
+            .body(Body::from(json!({"model":"small","messages":[{"role":"user","content":"Hi"}],"min_p":1.1}).to_string())).unwrap(), state.clone()).await.unwrap();
         assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
         state.invalidate().await;
     }
