@@ -240,6 +240,7 @@ fn what_the_app_refuses_to_read_or_save() {
 fn drafts_keep_their_text_and_attachments() {
     use crate::attachment::{ChatAttachment, ChatImage};
     let d = Draft {
+        plan: false,
         conversation: "C".into(),
         text: "hé".into(),
         attachments: vec![

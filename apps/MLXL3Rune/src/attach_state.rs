@@ -23,6 +23,7 @@ pub const VISION_MODEL_TYPES: [&str; 3] = ["lfm3_vl", "inkling2_loop", "qwen4_mo
 
 #[derive(Default)]
 pub struct Attachments {
+    pub plans: std::collections::HashSet<String>,
     pub drafts: HashMap<String, Vec<ChatAttachment>>,
     /// `drafts`: the composer's text of every conversation but the open one (in the composer);
     /// "" is the home screen's.
@@ -73,6 +74,22 @@ pub enum Pasted {
 }
 
 impl State {
+    pub fn plan_selected(&self) -> bool {
+        self.attach
+            .plans
+            .contains(self.selected.as_deref().unwrap_or_default())
+    }
+
+    pub fn set_plan(&mut self, plan: bool) {
+        let key = self.draft_key();
+        if plan {
+            self.attach.plans.insert(key);
+        } else {
+            self.attach.plans.remove(&key);
+        }
+        self.touch();
+    }
+
     /// The key of the selected conversation's draft ("" on the home screen).
     pub fn draft_key(&self) -> String {
         self.selected.clone().unwrap_or_default()
@@ -381,6 +398,7 @@ impl State {
 
     /// `restore(from:)`: the saved drafts back in their conversations, the open one's in the composer.
     pub fn restore_drafts(&mut self) {
+        self.attach.plans.clear();
         match crate::store::drafts(&self.ws) {
             Ok(saved) => {
                 for d in saved {
@@ -393,6 +411,9 @@ impl State {
                     else {
                         continue;
                     };
+                    if d.plan {
+                        self.attach.plans.insert(id.clone());
+                    }
                     if !d.text.is_empty() {
                         self.attach.texts.insert(id.clone(), d.text);
                     }
@@ -411,6 +432,9 @@ impl State {
             && home.conversation.is_empty()
             && home.valid()
         {
+            if home.plan {
+                self.attach.plans.insert(String::new());
+            }
             self.attach.texts.insert(String::new(), home.text);
             if !home.attachments.is_empty() {
                 self.attach.drafts.insert(String::new(), home.attachments);
@@ -430,6 +454,7 @@ impl State {
         // A new task has no conversation ID until it is sent. Keep its draft
         // separate from v2's UUID-keyed list, under the same aggregate budget.
         let home = crate::store::Draft {
+            plan: self.attach.plans.contains(""),
             conversation: String::new(),
             text: self.draft_text("").into(),
             attachments: self.attach.drafts.get("").cloned().unwrap_or_default(),
@@ -454,6 +479,7 @@ impl State {
                 continue;
             }
             let d = crate::store::Draft {
+                plan: self.attach.plans.contains(&c.id),
                 conversation: c.id.clone(),
                 text,
                 attachments,

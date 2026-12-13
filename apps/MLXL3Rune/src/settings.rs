@@ -573,10 +573,19 @@ fn general(s: &State, p: &Palette) -> El {
                 SegmentedControl::new(&["Français", "English"], Some(if s.prefs.french { 0 } else { 1 })).width(Some(190.0))
                     .on_pick(|s: &mut State, i, _| s.set_french(i == 0)).build(&kit(p).0).key("language"), p),
         ], p))
+        .child(section(l("Accès rapide","Quick access"),icon::GLOBE,None,vec![
+            setting(l("Palette flottante", "Floating palette"),Some(l("⌥⇧Espace depuis toute application. Changement au prochain lancement.","⌥⇧Space from any app. Changes apply on relaunch.")),None,
+                switch(crate::launcher::enabled(s.defaults.as_ref()), "quick-global",l("Palette flottante","Floating palette"),
+                    |s| if let Some(d)=&s.defaults {d.set_bool(crate::launcher::PREF,!crate::launcher::enabled(Some(d)))},p),p),
+            setting(l("Calibrage MTP automatique","Automatic MTP calibration"),Some(l("À l’inactivité sur les modèles compatibles. Résultat conservé par modèle.","Runs when idle on supported models. Results are saved per model.")),None,
+                switch(s.auto_tune_enabled(),"automatic-tune","MTP",|s|s.set_auto_calibration(!s.auto_tune_enabled()),p),p),
+            setting(l("Activité et diagnostic","Activity and diagnostics"),Some(l("⌘⇧J · Tâches, mémoire et rapport local.","⌘⇧J · Tasks, memory and local report.")),None,
+                button("settings-activity",l("Ouvrir","Open"),None,p).on_press(crate::activity::open),p)
+        ],p))
         .child(section(l("Notifications", "Notifications"), icon::BELL, None, vec![
-            setting(l("Notification de fin de génération", "Generation completion notification"),
-                Some(l("Préviens-moi lorsque la réponse est terminée et que Trellis est en arrière-plan. Le contenu de la conversation n’apparaît pas dans la notification.",
-                    "Notify me when the response is complete and Trellis is in the background. Conversation content is not included in the notification.")),
+            setting(l("Notification de fin de tâche", "Task completion notification"),
+                Some(l("Réponses, images, téléchargements, conversions et comparaisons terminés en arrière-plan. Aucun contenu privé dans la notification.",
+                    "Replies, images, downloads, conversions and comparisons completed in the background. Notifications contain no private content.")),
                 None, switch(s.prefs.notify, "notify", l("Notification de fin de génération", "Generation completion notification"),
                     |s| s.set_completion_notifications(!s.prefs.notify), p), p),
         ], p))

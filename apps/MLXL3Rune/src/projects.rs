@@ -25,6 +25,7 @@ pub struct Manager {
     /// The open project's name and instructions while they are edited, and whose they are.
     pub name: rune::TextEdit,
     pub instructions: rune::TextEdit,
+    pub notes: rune::TextEdit,
     pub editing: Option<String>,
     pub profile_name: rune::TextEdit,
     pub query: rune::TextEdit,
@@ -33,6 +34,73 @@ pub struct Manager {
     pub search_mark: Option<std::ops::Range<usize>>,
     /// A library import running for this project.
     pub importing: Option<(String, ImportReceiver)>,
+}
+
+/// Only user-written notes, never guesses based on other conversations.
+pub(crate) fn related_notes(notes: &str, question: &str) -> String {
+    use std::collections::BTreeSet;
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+    fn words(s: &str) -> BTreeSet<String> {
+        let folded: String = s
+            .nfd()
+            .filter(|c| !is_combining_mark(*c))
+            .flat_map(char::to_lowercase)
+            .collect();
+        folded
+            .unicode_words()
+            .filter(|word| {
+                word.chars().count() >= 3
+                    && !matches!(
+                        *word,
+                        "les"
+                            | "des"
+                            | "une"
+                            | "avec"
+                            | "pour"
+                            | "dans"
+                            | "sur"
+                            | "que"
+                            | "est"
+                            | "the"
+                            | "and"
+                            | "for"
+                            | "with"
+                            | "this"
+                            | "that"
+                    )
+            })
+            .take(128)
+            .map(String::from)
+            .collect()
+    }
+    let query = words(question);
+    if query.is_empty() {
+        return String::new();
+    }
+    let mut ranked = Vec::new();
+    for note in notes
+        .lines()
+        .map(str::trim)
+        .filter(|n| !n.is_empty() && n.len() <= 1024)
+    {
+        let score = words(note).intersection(&query).count();
+        if score > 0 && !ranked.iter().any(|&(_, n)| n == note) {
+            ranked.push((score, note));
+            ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+            ranked.truncate(3);
+        }
+    }
+    if ranked.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\nProject notes relevant to this request:\n- {}",
+        ranked
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect::<Vec<_>>()
+            .join("\n- ")
+    )
 }
 
 fn trimmed(s: &str) -> &str {
@@ -423,6 +491,7 @@ impl State {
             };
             self.projects_page.name = rune::TextEdit::new(get("name"));
             self.projects_page.instructions = rune::TextEdit::new(get("instructions"));
+            self.projects_page.notes = rune::TextEdit::new(get("trellisNotes"));
             self.projects_page.editing = id;
             return;
         }
@@ -433,6 +502,9 @@ impl State {
         );
         if p["name"].as_str() != Some(name.as_str()) && valid_name(&name) {
             self.update_project("name", json!(name))
+        }
+        if p["trellisNotes"].as_str().unwrap_or_default() != self.projects_page.notes.text {
+            self.update_project("trellisNotes", json!(self.projects_page.notes.text));
         }
         if p["instructions"].as_str() != Some(instructions.as_str()) {
             self.update_project("instructions", json!(instructions))

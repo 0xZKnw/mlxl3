@@ -457,3 +457,30 @@ fn two_processes_that_die_leave_no_wait_behind() {
         "a process already gone is never waited for"
     );
 }
+
+#[test]
+fn beta12_compare_uses_only_measured_memory() {
+    assert_eq!(measured_memory(None), None);
+    assert_eq!(measured_memory(Some(&json!({"model_size_gb":4}))), None);
+    let stats = json!({"memory":{"mlx_peak_bytes":1u64<<31, "process_footprint_bytes":1u64<<30}});
+    assert_eq!(measured_memory(Some(&stats)).unwrap().1, "1.00 GiB");
+    let mut s = State::default();
+    crate::scene_lab_compare_done(&mut s);
+    let mut ui = rune::Runtime::new(s, crate::view::view, (1180., 780.), rune::Env::default());
+    ui.frame(0.);
+    assert!(ui.find("lab-prefer-1").is_none());
+    ui.update(|s, _| {
+        let run = &mut s.lab.compare.runs[1];
+        run.phase = RunPhase::Complete;
+        run.error = None;
+        run.stop_reason = Some(StopReason::Eos);
+        run.stats = Some(stats);
+    });
+    ui.frame(0.1);
+    ui.click("lab-prefer-1");
+    ui.frame(0.2);
+    assert_eq!(ui.state.lab.compare.preference, Some(1));
+    ui.click("lab-prefer-0");
+    ui.frame(0.3);
+    assert_eq!(ui.state.lab.compare.preference, Some(0));
+}

@@ -260,12 +260,15 @@ impl crate::State {
 
     /// `CodeFullscreenView`'s Code / Aperçu.
     pub fn fullscreen_preview(&mut self, on: bool) {
-        let Some((_, source)) = self.fullscreen_code.clone() else {
+        let Some((language, source)) = self.fullscreen_code.clone() else {
             return;
         };
         if on {
             if !self.html.inline.as_ref().is_some_and(|i| i.fullscreen) {
-                self.code_preview(FULLSCREEN, Some(source));
+                self.code_preview(
+                    FULLSCREEN,
+                    Some(preview_source(language.as_deref(), &source)),
+                );
                 if let Some(i) = &mut self.html.inline {
                     i.fullscreen = true
                 }
@@ -491,3 +494,110 @@ pub fn sites_sheet(s: &crate::State, p: &crate::view::Palette) -> Option<rune::E
 #[cfg(test)]
 #[path = "html_page_tests.rs"]
 mod tests;
+
+/// Extra previews are generated locally from escaped text, only on an explicit click.
+/// Keep the original fence for Copy and Code. Never reinterpret arbitrary data as HTML.
+pub fn can_preview(language: Option<&str>, source: &str, complete: bool) -> bool {
+    can_run(language, source, complete)
+        || (complete
+            && !source.is_empty()
+            && source.len() <= 64 * 1024
+            && matches!(language, Some("md" | "markdown" | "tsv" | "csv" | "json")))
+}
+
+pub fn preview_source(language: Option<&str>, source: &str) -> String {
+    fn escape(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+    if !can_preview(language, source, true) {
+        return String::new();
+    }
+    if can_run(language, source, true) {
+        return source.into();
+    }
+    let mut page = String::from(
+        r#"<!doctype html><meta charset="utf-8"><style>
+    :root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:1.6em;overflow-wrap:anywhere}pre{white-space:pre-wrap}h1,h2,h3{font-family:Georgia,serif}summary{cursor:pointer}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:.45em;border-bottom:1px solid #8885}meter{width:100%}</style>"#,
+    );
+    match language {
+        Some("md" | "markdown") if source.lines().count() <= 1000 => {
+            for line in source.lines() {
+                let (tag, body) = if let Some(t) = line.strip_prefix("# ") {
+                    ("h1", t)
+                } else if let Some(t) = line.strip_prefix("## ") {
+                    ("h2", t)
+                } else if let Some(t) = line.strip_prefix("### ") {
+                    ("h3", t)
+                } else if let Some(t) = line.strip_prefix("- ") {
+                    ("li", t)
+                } else {
+                    ("div", line)
+                };
+                page.push_str(&format!("<{tag}>{}</{tag}>", escape(body)));
+            }
+        }
+        Some("csv" | "tsv") if !source.contains('"') && source.lines().count() <= 500 => {
+            let sep = if language == Some("tsv") { '\t' } else { ',' };
+            let rows: Vec<_> = source
+                .lines()
+                .map(|line| line.split(sep).collect::<Vec<_>>())
+                .collect();
+            let width = rows.first().map_or(0, Vec::len);
+            if !(2..=16).contains(&width) || rows.iter().any(|r| r.len() != width) {
+                return page + &format!("<pre>{}</pre>", escape(source));
+            }
+            if width == 2
+                && rows.len() > 1
+                && let Some(values) = rows[1..]
+                    .iter()
+                    .map(|r| {
+                        r[1].trim()
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|v| v.is_finite() && *v >= 0.)
+                    })
+                    .collect::<Option<Vec<_>>>()
+            {
+                let max = values.iter().copied().fold(0., f64::max);
+                if max > 0. {
+                    page.push_str("<details open><summary>");
+                    page.push_str(&escape(rows[0][1]));
+                    page.push_str("</summary>");
+                    for (r, value) in rows[1..].iter().zip(values) {
+                        page.push_str(&format!(
+                            "<div>{} · {}<meter min='0' max='1' value='{}'></meter></div>",
+                            escape(r[0]),
+                            escape(r[1]),
+                            value / max
+                        ));
+                    }
+                    page.push_str("</details>");
+                }
+            }
+            page.push_str("<table>");
+            for (i, cells) in rows.iter().enumerate() {
+                let tag = if i == 0 { "th" } else { "td" };
+                page.push_str("<tr>");
+                for cell in cells {
+                    page.push_str(&format!("<{tag}>{}</{tag}>", escape(cell)))
+                }
+                page.push_str("</tr>");
+            }
+            page.push_str("</table>");
+        }
+        Some("json") => {
+            let value = serde_json::from_str::<serde_json::Value>(source)
+                .ok()
+                .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                .filter(|v| v.len() <= 180_000);
+            page.push_str(&format!(
+                "<pre>{}</pre>",
+                escape(value.as_deref().unwrap_or(source))
+            ));
+        }
+        _ => page.push_str(&format!("<pre>{}</pre>", escape(source))),
+    }
+    page
+}

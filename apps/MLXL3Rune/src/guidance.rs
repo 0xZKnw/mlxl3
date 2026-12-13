@@ -56,6 +56,10 @@ pub fn compact_toolbar(width: u32, sidebar: u32, inline: bool) -> bool {
         < 640
 }
 
+pub fn can_reduce(blocked: bool, current: i64, target: u64) -> bool {
+    !blocked && current > 0 && target >= 512 && target < current as u64
+}
+
 pub fn progress(done: u64, total: u64) -> Option<(u32, u32)> {
     if total == 0 || total > i32::MAX as u64 || done > total {
         return None;
@@ -123,6 +127,14 @@ fn workspace_limits() {
 #[kani::proof]
 #[kani::unwind(4)]
 fn desktop_limits() {
+    let (blocked, current, target): (bool, i64, u64) = (kani::any(), kani::any(), kani::any());
+    let reduce = can_reduce(blocked, current, target);
+    assert_eq!(
+        reduce,
+        !blocked && target >= 512 && (target as i128) < current as i128
+    );
+    kani::cover!(reduce && target == 4096);
+    kani::cover!(!reduce && blocked && current == 8192 && target == 4096);
     let home: bool = kani::any();
     let top = rail_divider_top(home);
     assert!(top >= 32);

@@ -1726,6 +1726,19 @@ impl State {
         }
     }
 
+    pub fn set_auto_calibration(&mut self, enabled: bool) {
+        let Some(d) = &self.defaults else { return };
+        d.set_bool(AUTO_TUNE_PREFERENCE, enabled);
+        if enabled {
+            self.schedule_auto_tune(None);
+        } else {
+            self.accel.auto_at = None;
+            if self.auto_tune_active() {
+                self.cancel_tuning()
+            }
+        }
+    }
+
     pub fn auto_tune_enabled(&self) -> bool {
         self.defaults
             .as_ref()
@@ -1736,6 +1749,7 @@ impl State {
     /// Every condition a manual Tune needs, plus an idle chat: it never queues behind a request.
     fn auto_tune_eligible(&self) -> bool {
         self.auto_tune_enabled()
+            && !self.activity.pressure
             && !self.accel.dry_run
             && self.accel.mtp_enabled
             && self.mtp_available()

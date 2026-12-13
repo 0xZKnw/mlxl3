@@ -1223,3 +1223,31 @@ fn prefill_eta_needs_two_samples_and_expires_at_the_first_token() {
     t.translate(&json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Hi"}}),11.);
     assert!(t.prefill_label(95, 100, 12.).is_none());
 }
+
+#[test]
+fn beta12_plan_is_one_tool_free_turn_then_normal_pi_returns() {
+    let mut f = fixture();
+    f.s.new_chat();
+    f.s.set_plan(true);
+    send(&mut f, "inspect the project");
+    pump(&mut f.s, |s| s.active.is_none());
+    assert!(!f.s.plan_selected());
+    let args = read(&f, "pi-args");
+    for flag in [
+        "--no-tools",
+        "--no-extensions",
+        "--no-skills",
+        "--no-mcp",
+        "--append-system-prompt",
+    ] {
+        assert!(args.contains(flag), "{args}");
+    }
+    assert!(!args.contains("--extension "));
+    send(&mut f, "go");
+    pump(&mut f.s, |s| s.active.is_none());
+    let args = read(&f, "pi-args");
+    assert!(
+        args.contains("--no-approve --offline") && !args.contains("--no-tools"),
+        "{args}"
+    );
+}

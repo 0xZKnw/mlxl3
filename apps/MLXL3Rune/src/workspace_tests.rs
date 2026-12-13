@@ -713,3 +713,168 @@ fn estampe_window_buttons_clear_the_rail_divider() {
         assert!(ui.find("rail-divider").is_none());
     }
 }
+
+#[test]
+fn beta12_agent_activity_and_plan_fit_and_return_to_the_draft() {
+    for width in [820., 1180., 1505.] {
+        let mut ui = window(crate::scene_estampe, width);
+        ui.click("home-mode");
+        ui.frame(0.1);
+        ui.resolve_popup(Some("plan")).unwrap();
+        ui.frame(0.2);
+        assert!(ui.state.plan_selected());
+        ui.click("activity-open");
+        ui.frame(0.3);
+        ui.settle_all();
+        ui.frame(0.5);
+        for key in ["activity-close", "activity-copy", "activity-notify"] {
+            let [x, y, w, h] = ui.presented(key).unwrap().0;
+            assert!(
+                x >= 0. && y >= 0. && x + w <= width && y + h <= 600.,
+                "{key} {x} {y} {w} {h}"
+            );
+        }
+        ui.click("activity-close");
+        ui.frame(0.7);
+        assert!(!ui.state.activity.open && ui.state.plan_selected());
+    }
+}
+
+#[test]
+fn beta12_activity_resumes_a_partial_download_and_warns_on_pressure() {
+    let mut ui = window(crate::scene_estampe, 820.);
+    ui.update(|s, _| {
+        s.activity.pressure = true;
+        s.lib.pending = vec![crate::models::PendingDownload {
+            id: "p".into(),
+            repo: "owner/example".into(),
+            size_bytes: 100,
+            retained_bytes: 33,
+        }];
+    });
+    ui.frame(0.1);
+    ui.click("memory-activity");
+    ui.frame(0.2);
+    ui.settle_all();
+    ui.frame(0.4);
+    ui.click("activity-resume-p");
+    ui.frame(0.6);
+    assert_eq!(ui.state.lib.downloading.as_deref(), Some("owner/example"));
+    assert!(ui.find("activity-pause").is_some());
+}
+
+#[test]
+fn beta12_project_notes_follow_project_switches() {
+    let mut ui = window(crate::scene_projects, 1180.);
+    let first = ui.state.project.clone().unwrap();
+    ui.update(|s, _| {
+        s.projects_page.notes = crate::TextEdit::new("One project only");
+        s.sync_project_fields();
+        assert_eq!(
+            s.current_project().unwrap()["trellisNotes"],
+            "One project only"
+        );
+        s.project = Some(s.project_objects()[1]["id"].as_str().unwrap().into());
+        s.sync_project_fields();
+        assert!(s.projects_page.notes.text.is_empty());
+        s.project = Some(first);
+        s.sync_project_fields();
+        assert_eq!(s.projects_page.notes.text, "One project only");
+    });
+}
+
+#[test]
+fn beta12_interrupted_and_regenerated_plans_stay_tool_free() {
+    let mut s = State::default();
+    scene_chat(&mut s);
+    let id = s.selected.clone().unwrap();
+    let c = s.conversation_mut(&id).unwrap();
+    c.messages.truncate(2);
+    c.messages[0]
+        .extra
+        .insert("trellisPlan".into(), true.into());
+    c.messages[1]
+        .extra
+        .insert("interrupted".into(), true.into());
+    let reply = c.messages[1].id.clone();
+    s.resume_interrupted(&reply);
+    assert!(s.plan_selected() && !s.draft.text.is_empty());
+    s.new_task_in(None);
+    assert!(!s.plan_selected());
+    assert!(!s.store_drafts());
+    s.attach.plans.clear();
+    s.restore_drafts();
+    s.select(id);
+    assert!(s.plan_selected() && !s.draft.text.is_empty());
+    s.set_plan(false);
+    s.engine = crate::EngineState::Loading("m".into());
+    s.regenerate(&reply, &mut rune::Tx::default());
+    let a = &s.active.clone().unwrap();
+    assert!(s.planning(a));
+    assert_eq!(
+        s.generate_request(a)["allowed_tools"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn beta12_large_project_keyboard_search_finds_the_last_task() {
+    let mut ui = window(crate::scene_projects, 820.);
+    ui.update(|s, tx| {
+        let doc = s.ws.extra["documents"][0].clone();
+        s.ws.extra.insert(
+            "documents".into(),
+            serde_json::Value::Array(
+                (0..100)
+                    .map(|i| {
+                        let mut d = doc.clone();
+                        d["id"] = crate::store::uuid().into();
+                        d["fileName"] = format!("chapitre-{i}.md").into();
+                        d
+                    })
+                    .collect(),
+            ),
+        );
+        s.ws.conversations = (0..500)
+            .map(|i| {
+                let mut c = crate::store::Conversation::new(format!("Étude {i}"));
+                c.project_id = s.project.clone();
+                c.messages = (0..10)
+                    .map(|j| {
+                        crate::store::Message::new(
+                            if j % 2 == 0 { "user" } else { "assistant" },
+                            format!("Analyse des données de terrain, série {i}, station {j}."),
+                        )
+                    })
+                    .collect();
+                c
+            })
+            .collect();
+        s.ws.conversations[499].messages[9]
+            .content
+            .push_str(" Échantillon-zèbre");
+        s.select(s.ws.conversations[0].id.clone());
+        s.draft = rune::TextEdit::new("Retour au projet");
+        crate::search::open(s, tx);
+    });
+    let first = ui.state.ws.conversations[0].id.clone();
+    let target = ui.state.ws.conversations[499].messages[9].id.clone();
+    ui.frame(0.1);
+    ui.click("quick-query");
+    ui.key(KeyEvent {
+        key: Key::Text("echantillon-zebre".into()),
+        mods: Mods::default(),
+    });
+    ui.frame(0.2);
+    assert!(ui.find("search-hit-0").is_some() && ui.find("search-hit-1").is_none());
+    ui.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    ui.frame(0.3);
+    ui.frame(0.5);
+    assert_eq!(ui.state.match_message.as_ref(), Some(&target));
+    assert!(ui.presented("found-message").is_some());
+    ui.update(|s, _| s.select(first));
+    assert_eq!(ui.state.draft.text, "Retour au projet");
+}

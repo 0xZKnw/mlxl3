@@ -391,6 +391,12 @@ fn project(s: &State, p: &Palette) -> El {
                 .child(text_input(&s.projects_page.instructions, style(13.0, 400.0)).key("project-instructions").label(l("Instructions propres à ce projet", "Instructions for this project").to_string())
                     .color(p.ink).w_full().min_h(120.0).padding(8.0).radius(8.0).fill(p.c(0.045)).border(0.5, p.edge())
                     .on_edit(|s: &mut State| &mut s.projects_page.instructions)),
+            col().w_full().gap(6.)
+                .child(text(l("Mémoire du projet", "Project memory")).font(style(13., 500.)).color(p.ink))
+                .child(text(l("Une note par ligne. Jusqu’à trois notes liées à la question sont ajoutées au contexte de ce projet.", "One note per line. Up to three matching notes are added to this project’s context.")).font(style(12.,400.)).color(p.secondary()).wrap())
+                .child(text_input(&s.projects_page.notes, style(13.,400.)).key("project-notes").label(l("Mémoire du projet","Project memory"))
+                    .color(p.ink).w_full().min_h(85.).padding(8.).radius(8.).fill(p.c(0.045)).border(0.5,p.edge())
+                    .on_edit(|s:&mut State| &mut s.projects_page.notes)),
             setting(l("Profil à l’ouverture", "Profile on opening"), None, None, profile_picker, p),
             setting(l("Retirer ce projet", "Remove this project"), None, None, remove, p),
         ], p));

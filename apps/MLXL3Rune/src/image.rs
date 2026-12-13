@@ -1524,6 +1524,7 @@ impl State {
                             im.error = Some(done.warnings.join("\n"))
                         }
                         im.status.clear();
+                        self.notify_task_finished("image");
                     }
                     Err(None) => {
                         im.status = l("Génération annulée.", "Generation cancelled.").into()

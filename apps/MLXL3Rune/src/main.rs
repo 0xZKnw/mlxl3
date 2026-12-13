@@ -10,6 +10,7 @@
 
 mod accel;
 mod accel_view;
+mod activity;
 mod agent_store;
 mod agent_studio;
 mod agent_studio_view;
@@ -42,6 +43,7 @@ mod image_view;
 mod lab_compare;
 mod lab_usage;
 mod lab_view;
+mod launcher;
 mod live_parts;
 mod macos;
 mod mcp;
@@ -153,6 +155,7 @@ pub struct State {
     pub selected: Option<String>,
     pub draft: TextEdit,
     pub search: TextEdit,
+    pub activity: activity::Activity,
     pub quick_find: Option<TextEdit>,
     pub search_index: usize,
     pub match_message: Option<String>,
@@ -292,6 +295,7 @@ impl Default for State {
             selected: None,
             draft: TextEdit::new(""),
             search: TextEdit::new(""),
+            activity: Default::default(),
             quick_find: None,
             search_index: 0,
             match_message: None,
@@ -960,23 +964,44 @@ impl State {
         }
     }
 
-    /// `currentProject?.instructions`: the project chosen in the sidebar.
-    fn project_instructions(&self, _conversation: &str) -> String {
-        let Some(id) = &self.project else {
+    /// Bind context to the turn, even if the sidebar filter changes while loading.
+    fn project_instructions(&self, conversation: &str) -> String {
+        let Some(c) = self.ws.conversations.iter().find(|c| c.id == conversation) else {
             return String::new();
         };
-        self.ws
-            .extra
-            .get("projects")
-            .and_then(serde_json::Value::as_array)
-            .and_then(|list| {
-                list.iter()
-                    .find(|p| p.get("id").and_then(serde_json::Value::as_str) == Some(id))
-            })
-            .and_then(|p| p.get("instructions"))
-            .and_then(serde_json::Value::as_str)
+        let Some(id) = &c.project_id else {
+            return String::new();
+        };
+        let Some(project) = self
+            .project_objects()
+            .into_iter()
+            .find(|p| p["id"].as_str().is_some_and(|v| v.eq_ignore_ascii_case(id)))
+        else {
+            return String::new();
+        };
+        let mut instructions = project["instructions"]
+            .as_str()
             .unwrap_or_default()
-            .to_string()
+            .to_owned();
+        if let Some(question) = c.messages.iter().rev().find(|m| m.user()) {
+            instructions.push_str(&projects::related_notes(
+                project["trellisNotes"].as_str().unwrap_or_default(),
+                &question.content,
+            ));
+        }
+        instructions
+    }
+
+    fn planning(&self, a: &Active) -> bool {
+        self.pi_question(a).is_some_and(Message::is_plan)
+    }
+
+    fn plan_instruction(&self, a: &Active) -> String {
+        if self.planning(a) {
+            "For this turn only, propose a concise plan in the user's language. List steps, assumptions and checks. Do not execute actions or claim to have changed anything. Wait for the user's next message.".into()
+        } else {
+            String::new()
+        }
     }
 
     pub fn resume_interrupted(&mut self, message: &str) {
@@ -994,6 +1019,18 @@ impl State {
                     && m.extra.get("interrupted").and_then(|v| v.as_bool()) == Some(true)
             })
         {
+            if self
+                .conversation()
+                .and_then(|c| c.messages.iter().rev().find(|m| m.user()))
+                .is_some_and(Message::is_plan)
+            {
+                self.set_plan(true);
+                self.draft = TextEdit::new(i18n::l(
+                    "Reprends le plan interrompu sans exécuter d’action.",
+                    "Resume the interrupted plan without taking any actions.",
+                ));
+                return;
+            }
             self.draft = TextEdit::new(i18n::l(
                 "Reprends la tâche interrompue. Vérifie d’abord les fichiers et les actions déjà effectuées avant de continuer.",
                 "Resume the interrupted task. Check the files and previous actions before continuing.",
@@ -1091,6 +1128,7 @@ impl State {
             self.ws.conversations.push(c);
         }
         self.deleted = Some(menus::Deleted {
+            plan: self.attach.plans.remove(id),
             conversation: removed,
             text,
             attachments,
@@ -1183,16 +1221,17 @@ impl State {
 
     /// `editMessage`: a branch before the question, with the question back in the composer.
     pub fn edit_message(&mut self, id: &str) -> bool {
-        let Some(content) = self
+        let Some((content, plan)) = self
             .conversation()
             .and_then(|c| c.messages.iter().find(|m| m.id == id && m.user()))
-            .map(|m| m.content.clone())
+            .map(|m| (m.content.clone(), m.is_plan()))
         else {
             return false;
         };
         if !self.branch_at(id, false) {
             return false;
         }
+        self.set_plan(plan);
         self.draft = TextEdit::new(content);
         true
     }
@@ -1247,6 +1286,7 @@ impl State {
         if self.preempt_auto_tune_for_send() {
             return;
         }
+        let plan = self.attach.plans.remove(&self.draft_key());
         self.stop_dictation();
         let prompt = if trimmed.is_empty() {
             i18n::l(
@@ -1296,6 +1336,9 @@ impl State {
             c.title = store::title_for(&name)
         }
         let mut question = Message::new("user", prompt);
+        if plan {
+            question.extra.insert("trellisPlan".into(), true.into());
+        }
         if !attachments.is_empty() {
             question.extra.insert(
                 "attachments".into(),
@@ -1393,6 +1436,7 @@ impl State {
             self.ws.system_prompt.clone(),
             self.memory_block(&a.conversation),
             self.project_instructions(&a.conversation),
+            self.plan_instruction(a),
             if cited {
                 documents::INSTRUCTION.to_string()
             } else {
@@ -1448,7 +1492,12 @@ impl State {
             self.prefs.memory_saver && self.ready_info().is_some_and(|i| i.memory_saver_supported)
         );
         // The user's MCP switch (the Agent registry comes with the agent runtime).
-        request["mcp_enabled"] = serde_json::json!(self.prefs.mcp);
+        if self.planning(a) {
+            request["mcp_enabled"] = false.into();
+            request["allowed_tools"] = serde_json::json!([]);
+        } else {
+            request["mcp_enabled"] = self.prefs.mcp.into();
+        }
         self.apply_acceleration(&mut request);
         request
     }
@@ -2142,6 +2191,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.quit_requested = false;
         tx.quit()
     }
+    changed |= activity::poll(s, now, tx);
     s.tray_sync();
     editor::dock_icon();
     // After every event of the frame: the editor already holds the text its edits carried.
@@ -2220,6 +2270,17 @@ fn on_key(s: &mut State, key: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         return false;
+    }
+    if s.activity.open {
+        if shortcut("escape") || shortcut("mod+shift+j") {
+            activity::close(s);
+            return true;
+        }
+        return false;
+    }
+    if shortcut("mod+shift+j") {
+        activity::open(s);
+        return true;
     }
     if s.quick_find.is_some() {
         if shortcut("escape") || shortcut("mod+k") {
@@ -3935,6 +3996,10 @@ fn main() {
         on_key: Some(on_key),
         scenes: &[
             ("home", scene_home),
+            ("activity", |s| {
+                scene_estampe(s);
+                activity::open(s);
+            }),
             ("estampe", scene_estampe),
             ("estampe-light", scene_estampe_light),
             ("estampe-first", scene_estampe_first),
@@ -4088,7 +4153,7 @@ fn main() {
     for item in menus::items() {
         app = app.menu_item(item)
     }
-    app.run();
+    launcher::run(app);
 }
 
 #[cfg(test)]

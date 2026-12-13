@@ -2,7 +2,15 @@
 
 Trellis 3 for Apple Silicon uses Rune. It needs macOS 26.2 or later. The macOS build uses an ad-hoc signature and has no Apple notarization. Windows still uses the separate Tauri app and its ExLlamaV3 backend.
 
-## Navigate Beta 11 on macOS
+## Navigate Beta 12 on macOS
+
+- Press **⌥⇧Space** while Trellis is running to search, open Activity or prepare a draft. The panel never sends a message. If the Agent composer is busy, already contains a draft or has attachments, the draft action opens search instead. Turn the shortcut off in **Settings → General** and relaunch.
+- Select **Plan** in the Agent menu or Tools to ask for a plan without giving the model tools for that turn. A new follow-up uses Agent again. Editing or regenerating the Plan question retains its mode. You can also resume an interrupted plan.
+- In **Projects**, add one note per line. Trellis selects up to three notes from the conversation’s project using shared words. Notes over 1,024 bytes are skipped. These are explicit project instructions, independent of the general memory setting.
+- **⌘⇧J** opens Activity. Stop a running operation, pause a model download or resume a partial one. Enable background notifications here. Copy a local diagnostic report to the clipboard when needed. It omits prompts, paths, model names and error text. Trellis does not upload the report.
+- Under memory pressure, use **Reduce** when available. It applies the Battery preset, reloads the model with a smaller context, disables MTP and sets memory saver and a one-minute idle timeout. In **Settings → General**, automatic MTP calibration runs on compatible idle configurations. Activity offers manual calibration for supported MTP or DFlash configurations.
+- Preview complete Markdown, JSON, CSV and TSV code blocks up to 64 KiB. Markdown supports basic headings and list items. Simple tables with two columns and non-negative numbers in the second column include a collapsible chart. Complex CSV falls back to text.
+- In **Lab → Compare**, review speed and reported memory when available. Mark your preferred answer for the current pair. The vote is local to this comparison.
 
 - **Resume** on the home screen opens the most recently active Agent task with messages in the current project. A pencil in the sidebar marks a draft in another task. Start a new task with **⌘N** to clear the sidebar filter and go back to your home draft.
 - Press **⌘K** with an empty query to jump to projects, settings, models, Lab, Decision, the local server, MCP servers or image generation on a supported Mac. With a query, matching workspace items come first. The list includes at most 100 results.

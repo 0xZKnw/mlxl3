@@ -278,3 +278,20 @@ fn swift_oracle() {
     assert!(n > 1000 && n == swift.lines().count(), "{n}");
     assert_eq!(bad, 0, "{bad} of {n} differ");
 }
+
+#[test]
+fn beta12_data_previews_escape_input_and_keep_the_original() {
+    let csv = "name,value\n<img onerror=x>,8\nb,4";
+    assert!(!can_preview(Some("csv"), csv, false));
+    assert!(!can_preview(Some("csv"), &"x".repeat(65537), true));
+    let html = preview_source(Some("csv"), csv);
+    assert!(html.contains("<table>") && html.contains("value='0.5'") && !html.contains("<img"));
+    assert!(!preview_source(Some("csv"), "a,b\nx,NaN").contains("<meter"));
+    assert!(!preview_source(Some("markdown"), "# <script>x</script>").contains("<script>"));
+    let mut s = state();
+    s.open_fullscreen_code("table", Some("csv".into()), csv.into());
+    s.fullscreen_preview(true);
+    assert_eq!(s.html.inline.as_ref().unwrap().source, html);
+    s.fullscreen_preview(false);
+    assert_eq!(s.fullscreen_code.as_ref().unwrap().1, csv);
+}

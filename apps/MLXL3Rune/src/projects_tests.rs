@@ -340,3 +340,39 @@ fn beta9_project_reopens_latest_agent_task_even_after_import() {
         s.ws.conversations.rotate_left(1);
     }
 }
+
+#[test]
+fn beta12_project_notes_are_ranked_bounded_and_isolated() {
+    let notes = "Résumé projet\nRésumé café\nBudget\nBudget\nCafé résumé budget\nConfidentiel";
+    let got = related_notes(notes, "resume budget cafe");
+    assert!(got.contains("Résumé café") && got.contains("Résumé projet"));
+    assert_eq!(got.lines().filter(|l| l.starts_with("- ")).count(), 3);
+    assert_eq!(
+        got.lines().find(|l| l.starts_with("- ")),
+        Some("- Café résumé budget")
+    );
+    assert!(!got.contains("Confidentiel"));
+    assert!(related_notes(notes, "les et pour").is_empty());
+    assert!(related_notes(&"café ".repeat(512), "café").is_empty());
+    let mut s = state();
+    crate::scene_chat(&mut s);
+    s.add_project("Secret");
+    let other = s.project.clone();
+    s.update_project("trellisNotes", json!("budget secret"));
+    s.add_project("Public");
+    s.update_project("trellisNotes", json!("budget public"));
+    s.engine = EngineState::Loading("m".into());
+    s.prefs.mcp = true;
+    s.set_plan(true);
+    s.draft = TextEdit::new("budget");
+    s.send(&mut Tx::default());
+    s.project = other;
+    let turns = s.request_messages();
+    assert!(turns[0].1.contains("budget public") && !turns[0].1.contains("secret"));
+    assert!(turns[0].1.contains("For this turn only"));
+    assert_eq!(turns[1].1, "budget");
+    let request = s.generate_request(&s.active.clone().unwrap());
+    assert_eq!(request["allowed_tools"], json!([]));
+    assert_eq!(request["mcp_enabled"], false);
+    assert!(s.prefs.mcp);
+}

@@ -399,6 +399,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             d,
             &palette(DARK.load(Ordering::Relaxed), s.look()),
         ))
+    } else if s.activity.open {
+        root.child(crate::activity::dialog(
+            s,
+            &palette(DARK.load(Ordering::Relaxed), s.look()),
+        ))
     } else if let Some(edit) = &s.quick_find {
         root.child(crate::search::dialog(
             s,
@@ -530,7 +535,17 @@ fn window_contents(s: &State, cx: &mut Cx<State>) -> El {
     if s.sidebar {
         // Cached layers (UI-RUNE-FIX F4): a moving texture or a streaming reply redraws the frame,
         // not the parts that did not change, as Core Animation layers in the SwiftUI app.
-        window = window.child(layer(sidebar(s, &p))).child(
+        let side = sidebar(s, &p);
+        let side = if motion {
+            side.transition(rune::Transition::offset(-8., 0.).combined(rune::Transition::opacity()))
+                .transition_motion(
+                    rune::Curve::tween(0.15, rune::Easing::EASE_OUT),
+                    rune::Curve::tween(0.09, rune::Easing::EASE_OUT),
+                )
+        } else {
+            side
+        };
+        window = window.child(layer(side)).child(
             el().w(if p.graphite { 0.5 } else { 1.0 })
                 .h_full()
                 .fill(p.edge().alpha(if p.graphite { 0.085 * 0.7 } else { 0.085 })),
@@ -1154,6 +1169,23 @@ fn rail(s: &State, p: &Palette) -> El {
             }),
         )
         .child(el().grow(1.));
+    bar = bar.child(
+        control(
+            "activity-open",
+            l("Activité · ⌘⇧J", "Activity · ⌘⇧J"),
+            icon::DIAL,
+            14.,
+            p,
+        )
+        .fill(if s.activity.pressure {
+            p.live.alpha(0.18)
+        } else if crate::activity::busy(s) {
+            p.c(0.08)
+        } else {
+            Color::TRANSPARENT
+        })
+        .on_press(crate::activity::open),
+    );
     if s.updates.has_available_update() {
         bar = bar.child(
             control(
@@ -1889,6 +1921,18 @@ fn composer_folder(s: &State, p: &Palette) -> El {
     }
 }
 
+fn plan_item(s: &State) -> PopupItem {
+    PopupItem::new(
+        "plan",
+        l(
+            "Plan · prochain message sans outils",
+            "Plan · next message without tools",
+        ),
+    )
+    .checked(s.plan_selected())
+    .enabled(!s.generating())
+}
+
 fn composer(s: &State, p: &Palette) -> El {
     use crate::model_controls::ComposerAction;
     let home = s.page == Page::Agent && s.conversation().is_none();
@@ -2010,9 +2054,13 @@ fn composer(s: &State, p: &Palette) -> El {
         .hover_fill(p.c(0.075))
         .child(glyph(icon::TOOLS, 11.0, p.secondary()))
         .child(
-            text(l("Outils", "Tools"))
-                .font(style(12.0, 500.0))
-                .color(p.secondary()),
+            text(if s.plan_selected() {
+                "Plan"
+            } else {
+                l("Outils", "Tools")
+            })
+            .font(style(12.0, 500.0))
+            .color(p.secondary()),
         )
         .help(l(
             "Fichiers et outils (⌘⇧O pour joindre un fichier)",
@@ -2025,6 +2073,8 @@ fn composer(s: &State, p: &Palette) -> El {
                 l("Joindre des fichiers…", "Attach files…")
             };
             let menu = PopupMenu::new()
+                .item(plan_item(s))
+                .separator()
                 .item(
                     PopupItem::new("files", attach)
                         .key_equivalent(
@@ -2050,6 +2100,7 @@ fn composer(s: &State, p: &Palette) -> El {
                 menu,
                 "tools",
                 |s: &mut State, id: Option<&str>, _| match id {
+                    Some("plan") if !s.generating() => s.set_plan(!s.plan_selected()),
                     Some("files") => s.choose_chat_files(),
                     Some("mcp") => {
                         let on = !s.prefs.mcp;
@@ -2099,11 +2150,16 @@ fn composer(s: &State, p: &Palette) -> El {
                     .gap(8.)
                     .label(l("Mode et outils", "Mode and tools"))
                     .help(l("Mode et outils", "Mode and tools"))
-                    .child(text("Agent").font(book(13.)).color(p.ink))
+                    .child(
+                        text(if s.plan_selected() { "Plan" } else { "Agent" })
+                            .font(book(13.))
+                            .color(p.ink),
+                    )
                     .child(glyph(icon::CHEVRON, 9., p.secondary()))
                     .on_press(|s: &mut State, tx: &mut Tx| {
                         let mut menu = PopupMenu::new()
-                            .item(PopupItem::new("agent", "Agent").checked(true))
+                            .item(PopupItem::new("agent", "Agent").checked(!s.plan_selected()))
+                            .item(plan_item(s))
                             .item(
                                 PopupItem::new("decision", l("Décision", "Decision"))
                                     .enabled(!s.generating()),
@@ -2134,6 +2190,8 @@ fn composer(s: &State, p: &Palette) -> El {
                                 .enabled(!s.generating() && !s.mcp.updating),
                             );
                         tx.popup_menu(menu, "home-mode", |s: &mut State, id, _| match id {
+                            Some("plan") if !s.generating() => s.set_plan(true),
+                            Some("agent") => s.set_plan(false),
                             Some("decision") => s.select_mode(Page::Decision),
                             Some("server") => s.select_mode(Page::Server),
                             Some("image") if s.image.supported && !s.generating() => {
@@ -2514,7 +2572,14 @@ fn message(s: &State, m: &Message, live: bool, last: bool, p: &Palette) -> El {
         };
         // The actions show beside the bubble on hover, without reserving a row under it.
         // Its attachments above it, right-aligned (`ForEach(message.attachments)`).
-        let chips = crate::attach_view::message_chips(s, m, p);
+        let mut chips = crate::attach_view::message_chips(s, m, p);
+        if m.is_plan() {
+            chips.push(
+                text(l("Plan · sans outils", "Plan · no tools"))
+                    .font(style(12., 500.))
+                    .color(p.secondary()),
+            );
+        }
         let bubble = if chips.is_empty() {
             bubble
         } else {
@@ -2828,6 +2893,7 @@ fn code_card(
     let showing = matches!(page, CodePage::Shown(_) | CodePage::Elsewhere);
     if *page != CodePage::None {
         let (k1, k2, src) = (key.to_string(), key.to_string(), source.to_string());
+        let lang = language.map(str::to_owned);
         head = head.child(
             row()
                 .gap(2.0)
@@ -2853,7 +2919,12 @@ fn code_card(
                         "Isolated preview with JavaScript and CDN imports",
                     ),
                     p,
-                    move |s| s.code_preview(&k2, Some(src.clone())),
+                    move |s| {
+                        s.code_preview(
+                            &k2,
+                            Some(crate::html_page::preview_source(lang.as_deref(), &src)),
+                        )
+                    },
                 )),
         );
     }
@@ -3047,7 +3118,7 @@ fn markdown(
             let key = format!("code-{mid}-{}", c.index);
             let page = code_page(
                 &key,
-                html && crate::html_page::can_run(c.language, c.source, !c.open),
+                html && crate::html_page::can_preview(c.language, c.source, !c.open),
                 shown.as_ref(),
             );
             code_card(
@@ -3130,7 +3201,7 @@ fn fullscreen_code(s: &State, language: Option<&str>, source: &str, p: &Palette)
     let name = language
         .filter(|l| !l.is_empty())
         .map_or_else(|| "CODE".to_string(), str::to_uppercase);
-    let can = crate::html_page::can_run(language, source, true);
+    let can = crate::html_page::can_preview(language, source, true);
     let showing = can && s.studio.is_none() && s.html.inline.as_ref().is_some_and(|i| i.fullscreen);
     let mut modes = row();
     if can {
@@ -4539,6 +4610,30 @@ fn workspace(s: &State, p: &Palette, compact: bool, texture: bool) -> El {
         .min_h(0.0)
         .child(layer(toolbar(s, p, compact)))
         .child(el().w_full().h(1.0).fill(p.edge()));
+    if s.activity.pressure && s.page == Page::Agent && s.ready_info().is_some() {
+        w = w.child(
+            row()
+                .w_full()
+                .px(16.)
+                .py(5.)
+                .center_y()
+                .gap(12.)
+                .child(
+                    text(l("Pression mémoire élevée", "High memory pressure"))
+                        .font(style(12., 500.))
+                        .color(p.ink),
+                )
+                .child(
+                    crate::settings::button(
+                        "memory-activity",
+                        l("Voir l’activité", "View activity"),
+                        None,
+                        p,
+                    )
+                    .on_press(crate::activity::open),
+                ),
+        );
+    }
     if let Some(warning) = &s.warning {
         w = w.child(
             row().w_full().px(22.0).pb(8.0).child(

@@ -836,6 +836,7 @@ impl State {
                             if let Some(line) = r.get("quality").and_then(quality_line) {
                                 q.quality = Some(line)
                             }
+                            self.notify_task_finished("conversion");
                         }
                         None => {
                             if q.error.is_none() {

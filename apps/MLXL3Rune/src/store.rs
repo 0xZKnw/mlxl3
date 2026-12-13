@@ -179,6 +179,9 @@ impl Message {
             extra: Map::new(),
         }
     }
+    pub fn is_plan(&self) -> bool {
+        self.user() && self.extra.get("trellisPlan").and_then(Value::as_bool) == Some(true)
+    }
     pub fn user(&self) -> bool {
         self.role == "user"
     }
@@ -381,6 +384,7 @@ const MAX_LIBRARY_BYTES: usize = 16 * 1024 * 1024;
 /// A saved draft (`ConversationDraft`): the conversation, its text and its attachments.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draft {
+    pub plan: bool,
     pub conversation: String,
     pub text: String,
     pub attachments: Vec<crate::attachment::ChatAttachment>,
@@ -395,14 +399,22 @@ impl Draft {
             .map(crate::attachment::ChatAttachment::from_json)
             .collect::<Option<Vec<_>>>()?;
         Some(Draft {
+            plan: v
+                .get("trellisPlan")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             conversation: v.get("conversationID")?.as_str()?.into(),
             text: v.get("text")?.as_str()?.into(),
             attachments,
         })
     }
     pub fn to_json(&self) -> Value {
-        serde_json::json!({"conversationID": self.conversation, "text": self.text,
-            "attachments": self.attachments.iter().map(crate::attachment::ChatAttachment::to_json).collect::<Vec<_>>()})
+        let mut v = serde_json::json!({"conversationID": self.conversation, "text": self.text,
+            "attachments": self.attachments.iter().map(crate::attachment::ChatAttachment::to_json).collect::<Vec<_>>()});
+        if self.plan {
+            v["trellisPlan"] = true.into();
+        }
+        v
     }
     /// `ConversationDraft.valid`.
     pub fn valid(&self) -> bool {

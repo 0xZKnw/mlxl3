@@ -14,6 +14,8 @@ enum Target {
     Document(String, Option<std::ops::Range<usize>>),
     Memory(String),
     Model(String),
+    Activity,
+    Compare,
     Settings,
     Models,
     Lab,
@@ -140,6 +142,14 @@ fn matches(s: &State) -> Vec<Hit> {
         (l("Décision", "Decision"), Target::Decision),
         (l("Serveur local", "Local server"), Target::Server),
         (l("Serveurs MCP", "MCP servers"), Target::Mcp),
+        (
+            l("Comparer deux modèles", "Compare two models"),
+            Target::Compare,
+        ),
+        (
+            l("Activité et diagnostic", "Activity and diagnostics"),
+            Target::Activity,
+        ),
         (l("Générer une image", "Generate an image"), Target::Image),
     ] {
         if matches!(action, Target::Image) && !s.image.supported {
@@ -267,7 +277,8 @@ impl Target {
             Self::New => icon::NEW,
             Self::Models | Self::Model(_) => icon::MODELS,
             Self::Settings => icon::SETTINGS,
-            Self::Lab => icon::DIAL,
+            Self::Compare => icon::DIAL,
+            Self::Activity | Self::Lab => icon::DIAL,
             Self::Mcp => icon::TOOLS,
             Self::Projects | Self::Project(_) => icon::FOLDER,
             Self::Decision => icon::DECISION,
@@ -280,6 +291,9 @@ impl Target {
     }
 
     fn open(&self, s: &mut State, tx: &mut Tx) {
+        if matches!(self, Self::Activity) {
+            return crate::activity::open(s);
+        }
         if blocked(s) {
             return;
         }
@@ -343,6 +357,11 @@ impl Target {
             Self::Image => s.open_images(),
             Self::Settings => s.page = Page::Settings,
             Self::Models => s.open_models(),
+            Self::Compare => {
+                s.lab_select(crate::lab_view::LabPage::Compare);
+                s.lab_open();
+            }
+            Self::Activity => unreachable!(),
             Self::Lab => s.lab_open(),
             Self::Mcp => s.mcp_open(),
         }
@@ -397,7 +416,7 @@ pub fn results(s: &State, p: &Palette) -> El {
                 .h(height)
                 .px(9.)
                 .center_y()
-                .disabled(blocked(s))
+                .disabled(blocked(s) && !matches!(target, Target::Activity))
                 .checked(at == i)
                 .gap(10.)
                 .child(glyph(

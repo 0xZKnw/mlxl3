@@ -193,6 +193,8 @@ pub struct Live {
 
 pub struct Compare {
     pub runs: Vec<Run>,
+    /// User judgement for this pair only.
+    preference: Option<usize>,
     pub running: bool,
     pub prompt: String,
     pub budget: i64,
@@ -219,6 +221,7 @@ impl Default for Compare {
     fn default() -> Self {
         Compare {
             runs: vec![],
+            preference: None,
             running: false,
             prompt: String::new(),
             budget: 0,
@@ -502,6 +505,7 @@ impl State {
         }
         self.eject();
         let c = &mut self.lab.compare;
+        c.preference = None;
         c.prompt = prompt;
         c.budget = budget;
         c.runs = vec![
@@ -592,8 +596,14 @@ impl State {
             }
             c.running = false;
             c.live = None;
+            let completed = !c.cancelled
+                && c.runs.len() == 2
+                && c.runs.iter().all(|r| r.phase == RunPhase::Complete);
             if std::mem::take(&mut c.leave_after) {
                 self.lab_close()
+            }
+            if completed {
+                self.notify_task_finished("comparison");
             }
             if std::mem::take(&mut self.hub_link_waits_for_lab) {
                 self.open_models_hub()
@@ -1575,9 +1585,15 @@ fn reading(
         .min_w(0.0)
         .gap(3.0)
         .label(title.to_string())
-        .child(text(title).font(style(12.0, 500.0)).color(p.secondary()))
+        .child(
+            text(title)
+                .font(style(12.0, 500.0))
+                .color(p.secondary())
+                .wrap(),
+        )
         .child(
             text(value.clone().unwrap_or_else(|| "—".into()))
+                .wrap()
                 .font(style(17.0, 600.0))
                 .color(if value.is_none() {
                     p.secondary()
@@ -1589,6 +1605,27 @@ fn reading(
         c = c.help(h)
     }
     c
+}
+
+fn measured_memory(stats: Option<&Value>) -> Option<(&'static str, String)> {
+    let m = stats?.get("memory")?;
+    for (field, label) in [
+        ("process_footprint_bytes", l("RAM moteur", "Engine RAM")),
+        ("mlx_peak_bytes", l("Pic MLX", "MLX peak")),
+        (
+            "native_metal_allocated_bytes",
+            l("Metal alloué", "Metal allocated"),
+        ),
+    ] {
+        if let Some(value) = m
+            .get(field)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.)
+        {
+            return Some((label, format!("{:.2} GiB", value / 1_073_741_824.)));
+        }
+    }
+    None
 }
 
 fn answer(s: &State, i: usize, run: &Run, title: &str, p: &Palette) -> El {
@@ -1677,16 +1714,48 @@ fn answer(s: &State, i: usize, run: &Run, title: &str, p: &Palette) -> El {
                         "Generated tokens reported by the engine, including thinking.",
                     )),
                     p,
-                ))
-                .child(reading(
-                    l("Raison de fin", "Stop reason"),
-                    stop_reason(run.stop_reason).map(str::to_string),
-                    p.ink,
-                    None,
-                    p,
                 )),
         )
+        .child(reading(
+            l("Raison de fin", "Stop reason"),
+            stop_reason(run.stop_reason).map(str::to_string),
+            p.ink,
+            None,
+            p,
+        ))
         .child(el().w_full().h(0.5).fill(p.edge()));
+    if let Some((name, amount)) = measured_memory(run.stats.as_ref()) {
+        v = v.child(reading(name, Some(amount), p.ink, None, p));
+    }
+    if !s.lab.compare.running
+        && s.lab.compare.runs.len() == 2
+        && s.lab
+            .compare
+            .runs
+            .iter()
+            .all(|r| r.phase == RunPhase::Complete && !r.answer.trim().is_empty())
+    {
+        let on = s.lab.compare.preference == Some(i);
+        v = v.child(
+            button(
+                &format!("lab-prefer-{i}"),
+                if on {
+                    l("Réponse préférée", "Preferred response")
+                } else {
+                    l("Je préfère cette réponse", "Prefer this response")
+                },
+                on.then_some(crate::view::icon::CHECK),
+                if on { Look::Primary } else { Look::Secondary },
+                28.,
+                false,
+                p,
+            )
+            .on_press(move |s: &mut State| {
+                let choice = &mut s.lab.compare.preference;
+                *choice = (*choice != Some(i)).then_some(i)
+            }),
+        );
+    }
     if !run.answer.is_empty() {
         v = v.child(crate::view::markdown_block(
             &run.answer,

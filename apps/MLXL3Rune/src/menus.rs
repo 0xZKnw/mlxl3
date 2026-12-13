@@ -12,6 +12,7 @@ use crate::{EngineState, Page, State};
 /// conversation that replaced it when it was the last one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Deleted {
+    pub plan: bool,
     pub conversation: Conversation,
     pub text: String,
     pub attachments: Vec<crate::attachment::ChatAttachment>,
@@ -91,6 +92,9 @@ impl State {
                 .drafts
                 .insert(restored.id.clone(), deleted.attachments);
         }
+        if deleted.plan {
+            self.attach.plans.insert(restored.id.clone());
+        }
         if !deleted.text.is_empty() {
             self.attach.texts.insert(restored.id.clone(), deleted.text);
         }
@@ -99,6 +103,7 @@ impl State {
         self.select(id);
         if discard && let Some(r) = &deleted.replacement {
             self.ws.conversations.retain(|c| &c.id != r);
+            self.attach.plans.remove(r);
             self.attach.texts.remove(r);
             self.clear_attachment_draft(r);
         }

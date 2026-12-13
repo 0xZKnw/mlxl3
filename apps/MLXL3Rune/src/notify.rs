@@ -58,15 +58,44 @@ impl Client {
                 });
             }),
             deliver: Arc::new(|request_id| {
-                let n = rune_notify::Notification::new(
-                    format!("generation-{request_id}"),
-                    l("Réponse terminée", "Response complete"),
-                )
-                .body(l(
-                    "Trellis a terminé de générer sa réponse.",
-                    "Trellis has finished generating its response.",
-                ))
-                .sound(true);
+                let (title, body) = if request_id.starts_with("image-") {
+                    (
+                        l("Image terminée", "Image ready"),
+                        l("La génération est terminée.", "Generation finished."),
+                    )
+                } else if request_id.starts_with("conversion-") {
+                    (
+                        l("Conversion terminée", "Conversion complete"),
+                        l("Les fichiers ont été vérifiés.", "Files verified."),
+                    )
+                } else if request_id.starts_with("comparison-") {
+                    (
+                        l("Comparaison terminée", "Comparison complete"),
+                        l(
+                            "Les deux réponses sont dans le Lab.",
+                            "Both responses are in the Lab.",
+                        ),
+                    )
+                } else if request_id.starts_with("download-") {
+                    (
+                        l("Téléchargement terminé", "Download complete"),
+                        l(
+                            "Un modèle a rejoint la bibliothèque.",
+                            "A model was added to the library.",
+                        ),
+                    )
+                } else {
+                    (
+                        l("Réponse terminée", "Response complete"),
+                        l(
+                            "Trellis a terminé de générer sa réponse.",
+                            "Trellis has finished generating its response.",
+                        ),
+                    )
+                };
+                let n = rune_notify::Notification::new(format!("generation-{request_id}"), title)
+                    .body(body)
+                    .sound(true);
                 if rune_notify::post(&n) {
                     Ok(())
                 } else {
@@ -154,6 +183,12 @@ impl State {
                 }
             }
             Msg::Delivery(e) => self.notifications.status = Some(e),
+        }
+    }
+
+    pub fn notify_task_finished(&mut self, kind: &'static str) {
+        if self.prefs.notify {
+            self.notify_generation_finished(&format!("{kind}-{}", crate::store::uuid()), false)
         }
     }
 

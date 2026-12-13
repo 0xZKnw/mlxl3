@@ -1402,6 +1402,7 @@ impl State {
                 let now = self.clock;
                 self.lib.progress.update(total, total, now, None);
                 self.lib.status = DownloadStatus::Complete;
+                self.notify_task_finished("download");
                 self.lib.message = Some(if is_decision_folder(&model.path) {
                     ls(
                         format!("{} ajouté. Chargez-le dans le mode Décision.", model.name),

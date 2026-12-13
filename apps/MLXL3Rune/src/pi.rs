@@ -1571,6 +1571,7 @@ impl State {
             self.ws.system_prompt.clone(),
             self.memory_block(&a.conversation),
             self.project_instructions(&a.conversation),
+            self.plan_instruction(a),
         ]
         .into_iter()
         .filter(|x| !x.trim().is_empty())
@@ -1599,12 +1600,12 @@ impl State {
                 crate::store::atomic_write(&instructions_file, instructions.as_bytes())
                     .map_err(|e| e.to_string())?
             }
-            let extensions = if configuration.images {
+            let extensions = if configuration.images && !self.planning(a) {
                 vec![crate::pi_screenshot::install(&agent_dir).map_err(|e| e.to_string())?]
             } else {
                 vec![]
             };
-            let arguments = arguments(
+            let mut arguments = arguments(
                 &agent_dir,
                 &sessions,
                 &a.conversation.to_lowercase(),
@@ -1614,6 +1615,11 @@ impl State {
                     .as_deref(),
                 &extensions,
             );
+            if self.planning(a) {
+                arguments.extend(
+                    ["--no-tools", "--no-extensions", "--no-skills", "--no-mcp"].map(String::from),
+                );
+            }
             self.pi.next_process += 1;
             let inbox = self.inbox.clone().ok_or_else(not_ready)?;
             let process = Process::start(
