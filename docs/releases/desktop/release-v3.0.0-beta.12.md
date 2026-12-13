@@ -32,10 +32,13 @@ Source [`60826209358d2a36b97d93a57fad76d1e789d202`](https://github.com/0xZKnw/ml
 - [MLXL3-Desktop-v3.0.0-beta.12-b131-Apple-Silicon.dmg](https://github.com/0xZKnw/mlxl3/releases/download/v3.0.0-beta.12/MLXL3-Desktop-v3.0.0-beta.12-b131-Apple-Silicon.dmg) · 164,449,378 bytes · SHA-256 `2e010acc048d575703265748d389b87a3f6dbf6589aab6e031d17b8901a12fbc`.
 - [MLXL3-Desktop-v3.0.0-beta.12-b131-Apple-Silicon.dmg.sha256](https://github.com/0xZKnw/mlxl3/releases/download/v3.0.0-beta.12/MLXL3-Desktop-v3.0.0-beta.12-b131-Apple-Silicon.dmg.sha256) · 118 bytes · SHA-256 `bed227aa43b65c065dd7b4af3a86144c6ce8c677f404e3e8c8e4c70cc118007f`.
 - Bundled `MLXL3Studio` · 59,712,112 bytes · SHA-256 `0dc6154d982b54b27e6a338b1b0733262c853887d0a2865bfa9fd0f2e2fdffb9`.
-- The Windows release workflow builds the matching x64 installer after publication.
+- [MLXL3-Desktop-v3.0.0-beta.12-Windows-x64-setup.exe.sha256](https://github.com/0xZKnw/mlxl3/releases/download/v3.0.0-beta.12/MLXL3-Desktop-v3.0.0-beta.12-Windows-x64-setup.exe.sha256) · 116 bytes · SHA-256 `3dc2c7746ce3f1fb7923ab8de8882e7910536e63d8ffd32827c2bac57b4530b1`.
+- [MLXL3-Desktop-v3.0.0-beta.12-Windows-x64-setup.exe](https://github.com/0xZKnw/mlxl3/releases/download/v3.0.0-beta.12/MLXL3-Desktop-v3.0.0-beta.12-Windows-x64-setup.exe) · 26,016,548 bytes · SHA-256 `47076e03a10414a9b9e3fc6e7810f0b65bfd20ec72595d9e9ae10144416507bf`.
 
 ## Verification and limits
 
+- All four public downloads matched the sizes and SHA-256 digests reported by GitHub. Both checksum files verified the corresponding installers. The downloaded DMG also passed hdiutil verification.
+- The [Windows release workflow](https://github.com/0xZKnw/mlxl3/actions/runs/49114650350) passed on the tagged commit. It ran 55 worker tests with a simulated backend, 96 UI tests, 136 Rust tests on Linux and 134 Rust tests on Windows. The installer was built and uploaded. Installation on a physical Windows PC and GPU inference remain unverified.
 - The local Rune suite passed 359 tests with 31 opt-in cases skipped. Rustfmt, type checking, strict Clippy and the release build passed. Three bounded Kani harnesses checked 296 assertions and reached 26 coverage goals at unwind bounds 4 and 12. They cover selected workspace, layout, memory and model-control calculations.
 - With bundled pi 1.8.0 and a local test endpoint, an Agent → Plan → Agent session exposed 7 → 0 → 7 tools for text and 8 → 0 → 8 with screenshot support. These checks used simulated model responses.
 - Keyboard search located the target in 5,000 synthetic messages and preserved the draft. The interface was reviewed at three window sizes. Rune's virtual desktop verified palette handoff. Six captures of long conversations, project documents and streaming matched Beta 11. No inference speedup is claimed.
