@@ -3,10 +3,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/0xZKnw/trellis/releases/latest"><img alt="Stable release" src="https://img.shields.io/github/v/release/0xZKnw/trellis?label=stable&amp;style=flat&amp;labelColor=302f2e&amp;color=ac531c"></a>
-  <a href="https://github.com/0xZKnw/trellis/releases"><img alt="All downloads" src="https://img.shields.io/github/downloads/0xZKnw/trellis/total?label=downloads&amp;style=flat&amp;labelColor=302f2e&amp;color=55534f"></a>
-  <a href="https://discord.gg/9hU46NVNnY"><img alt="Join Discord" src="https://img.shields.io/badge/Discord-5865f2?logo=discord&amp;logoColor=white"></a>
-  <a href="https://t.me/mlxl3"><img alt="Follow on Telegram" src="https://img.shields.io/badge/Telegram-137db8?logo=telegram&amp;logoColor=white"></a>
+  <a href="https://github.com/0xZKnw/trellis/releases/latest"><img height="18" alt="Stable release" src="https://img.shields.io/github/v/release/0xZKnw/trellis?label=stable&amp;style=flat&amp;labelColor=302f2e&amp;color=ac531c"></a>
+  <a href="https://github.com/0xZKnw/trellis/releases"><img height="18" alt="All downloads" src="https://img.shields.io/github/downloads/0xZKnw/trellis/total?label=downloads&amp;style=flat&amp;labelColor=302f2e&amp;color=55534f"></a>
+  <a href="https://discord.gg/9hU46NVNnY"><img height="18" alt="Join Discord" src="https://img.shields.io/badge/Discord-5865f2?logo=discord&amp;logoColor=white"></a>
+  <a href="https://t.me/mlxl3"><img height="18" alt="Follow on Telegram" src="https://img.shields.io/badge/Telegram-137db8?logo=telegram&amp;logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -15,8 +15,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/0xZKnw/homebrew-mlxl3#install"><img alt="Install with Homebrew" src="docs/desktop/assets/homebrew.svg" width="196"></a>&nbsp;
-  <a href="https://github.com/0xZKnw/trellis/releases"><img alt="Downloads" src="docs/desktop/assets/downloads.svg" width="136"></a>
+  <a href="https://github.com/0xZKnw/homebrew-mlxl3#install"><img alt="Install with Homebrew" src="docs/desktop/assets/homebrew.svg" width="184"></a>&nbsp;
+  <a href="https://github.com/0xZKnw/trellis/releases"><img alt="Downloads" src="docs/desktop/assets/downloads.svg" width="128"></a>
 </p>
 
 <p align="center">
