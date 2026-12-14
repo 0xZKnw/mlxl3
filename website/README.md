@@ -4,7 +4,7 @@ The English landing page uses the Graphite ASCII style from Trellis Desktop. The
 
 ## Preview and checks
 
-From this directory run `python3 -m http.server 4187 --bind 127.0.0.1` and open <http://127.0.0.1:4187/>. Fonts, artwork and scripts are local. The only external request on page load reads public release metadata from GitHub without credentials or a referrer. There is no frontend build step.
+From this directory run `python3 -m http.server 4187 --bind 127.0.0.1` and open <http://127.0.0.1:4187/>. Fonts, artwork and scripts are local. External requests on page load only read public release metadata from GitHub without credentials or a referrer. There is no frontend build step.
 
 Use `bun install --no-save --ignore-scripts` with the existing package lock and `bunx playwright install chromium` if needed. Run `bun run check`, `bun run lint`, `bun run format:check`, `bun run lint:shell`, `bun run format:shell:check` and `bun run test`. CI pins shfmt 3.14.1 and ShellCheck 0.11.0. Set `MLXL3_SCREENSHOTS=test-results` to save the mobile and desktop views. On macOS set `MLXL3_TEST_NATIVE_PLUTIL=1` to exercise the native JSON parser in the disposable installer tests.
 
@@ -18,7 +18,7 @@ The four tour icons and screenshots come from the macOS Rune app at `48c5876de79
 
 ## Release and hosting
 
-The two links start on the GitHub releases page. On each page load, the site checks the 30 most recent release records and selects the newest published Trellis installer by publication date for each platform, including prereleases. The filenames can use either the MLXL3 or Trellis Desktop prefix. The displayed sizes are rounded decimal MB. If the builds differ, each button shows its own version. No version bump is needed when publishing a release. If the API fails, exceeds five seconds, or returns no matching installer, the corresponding link stays on the releases page.
+The two links start on the GitHub releases page. The page uses GitHub’s latest stable release. While stable is MLXL3 2, the buttons show the newest published Trellis beta per platform among the first 30 releases. From Trellis 3 stable onward, a missing installer leaves the GitHub link in place. Homebrew always follows stable. The filenames can use either the MLXL3 or Trellis Desktop prefix. The displayed sizes are rounded decimal MB. If the builds differ, each button shows its own version. No version bump is needed when publishing a release. If the API fails, exceeds five seconds, or returns no matching installer, the corresponding link stays on the releases page.
 
 In the screenshot viewer, use the previous and next buttons or left and right arrows to switch views. When zoomed, focus the image area to scroll with the arrow keys.
 

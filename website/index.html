@@ -33,7 +33,7 @@
       href="assets/SchibstedGrotesk.ttf"
       crossorigin
     />
-    <link rel="stylesheet" href="styles.css?v=7adae4a4d998" />
+    <link rel="stylesheet" href="styles.css?v=6d02979916ad" />
   </head>
   <body>
     <a class="skip" href="#download">Skip to downloads</a>
@@ -130,6 +130,8 @@
             <div class="meta">
               <a href="https://github.com/0xZKnw/mlxl3/releases"
                 >Release notes</a
+              ><span aria-hidden="true">·</span
+              ><a href="#homebrew">Homebrew · Stable</a
               ><span aria-hidden="true">·</span
               ><a href="#requirements">System requirements</a>
             </div>
@@ -339,16 +341,18 @@
             </p>
           </details>
           <details>
-            <summary>Can I install from Terminal?</summary>
-            <p>
-              Use the <a href="#download">Mac download</a> for Trellis. The
-              Terminal installer follows the stable Mac channel and includes the
-              CLI. This can install an earlier app than the Desktop downloads
-              above.
+            <summary>How do I install with Homebrew?</summary>
+            <p id="homebrew">
+              Install the stable Mac app from our
+              <a href="https://github.com/0xZKnw/homebrew-mlxl3">Homebrew tap</a
+              >. For a beta, choose the beta update channel in Desktop or visit
+              <a href="https://github.com/0xZKnw/mlxl3/releases"
+                >GitHub Releases</a
+              >.
             </p>
             <div class="command">
               <code id="install-command"
-                >curl -fsSL https://mlxl3.0xzknw.tech/install.sh | bash</code
+                >brew install --cask 0xzknw/mlxl3/mlxl3-desktop</code
               >
               <button
                 type="button"
@@ -372,6 +376,15 @@
               </button>
             </div>
             <p id="status" role="status"></p>
+            <p>
+              To install the stable app and CLI together without Homebrew, run
+              this in Terminal.
+            </p>
+            <div class="command">
+              <code
+                >curl -fsSL https://mlxl3.0xzknw.tech/install.sh | bash</code
+              >
+            </div>
           </details>
         </div>
       </section>
@@ -412,7 +425,7 @@
         >Open source · GPL-3.0</a
       >
     </footer>
-    <script type="module" src="main.js?v=ca632a4b9087"></script>
+    <script type="module" src="main.js?v=4a4dcedb57e3"></script>
     <script type="module" src="aurora.js?v=477878cde22a"></script>
   </body>
 </html>

@@ -352,7 +352,10 @@ footer,
   margin-top: 1.25rem;
   flex-wrap: wrap;
 }
-.meta a:first-child,
+.meta a[href="#homebrew"] {
+  font-weight: 650;
+}
+.meta a[href="#homebrew"],
 .bar a svg,
 label:has(:checked) svg,
 details[open] summary::after {

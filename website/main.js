@@ -149,7 +149,9 @@ function latestInstaller(data, platform) {
       (latest && date <= latest.date) ||
       !/^Trellis\b/i.test(release.name) ||
       typeof tag !== "string" ||
-      !/^v\d+\.\d+\.\d+(?:-[a-z]+\.\d+)?$/i.test(tag) ||
+      !(release.prerelease === true
+        ? /^v\d+\.\d+\.\d+-beta\.[1-9]\d*$/.test(tag)
+        : release.prerelease === false && /^v\d+\.\d+\.\d+$/.test(tag)) ||
       !Array.isArray(release.assets)
     )
       continue;
@@ -188,16 +190,31 @@ async function updateDownloads() {
   const controller = new window.AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 5000);
   try {
-    const response = await window.fetch(
-      "https://api.github.com/repos/0xZKnw/mlxl3/releases?per_page=30",
-      {
-        signal: controller.signal,
-        referrerPolicy: "no-referrer",
-        credentials: "omit",
-      },
-    );
+    const api = "https://api.github.com/repos/0xZKnw/mlxl3/releases";
+    const options = /** @type {RequestInit} */ ({
+      signal: controller.signal,
+      referrerPolicy: "no-referrer",
+      credentials: "omit",
+    });
+    const response = await window.fetch(api + "/latest", options);
     if (!response.ok) return;
-    const data = await response.json();
+    const stable = await response.json();
+    if (
+      stable?.draft !== false ||
+      stable.prerelease !== false ||
+      typeof stable.tag_name !== "string"
+    )
+      return;
+    // Until Trellis ships its first stable build, the stable DMG is still MLXL3 2.
+    // Once v3 ships, a missing installer must never send someone back to a beta.
+    let data = [stable];
+    if (/^v2\.\d+\.\d+$/.test(stable.tag_name)) {
+      const previews = await window.fetch(api + "?per_page=30", options);
+      if (!previews.ok) return;
+      const list = await previews.json();
+      if (!Array.isArray(list)) return;
+      data = list.filter((release) => release?.prerelease === true);
+    }
     const mac = latestInstaller(data, "mac");
     const windows = latestInstaller(data, "windows");
     const shared = mac && mac.tag === windows?.tag;
