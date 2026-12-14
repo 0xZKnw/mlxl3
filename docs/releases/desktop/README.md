@@ -4,6 +4,7 @@
 
 These reports are historical: check their dates, revisions, and limitations before drawing conclusions.
 
+- [Trellis Desktop 3.0.0 Beta 16](release-v3.0.0-beta.16.md)
 - [Trellis Desktop 3.0.0 Beta 15](release-v3.0.0-beta.15.md)
 - [Trellis Desktop 3.0.0 Beta 14](release-v3.0.0-beta.14.md)
 - [Trellis Desktop 3.0.0 Beta 13](release-v3.0.0-beta.13.md)
