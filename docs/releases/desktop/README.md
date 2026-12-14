@@ -2,7 +2,7 @@
 
 [Documentation](../../README.md)
 
-[Preparing Trellis Desktop 3.0.0 · build 136](release-v3.0.0.md) · [Check the current stable release](https://github.com/0xZKnw/trellis/releases/latest)
+[Trellis Desktop 3.0.0 · build 136](release-v3.0.0.md) · [Download 3.0.0](https://github.com/0xZKnw/trellis/releases/tag/v3.0.0)
 
 ## Previous releases
 
