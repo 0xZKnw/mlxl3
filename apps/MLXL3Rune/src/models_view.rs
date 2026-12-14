@@ -1346,8 +1346,12 @@ fn details(s: &State, detail: &models::HubDetails, p: &Palette) -> El {
                     .color(p.quiet()),
             );
     }
-    let blocked =
-        lib.selected_variant().is_none() || lib.downloading.is_some() || lib.loading_detail;
+    let blocked = lib
+        .selected_variant()
+        // Recheck disk space on click, even when the last estimate was too low.
+        .is_none_or(|v| v.refusal(None).is_some())
+        || lib.downloading.is_some()
+        || lib.loading_detail;
     out = out.child(
         card(p, 14.0).child(
             row()
@@ -1359,7 +1363,15 @@ fn details(s: &State, detail: &models::HubDetails, p: &Palette) -> El {
                 .child(
                     button(
                         "hub-download",
-                        l("Télécharger", "Download"),
+                        if !blocked
+                            && lib
+                                .selected_variant()
+                                .is_some_and(|v| v.refusal(lib.free_disk).is_some())
+                        {
+                            l("Réessayer", "Retry")
+                        } else {
+                            l("Télécharger", "Download")
+                        },
                         Some(icon::LINE_TO),
                         Look::Primary,
                         36.0,
@@ -1371,7 +1383,42 @@ fn details(s: &State, detail: &models::HubDetails, p: &Palette) -> El {
         ),
     );
     if let Some(v) = lib.selected_variant() {
-        if v.preview.as_ref().and_then(|p| p.model_type.as_deref()) == Some("qwen4_exp") {
+        if let Some(reason) = v.refusal(lib.free_disk) {
+            out = out.child(notice(Notice::Warning, reason, p));
+        }
+        let plan = models::advice(v.size_bytes, v.preview.as_ref(), lib.advice_context);
+        let flash = v.preview.as_ref().and_then(|p| p.model_type.as_deref()) == Some("qwen4_exp");
+        let mut checks = vec![];
+        if let Some(free) = lib.free_disk {
+            let bytes = models::byte_count(free.min(i64::MAX as u64) as i64);
+            checks.push(ls(
+                format!("{bytes} libres sur le disque"),
+                format!("{bytes} free on disk"),
+            ));
+        }
+        if !flash && plan.weights > 0 {
+            let bytes = models::byte_count(plan.weights);
+            checks.push(if plan.cache.is_some() {
+                ls(
+                    format!("Poids et cache estimés à {bytes}"),
+                    format!("Estimated weights and cache {bytes}"),
+                )
+            } else {
+                ls(
+                    format!("Poids seuls {bytes} · cache inconnu"),
+                    format!("Weights only {bytes} · cache unknown"),
+                )
+            });
+        }
+        if !checks.is_empty() {
+            out = out.child(
+                text(checks.join("  ·  "))
+                    .font(style(12., 400.))
+                    .color(p.secondary())
+                    .wrap(),
+            );
+        }
+        if flash {
             out = out.child(text(l(
                 "Flash Next utilise le streaming SSD : la taille du téléchargement n’est pas la RAM requise. Le moteur charge les experts à la demande dans un cache borné ; l’empreinte dépend du contexte et de la mémoire disponible.",
                 "Flash Next uses SSD streaming: download size is not the required RAM. The engine loads experts on demand into a bounded cache; memory use depends on context and available memory.")).font(style(12.0, 400.0)).color(p.secondary()).wrap());
@@ -1467,7 +1514,10 @@ fn advice(s: &State, size: i64, preview: Option<&models::HubModelPreview>, p: &P
     let fit = models::fit(a.weights, models::physical_memory());
     let font = style(10.0, 400.0);
     let (mark, support) = match preview {
-        Some(v) if v.architecture_supported => (icon::PASS, l("prise en charge", "supported")),
+        Some(v) if v.architecture_supported => (
+            icon::PASS,
+            l("architecture reconnue", "recognized architecture"),
+        ),
         Some(_) => (icon::WARNING, l("non prise en charge", "unsupported")),
         None => (icon::INFO, l("à vérifier", "check support")),
     };
@@ -1940,6 +1990,57 @@ fn storage(s: &State, p: &Palette, column: f32) -> El {
     }
     if let Some(inv) = &st.inventory {
         page = page.child(summary(inv, p));
+        let duplicates = inv.possible_duplicates(&s.models);
+        let partial = inv
+            .items
+            .iter()
+            .filter(|i| i.kind == Kind::PartialDownload)
+            .count();
+        if partial > 0 || !duplicates.is_empty() || !inv.unregistered.is_empty() {
+            let mut review = col().w_full().gap(8.).child(section_title(
+                l("À vérifier", "Review storage"),
+                None,
+                p,
+            ));
+            let detail = |s: String| text(s).font(style(12., 400.)).color(p.secondary()).wrap();
+            if partial > 0 {
+                review=review.child(detail(ls(format!("Téléchargements interrompus ({partial}). Reprenez-les dans Activité ou supprimez les fichiers partiels ci-dessous."),format!("Interrupted downloads ({partial}). Resume in Activity or remove partial files below."))));
+            }
+            for pair in duplicates {
+                review = review.child(detail(ls(
+                    format!("Doublon possible · {pair}"),
+                    format!("Possible duplicate · {pair}"),
+                )));
+            }
+            for (i, path) in inv.unregistered.iter().enumerate() {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let folder = path.to_string_lossy().to_string();
+                review = review.child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(8.)
+                        .child(
+                            detail(ls(
+                                format!("Dossier hors bibliothèque · {name}"),
+                                format!("Folder outside library · {name}"),
+                            ))
+                            .grow(1.)
+                            .shrink(),
+                        )
+                        .child(
+                            crate::settings::button(
+                                &format!("orphan-{i}"),
+                                l("Voir dans le Finder", "Show in Finder"),
+                                None,
+                                p,
+                            )
+                            .on_press(move |_: &mut State| crate::macos::reveal_selecting(&folder)),
+                        ),
+                );
+            }
+            page = page.child(card(p, 14.).child(review));
+        }
         if inv.items.is_empty() {
             page = page.child(card(p, 0.0).child(empty_state(
                 icon::DRIVE,

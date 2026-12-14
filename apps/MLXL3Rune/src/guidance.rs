@@ -198,6 +198,41 @@ fn desktop_limits() {
     kani::cover!(ok.is_some() && used == max);
 }
 
+/// Match pi's reserved response budget, with advance warning at 75% even on long contexts.
+pub fn summary_due(used: i64, limit: u64) -> bool {
+    if used <= 0 || limit == 0 {
+        return false;
+    }
+    let reserve = (limit / 4).clamp(2048, 16384).min(limit / 2);
+    used as u64 >= (limit - limit / 4).min(limit - reserve)
+}
+
+pub fn insufficient_space(size: i64, retained: i64, free: u64) -> bool {
+    size > 0 && (size - retained.clamp(0, size)) as u64 > free
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn preflight_bounds() {
+    let (size, kept, free, limit): (i64, i64, u64, u64) = kani::any();
+    let remaining = (size as i128 - (kept as i128).max(0)).max(0);
+    assert_eq!(
+        insufficient_space(size, kept, free),
+        remaining > free as i128
+    );
+    let due = summary_due(size, limit);
+    if size <= 0 || limit == 0 {
+        assert!(!due)
+    } else if size as u64 >= limit {
+        assert!(due)
+    } else if (size as u128) * 2 < limit as u128 {
+        assert!(!due)
+    }
+    kani::cover!(due && limit == 8192 && size == 6144);
+    kani::cover!(remaining == free as i128 && kept > 0 && size > kept);
+    kani::cover!(insufficient_space(size, kept, free));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

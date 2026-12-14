@@ -88,6 +88,29 @@ pub struct HubVariant {
     pub preview: Option<HubModelPreview>,
 }
 
+fn disk_shortage() -> &'static str {
+    l(
+        "Espace disque insuffisant. Libérez de la place dans Stockage puis réessayez.",
+        "Not enough disk space. Free space in Storage and retry.",
+    )
+}
+impl HubVariant {
+    pub fn refusal(&self, free: Option<u64>) -> Option<&'static str> {
+        if self.preview.as_ref().is_some_and(|p| {
+            !p.architecture_supported
+                && p.model_type.is_some()
+                && p.model_type.as_deref() != Some("qwen4_exp")
+        }) {
+            return Some(l(
+                "Architecture non prise en charge par ce moteur. Choisissez une autre famille.",
+                "This engine does not support this architecture. Choose another family.",
+            ));
+        }
+        free.filter(|n| crate::guidance::insufficient_space(self.size_bytes, 0, *n))
+            .map(|_| disk_shortage())
+    }
+}
+
 /// `HubDetails`.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct HubDetails {
@@ -622,6 +645,7 @@ pub struct Library {
     pub downloads_open: bool,
     pub advice_open: bool,
     pub advice_context: u64,
+    pub free_disk: Option<u64>,
     result_limit: usize,
     cache_at: f64,
     search_cache: HashMap<String, Vec<HubModel>>,
@@ -663,6 +687,7 @@ impl Default for Library {
             downloads_open: false,
             advice_open: false,
             advice_context: 4096,
+            free_disk: None,
             result_limit: 60,
             cache_at: 0.0,
             search_cache: HashMap::new(),
@@ -1032,6 +1057,7 @@ impl State {
         self.lib.variant_id = preferred
             .or_else(|| value.variants.first().map(|v| v.id.clone()))
             .unwrap_or_default();
+        self.lib.free_disk = crate::storage::free_disk();
         self.lib.detail = Some(value);
         self.lib.loading_detail = false;
     }
@@ -1070,6 +1096,11 @@ impl State {
         ) else {
             return;
         };
+        self.lib.free_disk = crate::storage::free_disk();
+        if let Some(reason) = variant.refusal(self.lib.free_disk) {
+            self.lib.error = Some(reason.into());
+            return;
+        }
         let args = vec![
             "hub".into(),
             "download".into(),
@@ -1087,6 +1118,12 @@ impl State {
         let Some(job) = self.lib.pending.iter().find(|j| j.id == id).cloned() else {
             return;
         };
+        if crate::storage::free_disk().is_some_and(|free| {
+            crate::guidance::insufficient_space(job.size_bytes, job.retained_bytes, free)
+        }) {
+            self.lib.error = Some(disk_shortage().into());
+            return;
+        }
         self.start_download(
             &job.repo,
             job.size_bytes,
@@ -1366,7 +1403,8 @@ impl State {
                 };
                 match result {
                     Ok(_) => {
-                        self.ws.model = Some(name.clone());
+                        self.switch_sampling_model(Some(name.clone()));
+                        let name = self.model_label(&name);
                         self.lib.install = Install::Succeeded(ls(
                             format!("{name} est prêt."),
                             format!("{name} is ready."),
@@ -2325,4 +2363,28 @@ mod flow_tests {
         s.close_models();
         assert_eq!(s.page, Page::Agent);
     }
+}
+
+#[test]
+fn preflight_rejects_known_mismatches_and_checks_the_remaining_download() {
+    let mut v = HubVariant {
+        id: String::new(),
+        label: String::new(),
+        size_bytes: 100,
+        preview: None,
+    };
+    assert!(v.refusal(None).is_none());
+    assert!(v.refusal(Some(100)).is_none());
+    assert!(v.refusal(Some(99)).is_some());
+    assert!(!crate::guidance::insufficient_space(100, 30, 70));
+    assert!(crate::guidance::insufficient_space(100, -1, 99));
+    v.preview = Some(
+        serde_json::from_value(
+            serde_json::json!({"model_type":"unknown","architecture_supported":false}),
+        )
+        .unwrap(),
+    );
+    assert!(v.refusal(Some(101)).is_some());
+    v.preview.as_mut().unwrap().architecture_supported = true;
+    assert_eq!(v.refusal(Some(101)), None);
 }

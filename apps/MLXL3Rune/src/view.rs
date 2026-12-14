@@ -4614,6 +4614,77 @@ fn workspace(s: &State, p: &Palette, compact: bool, texture: bool) -> El {
         .min_h(0.0)
         .child(layer(toolbar(s, p, compact)))
         .child(el().w_full().h(1.0).fill(p.edge()));
+    if s.page == Page::Agent
+        && let Some(handoff) = s.context_action()
+    {
+        let (detail, action) = if handoff {
+            (
+                l(
+                    "Le résumé sera copié dans un nouveau brouillon. L’original reste ici.",
+                    "The summary will open in a new draft. The original stays here.",
+                ),
+                l("Repartir du résumé", "Use summary"),
+            )
+        } else {
+            (
+                l(
+                    "Contexte bientôt plein. Préparez un résumé des décisions et des prochaines étapes en mode Plan.",
+                    "Context almost full. Prepare a summary of decisions and next steps in Plan mode.",
+                ),
+                l("Préparer le résumé", "Prepare summary"),
+            )
+        };
+        w = w.child(
+            row()
+                .w_full()
+                .px(16.)
+                .py(6.)
+                .gap(10.)
+                .center_y()
+                .child(
+                    text(detail)
+                        .font(style(12., 400.))
+                        .color(p.secondary())
+                        .wrap()
+                        .grow(1.)
+                        .shrink(),
+                )
+                .child(
+                    crate::settings::button("context-summary", action, None, p)
+                        .on_press(State::prepare_summary),
+                ),
+        );
+    }
+    if s.page == Page::Agent
+        && let EngineState::Failed(e) = &s.engine
+    {
+        let (_, hint) = crate::activity::diagnosis(e);
+        w = w.child(
+            row()
+                .w_full()
+                .px(16.)
+                .py(6.)
+                .gap(10.)
+                .center_y()
+                .child(
+                    text(hint)
+                        .font(style(12., 400.))
+                        .color(p.ink)
+                        .wrap()
+                        .grow(1.)
+                        .shrink(),
+                )
+                .child(
+                    crate::settings::button(
+                        "engine-diagnosis",
+                        l("Diagnostic", "Diagnostics"),
+                        None,
+                        p,
+                    )
+                    .on_press(crate::activity::open),
+                ),
+        );
+    }
     if s.activity.pressure && s.page == Page::Agent && s.ready_info().is_some() {
         w = w.child(
             row()

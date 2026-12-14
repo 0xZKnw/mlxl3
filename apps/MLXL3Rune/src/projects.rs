@@ -320,14 +320,6 @@ impl State {
             "responseSchema".into(),
             json!(p["responseSchema"].as_str().unwrap_or("")),
         );
-        let sp = &mut self.sampling;
-        (
-            sp.temperature,
-            sp.top_k,
-            sp.repetition_penalty,
-            sp.top_p,
-            sp.presence_penalty,
-        ) = (t, k, r, top_p, presence);
         if let Some(name) = p["model"]
             .as_str()
             .filter(|n| self.models.iter().any(|m| m.name == *n))
@@ -345,6 +337,16 @@ impl State {
                 self.load_model();
             }
         }
+        // Explicit project settings take priority over remembered model settings.
+        let sp = &mut self.sampling;
+        (
+            sp.temperature,
+            sp.top_k,
+            sp.repetition_penalty,
+            sp.top_p,
+            sp.presence_penalty,
+        ) = (t, k, r, top_p, presence);
+        self.sync_sampling();
         if self.accel.mtp_enabled {
             self.set_mtp_enabled(false)
         }

@@ -878,3 +878,42 @@ fn beta12_large_project_keyboard_search_finds_the_last_task() {
     ui.update(|s, _| s.select(first));
     assert_eq!(ui.state.draft.text, "Retour au projet");
 }
+
+#[test]
+fn summary_handoff_is_reviewed_and_preserves_history() {
+    let mut ui = window(scene_chat, 820.);
+    ui.update(|s, _| {
+        let model = s.ws.model.clone().unwrap();
+        let c = s.conversation_mut(&s.selected.clone().unwrap()).unwrap();
+        c.messages.last_mut().unwrap().stats = None;
+        c.context_usage = Some(crate::store::ContextUsage {
+            model,
+            used: 29000,
+            limit: 32768,
+        });
+    });
+    ui.frame(0.1);
+    let before = ui.state.ws.conversations.len();
+    assert_eq!(ui.state.context_action(), Some(false));
+    ui.click("context-summary");
+    ui.frame(0.2);
+    assert_eq!(ui.state.draft.text, State::summary_request());
+    assert!(ui.state.plan_selected());
+    assert!(!ui.state.generating());
+    ui.update(|s, _| {
+        s.draft = Default::default();
+        let c = s.conversation_mut(&s.selected.clone().unwrap()).unwrap();
+        let q = c.messages.iter_mut().rev().nth(1).unwrap();
+        q.extra.insert("trellisPlan".into(), true.into());
+        q.extra.insert("summaryRequest".into(), true.into());
+        c.messages.last_mut().unwrap().content = "Confirmed decisions".into();
+    });
+    ui.frame(0.3);
+    assert_eq!(ui.state.context_action(), Some(true));
+    ui.click("context-summary");
+    ui.frame(0.4);
+    assert!(ui.state.selected.is_none());
+    assert!(ui.state.plan_selected());
+    assert_eq!(ui.state.ws.conversations.len(), before);
+    assert_eq!(ui.state.draft.text, "Confirmed decisions");
+}
