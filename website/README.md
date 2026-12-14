@@ -24,4 +24,4 @@ In the screenshot viewer, use the previous and next buttons or left and right ar
 
 The macOS installer recognizes both bundle names and preserves the existing path on upgrade. The Terminal section keeps its stable channel separate from the Trellis downloads.
 
-Deploy only index.html, styles.css, main.js, aurora.js, install.sh, assets/, _headers, _redirects, indexnow.txt, robots.txt and sitemap.xml. The public domain remains mlxl3.0xzknw.tech. GitHub downloads and release metadata use 0xZKnw/trellis. CSS and script URL versions are the first 12 hex digits of their SHA-256 digest.
+Deploy only index.html, styles.css, main.js, aurora.js, install.sh, assets/, _headers, _redirects, indexnow.txt, robots.txt and sitemap.xml. The primary domain is trellis.0xzknw.tech. Keep mlxl3.0xzknw.tech on the same Netlify site as a TLS alias so existing links, including `/install.sh`, redirect to the matching path. GitHub downloads and release metadata use 0xZKnw/trellis. CSS and script URL versions are the first 12 hex digits of their SHA-256 digest.

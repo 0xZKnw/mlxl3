@@ -61,7 +61,7 @@ Inference runs on your machine. Model downloads, update checks, web access and r
 
 Trellis for macOS uses [Rune](apps/MLXL3Rune/README.md), a [Rust engine](native/README.md), Apple MLX and Metal. The [Windows app](apps/MLXL3Windows) uses Tauri. See the [development setup](CONTRIBUTING.md#set-up-a-development-checkout), [packaging instructions](CONTRIBUTING.md#packaging) and [test guide](CONTRIBUTING.md#run-the-checks-relevant-to-your-change).
 
-[Website](https://mlxl3.0xzknw.tech/) · [Documentation](docs/README.md) · [Command line](docs/desktop/cli.md) · [Desktop releases](docs/releases/desktop/README.md) · [Engine releases](docs/releases/engine/README.md)
+[Website](https://trellis.0xzknw.tech/) · [Documentation](docs/README.md) · [Command line](docs/desktop/cli.md) · [Desktop releases](docs/releases/desktop/README.md) · [Engine releases](docs/releases/engine/README.md)
 
 ## Community
 

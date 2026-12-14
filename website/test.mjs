@@ -99,6 +99,37 @@ async function visit(
     await context.close();
   }
 }
+test("Trellis domain serves the installer, metadata and legacy redirects", async () => {
+  const site = "https://trellis.0xzknw.tech/";
+  await visit({ javaScriptEnabled: false }, async (p) => {
+    assert.equal(
+      await p.locator('link[rel="canonical"]').getAttribute("href"),
+      site,
+    );
+    assert.equal(
+      await p.locator('meta[property="og:url"]').getAttribute("content"),
+      site,
+    );
+    assert.equal(
+      await p.locator('meta[property="og:image"]').getAttribute("content"),
+      site + "assets/trellis-steel.png",
+    );
+    assert.equal(
+      await p.locator("code").filter({ hasText: "curl -fsSL" }).textContent(),
+      `curl -fsSL ${site}install.sh | bash`,
+    );
+  });
+  const read = (file) => readFile(new URL(file, root), "utf8");
+  assert.ok(
+    (await read("robots.txt")).includes("Sitemap: " + site + "sitemap.xml"),
+  );
+  assert.ok((await read("sitemap.xml")).includes(`<loc>${site}</loc>`));
+  const redirects = (await read("_redirects")).trim().split(/\r?\n/);
+  for (const host of ["mlxl3.0xzknw.tech", "mlxl3.netlify.app"]) {
+    assert.ok(redirects.includes(`https://${host}/* ${site}:splat 301!`));
+  }
+  assert.ok(!redirects.some((rule) => rule.startsWith(site)));
+});
 test("Trellis, official artwork, beta downloads and layout at 27 viewport and type sizes", async () => {
   await visit({}, async (p) => {
     assert.match(await p.title(), /^Trellis —/);
