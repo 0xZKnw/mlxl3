@@ -627,7 +627,7 @@ pub struct Library {
     pub searching: bool,
     pub loading_detail: bool,
     pub error: Option<String>,
-    /// `linkedRepo`: the repository a `mlxl3://` link opened, shown with a notice.
+    /// `linkedRepo`: the repository a `trellis://` link opened, shown with a notice.
     pub linked_repo: Option<String>,
     /// The details being loaded were asked for by a link.
     pub link_open: bool,
@@ -985,7 +985,7 @@ impl State {
         );
     }
 
-    /// `refuseLink`: why a `mlxl3://` link was refused, on the search page.
+    /// `refuseLink`: why a `trellis://` link was refused, on the search page.
     pub fn hub_refuse_link(&mut self, message: String) {
         let previous = self.lib.detail_op.take().map(|(op, ..)| op);
         self.lib.cancel(previous.as_deref());

@@ -1043,7 +1043,7 @@ function renderDetail() {
   $("detail-readme").innerHTML = codeCards(renderMarkdown(stripFrontMatter(detail.readme) || t("noReadme")));
 }
 
-// mlxl3://models/download?repo=… (Hugging Face "Use this model → Trellis"): opens the repository's
+// trellis://models/download?repo=… (Hugging Face "Use this model → Trellis"): opens the repository's
 // page in Models. Never downloads: the user still checks the variant and clicks Download.
 async function openHubLink(link) {
   hub.linkedRepo = null;

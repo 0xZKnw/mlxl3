@@ -8,7 +8,7 @@ private final class ReleaseNotesProtocol: URLProtocol, @unchecked Sendable {
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
   override func startLoading() {
     let body = """
-      [{"tag_name":"v9.0.0","name":"Test release","body":"## Improvements\\n\\n- **Faster startup** for models.\\n- [Read documentation](https://example.com/docs)\\n\\n## Fixes\\n\\n- Update notes now render correctly.","html_url":"https://github.com/0xZKnw/mlxl3/releases/tag/v9.0.0","draft":false,"prerelease":false,"assets":[{"name":"MLXL3-Desktop-v9.0.0-b99-Apple-Silicon.dmg","size":5,"digest":"sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824","browser_download_url":"https://github.com/0xZKnw/mlxl3/releases/download/v9.0.0/MLXL3-Desktop-v9.0.0-b99-Apple-Silicon.dmg"}]}]
+      [{"tag_name":"v9.0.0","name":"Test release","body":"## Improvements\\n\\n- **Faster startup** for models.\\n- [Read documentation](https://example.com/docs)\\n\\n## Fixes\\n\\n- Update notes now render correctly.","html_url":"https://github.com/0xZKnw/trellis/releases/tag/v9.0.0","draft":false,"prerelease":false,"assets":[{"name":"MLXL3-Desktop-v9.0.0-b99-Apple-Silicon.dmg","size":5,"digest":"sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824","browser_download_url":"https://github.com/0xZKnw/trellis/releases/download/v9.0.0/MLXL3-Desktop-v9.0.0-b99-Apple-Silicon.dmg"}]}]
       """.data(using: .utf8)!
     let response = HTTPURLResponse(
       url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!

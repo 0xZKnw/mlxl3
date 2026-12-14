@@ -1,4 +1,4 @@
-# Contributing to MLXL3
+# Contributing to Trellis
 
 Bug reports, focused fixes, documentation and reproducible measurements are
 welcome. Issues and pull requests can be written in **English or French**.
@@ -6,7 +6,7 @@ Participation follows our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Choose the right place
 
-- [Report a bug](https://github.com/0xZKnw/mlxl3/issues/new/choose), including
+- [Report a bug](https://github.com/0xZKnw/trellis/issues/new/choose), including
   installation, Desktop, Agent, downloads or engine failures.
 - Use the performance form for a speed or memory regression. Include the
   baseline and the workload; an unexplained tokens/s number is hard to compare.
@@ -20,19 +20,19 @@ Desktop and engine versions are independent: include both when relevant.
 
 ## Set up a development checkout
 
-For macOS development, use Apple Silicon, macOS 26.2 or later, Rust 1.89+,
-Swift 6.2+, Python 3.12 and compatible Xcode Command Line Tools. The pinned
+For macOS development, use Apple Silicon, macOS 26.2 or later, Xcode 27,
+Python 3.12 and rustup with the pinned Rune toolchain. The pinned
 release environment uses MLX 0.32.2.
 
 ```sh
-git clone https://github.com/0xZKnw/mlxl3.git
-cd mlxl3
+git clone https://github.com/0xZKnw/trellis.git
+cd trellis
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -e '.[dev]' -c packaging/constraints-macos.txt
-swift build --package-path apps/MLXL3Studio
+(cd apps/MLXL3Rune && cargo build --locked --bin mlxl3-rune-prototype)
 ```
 
-See [Build and verify](README.md#build-and-verify) for engine, converter and DMG
+See [Build from source](README.md#build-from-source) for engine, converter and DMG
 packaging. Do not download large checkpoints just to change documentation or
 work on a CPU-only component. Use existing local models and small, redistributable
 fixtures. Keep credentials, personal conversations and model weights out of commits.

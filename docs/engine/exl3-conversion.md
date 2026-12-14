@@ -31,7 +31,7 @@ When the conversion is done, **Publish to Hugging Face** creates the repository 
 by default), uploads the shards and a generated model card in one commit. The card states
 the EXL3 format and codebook, target and measured bits, the source model, its license, the
 quality measurements that were actually made (or says none were), and "Converted with
-[MLXL3](https://github.com/0xZKnw/mlxl3)". The token is your own write token: saved in the
+[MLXL3](https://github.com/0xZKnw/trellis)". The token is your own write token: saved in the
 macOS Keychain from the studio, or the one `hf auth login` stored. It is passed to the
 uploader through `HF_TOKEN` and never written to logs, job records or the card. The
 repository must be new or empty.

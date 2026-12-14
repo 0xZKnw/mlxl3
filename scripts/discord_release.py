@@ -1,4 +1,4 @@
-"""Post a GitHub release to the MLXL3 Discord releases channel as a bot."""
+"""Post a GitHub release to the Trellis Discord releases channel as a bot."""
 
 import hashlib
 import json
@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-REPOSITORY = "0xZKnw/mlxl3"
+REPOSITORY = "0xZKnw/trellis"
 ROLE_NAME = "Update Notifications"
 DISCORD_API = "https://discord.com/api/v10"
 
@@ -23,7 +23,7 @@ def request_json(url, token, *, data=None, opener=None):
     headers = {
         "Authorization": token,
         "Accept": "application/json",
-        "User-Agent": "MLXL3-release-bot",
+        "User-Agent": "Trellis-release-bot",
     }
     if data is not None:
         headers["Content-Type"] = "application/json"

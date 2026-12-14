@@ -12,7 +12,7 @@ if [[ -t 1 && -z ${NO_COLOR+x} && ${TERM:-dumb} != dumb ]]; then
   bold=$'\033[1m' dim=$'\033[2m' accent=$'\033[36m' good=$'\033[32m' bad=$'\033[31m' reset=$'\033[0m'
 fi
 
-banner() { printf '\n%sMLXL3%s  %sDesktop + CLI installer%s\n' "$bold" "$reset" "$dim" "$reset"; }
+banner() { printf '\n%sTrellis%s  %sDesktop + CLI installer%s\n' "$bold" "$reset" "$dim" "$reset"; }
 step() {
   phase=$2
   printf '\n%s[%s/5]%s %s%s%s\n' "$accent" "$1" "$reset" "$bold" "$phase" "$reset"
@@ -28,7 +28,7 @@ show_error() {
   if [[ ! -t 2 ]]; then style='' ending=''; fi
   if [[ $committed == 1 ]]; then heading='Installed; cleanup needs attention'; fi
   reported=1
-  printf '\n%s! MLXL3: %s%s\n  Step: %s\n  Cause: %s\n\n  Next: %s\n' "$style" "$heading" "$ending" "$phase" "$1" "${2:-$recovery_hint}" >&2
+  printf '\n%s! Trellis: %s%s\n  Step: %s\n  Cause: %s\n\n  Next: %s\n' "$style" "$heading" "$ending" "$phase" "$1" "${2:-$recovery_hint}" >&2
   if [[ -n $log_file ]]; then printf '  Details: %s\n' "$log_file" >&2; fi
   if [[ -n $log_file ]]; then printf 'Step: %s\nCause: %s\nNext: %s\n' "$phase" "$1" "${2:-$recovery_hint}" >>"$log_file"; fi
 }
@@ -140,7 +140,7 @@ main() {
   note "Apple Silicon · macOS $version"
   mkdir -p "$HOME/Library/Logs/MLXL3" || fail 'Your home folder is not writable.' 'Check your home folder permissions, then try again.'
   log_file=$(mktemp "$HOME/Library/Logs/MLXL3/install.XXXXXX") || fail 'An installer log could not be created.' 'Check free disk space and the permissions of ~/Library/Logs/MLXL3, then retry.'
-  printf 'MLXL3 installer · channel: %s\n' "$channel" >"$log_file"
+  printf 'Trellis installer · channel: %s\n' "$channel" >"$log_file"
   cli_path="$HOME/.local/bin/mlxl3"
   lock_dir="$HOME/Library/Caches/io.mlxl3.install.lock"
   mkdir -p "${lock_dir%/*}" || fail 'The installer cache folder is not writable.' 'Check your ~/Library/Caches permissions, then retry.'
@@ -150,11 +150,11 @@ main() {
   trap 'cancelled=1; exit 130' HUP INT TERM
   work_dir=$(mktemp -d "${TMPDIR:-/tmp}/mlxl3-install.XXXXXX") || fail 'A temporary installation folder could not be created.' 'Check free disk space and your temporary-folder permissions, then retry.'
   step 2 'Find the latest release'
-  recovery_hint='Try the other channel, or report this release and the log at https://github.com/0xZKnw/mlxl3/issues.'
+  recovery_hint='Try the other channel, or report this release and the log at https://github.com/0xZKnw/trellis/issues.'
   for ((page = 1; page <= 10; page++)); do
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
       --connect-timeout 15 --max-time 60 --max-filesize 16777216 \
-      "https://api.github.com/repos/0xZKnw/mlxl3/releases?per_page=100&page=$page" -o "$work_dir/release-page.json" 2>>"$log_file" \
+      "https://api.github.com/repos/0xZKnw/trellis/releases?per_page=100&page=$page" -o "$work_dir/release-page.json" 2>>"$log_file" \
       || fail 'Could not get the release list from GitHub.' 'Check your internet connection and retry. GitHub may be temporarily unavailable or limiting requests.'
     {
       printf '{"releases":'
@@ -201,7 +201,7 @@ main() {
     url=$(field "$selected.assets.$asset_index.browser_download_url")
     digest=$(field "$selected.assets.$asset_index.digest")
     size=$(field "$selected.assets.$asset_index.size" integer)
-    [[ $url == "https://github.com/0xZKnw/mlxl3/releases/download/$tag/$name" ]] || fail 'Unexpected download URL.'
+    [[ $url == "https://github.com/0xZKnw/trellis/releases/download/$tag/$name" ]] || fail 'Unexpected download URL.'
     [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'The release has no valid SHA-256 digest.'
     [[ $size =~ ^[0-9]{1,9}$ ]] || fail 'Invalid download size.'
     ((10#$size > 0 && 10#$size <= 536870912)) || fail 'Invalid download size.'
@@ -229,11 +229,11 @@ main() {
     fi
     [[ $bundle_name != 'MLXL3 Desktop.app' ]] || break
   done
-  [[ ! -L $app_dir ]] || fail 'The app in Applications is a symbolic link.' 'Place the actual MLXL3 Desktop app in ~/Applications, then run the command again.'
+  [[ ! -L $app_dir ]] || fail 'The app in Applications is a symbolic link.' 'Place the actual Desktop app in ~/Applications, then run the command again.'
   runtime="$app_dir/Contents/Resources/runtime/mlxl3"
   cli_target=$runtime
   if [[ -e $app_dir ]]; then
-    [[ $(plutil -extract CFBundleIdentifier raw -o - "$app_dir/Contents/Info.plist" 2>>"$log_file") == io.mlxl3.desktop ]] || fail 'The existing item named MLXL3 Desktop is not a recognized MLXL3 app.' "Move $app_dir out of the way before retrying. It was not changed."
+    [[ $(plutil -extract CFBundleIdentifier raw -o - "$app_dir/Contents/Info.plist" 2>>"$log_file") == io.mlxl3.desktop ]] || fail 'The existing item is not a recognized Desktop app.' "Move $app_dir out of the way before retrying. It was not changed."
     current_version=$(plutil -extract CFBundleShortVersionString raw -o - "$app_dir/Contents/Info.plist")
     current_build=$(plutil -extract CFBundleVersion raw -o - "$app_dir/Contents/Info.plist")
   fi
@@ -265,7 +265,7 @@ main() {
     ;;
   esac
   if [[ ($current_version != "$version" && $current_version != "$bundle_version") || $current_build != "$build" ]]; then
-    if pgrep -x MLXL3Studio >/dev/null; then fail 'MLXL3 Desktop is still running.' 'Quit the app, then rerun the same command. Your app and CLI have not been changed.'; fi
+    if pgrep -x MLXL3Studio >/dev/null; then fail 'Desktop is still running.' 'Quit the app, then rerun the same command. Your app and CLI have not been changed.'; fi
     parent=${app_dir%/*}
     mkdir -p "$parent" "$HOME/.local/bin"
     [[ -w $parent ]] || fail "Cannot write to $parent. Move the app to ~/Applications and retry."
@@ -281,7 +281,7 @@ main() {
       || fail 'The downloaded file failed its SHA-256 integrity check.' 'Run the command again to download a fresh copy. The rejected file will not be installed.'
     note 'Download verified.'
     if [[ -n $current_version ]]; then step 4 'Update Desktop'; else step 4 'Install Desktop'; fi
-    recovery_hint='Close MLXL3 Desktop and check that your Applications folder is writable, then retry.'
+    recovery_hint='Close Desktop and check that your Applications folder is writable, then retry.'
     mkdir "$work_dir/mount"
     mounted=1
     hdiutil attach -readonly -nobrowse -mountpoint "$work_dir/mount" "$work_dir/desktop.dmg" >>"$log_file" 2>&1 \
@@ -296,7 +296,7 @@ main() {
     [[ -x $stage_dir/new.app/Contents/MacOS/MLXL3Studio && -x $stage_dir/new.app/Contents/Resources/runtime/mlxl3 ]] || fail 'The release is missing the Desktop executable or its command-line tool.' 'Try the other channel, or report this incomplete release and its log.'
     codesign --verify --deep --strict "$stage_dir/new.app" >>"$log_file" 2>&1 \
       || fail 'The downloaded app failed its signature check.' 'Try a fresh download. If it still fails, report this release and its log; the previous app is kept.'
-    if pgrep -x MLXL3Studio >/dev/null; then fail 'MLXL3 Desktop was opened while the update was downloading.' 'Quit the app and rerun the command. The running app was not replaced.'; fi
+    if pgrep -x MLXL3Studio >/dev/null; then fail 'Desktop was opened while the update was downloading.' 'Quit the app and rerun the command. The running app was not replaced.'; fi
     if [[ -e $app_dir ]]; then
       backup="$stage_dir/previous.app"
       mv "$app_dir" "$backup" 2>>"$log_file" || fail 'The current app could not be moved into its temporary backup.'
@@ -332,11 +332,11 @@ main() {
   [[ -z $profile_temp ]] || mv "$profile_temp" "$profile" 2>>"$log_file" || fail 'Your shell profile could not be updated.'
   profile_temp=''
   committed=1
-  printf '\n%s✓ MLXL3 is ready%s\n' "$good$bold" "$reset"
+  printf '\n%s✓ Desktop is ready%s\n' "$good$bold" "$reset"
   note "Desktop: $version ($channel) · CLI included"
   note "CLI: $cli_path"
   if [[ -n $cli_backup_dir ]]; then note "CLI backup: $cli_backup_dir/mlxl3"; fi
-  printf '\n%sNext steps%s\n  1. Open MLXL3 Desktop from Applications.\n  2. Open a new terminal, then run: mlxl3 --help\n' "$bold" "$reset"
+  printf '\n%sNext steps%s\n  1. Open %s.\n  2. Open a new terminal, then run: mlxl3 --help\n' "$bold" "$reset" "$app_dir"
   note 'Models and conversations are kept.'
   note 'If macOS blocks the first launch: System Settings → Privacy & Security → Open Anyway.'
 }

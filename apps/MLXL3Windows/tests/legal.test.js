@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { COPYRIGHT, LICENSE_ID, licenseUrl, REPOSITORY_URL, sourceUrl, TELEGRAM_URL } from "../src/legal.js";
 
-const repo = "https://github.com/0xZKnw/mlxl3";
+const repo = "https://github.com/0xZKnw/trellis";
 
 test("released versions link their own tag", () => {
   assert.equal(REPOSITORY_URL, repo);
@@ -33,7 +33,7 @@ test("deterministic fuzz never builds a URL outside a release tag", () => {
       text += alphabet[state % alphabet.length];
     }
     const url = sourceUrl(text);
-    assert.ok(url === repo || /^https:\/\/github\.com\/0xZKnw\/mlxl3\/tree\/v[0-9]+\.[0-9]+\.[0-9]+$/.test(url), JSON.stringify(text));
+    assert.ok(url === repo || /^https:\/\/github\.com\/0xZKnw\/trellis\/tree\/v[0-9]+\.[0-9]+\.[0-9]+$/.test(url), JSON.stringify(text));
   }
 });
 

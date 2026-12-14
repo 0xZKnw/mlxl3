@@ -69,10 +69,10 @@ fn versions_and_engine_identities_order_as_the_app() {
 const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn asset(tag: &str, name: &str, digest: Option<&str>) -> serde_json::Value {
-    json!({"name": name, "browser_download_url": format!("https://github.com/0xZKnw/mlxl3/releases/download/{tag}/{name}"), "size": 1000, "digest": digest})
+    json!({"name": name, "browser_download_url": format!("https://github.com/0xZKnw/trellis/releases/download/{tag}/{name}"), "size": 1000, "digest": digest})
 }
 fn release(tag: &str, prerelease: bool, assets: Vec<serde_json::Value>) -> serde_json::Value {
-    json!({"tag_name": tag, "name": format!("Trellis {tag}"), "body": "notes", "html_url": format!("https://github.com/0xZKnw/mlxl3/releases/tag/{tag}"),
+    json!({"tag_name": tag, "name": format!("Trellis {tag}"), "body": "notes", "html_url": format!("https://github.com/0xZKnw/trellis/releases/tag/{tag}"),
         "draft": false, "prerelease": prerelease, "assets": assets})
 }
 fn app(tag: &str, build: i64, prerelease: bool) -> serde_json::Value {
@@ -85,6 +85,28 @@ fn app(tag: &str, build: i64, prerelease: bool) -> serde_json::Value {
             Some(DIGEST),
         )],
     )
+}
+
+#[test]
+fn trellis_stable_replaces_the_beta_and_requires_the_renamed_repository() {
+    let stable = app("v3.0.0", 136, false);
+    let list = json!([app("v3.0.0-beta.16", 135, true), stable]);
+    for beta in [true, false] {
+        let picked = select_release(&serde_json::to_vec(&list).unwrap(), Channel::App, beta)
+            .unwrap()
+            .unwrap();
+        assert_eq!(picked.tag, "v3.0.0");
+    }
+    for path in ["/html_url", "/assets/0/browser_download_url"] {
+        let mut stale = stable.clone();
+        let url = stale.pointer_mut(path).unwrap();
+        *url = json!(url.as_str().unwrap().replace("/trellis/", "/mlxl3/"));
+        assert!(
+            select_release(&serde_json::to_vec(&stale).unwrap(), Channel::App, false)
+                .unwrap()
+                .is_none()
+        );
+    }
 }
 
 #[test]
@@ -191,7 +213,7 @@ fn drafts_untrusted_links_and_bad_assets_are_skipped() {
     let mut draft = app(tag, 1, false);
     draft["draft"] = json!(true);
     let mut page = app(tag, 1, false);
-    page["html_url"] = json!("https://github.com.evil/0xZKnw/mlxl3/releases/tag/v3.0.0");
+    page["html_url"] = json!("https://github.com.evil/0xZKnw/trellis/releases/tag/v3.0.0");
     let mut other = app(tag, 1, false);
     other["assets"][0]["browser_download_url"] = json!(
         "https://github.com/someone/mlxl3/releases/download/v3.0.0/MLXL3-Desktop-v3.0.0-b1-Apple-Silicon.dmg"
@@ -262,28 +284,28 @@ fn drafts_untrusted_links_and_bad_assets_are_skipped() {
 
 #[test]
 fn only_exact_github_links_are_trusted() {
-    let p = "/0xZKnw/mlxl3/releases/tag/v1.0.0";
+    let p = "/0xZKnw/trellis/releases/tag/v1.0.0";
     assert!(trusted_url(
-        "https://github.com/0xZKnw/mlxl3/releases/tag/v1.0.0",
+        "https://github.com/0xZKnw/trellis/releases/tag/v1.0.0",
         p
     ));
     assert!(
-        trusted_url("https://github.com/0xZKnw/mlxl3/releases/tag/v1.0.0/", p),
+        trusted_url("https://github.com/0xZKnw/trellis/releases/tag/v1.0.0/", p),
         "URL.path drops the trailing slash"
     );
     assert!(
-        trusted_url("https://github.com/0xZKnw/mlxl3/releases/tag/v1%2E0.0", p),
+        trusted_url("https://github.com/0xZKnw/trellis/releases/tag/v1%2E0.0", p),
         "URL.path decodes"
     );
     for bad in [
-        "http://github.com/0xZKnw/mlxl3/releases/tag/v1.0.0",
-        "https://github.com:443/0xZKnw/mlxl3/releases/tag/v1.0.0",
-        "https://user@github.com/0xZKnw/mlxl3/releases/tag/v1.0.0",
-        "https://github.com/0xZKnw/mlxl3/releases/tag/v1.0.0?x=1",
-        "https://github.com/0xZKnw/mlxl3/releases/tag/v1.0.0#top",
-        "https://www.github.com/0xZKnw/mlxl3/releases/tag/v1.0.0",
-        "https://github.com/0xZKnw/mlxl3/releases/tag/v1.0.1",
-        "github.com/0xZKnw/mlxl3/releases/tag/v1.0.0",
+        "http://github.com/0xZKnw/trellis/releases/tag/v1.0.0",
+        "https://github.com:443/0xZKnw/trellis/releases/tag/v1.0.0",
+        "https://user@github.com/0xZKnw/trellis/releases/tag/v1.0.0",
+        "https://github.com/0xZKnw/trellis/releases/tag/v1.0.0?x=1",
+        "https://github.com/0xZKnw/trellis/releases/tag/v1.0.0#top",
+        "https://www.github.com/0xZKnw/trellis/releases/tag/v1.0.0",
+        "https://github.com/0xZKnw/trellis/releases/tag/v1.0.1",
+        "github.com/0xZKnw/trellis/releases/tag/v1.0.0",
     ] {
         assert!(!trusted_url(bad, p), "{bad}");
     }
@@ -438,14 +460,14 @@ struct Harness {
 }
 
 fn url(tag: &str, name: &str) -> String {
-    format!("https://github.com/0xZKnw/mlxl3/releases/download/{tag}/{name}")
+    format!("https://github.com/0xZKnw/trellis/releases/download/{tag}/{name}")
 }
 
 fn harness(dmg: &[u8], published_digest_of: &[u8], engine: Option<(&str, &[u8])>) -> Harness {
     let dir = temp("updates");
     let dmg_name = "MLXL3-Desktop-v2.5.20-b12-Apple-Silicon.dmg";
     let mut list = vec![
-        json!({"tag_name": "v2.5.20", "name": null, "body": "## New\n- faster", "html_url": "https://github.com/0xZKnw/mlxl3/releases/tag/v2.5.20",
+        json!({"tag_name": "v2.5.20", "name": null, "body": "## New\n- faster", "html_url": "https://github.com/0xZKnw/trellis/releases/tag/v2.5.20",
         "draft": false, "prerelease": false, "assets": [{"name": dmg_name, "browser_download_url": url("v2.5.20", dmg_name), "size": dmg.len(), "digest": format!("sha256:{}", sha(published_digest_of))}]}),
     ];
     let mut files = HashMap::from([(url("v2.5.20", dmg_name), dmg.to_vec())]);
@@ -454,7 +476,7 @@ fn harness(dmg: &[u8], published_digest_of: &[u8], engine: Option<(&str, &[u8])>
             "MLXL3-Engine-{}-arm64.tar.gz",
             tag.trim_start_matches("engine-")
         );
-        list.push(json!({"tag_name": tag, "html_url": format!("https://github.com/0xZKnw/mlxl3/releases/tag/{tag}"), "draft": false, "prerelease": false,
+        list.push(json!({"tag_name": tag, "html_url": format!("https://github.com/0xZKnw/trellis/releases/tag/{tag}"), "draft": false, "prerelease": false,
             "assets": [{"name": name, "browser_download_url": url(tag, &name), "size": bytes.len(), "digest": format!("sha256:{}", sha(bytes))}]}));
         files.insert(url(tag, &name), bytes.to_vec());
     }

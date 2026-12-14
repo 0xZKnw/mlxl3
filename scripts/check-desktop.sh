@@ -524,7 +524,7 @@ run_tail() {
     # bridge (large pipe output, line progress, cancellation and stderr errors).
     await_compile cli-command
     "${test_dir}/cli-command-check" "${test_python}"
-    # mlxl3:// Hugging Face links: strict parsing, fuzzed engine rule, EXL3 refusal, no automatic download.
+    # trellis:// Hugging Face links: strict parsing, fuzzed engine rule, EXL3 refusal, no automatic download.
     await_compile hub-deeplink
     "${test_dir}/hub-deeplink-check"
     await_compile legal-notice

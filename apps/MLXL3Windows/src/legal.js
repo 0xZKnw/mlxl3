@@ -1,5 +1,5 @@
 // GPL-3.0 "Appropriate Legal Notices" shown in Settings → Updates.
-export const REPOSITORY_URL = "https://github.com/0xZKnw/mlxl3";
+export const REPOSITORY_URL = "https://github.com/0xZKnw/trellis";
 // Public channel where every published release is announced.
 export const TELEGRAM_URL = "https://t.me/mlxl3";
 export const LICENSE_ID = "GPL-3.0-or-later";

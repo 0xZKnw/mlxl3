@@ -1,6 +1,6 @@
 import Foundation
 
-/// `mlxl3://models/download?repo=<owner>/<name>[&revision=<sha|branch>]`, the link behind
+/// `trellis://models/download?repo=<owner>/<name>[&revision=<sha|branch>]`, the link behind
 /// Hugging Face's "Use this model → Trellis" button. It only names a public repository: the app
 /// opens that repository's page in Models and waits for the user to click Download.
 struct HubDeepLink: Equatable, Sendable {
@@ -14,7 +14,7 @@ struct HubDeepLink: Equatable, Sendable {
     let revision: String?
 
     enum Failure: Error, Equatable, Sendable {
-        /// Not `mlxl3://models/download`, or it carries a user, port, fragment or extra path.
+        /// Not `trellis://models/download`, or it carries a user, port, fragment or extra path.
         case unsupportedAction
         case tooLong
         /// A parameter other than `repo` and `revision`, a repeated one, or one without a value.

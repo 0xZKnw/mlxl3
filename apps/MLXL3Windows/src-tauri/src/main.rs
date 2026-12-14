@@ -636,7 +636,7 @@ async fn hub_download(
     .and_then(reply)
 }
 
-/// `mlxl3://models/download?repo=…` links (Hugging Face "Use this model → MLXL3"), held until
+/// `trellis://models/download?repo=…` links (Hugging Face "Use this model → Trellis"), held until
 /// the page listens for them. The page only opens the repository: nothing downloads here.
 #[derive(Default)]
 struct HubLinks {
@@ -1658,7 +1658,7 @@ fn layout(app: &AppHandle) -> Result<Layout> {
 
 fn main() {
     let app = tauri::Builder::default()
-        // First: a second launch (Windows starts one for each clicked mlxl3:// link) hands its
+        // First: a second launch (Windows starts one for each clicked trellis:// link) hands its
         // arguments to this instance, whose deep-link handler below receives the URL.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             focus_main_window(app)
@@ -1808,7 +1808,7 @@ mod tests {
     fn hub_links_survive_the_plugin_url_type() {
         let payload = |text: &str| hub_link_payload(tauri::Url::parse(text).unwrap().as_str());
         assert_eq!(
-            payload("mlxl3://models/download?repo=turboderp/Qwen3.8-27B-exl3&revision=4.0bpw"),
+            payload("trellis://models/download?repo=turboderp/Qwen3.8-27B-exl3&revision=4.0bpw"),
             json!({"repo": "turboderp/Qwen3.8-27B-exl3", "revision": "4.0bpw"})
         );
         assert_eq!(

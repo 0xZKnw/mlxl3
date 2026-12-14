@@ -2,13 +2,13 @@
 
 ## Report a vulnerability privately
 
-Use [GitHub private vulnerability reporting](https://github.com/0xZKnw/mlxl3/security/advisories/new).
+Use [GitHub private vulnerability reporting](https://github.com/0xZKnw/trellis/security/advisories/new).
 Do not put exploit details, credentials or private documents in a public issue,
 pull request or Discord channel. Ordinary crashes and feature requests belong
-in the [issue tracker](https://github.com/0xZKnw/mlxl3/issues/new/choose).
+in the [issue tracker](https://github.com/0xZKnw/trellis/issues/new/choose).
 
 If you cannot use GitHub's private form, send **0xzknw** a private message on
-Discord to arrange a reporting channel. The [MLXL3 server](https://discord.gg/9hU46NVNnY)
+Discord to arrange a reporting channel. The [Trellis server](https://discord.gg/9hU46NVNnY)
 can help you find the maintainer; do not post the report in a public channel.
 
 Include enough information to reproduce the issue safely:
@@ -50,5 +50,5 @@ it possible. See [Tools, storage and network boundaries](README.md#tools-storage
 for the intended behavior.
 
 Model licenses and third-party components have their own maintainers. If an
-upstream issue affects MLXL3, report its integration impact here too so that
+upstream issue affects Trellis, report its integration impact here too so that
 updates can be coordinated.

@@ -70,12 +70,12 @@ final class ChannelProtocol: URLProtocol, @unchecked Sendable {
     func payload(_ tag: String, _ asset: String, draft: Bool = false, prerelease: Bool = false) -> [String: Any] {
       [
         "tag_name": tag, "name": tag, "body": "test",
-        "html_url": "https://github.com/0xZKnw/mlxl3/releases/tag/" + tag,
+        "html_url": "https://github.com/0xZKnw/trellis/releases/tag/" + tag,
         "draft": draft, "prerelease": prerelease,
         "assets": [
           [
             "name": asset, "size": 5, "digest": digest,
-            "browser_download_url": "https://github.com/0xZKnw/mlxl3/releases/download/" + tag + "/"
+            "browser_download_url": "https://github.com/0xZKnw/trellis/releases/download/" + tag + "/"
               + asset,
           ]
         ],
@@ -96,7 +96,7 @@ final class ChannelProtocol: URLProtocol, @unchecked Sendable {
         switch failure {
         case "url":
           assets[0]["browser_download_url"] =
-            "https://github.com.attacker.invalid/0xZKnw/mlxl3/releases/download/test/x"
+            "https://github.com.attacker.invalid/0xZKnw/trellis/releases/download/test/x"
         case "digest": assets[0].removeValue(forKey: "digest")
         case "zero": assets[0]["size"] = 0
         case "huge": assets[0]["size"] = 1_500_000_001
@@ -180,7 +180,7 @@ final class ChannelProtocol: URLProtocol, @unchecked Sendable {
       configuration.protocolClasses = [ChannelProtocol.self]
       return URLSession(configuration: configuration)
     }
-    let api = "https://api.github.com/repos/0xZKnw/mlxl3/releases"
+    let api = "https://api.github.com/repos/0xZKnw/trellis/releases"
     let page = api + "?per_page=100"
     let latest = api + "/latest"
     let desktop = try JSONSerialization.data(withJSONObject: [stable, beta2])
@@ -214,9 +214,9 @@ final class ChannelProtocol: URLProtocol, @unchecked Sendable {
       try await waitFor("Rate limit check stalled") { !manager.isBusy }
       guard case .failed(let message) = manager.state else { preconditionFailure("Rate limit ignored") }
       check(message.contains("429") && ChannelProtocol.started(page) == 1)
-      check(manager.releasePageURL.absoluteString == "https://github.com/0xZKnw/mlxl3/releases/latest")
+      check(manager.releasePageURL.absoluteString == "https://github.com/0xZKnw/trellis/releases/latest")
       manager.setUpdateChannel(.beta)
-      check(manager.releasePageURL.absoluteString == "https://github.com/0xZKnw/mlxl3/releases")
+      check(manager.releasePageURL.absoluteString == "https://github.com/0xZKnw/trellis/releases")
       manager.setUpdateChannel(.stable)
       let oldEngine = payload("engine-v0.0.1", "MLXL3-Engine-v0.0.1-arm64.tar.gz")
       ChannelProtocol.configure(
@@ -560,7 +560,7 @@ final class ChannelProtocol: URLProtocol, @unchecked Sendable {
       let version = CommandLine.arguments.count > 3 ? CommandLine.arguments[3] : "1.2.0"
       let release = AppUpdateRelease(
         version: version, tag: "engine-v\(version)", title: "Engine integration", notes: "",
-        pageURL: URL(string: "https://github.com/0xZKnw/mlxl3/releases/tag/engine-v\(version)")!,
+        pageURL: URL(string: "https://github.com/0xZKnw/trellis/releases/tag/engine-v\(version)")!,
         asset: AppUpdateAsset(
           name: archive.lastPathComponent, downloadURL: archive,
           size: Int64(try Data(contentsOf: archive).count),

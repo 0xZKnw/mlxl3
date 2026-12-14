@@ -1,4 +1,4 @@
-//! App and engine updates (`UpdateManager.swift`): GitHub releases of 0xZKnw/mlxl3, the Desktop DMG
+//! App and engine updates (`UpdateManager.swift`): GitHub releases of 0xZKnw/trellis, the Desktop DMG
 //! and the engine archive downloaded into `~/Library/Caches/io.mlxl3.desktop/Updates`, checked against
 //! GitHub's SHA-256, then installed: the engine through `engine_store`, the app by the same detached
 //! zsh script as SwiftUI (it waits for this process to exit, swaps the bundle and reopens it).
@@ -14,9 +14,9 @@ use crate::State;
 use crate::engine::{Event, Inbox};
 use crate::i18n::{l, ls};
 
-pub const REPOSITORY: &str = "0xZKnw/mlxl3";
-pub const RELEASES_URL: &str = "https://api.github.com/repos/0xZKnw/mlxl3/releases?per_page=100";
-const LATEST_URL: &str = "https://api.github.com/repos/0xZKnw/mlxl3/releases/latest";
+pub const REPOSITORY: &str = "0xZKnw/trellis";
+pub const RELEASES_URL: &str = "https://api.github.com/repos/0xZKnw/trellis/releases?per_page=100";
+const LATEST_URL: &str = "https://api.github.com/repos/0xZKnw/trellis/releases/latest";
 
 // MARK: versions
 

@@ -1,4 +1,4 @@
-# Use MLXL3 with other tools
+# Use Trellis with other tools
 
 [Documentation](README.md)
 
@@ -283,13 +283,15 @@ OpenCode needs [tool calling](#tool-calling), so it works with the Mac engine on
 
 ## Open a Hugging Face model in Desktop
 
-MLXL3 Desktop opens links of the form:
+Trellis Desktop opens a Hugging Face model page from a link like this one.
 
 ```text
-mlxl3://models/download?repo=<owner>/<name>[&revision=<commit or branch>]
+trellis://models/download?repo=turboderp/Qwen3.8-27B-exl3
 ```
 
-for example `mlxl3://models/download?repo=turboderp/Qwen3.8-27B-exl3`. The link opens that repository's page in **Models**, with a notice; you check the variant and its size, and nothing downloads until you click **Download**. The link may only carry `repo` (a Hugging Face `owner/name`) and `revision` (a 40-character commit or a branch name such as `4.0bpw`); anything else, and repositories without a complete EXL3 checkpoint or with an architecture MLXL3 does not run, is refused with a message. Websites and model cards can use this link for an "Open in MLXL3" button. A Hugging Face "Use this model → MLXL3" entry is prepared but not submitted yet ([notes](integrations/hf-local-app.md)).
+Set `repo` to an `owner/name` pair. An optional `revision` can select a branch such as `4.0bpw` or a 40-character commit. Trellis rejects other parameters. In **Models**, check the variant and its size, then choose **Download**. Opening a link never starts a download.
+
+Use `trellis://` for new links. Trellis also accepts older `mlxl3://` links. The proposed Hugging Face menu entry is [a draft integration](integrations/hf-local-app.md).
 
 ## Troubleshooting
 

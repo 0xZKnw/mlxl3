@@ -32,7 +32,7 @@ struct BenchmarkCard: Identifiable, Equatable, Sendable {
     var memoryBytes: UInt64?
     var engineVersion: String?
 
-    static let projectURL = "github.com/0xZKnw/mlxl3"
+    static let projectURL = "github.com/0xZKnw/trellis"
     static let size = CGSize(width: 1200, height: 675)
     static let missing = "—"
 

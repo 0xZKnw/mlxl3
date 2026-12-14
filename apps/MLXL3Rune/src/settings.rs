@@ -1562,7 +1562,7 @@ fn privacy(s: &State, p: &Palette) -> El {
         ], p))
 }
 
-const REPOSITORY: &str = "https://github.com/0xZKnw/mlxl3";
+const REPOSITORY: &str = "https://github.com/0xZKnw/trellis";
 
 fn transfer(progress: &crate::updater::Progress, p: &Palette) -> El {
     let digits = |t: El| t.font_features([(*b"tnum", 1)]);
@@ -1667,8 +1667,8 @@ fn updates(s: &State, p: &Palette) -> El {
         )
         .to_string(),
         Phase::Checking => l(
-            "Lecture de la dernière release publique de 0xZKnw/mlxl3.",
-            "Reading the latest public release of 0xZKnw/mlxl3.",
+            "Lecture de la dernière release publique de 0xZKnw/trellis.",
+            "Reading the latest public release of 0xZKnw/trellis.",
         )
         .to_string(),
         Phase::UpToDate { .. } => l(

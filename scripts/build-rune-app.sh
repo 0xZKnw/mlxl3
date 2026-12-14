@@ -2,7 +2,7 @@
 # Trellis Desktop with the Rune interface (apps/MLXL3Rune), packaged as the SwiftUI app is
 # (scripts/build-macos-app.sh): same Info.plist, bundle identifier, executable name
 # (`MLXL3Studio`), engine, quantizer, Image21 worker, pi and licenses, so the updater, the
-# `mlxl3://` links and the preferences keep working when one replaces the other.
+# `trellis://` links and the preferences keep working when one replaces the other.
 #
 # The shipping Rune bundle is staged under dist/rune/.
 #

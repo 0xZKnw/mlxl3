@@ -6,7 +6,7 @@ index 1be148f..7b9659a 100644
  		expect(displayOnModelPage(model)).toBe(false);
  	});
  
-+	it("mlxl3 shown for EXL3 models", async () => {
++	it("trellis shown for EXL3 models", async () => {
 +		const tagged: ModelData = {
 +			id: "turboderp/Qwen3.8-27B-exl3",
 +			tags: ["exl3", "base_model:quantized:Qwen/Qwen3.8-27B"],
@@ -24,14 +24,14 @@ index 1be148f..7b9659a 100644
 +			library_name: "exllamav3",
 +			inference: "",
 +		};
-+		for (const key of ["mlxl3", "mlxl3-cli"] as const) {
++		for (const key of ["trellis", "mlxl3-cli"] as const) {
 +			expect(LOCAL_APPS[key].displayOnModelPage(tagged)).toBe(true);
 +			expect(LOCAL_APPS[key].displayOnModelPage(configured)).toBe(true);
 +			expect(LOCAL_APPS[key].displayOnModelPage(library)).toBe(true);
 +		}
 +	});
 +
-+	it("mlxl3 not shown for other quantizations", async () => {
++	it("trellis not shown for other quantizations", async () => {
 +		const models: ModelData[] = [
 +			{
 +				id: "bartowski/Llama-3.2-3B-Instruct-GGUF",
@@ -49,16 +49,16 @@ index 1be148f..7b9659a 100644
 +			{ id: "turboderp/Llama-3.1-8B-Instruct-exl2", tags: ["exl2"], inference: "" },
 +		];
 +		for (const model of models) {
-+			expect(LOCAL_APPS.mlxl3.displayOnModelPage(model)).toBe(false);
++			expect(LOCAL_APPS.trellis.displayOnModelPage(model)).toBe(false);
 +			expect(LOCAL_APPS["mlxl3-cli"].displayOnModelPage(model)).toBe(false);
 +		}
 +	});
 +
-+	it("mlxl3 deeplink opens the repository in MLXL3 Desktop", async () => {
++	it("trellis deeplink opens the repository in Trellis Desktop", async () => {
 +		const model: ModelData = { id: "turboderp/Qwen3.8-27B-exl3", tags: ["exl3"], inference: "" };
-+		const url = LOCAL_APPS.mlxl3.deeplink(model);
++		const url = LOCAL_APPS.trellis.deeplink(model);
 +
-+		expect(url.href).toBe("mlxl3://models/download?repo=turboderp/Qwen3.8-27B-exl3");
++		expect(url.href).toBe("trellis://models/download?repo=turboderp/Qwen3.8-27B-exl3");
 +		expect(url.searchParams.get("repo")).toBe("turboderp/Qwen3.8-27B-exl3");
 +	});
 +
@@ -125,16 +125,16 @@ index 0fce7ee..0abae98 100644
  		displayOnModelPage: (model) => model.pipeline_tag === "text-generation" && isMlxModel(model),
  		snippet: snippetMlxLm,
  	},
-+	mlxl3: {
-+		prettyLabel: "MLXL3",
-+		docsUrl: "https://github.com/0xZKnw/mlxl3",
++	trellis: {
++		prettyLabel: "Trellis",
++		docsUrl: "https://github.com/0xZKnw/trellis",
 +		mainTask: "text-generation",
 +		displayOnModelPage: isExl3Model,
-+		deeplink: (model) => new URL(`mlxl3://models/download?repo=${model.id}`),
++		deeplink: (model) => new URL(`trellis://models/download?repo=${model.id}`),
 +	},
 +	"mlxl3-cli": {
 +		prettyLabel: "MLXL3 CLI",
-+		docsUrl: "https://github.com/0xZKnw/mlxl3",
++		docsUrl: "https://github.com/0xZKnw/trellis",
 +		mainTask: "text-generation",
 +		macOSOnly: true,
 +		displayOnModelPage: isExl3Model,

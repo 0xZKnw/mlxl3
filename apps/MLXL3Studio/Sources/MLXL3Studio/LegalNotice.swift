@@ -6,10 +6,10 @@ import Foundation
 enum LegalNotice {
     static let licenseIdentifier = "GPL-3.0-or-later"
     static let copyright = "Copyright © 2026 MLXL3 contributors"
-    static let repository = URL(string: "https://github.com/0xZKnw/mlxl3")!
+    static let repository = URL(string: "https://github.com/0xZKnw/trellis")!
     /// Public channel where every published release is announced.
     static let telegram = URL(string: "https://t.me/mlxl3")!
-    static let onlineLicense = URL(string: "https://github.com/0xZKnw/mlxl3/blob/main/LICENSE")!
+    static let onlineLicense = URL(string: "https://github.com/0xZKnw/trellis/blob/main/LICENSE")!
     static let mtplxAttribution = "Powered by MTPLX · github.com/youssofal/mtplx"
 
     /// The source of the running Desktop release: its `vX.Y.Z` tag when the version is a

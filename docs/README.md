@@ -1,4 +1,4 @@
-# Trellis and MLXL3 documentation
+# Trellis documentation
 
 [Switch to Trellis 3 on macOS](desktop/trellis-v3.md) · [Desktop release history](releases/desktop/README.md)
 
@@ -17,11 +17,11 @@ organized by subject; their date, revision, and status matter more than their lo
 
 ## Directory layout
 
-- [Use MLXL3 with other tools](integrations.md): Continue, Zed, OpenCode and
+- [Use Trellis with other tools](integrations.md): Continue, Zed, OpenCode and
   the OpenAI SDKs against the local server, with what works today
-- [Hugging Face "Use this model → MLXL3"](integrations/hf-local-app.md): the
+- [Hugging Face "Use this model → Trellis"](integrations/hf-local-app.md): the
   prepared huggingface.js patch, what the Hub exposes for EXL3, and the
-  `mlxl3://` link contract
+  `trellis://` link contract
 - [Engine and configuration](engine/README.md)
 - [Desktop and interface](desktop/README.md)
 - Models: [Qwen](modeles/qwen/README.md), [LFM](modeles/lfm/README.md),

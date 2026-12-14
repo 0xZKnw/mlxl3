@@ -1,5 +1,5 @@
-//! `mlxl3://models/download?repo=<owner>/<name>[&revision=<sha|branch>]`, the link behind
-//! Hugging Face's "Use this model → MLXL3" button. Same contract as the Mac app
+//! `trellis://models/download?repo=<owner>/<name>[&revision=<sha|branch>]`, the link behind
+//! Hugging Face's "Use this model → Trellis" button. Same contract as the Mac app
 //! (`HubDeepLink.swift`): the link only names a public repository; the app opens its page in
 //! Models and waits for the user to click Download.
 
@@ -39,7 +39,7 @@ pub struct HubLink {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkError {
-    /// Not `mlxl3://models/download`, or it carries a user, port, fragment or extra path.
+    /// Not `trellis://models/download`, or it carries a user, port, fragment or extra path.
     UnsupportedAction,
     TooLong,
     /// A parameter other than `repo` and `revision`, a repeated one, or one without a value.

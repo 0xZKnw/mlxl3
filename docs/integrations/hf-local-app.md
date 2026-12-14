@@ -1,9 +1,9 @@
-# Bouton Hugging Face « Use this model → MLXL3 »
+# Bouton Hugging Face « Use this model → Trellis »
 
 État : **patch préparé, aucune PR ouverte.** Le patch [`hf-local-app.patch`](hf-local-app.patch)
 s'applique à [huggingface/huggingface.js](https://github.com/huggingface/huggingface.js) au commit
 `30df546341d8d050506f932402d19d3d26319b05` (2 décembre 2026). Ne pas ouvrir la PR amont sans
-l'accord du mainteneur de MLXL3.
+l'accord du mainteneur de Trellis.
 
 ## Ce que le patch ajoute
 
@@ -12,11 +12,11 @@ Deux entrées dans `packages/tasks/src/local-apps.ts`, sur le modèle de `llama-
 
 | Clé | Libellé | Type | Affichage |
 | --- | --- | --- | --- |
-| `mlxl3` | MLXL3 | deeplink `mlxl3://models/download?repo=<owner>/<name>` | modèles EXL3 |
+| `trellis` | Trellis | deeplink `trellis://models/download?repo=<owner>/<name>` | modèles EXL3 |
 | `mlxl3-cli` | MLXL3 CLI | snippet `brew install` + `mlxl3 hub details` + `mlxl3 hub download`, macOS seulement | modèles EXL3 |
 
 Un modèle est EXL3 (`isExl3Model`) s'il porte le tag `exl3`, ou `library_name: exllamav3`, ou
-`config.quantization_config.quant_method == "exl3"`. `docsUrl` : https://github.com/0xZKnw/mlxl3.
+`config.quantization_config.quant_method == "exl3"`. `docsUrl` : https://github.com/0xZKnw/trellis.
 
 Tests ajoutés dans `local-apps.spec.ts` : affichage pour chacun des trois signaux, absence pour
 GGUF, MLX, GPTQ et EXL2, URL exacte du deeplink, contenu du snippet.
@@ -36,13 +36,13 @@ Le dépôt de référence `turboderp/Qwen3.8-27B-exl3` (variantes sur branches `
 ne fonctionne pas. Le bouton n'est donc pas limité par `pipeline_tag`.
 
 Le bouton peut apparaître sur un dépôt tagué `exl3` sans checkpoint EXL3 complet (8 dépôts GGUF
-de l'échantillon) ou sur une architecture que MLXL3 ne prend pas en charge : l'app refuse alors
+de l'échantillon) ou sur une architecture que Trellis ne prend pas en charge : l'app refuse alors
 proprement le lien (« n'est pas un modèle EXL3 » / « architecture pas encore prise en charge »)
 sans rien télécharger.
 
-## Contrat du lien côté MLXL3
+## Contrat du lien côté Trellis
 
-`mlxl3://models/download?repo=<owner>/<name>[&revision=<sha|branche>]`
+`trellis://models/download?repo=<owner>/<name>[&revision=<sha|branche>]`
 
 - Mac : `HubDeepLink.swift` (Info.plist `CFBundleURLTypes`) ; Windows : `core/src/deeplink.rs`
   et `tauri-plugin-deep-link` (le schéma est enregistré par l'installateur NSIS).
@@ -61,7 +61,7 @@ sans rien télécharger.
 Dans un clone de huggingface.js au commit ci-dessus :
 
 ```sh
-git apply /chemin/vers/mlxl3/docs/integrations/hf-local-app.patch
+git apply /chemin/vers/trellis/docs/integrations/hf-local-app.patch
 pnpm install --frozen-lockfile --ignore-scripts
 cd packages/tasks
 pnpm exec vitest run src/local-apps.spec.ts
@@ -76,14 +76,14 @@ aussi les EXL2) est détectée par les tests.
 
 ## Avant d'ouvrir la PR amont
 
-1. Publier une version Desktop Mac contenant le gestionnaire `mlxl3://` (et Windows si l'entrée
+1. Publier une version Desktop Mac contenant le gestionnaire `trellis://` (et Windows si l'entrée
    doit fonctionner sous Windows) : le Hub ne doit pas proposer un lien que l'app installée ignore.
 2. Rebaser le patch sur la branche principale de huggingface.js et relancer les contrôles.
 3. Texte de PR proposé (en anglais) :
 
-   > **Add MLXL3 as a local app for EXL3 models.** MLXL3 runs EXL3 (ExLlamaV3) checkpoints on
-   > Apple silicon with MLX and Metal, and on Windows through ExLlamaV3. The `mlxl3` entry opens
-   > the repository in MLXL3 Desktop (`mlxl3://models/download?repo=…`), where the user picks a
+   > **Add Trellis as a local app for EXL3 models.** Trellis runs EXL3 (ExLlamaV3) checkpoints on
+   > Apple silicon with MLX and Metal, and on Windows through ExLlamaV3. The `trellis` entry opens
+   > the repository in Trellis Desktop (`trellis://models/download?repo=…`), where the user picks a
    > variant and confirms the download; `mlxl3-cli` shows the `mlxl3 hub` commands. Both are shown
    > for models tagged `exl3`, with `library_name: exllamav3`, or with
    > `quantization_config.quant_method: "exl3"`.

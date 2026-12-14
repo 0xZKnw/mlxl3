@@ -522,10 +522,10 @@ final class StudioModel: ObservableObject {
         }
     }
 
-    /// Set when a `mlxl3://` link arrives during a Lab comparison: Models opens once it ends.
+    /// Set when a `trellis://` link arrives during a Lab comparison: Models opens once it ends.
     private var hubLinkWaitsForLab = false
 
-    /// `mlxl3://models/download?repo=…`: opens that repository in Models → Hugging Face, ready
+    /// `trellis://models/download?repo=…`: opens that repository in Models → Hugging Face, ready
     /// for the user to click Download. A refused link explains why on the same page.
     func handleOpenURL(_ url: URL) {
         guard !isPreview, HubDeepLink.accepts(url.scheme) else { return }

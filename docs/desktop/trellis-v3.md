@@ -2,7 +2,7 @@
 
 Trellis 3 for Apple Silicon uses Rune. It needs macOS 26.2 or later. The macOS build uses an ad-hoc signature and has no Apple notarization. Windows still uses the separate Tauri app and its ExLlamaV3 backend.
 
-## New in [Beta 13](../releases/desktop/release-v3.0.0-beta.13.md)
+## Models and downloads
 
 ### Choosing a model
 
@@ -26,12 +26,12 @@ Review partial downloads and possible duplicates in Storage. Matching sizes and 
 
 Activity shows a suggested action for a failed load. The diagnostic summary includes platform, memory pressure, engine status, context limit and a failure category. It excludes prompts, model paths and raw errors. Review any additional logs or screenshots separately before sharing them.
 
-## Navigate Beta 12 on macOS
+## Navigate Trellis on macOS
 
 - Press **⌥⇧Space** while Trellis is running to search, open Activity or prepare a draft. The panel never sends a message. If the Agent composer is busy, already contains a draft or has attachments, the draft action opens search instead. Turn the shortcut off in **Settings → General** and relaunch.
 - Select **Plan** in the Agent menu or Tools to ask for a plan without giving the model tools for that turn. A new follow-up uses Agent again. Editing or regenerating the Plan question retains its mode. You can also resume an interrupted plan.
 - In **Projects**, add one note per line. Trellis selects up to three notes from the conversation’s project using shared words. Notes over 1,024 bytes are skipped. These are explicit project instructions, independent of the general memory setting.
-- **⌘⇧J** opens Activity. Stop a running operation, pause a model download or resume a partial one. Enable background notifications here. Copy a local diagnostic report to the clipboard when needed. It omits prompts, paths, model names and error text. Trellis does not upload the report.
+- **⌘⇧J** opens Activity. Memory pressure appears here without moving the conversation. Stop a running operation, pause a model download or resume a partial one. Enable background notifications here. Copy a local diagnostic report to the clipboard when needed. It omits prompts, paths, model names and error text. Trellis does not upload the report.
 - Under memory pressure, use **Reduce** when available. It applies the Battery preset, reloads the model with a smaller context, disables MTP and sets memory saver and a one-minute idle timeout. In **Settings → General**, automatic MTP calibration runs on compatible idle configurations. Activity offers manual calibration for supported MTP or DFlash configurations.
 - Preview complete Markdown, JSON, CSV and TSV code blocks up to 64 KiB. Markdown supports basic headings and list items. Simple tables with two columns and non-negative numbers in the second column include a collapsible chart. Complex CSV falls back to text.
 - In **Lab → Compare**, review speed and reported memory when available. Mark your preferred answer for the current pair. The vote is local to this comparison.
@@ -45,11 +45,13 @@ Activity shows a suggested action for a failed load. The diagnostic summary incl
 ## Move a workspace
 
 1. Finish active tasks, export your conversations and quit Desktop. Back up your projects and the Desktop data directory in `~/Library/Application Support/io.mlxl3.desktop`. A conversation export does not contain every working file.
-2. Get the Mac DMG from the [release list](https://github.com/0xZKnw/mlxl3/releases) and check the SHA-256 against the release. A beta may require choosing the beta channel. If an earlier updater reports code 23, quit Desktop and use the verified DMG.
+2. Install manually once the [stable release](https://github.com/0xZKnw/trellis/releases/latest) shows version 3. MLXL3 2 and Trellis previews through Beta 16 validate the previous GitHub path and can miss the update after the rename.
+   - **Homebrew** users can run `brew update` and `brew upgrade --cask --greedy 0xzknw/mlxl3/mlxl3-desktop` once the [cask](https://github.com/0xZKnw/homebrew-mlxl3/blob/main/Casks/mlxl3-desktop.rb) lists 3.0.0 or later.
+   - **Manual installs** can use the Apple Silicon DMG from [Releases](https://github.com/0xZKnw/trellis/releases). Compare its SHA-256 with the release, then drag Trellis Desktop into Applications. If the old updater reported code 23, use this method too.
 3. Open Trellis Desktop. Its local history, models and preferences use the existing identifiers. Open a previous task from the sidebar and check your draft, source folder and selected model. Keep only one version running at a time.
 4. To go back, quit Trellis before reopening the previous app. Restore the data backup if necessary. Desktop keeps the last readable history as `conversations.json.backup` at each save. It is a rolling copy, not a permanent migration snapshot.
 
-## Recover history from Beta 8 onward
+## Recover history
 
 Open **Settings → Conversations → Recover history → View copies**. Trellis also offers recovery at startup when the history is unreadable or missing and a copy is available. If a newer app wrote the file, use that version or a later one. Trellis will refuse to replace a newer schema.
 

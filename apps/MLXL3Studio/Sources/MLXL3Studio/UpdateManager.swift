@@ -264,7 +264,7 @@ struct EngineReleaseIdentity: Comparable, Sendable {
 
 @MainActor
 final class UpdateManager: ObservableObject {
-    nonisolated static let repository = "0xZKnw/mlxl3"
+    nonisolated static let repository = "0xZKnw/trellis"
 
     @Published private(set) var state: AppUpdateState = .idle
     @Published private(set) var latestRelease: AppUpdateRelease?
@@ -306,7 +306,7 @@ final class UpdateManager: ObservableObject {
         ) as? String ?? "0.0.0",
         currentBuild: Int? = nil,
         releasesURL: URL = URL(
-            string: "https://api.github.com/repos/0xZKnw/mlxl3/releases?per_page=100"
+            string: "https://api.github.com/repos/0xZKnw/trellis/releases?per_page=100"
         )!,
         preferences: UserDefaults = .standard,
         session: URLSession = .shared,

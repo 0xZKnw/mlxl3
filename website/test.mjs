@@ -10,9 +10,9 @@ import { FlowField, relief } from "./aurora.js";
 import AxeBuilder from "@axe-core/playwright";
 const root = new URL("./", import.meta.url);
 const command = "brew install --cask 0xzknw/mlxl3/mlxl3-desktop";
-const latestApi = "https://api.github.com/repos/0xZKnw/mlxl3/releases/latest";
-const api = "https://api.github.com/repos/0xZKnw/mlxl3/releases?per_page=30";
-const releases = "https://github.com/0xZKnw/mlxl3/releases";
+const latestApi = "https://api.github.com/repos/0xZKnw/trellis/releases/latest";
+const api = "https://api.github.com/repos/0xZKnw/trellis/releases?per_page=30";
+const releases = "https://github.com/0xZKnw/trellis/releases";
 function release(tag, day, prefix = "MLXL3") {
   return {
     name: "Trellis Desktop " + tag,
@@ -115,7 +115,7 @@ test("Trellis, official artwork, beta downloads and layout at 27 viewport and ty
       );
     }
     const release =
-      "https://github.com/0xZKnw/mlxl3/releases/download/v4.1.0-beta.2/MLXL3-Desktop-v4.1.0-beta.2-";
+      "https://github.com/0xZKnw/trellis/releases/download/v4.1.0-beta.2/MLXL3-Desktop-v4.1.0-beta.2-";
     assert.deepEqual(
       await p
         .locator(".downloads a")
@@ -193,7 +193,7 @@ test("Trellis, official artwork, beta downloads and layout at 27 viewport and ty
     }
     assert.equal(await p.locator("header nav svg").count(), 2);
     for (const [name, url] of [
-      ["GitHub", "https://github.com/0xZKnw/mlxl3"],
+      ["GitHub", "https://github.com/0xZKnw/trellis"],
       ["Discord", "https://discord.gg/9hU46NVNnY"],
     ])
       assert.equal(
