@@ -4733,30 +4733,6 @@ fn workspace(s: &State, p: &Palette, compact: bool, texture: bool) -> El {
                 ),
         );
     }
-    if s.activity.pressure && s.page == Page::Agent && s.ready_info().is_some() {
-        w = w.child(
-            row()
-                .w_full()
-                .px(16.)
-                .py(5.)
-                .center_y()
-                .gap(12.)
-                .child(
-                    text(l("Pression mémoire élevée", "High memory pressure"))
-                        .font(style(12., 500.))
-                        .color(p.ink),
-                )
-                .child(
-                    crate::settings::button(
-                        "memory-activity",
-                        l("Voir l’activité", "View activity"),
-                        None,
-                        p,
-                    )
-                    .on_press(crate::activity::open),
-                ),
-        );
-    }
     if let Some(warning) = &s.warning {
         w = w.child(
             row().w_full().px(22.0).pb(8.0).child(
