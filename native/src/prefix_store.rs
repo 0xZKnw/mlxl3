@@ -355,6 +355,36 @@ pub fn shared_boundary(
         .max()
 }
 
+/// A new Agent task can branch before the last prompt checkpoint even if the
+/// tool declarations and instructions are identical. Keep one naturally computed
+/// early span on the first cold request, without splitting any prefill group.
+pub fn agent_boundary(len: usize, chunk: usize, restored: usize, first: usize) -> Option<usize> {
+    (restored == 0
+        && chunk != 0
+        && first != 0
+        && first <= 2048
+        && first.is_multiple_of(chunk)
+        && first < len / chunk * chunk)
+        .then_some(first)
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn agent_boundary_is_interior() {
+    let len: usize = kani::any();
+    let first: usize = kani::any();
+    let restored: usize = kani::any();
+    let result = agent_boundary(len, 512, restored, first);
+    kani::cover!(result == Some(2048));
+    kani::cover!(result.is_none() && restored > 0);
+    if let Some(end) = result {
+        assert_eq!(restored, 0);
+        assert!(end == first && end > 0 && end <= 2048);
+        assert_eq!(end % 512, 0);
+        assert!(end + 512 <= len);
+    }
+}
+
 /// Marks an entry as just used, for [`evict`].
 pub fn touch(path: &Path) {
     if let Ok(file) = File::options().write(true).open(path) {
@@ -545,6 +575,22 @@ mod tests {
             path: PathBuf::from(format!("{}-{head}", tokens.len())),
             tokens: tokens.to_vec(),
             head,
+        }
+    }
+
+    #[test]
+    fn agent_snapshot_requires_a_cold_intermediate_span() {
+        for (len, chunk, restored, end, expected) in [
+            (2990, 512, 0, 2048, Some(2048)),
+            (2560, 512, 0, 2048, Some(2048)),
+            (2559, 512, 0, 2048, None),
+            (3000, 512, 512, 2048, None),
+            (3000, 512, 0, 2047, None),
+            (3000, 0, 0, 2048, None),
+            (3000, 512, 0, 0, None),
+            (usize::MAX, 512, 0, 4096, None),
+        ] {
+            assert_eq!(agent_boundary(len, chunk, restored, end), expected);
         }
     }
 

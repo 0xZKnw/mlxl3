@@ -2921,3 +2921,16 @@ fn desktop_progress_accepts_only_consistent_prefill_counts() {
         assert_eq!(super::prefill_counts(&v), None);
     }
 }
+
+#[test]
+fn desktop_timings_are_scalar_and_separate_from_openai_usage() {
+    let stats = json!({"prompt_tokens":50,"cached_prompt_tokens":42,"generated_tokens":3,
+        "ttft_seconds":0.2,"prefill_seconds":0.1,"decode_seconds":0.5,"text":"private"});
+    let u = TokenUsage::parse(&stats, None).unwrap();
+    assert_eq!(
+        u.desktop_timing(&stats),
+        json!({"type":"desktop_timing","prompt":50,"cached":42,
+        "output":3,"ttft":0.2,"prefill":0.1,"decode":0.5})
+    );
+    assert!(usage(&u).get("ttft").is_none());
+}

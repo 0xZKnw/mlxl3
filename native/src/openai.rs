@@ -2016,6 +2016,12 @@ struct TokenUsage {
 }
 
 impl TokenUsage {
+    fn desktop_timing(&self, stats: &Value) -> Value {
+        json!({"type":"desktop_timing","prompt":self.prompt,"cached":self.cached,
+            "output":self.completion,"prefill":self.prefill_seconds,"decode":self.decode_seconds,
+            "ttft":stats["ttft_seconds"].as_f64()})
+    }
+
     fn new(prompt: u64, completion: u64, maximum: Option<u64>) -> Option<Self> {
         if prompt == 0 || maximum.is_some_and(|maximum| completion > maximum) {
             return None;
@@ -2365,6 +2371,16 @@ async fn generate(
                     state.invalidate().await;
                     return Err("Missing or invalid bridge token usage".into());
                 };
+                // pi may buffer tool calls. Report the bridge clock before the
+                // completion goes on the wire, on the private Desktop channel only.
+                if std::env::var("MLXL3_DESKTOP_PROGRESS").as_deref() == Ok("1") {
+                    use std::io::Write;
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "{}",
+                        stats.desktop_timing(&event["stats"])
+                    );
+                }
                 // A held-back tail that never became a stop sequence is part of the answer.
                 let rest = answer[shown..].to_owned();
                 if let Some(schema) = &schema {
