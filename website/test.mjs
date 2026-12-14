@@ -9,7 +9,8 @@ import { chromium } from "playwright";
 import { FlowField, relief } from "./aurora.js";
 import AxeBuilder from "@axe-core/playwright";
 const root = new URL("./", import.meta.url);
-const command = "curl -fsSL https://mlxl3.0xzknw.tech/install.sh | bash";
+const command = "brew install --cask 0xzknw/mlxl3/mlxl3-desktop";
+const latestApi = "https://api.github.com/repos/0xZKnw/mlxl3/releases/latest";
 const api = "https://api.github.com/repos/0xZKnw/mlxl3/releases?per_page=30";
 const releases = "https://github.com/0xZKnw/mlxl3/releases";
 function release(tag, day, prefix = "MLXL3") {
@@ -17,6 +18,7 @@ function release(tag, day, prefix = "MLXL3") {
     name: "Trellis Desktop " + tag,
     tag_name: tag,
     draft: false,
+    prerelease: tag.includes("-beta."),
     published_at: "2026-03-0" + day + "T12:00:00Z",
     assets: ["b123-Apple-Silicon.dmg", "Windows-x64-setup.exe"].map(
       (suffix) => {
@@ -71,7 +73,12 @@ after(async () => {
   await browser?.close();
   if (server?.listening) await new Promise((r) => server.close(r));
 });
-async function visit(options, fn, reply = { json: [beta] }) {
+async function visit(
+  options,
+  fn,
+  reply = { json: [beta] },
+  latest = { json: { ...release("v2.5.20", 1), name: "MLXL3 Desktop" } },
+) {
   const context = await browser.newContext({
     reducedMotion: "reduce",
     ...options,
@@ -80,6 +87,7 @@ async function visit(options, fn, reply = { json: [beta] }) {
   try {
     page.setDefaultTimeout(6000);
     await page.route("https://api.github.com/**", (route) => {
+      if (route.request().url() === latestApi) return route.fulfill(latest);
       assert.equal(route.request().url(), api);
       return route.fulfill(reply);
     });
@@ -202,7 +210,15 @@ test("copy exactly the stable install command, including from the keyboard", asy
   await visit(
     { permissions: ["clipboard-read", "clipboard-write"] },
     async (p) => {
-      await p.locator("summary").last().click();
+      await p.getByRole("link", { name: "Homebrew · Stable" }).click();
+      await p.locator("#install-command").waitFor();
+      assert.equal(await p.locator("#install-command").innerText(), command);
+      assert.equal(
+        await p
+          .locator('a[href="https://github.com/0xZKnw/homebrew-mlxl3"]')
+          .count(),
+        1,
+      );
       await p.getByRole("button", { name: "Copy install command" }).focus();
       await p.keyboard.press("Enter");
       await p.waitForFunction(
@@ -238,7 +254,7 @@ test("unavailable clipboard selects the full command; no-JS page keeps links and
   });
   await visit({ javaScriptEnabled: false }, async (p) => {
     assert.equal(await p.locator("#copy").isVisible(), false);
-    assert.equal(await p.locator("code").textContent(), command);
+    assert.equal(await p.locator("#install-command").textContent(), command);
     assert.ok(await p.getByRole("link", { name: "Discord" }).isVisible());
     assert.deepEqual(await directLinks(p), [releases, releases]);
   });
@@ -248,13 +264,9 @@ test("continuous waves, local pointer response and motion preferences use the re
     await p.locator(".hero.ready").waitFor();
     const plate = p.locator(".graphite-still");
     assert.ok(await plate.isVisible());
-    assert.equal(
-      await p
-        .locator(".command")
-        .innerText()
-        .then((text) => /[❯>]/.test(text)),
-      false,
-    );
+    const commands = await p.locator(".command").allTextContents();
+    assert.equal(commands.length, 2);
+    for (const text of commands) assert.doesNotMatch(text, /[❯>]/);
     const original = await plate.evaluate((c) => c.toDataURL());
     await p.evaluate(() => {
       const gl = document.querySelector("#graphite").getContext("webgl");
@@ -741,42 +753,55 @@ test("gallery steps through every preview in both directions and returns to the 
   });
 });
 
-test("Desktop links follow published files per platform, including a future stable release", async () => {
+test("The stable release stays selected even outside the list and during Windows packaging", async () => {
   const stable = release("v4.1.0", 3, "Trellis");
-  const macOnly = release("v4.2.0-beta.1", 4, "Trellis");
-  macOnly.assets.pop();
-  const ignored = [
-    null,
-    { ...release("v5.0.0", 5), draft: true },
-    { ...release("v5.0.0", 5), name: "MLXL3 Desktop" },
-    release("engine-v5.0.0", 6),
-    { ...release("v5.0.0", 7), published_at: null },
-  ];
-  for (const [extra, expected] of [
-    [[], stable],
-    [[macOnly], macOnly],
-  ]) {
+  const next = release("v4.2.0-beta.1", 4, "Trellis");
+  for (const complete of [true, false]) {
+    const assets = stable.assets.slice(0, complete ? 2 : 1);
     await visit(
       {},
       async (p) => {
         assert.deepEqual(await directLinks(p), [
-          expected.assets[0].browser_download_url,
-          stable.assets[1].browser_download_url,
+          stable.assets[0].browser_download_url,
+          complete ? stable.assets[1].browser_download_url : releases,
         ]);
-        assert.equal(
-          await p.locator(".meta a").first().getAttribute("href"),
-          extra.length ? releases : releases + "/tag/v4.1.0",
-        );
-        assert.match(await p.locator(".windows small").innerText(), /26 MB/);
-        if (extra.length)
-          assert.match(
-            await p.locator(".mac small").innerText(),
-            /v4\.2\.0-beta\.1/,
+        if (complete)
+          assert.equal(
+            await p.locator(".meta a").first().getAttribute("href"),
+            releases + "/tag/v4.1.0",
           );
       },
-      { json: [...extra, stable, ...ignored, beta] },
+      { json: [next, beta] },
+      { json: { ...stable, assets } },
     );
   }
+});
+
+test("The preview channel ignores inconsistent tags and skips drafts and engine releases", async () => {
+  const macOnly = release("v4.2.0-beta.1", 4, "Trellis");
+  macOnly.assets.pop();
+  const ignored = [
+    null,
+    { ...release("v5.0.0-beta.1", 5), draft: true },
+    { ...release("v5.0.0-beta.1", 5), name: "MLXL3 Desktop" },
+    release("engine-v5.0.0", 6),
+    { ...release("v5.0.0-beta.1", 7), published_at: null },
+    { ...release("v5.0.0-beta.1", 7), prerelease: false },
+  ];
+  await visit(
+    {},
+    async (p) => {
+      assert.deepEqual(await directLinks(p), [
+        macOnly.assets[0].browser_download_url,
+        beta.assets[1].browser_download_url,
+      ]);
+      assert.match(
+        await p.locator(".mac small").innerText(),
+        /v4\.2\.0-beta\.1/,
+      );
+    },
+    { json: [macOnly, ...ignored, beta] },
+  );
 });
 
 test("incomplete or ambiguous installers, wrong URLs, bad responses and API limits keep the GitHub fallback", async () => {

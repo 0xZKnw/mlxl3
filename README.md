@@ -21,6 +21,7 @@
 
 <p align="center">
   <a href="https://github.com/0xZKnw/mlxl3/releases/latest"><b>Download</b></a> ·
+  <a href="https://github.com/0xZKnw/homebrew-mlxl3"><b>Homebrew</b></a> ·
   <a href="https://mlxl3.0xzknw.tech/">Website</a> ·
   <a href="docs/README.md">Documentation</a> ·
   <a href="docs/releases/desktop/README.md">Changelog</a> ·
@@ -69,22 +70,21 @@ Both apps support EXL3. The Mac backend also supports selected MLX affine, QTIP,
 
 ## Get started
 
-**macOS** — install the latest Desktop app and its command-line tool:
+**macOS** · [Install the stable Mac app with Homebrew](https://github.com/0xZKnw/homebrew-mlxl3)
+
+```sh
+brew install --cask 0xzknw/mlxl3/mlxl3-desktop
+```
+
+Homebrew follows the stable channel, currently MLXL3 Desktop 2.5.20. For **Trellis 3 beta**, choose the beta update channel in Desktop or [download the beta DMG](https://github.com/0xZKnw/mlxl3/releases). The Mac app is ad-hoc signed and macOS may ask you to approve the first launch.
+
+For the command-line engine alone use `brew install 0xzknw/mlxl3/mlxl3`. To install the stable Desktop app and CLI together without Homebrew, run
 
 ```sh
 curl -fsSL https://mlxl3.0xzknw.tech/install.sh | bash
 ```
 
-Or with [Homebrew](https://github.com/0xZKnw/homebrew-mlxl3):
-
-```sh
-brew install --cask 0xzknw/mlxl3/mlxl3-desktop   # Desktop app
-brew install 0xzknw/mlxl3/mlxl3                  # command-line engine only
-```
-
-Use these full names: Homebrew only loads a third-party tap's packages once trusted, and installing by full name trusts them. The tap follows each release.
-
-Or download the `.dmg` from the [latest release](https://github.com/0xZKnw/mlxl3/releases/latest) and drag **MLXL3 Desktop** into Applications. Everything the app needs (engine, MLX, Metal assets, conversion environment) is bundled: no Python, Homebrew or MLX install required.
+You can also download the `.dmg` from the [latest release](https://github.com/0xZKnw/mlxl3/releases/latest) and drag **MLXL3 Desktop** into Applications. Everything the app needs (engine, MLX, Metal assets, conversion environment) is bundled: no Python, Homebrew or MLX install required.
 
 **Windows** — download `MLXL3-Desktop-…-Windows-x64-setup.exe` from the [latest release](https://github.com/0xZKnw/mlxl3/releases/latest) that ships one and run it. On first launch the app detects your GPU and prepares its own isolated engine runtime.
 
