@@ -99,9 +99,17 @@ private final class ReleaseNotesProtocol: URLProtocol, @unchecked Sendable {
       for _ in 0..<40 {
         try await Task.sleep(for: .milliseconds(250))
         host.layoutSubtreeIfNeeded()
-        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+        // Keep the small failure code legible to Vision on non-Retina CI displays.
+        // Preserve the layout in points, including wrapping in the 700 pt window.
+        guard let bitmap = NSBitmapImageRep(
+          bitmapDataPlanes: nil, pixelsWide: Int(host.bounds.width * 2),
+          pixelsHigh: Int(host.bounds.height * 2), bitsPerSample: 8,
+          samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+          bytesPerRow: 0, bitsPerPixel: 0)
+        else {
           fatalError("No bitmap")
         }
+        bitmap.size = host.bounds.size
         host.cacheDisplay(in: host.bounds, to: bitmap)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
