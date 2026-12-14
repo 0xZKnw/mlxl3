@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <strong>Work with your files, write code and run a local API.</strong><br>
-  Trellis runs quantized models on your own hardware, from an Apple Silicon laptop to a Windows GPU.
+  <strong>Bring a model into your project</strong><br>
+  Ask about a document, review code changes or connect your editor to a local API.
 </p>
 
 <p align="center">
@@ -21,9 +21,9 @@
 
 <p align="center">
   <a href="https://trellis.0xzknw.tech/">Website</a> &nbsp;·&nbsp;
-  <a href="#get-started">Quick start</a> &nbsp;·&nbsp;
-  <a href="docs/README.md">Documentation</a> &nbsp;·&nbsp;
-  <a href="docs/releases/desktop/README.md">Changelog</a>
+  <a href="#get-started">Install</a> &nbsp;·&nbsp;
+  <a href="docs/README.md">Docs</a> &nbsp;·&nbsp;
+  <a href="docs/releases/desktop/README.md">Releases</a>
 </p>
 
 <p align="center">
@@ -37,12 +37,9 @@
 
 ## Get started
 
-| Platform | Hardware | Install |
-| :--- | :--- | :--- |
-| **macOS 26.2+** | Apple Silicon | **[Homebrew](https://github.com/0xZKnw/homebrew-mlxl3#install)** or [Apple Silicon DMG](https://github.com/0xZKnw/trellis/releases/latest) |
-| **Windows x64** | NVIDIA with CUDA · AMD through WSL2 is experimental | [Windows installer](https://github.com/0xZKnw/trellis/releases) |
+**Mac** · [Install with Homebrew](https://github.com/0xZKnw/homebrew-mlxl3#install) for the latest stable version, or download the [Apple Silicon DMG](https://github.com/0xZKnw/trellis/releases/latest). Trellis 3 requires macOS 26.2 or later. The app is ad-hoc signed and macOS may ask for approval on first launch.
 
-Homebrew follows the stable channel. Find previews under [All releases](https://github.com/0xZKnw/trellis/releases). The Mac app is ad-hoc signed and macOS may ask for approval on first launch.
+**Windows** · Download the [x64 installer](https://github.com/0xZKnw/trellis/releases). Trellis sets up the runtime for your GPU on first launch. NVIDIA uses CUDA. AMD support through WSL2 is experimental.
 
 > **Upgrading from v2 or a preview through Beta 16?** The previous updater can miss releases after the repository move. [Back up your workspace](docs/desktop/trellis-v3.md#move-a-workspace), check the version you’re installing and use Homebrew or the disk image to upgrade manually.
 
@@ -61,24 +58,24 @@ The Mac app has a workspace for each task. **⌘K** finds messages, files and co
     <td width="50%" valign="top">
       <img src="docs/desktop/assets/trellis-chat.png" alt="A local Qwen model explains Rust code in a conversation">
       <br><br><strong>Chat and code</strong><br>
-      Attach a PDF, ask about a function or open a live HTML preview. Choose Plan for a turn without tools.
+      Ask about a PDF or a function. Review edits and preview HTML right in the conversation.
     </td>
     <td width="50%" valign="top">
       <img src="docs/desktop/assets/trellis-models-hub.png" alt="Hugging Face model catalogue filtered by model family">
       <br><br><strong>Find a model</strong><br>
-      Browse Hugging Face, compare variants and resume interrupted downloads. Import a folder to reuse weights you already have.
+      Browse Hugging Face, compare variants, resume downloads or import a local folder.
     </td>
   </tr>
   <tr>
     <td valign="top">
       <img src="docs/desktop/assets/trellis-svg-result.png" alt="A photograph of a blue teapot beside the editable vector graphic in Trellis">
-      <br><br><strong>Make editable graphics</strong><br>
-      Turn a picture into SVG, inspect the paths and copy the result. Generate new images locally with Qwen Image.
+      <br><br><strong>Image to SVG</strong><br>
+      Turn a photo into editable paths. Inspect the SVG code, copy it or save it to a file.
     </td>
     <td valign="top">
       <img src="docs/desktop/assets/trellis-server-online.png" alt="Server controls with the address, masked key and example request">
-      <br><br><strong>Serve a model</strong><br>
-      Keep a model loaded for your editor or a script. Copy the server address, API key and a working request from the app.
+      <br><br><strong>Local server</strong><br>
+      Keep a model loaded for your editor. Copy the address, key and example request.
     </td>
   </tr>
 </table>
@@ -92,7 +89,7 @@ Trellis reads EXL3 weights in their compressed form. On Apple Silicon the Rust e
 <details>
 <summary><strong>Model families, downloads and conversion</strong></summary>
 
-The Mac catalogue includes Qwen, Inkling, LFM, Gemma, Ling and MiniCPM checkpoints. Liquid d1 models can classify text, score an answer or locate objects in images. Available tools, vision and speculative decoding depend on the checkpoint.
+The Mac catalogue includes Qwen, Inkling, LFM, Gemma, Ling and MiniCPM checkpoints. Qwen Image generates images from prompts. Liquid d1 models can classify text, score an answer or locate objects in images. Available tools, vision and speculative decoding depend on the checkpoint.
 
 A model link opens the repository in Trellis. Nothing downloads until you choose a variant and press **Download**.
 
