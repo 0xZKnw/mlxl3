@@ -81,6 +81,7 @@ mod tool_call;
 mod turn_result;
 mod updater;
 mod view;
+mod window_frame;
 #[cfg(test)]
 mod workspace_tests;
 
@@ -139,6 +140,7 @@ pub struct Active {
 }
 
 pub struct State {
+    main_window: Option<rune::WindowHandle>,
     pub theme: Theme,
     /// Resolved from `theme` and the system appearance each frame.
     pub dark: bool,
@@ -282,6 +284,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         State {
+            main_window: None,
             theme: Theme::Dark,
             dark: true,
             page: Page::Agent,
@@ -453,6 +456,7 @@ impl State {
             prefs: self.prefs.clone(),
             theme: Some(self.theme),
             sidebar: Some(self.sidebar),
+            inspector: self.inspector,
             collapsed: self.collapsed_folders.clone(),
         };
     }
@@ -462,6 +466,7 @@ impl State {
         let Some(d) = &self.defaults else { return };
         let changed = self.prefs != self.saved.prefs
             || Some(self.theme) != self.saved.theme
+            || self.inspector != self.saved.inspector
             || Some(self.sidebar) != self.saved.sidebar
             || self.collapsed_folders != self.saved.collapsed;
         if !changed {
@@ -479,6 +484,14 @@ impl State {
                 && self.sidebar != prefs::load_sidebar_visible(d))
         {
             d.set_bool(prefs::key::SIDEBAR_VISIBLE, self.sidebar)
+        }
+        if self.prefs.resume_task != self.saved.prefs.resume_task
+            || (self.prefs.resume_task && self.inspector != self.saved.inspector)
+        {
+            d.set_bool(
+                prefs::key::INSPECTOR_VISIBLE,
+                self.prefs.resume_task && self.inspector,
+            );
         }
         if self.collapsed_folders != self.saved.collapsed {
             let mut v: Vec<String> = self.collapsed_folders.iter().cloned().collect();
@@ -967,7 +980,11 @@ impl State {
         self.switch_draft("");
         self.selected = None;
         self.ws.selected = None;
-        self.revision += 1;
+        if self.prefs.resume_task {
+            self.touch();
+        } else {
+            self.revision += 1;
+        }
     }
 
     /// The folder the open task (or the next one) works in.
@@ -1234,7 +1251,11 @@ impl State {
         self.page = Page::Agent;
         self.ws.selected = Some(id.clone());
         self.selected = Some(id);
-        self.revision += 1;
+        if self.prefs.resume_task {
+            self.touch();
+        } else {
+            self.revision += 1;
+        }
     }
 
     /// `deleteConversation`: kept for « Rétablir la conversation supprimée »; the last one is
@@ -2236,6 +2257,21 @@ impl State {
         }
     }
 
+    fn power_changed(&mut self, event: rune::PowerEvent) {
+        match event {
+            rune::PowerEvent::WillSleep => {
+                self.sync_preferences();
+                if self.dirty_at.is_some() || self.generating() || self.prefs.resume_task {
+                    self.save_now();
+                }
+            }
+            rune::PowerEvent::DidWake { user: true } | rune::PowerEvent::ScreenUnlocked => {
+                window_frame::fit(self.main_window.as_ref());
+            }
+            _ => {}
+        }
+    }
+
     pub fn save_now(&mut self) {
         self.try_save_history();
     }
@@ -2339,7 +2375,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= activity::poll(s, now, tx);
     s.tray_sync();
-    editor::dock_icon();
     // After every event of the frame: the editor already holds the text its edits carried.
     s.studio_follow_preview();
     s.studio_sync_native();
@@ -4095,7 +4130,12 @@ fn scene_lab_compare_empty(s: &mut State) {
     s.lab.page = lab_view::LabPage::Compare
 }
 
+#[cfg(test)]
 fn open_history(path: PathBuf, import: bool) -> State {
+    open_session(path, import, None)
+}
+
+fn open_session(path: PathBuf, import: bool, prefs: Option<defaults::Defaults>) -> State {
     let mut s = State::default();
     let (ws, warning) = store::open(&path, import);
     s.recovery = recovery::startup(&path, warning.is_some());
@@ -4106,7 +4146,7 @@ fn open_history(path: PathBuf, import: bool) -> State {
     s.warning = warning;
     s.path = Some(path);
     // A durable in-flight reply marks an unclean shutdown. Reopen just that task
-    // before restoring drafts. A clean launch still opens the empty composer.
+    // before restoring drafts, even if the last selected task was different.
     let interrupted =
         s.ws.conversations
             .iter()
@@ -4117,7 +4157,20 @@ fn open_history(path: PathBuf, import: bool) -> State {
             })
             .max_by_key(|c| c.last_activity())
             .map(|c| c.id.clone());
-    s.selected = interrupted.filter(|_| s.recovery.is_none() && s.warning.is_none());
+    if s.recovery.is_none() && s.warning.is_none() {
+        s.selected = interrupted;
+        if s.selected.is_none()
+            && let Some(d) = &prefs
+            && d.bool(prefs::key::RESUME_TASK) == Some(true)
+        {
+            s.selected =
+                s.ws.selected
+                    .take()
+                    .filter(|id| s.ws.conversations.iter().any(|c| c.id == *id));
+            s.inspector =
+                s.selected.is_some() && d.bool(prefs::key::INSPECTOR_VISIBLE) == Some(true);
+        }
+    }
     s.ws.selected = s.selected.clone();
     s.project = s.conversation().and_then(|c| c.project_id.clone());
     s.restore_drafts();
@@ -4141,6 +4194,9 @@ fn open_history(path: PathBuf, import: bool) -> State {
         .filter(|f| seen.insert(f.clone()))
         .take(6)
         .collect();
+    if let Some(d) = prefs {
+        s.load_preferences(d);
+    }
     s
 }
 
@@ -4148,11 +4204,8 @@ fn initial() -> State {
     let path = store::default_path();
     let import =
         std::env::var_os("MLXL3_CONVERSATIONS_PATH").is_none() && path != store::app_history_path();
-    let mut s = open_history(path, import);
+    let mut s = open_session(path, import, defaults::Defaults::app());
     s.autoload = std::env::var_os("MLXL3_RUNE_NO_AUTOLOAD").is_none();
-    if let Some(d) = defaults::Defaults::app() {
-        s.load_preferences(d)
-    }
     s.accel_launch();
     s
 }
@@ -4161,7 +4214,7 @@ fn main() {
     editor::agent_screenshot_mode(&std::env::args().collect::<Vec<_>>());
     i18n::init_from_env();
     let spec = AppSpec {
-        min_size: Some((820.0, 600.0)),
+        min_size: Some(window_frame::MIN_SIZE),
         poll: Some(poll),
         setup: Some(setup),
         on_key: Some(on_key),
@@ -4322,6 +4375,40 @@ fn main() {
         .window_options(rune::WindowOptions::default().transparent(true))
         .on_open_url(|s: &mut State, url: &str, _: &mut Tx| s.handle_open_url(url))
         .on_quit(|s: &mut State, _: &mut Tx| s.will_terminate());
+    // Only the main window participates. Tooling must keep its requested viewport.
+    if !std::env::args_os().any(|arg| {
+        matches!(
+            arg.to_str(),
+            Some("--scene" | "--snap" | "--size" | "--tree" | "--list-scenes")
+        )
+    }) {
+        if let Some(frame) = defaults::Defaults::app()
+            .as_ref()
+            .and_then(window_frame::restore)
+        {
+            app = app.window_placement(frame);
+        }
+        let ready = app.handle();
+        let screens = app.handle();
+        app = app
+            .on_ready(move |window| {
+                let window = window.clone();
+                ready.update(move |s, _| {
+                    s.main_window = Some(window);
+                    window_frame::fit(s.main_window.as_ref());
+                });
+            })
+            .on_displays(move |_, _| {
+                screens.update(|s, _| window_frame::fit(s.main_window.as_ref()));
+            })
+            .on_power(|s, event, _| s.power_changed(event))
+            .on_placement(|state, frame, _| {
+                if let Some(d) = &state.defaults {
+                    window_frame::save(d, frame);
+                }
+                false
+            });
+    }
     for item in menus::items() {
         app = app.menu_item(item)
     }

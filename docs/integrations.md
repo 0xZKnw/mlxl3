@@ -55,13 +55,15 @@ The configurations below use that `id`, but any name works.
 | --- | --- |
 | Streaming and non-streaming chat, `stream_options.include_usage` | `tool_choice` `"required"` or naming a function, legacy `function_call` |
 | `system`, `user`, `assistant` and `tool` messages, text content parts | `stop` together with `response_format` |
-| Function tools: `tools`, `tool_choice` `"auto"` or `"none"`, `parallel_tool_calls` | `frequency_penalty` other than 0, `n` other than 1, a non-empty `logit_bias`, `min_p` |
+| Function tools: `tools`, `tool_choice` `"auto"` or `"none"`, `parallel_tool_calls` | `n` other than 1, a non-empty `logit_bias` |
 | Images for vision models (local data, no remote URLs) | `logprobs: true` |
-| `max_tokens` / `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `presence_penalty`, `repetition_penalty` | Any other field MLXL3 does not know |
+| `max_tokens` / `max_completion_tokens`, `temperature`, `top_p`, `min_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `repetition_penalty` | Any other field MLXL3 does not know |
 | `stop` (up to 16 sequences of up to 256 bytes), `seed` | |
 | `reasoning_effort` | |
 | `response_format`: `text`, `json_object`, `json_schema` | |
 | Ignored metadata: `user`, `metadata`, `store`, `service_tier`, `safety_identifier`, `prompt_cache_key`, `modalities: ["text"]` | |
+
+For OpenAI and Ollama requests, `frequency_penalty` and `min_p` default to zero. `frequency_penalty` (−2 to 2) subtracts its value for every previous occurrence of a generated token. `min_p` (0 to 1) keeps tokens whose probability is at least that fraction of the highest probability, after temperature and top-k, before top-p. At temperature zero the highest penalized score wins.
 
 - **One generation at a time, in order.** Requests that arrive while one runs wait their turn (first come, first served), up to 16 waiting and 10 minutes each. Beyond that the server answers HTTP 429 with `Retry-After: 1`.
 - **Stop sequences** end the answer before the first match; the match itself is never sent, also while streaming. They apply to the answer, not to the reasoning.
@@ -134,7 +136,7 @@ print(reply.content[-1].text)
 
 Point the client at `http://127.0.0.1:8000` instead of `http://127.0.0.1:11434`. MLXL3 answers `/api/chat`, `/api/generate`, `/api/tags`, `/api/ps`, `/api/show`, `/api/version`, `/api/embed` and `/api/embeddings`, streaming NDJSON by default as Ollama does. If the server has an API key, the client must send it (`Authorization: Bearer KEY`); start the server without a key on loopback for clients that cannot.
 
-- Options: `temperature`, `top_k`, `top_p`, `seed`, `stop`, `num_predict`, `repeat_penalty`, `presence_penalty`, `frequency_penalty` (0 only). Hardware options (`num_ctx`, `num_gpu`, `num_thread`…) are ignored: the server keeps the context it was started with. Other options are rejected.
+- Options: `temperature`, `top_k`, `top_p`, `min_p`, `seed`, `stop`, `num_predict`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`. Hardware options (`num_ctx`, `num_gpu`, `num_thread`…) are ignored: the server keeps the context it was started with. Other options are rejected.
 - `think` turns reasoning on or off; `format` takes `"json"` or a JSON schema; `images` work with vision models.
 - Model management (`pull`, `push`, `create`, `copy`, `delete`) is not available: download models with `mlxl3 hub` or the Desktop app.
 

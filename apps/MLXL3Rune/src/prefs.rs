@@ -243,6 +243,8 @@ pub mod key {
     pub const TEXT_SIZE: &str = "studio.responseTextSize";
     pub const LANGUAGE: &str = "studio.language";
     pub const NOTIFY: &str = "studio.completionNotificationsEnabled";
+    pub const RESUME_TASK: &str = "trellis.resumeTask";
+    pub const INSPECTOR_VISIBLE: &str = "trellis.inspectorVisible";
     pub const LOAD_ON_STARTUP: &str = "studio.loadModelOnStartup";
     pub const STARTUP_MODEL: &str = "studio.startupModelPath";
     pub const IDLE_UNLOAD: &str = "studio.modelIdleUnloadDelay";
@@ -273,6 +275,7 @@ pub struct Prefs {
     pub text_size: f32,
     pub french: bool,
     pub notify: bool,
+    pub resume_task: bool,
     pub load_on_startup: bool,
     pub startup_model: String,
     pub idle_unload: IdleUnload,
@@ -298,6 +301,7 @@ impl Default for Prefs {
             text_size: TEXT_SIZE_DEFAULT,
             french: true,
             notify: false,
+            resume_task: false,
             load_on_startup: true,
             startup_model: String::new(),
             idle_unload: IdleUnload::FifteenMinutes,
@@ -367,6 +371,7 @@ impl Prefs {
                 .map_or(TEXT_SIZE_DEFAULT, normalized_text_size),
             french: d.string(key::LANGUAGE).as_deref() != Some("en"),
             notify: d.flag(key::NOTIFY),
+            resume_task: d.bool(key::RESUME_TASK) == Some(true),
             load_on_startup: d.bool(key::LOAD_ON_STARTUP).unwrap_or(true),
             startup_model: d.string(key::STARTUP_MODEL).unwrap_or_default(),
             idle_unload: parsed(d, key::IDLE_UNLOAD, IdleUnload::FifteenMinutes),
@@ -384,7 +389,7 @@ impl Prefs {
         macro_rules! flag { ($($f:ident => $k:expr),+) => { $(if self.$f != old.$f { d.set_bool($k, self.$f) })+ } }
         raw!(style => key::STYLE, accent => key::ACCENT, density => key::DENSITY, sidebar_width => key::SIDEBAR_WIDTH, font => key::FONT,
             bubbles => key::BUBBLES, reading_width => key::READING_WIDTH, idle_unload => key::IDLE_UNLOAD, channel => key::CHANNEL);
-        flag!(notify => key::NOTIFY, load_on_startup => key::LOAD_ON_STARTUP, memory_saver => key::MEMORY_SAVER, mcp => key::MCP,
+        flag!(resume_task => key::RESUME_TASK, notify => key::NOTIFY, load_on_startup => key::LOAD_ON_STARTUP, memory_saver => key::MEMORY_SAVER, mcp => key::MCP,
             memories => key::MEMORIES, autosave_images => key::AUTOSAVE_IMAGES);
         if self.custom_accent != old.custom_accent {
             d.set_string(key::CUSTOM_ACCENT, &self.custom_accent)
@@ -407,6 +412,7 @@ pub struct Saved {
     pub prefs: Prefs,
     pub theme: Option<Theme>,
     pub sidebar: Option<bool>,
+    pub inspector: bool,
     pub collapsed: HashSet<String>,
 }
 

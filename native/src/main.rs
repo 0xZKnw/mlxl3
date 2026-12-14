@@ -2457,6 +2457,8 @@ fn inkling_sampled_drafts(sampler: &mlxl3_native::sampling::Sampler) -> bool {
     !sampler.is_greedy()
         && sampler.top_k == 0
         && sampler.top_p >= 1.0
+        && sampler.min_p == 0.0
+        && sampler.frequency_penalty == 0.0
         && sampler.repetition_penalty == 1.0
         && sampler.presence_penalty == 0.0
         && std::env::var("MLXL3_INKLING_DSPARK_SAMPLED").as_deref() == Ok("1")
@@ -3046,6 +3048,10 @@ struct BridgeRequest {
     repetition_penalty: f32,
     #[serde(default = "unit_penalty")]
     top_p: f32,
+    #[serde(default)]
+    min_p: f32,
+    #[serde(default)]
+    frequency_penalty: f32,
     #[serde(default)]
     presence_penalty: f32,
     #[serde(default)]
@@ -6267,6 +6273,7 @@ impl BridgeRequest {
         (self.temperature == 0. || self.top_k == 1)
             && self.repetition_penalty == 1.
             && self.presence_penalty == 0.
+            && self.frequency_penalty == 0.
     }
     fn sampler(&self) -> Result<mlxl3_native::sampling::Sampler> {
         mlxl3_native::sampling::Sampler::new(
@@ -6275,7 +6282,8 @@ impl BridgeRequest {
             self.top_p,
             self.repetition_penalty,
             self.presence_penalty,
-        )
+        )?
+        .with_filters(self.min_p, self.frequency_penalty)
     }
 }
 
@@ -9333,6 +9341,34 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn bridge_filters_are_optional_and_reach_the_actual_sampler() -> Result<()> {
+        use mlxl3_native::sampling::{Distribution, History};
+        let parse = |value| serde_json::from_value::<BridgeRequest>(value);
+        let old = parse(json!({"type":"generate"}))?.sampler()?;
+        assert_eq!((old.min_p, old.frequency_penalty), (0., 0.));
+        let req = parse(
+            json!({"type":"generate","temperature":0.5,"min_p":0.8,"frequency_penalty":0.5}),
+        )?;
+        let sampler = req.sampler()?;
+        let distribution =
+            sampler.distribution(vec![0.75, 0.], &History::from_tokens(&[0, 0]), &[])?;
+        assert_eq!(distribution.probability(1), 1.);
+        let req = parse(json!({"type":"generate","temperature":0,"frequency_penalty":1.0}))?;
+        assert!(!req.greedy_unpenalized());
+        assert_eq!(
+            req.sampler()?
+                .distribution(vec![1.5, 0.], &History::from_tokens(&[0]), &[0])?,
+            Distribution::Point(1)
+        );
+        assert!(
+            parse(json!({"type":"generate","min_p":1.5}))?
+                .sampler()
+                .is_err()
+        );
+        Ok(())
+    }
+
     /// SPEED-INK2M-P14: the GPU draw follows the sampler, "0" turns the draw or the pipeline off, and
     /// nothing runs ahead without the GPU draw.
     #[test]
@@ -9359,6 +9395,8 @@ mod tests {
             Sampler::new(1.0, 0, 0.9, 1.0, 0.0)?,
             Sampler::new(0.7, 0, 1.0, 1.05, 0.0)?,
             Sampler::new(0.7, 0, 1.0, 1.0, 0.3)?,
+            app.with_filters(0.1, 0.)?,
+            app.with_filters(0., 1.)?,
         ] {
             assert_eq!(
                 inkling_device_draw(&sampler, None, None),

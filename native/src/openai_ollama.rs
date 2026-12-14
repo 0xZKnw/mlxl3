@@ -32,12 +32,7 @@ const IGNORED_OPTIONS: &[&str] = &[
 ];
 
 /// Sampling options MLXL3 does not have, accepted only at the value that turns them off.
-const NEUTRAL_OPTIONS: &[(&str, f64)] = &[
-    ("min_p", 0.0),
-    ("typical_p", 1.0),
-    ("tfs_z", 1.0),
-    ("mirostat", 0.0),
-];
+const NEUTRAL_OPTIONS: &[(&str, f64)] = &[("typical_p", 1.0), ("tfs_z", 1.0), ("mirostat", 0.0)];
 
 const CHAT_FIELDS: &[&str] = &[
     "model",
@@ -185,8 +180,8 @@ fn apply_options(options: Option<&Value>, out: &mut Map<String, Value>) -> Resul
             continue;
         }
         match key.as_str() {
-            "temperature" | "top_k" | "top_p" | "presence_penalty" | "frequency_penalty"
-            | "seed" => {
+            "temperature" | "top_k" | "top_p" | "min_p" | "presence_penalty"
+            | "frequency_penalty" | "seed" => {
                 out.insert(key.clone(), value.clone());
             }
             "repeat_penalty" => {
@@ -502,7 +497,7 @@ mod tests {
     fn chat_translation_maps_options_images_tools_and_thinking() {
         let input = json!({"model":"llama3","stream":false,"think":false,"format":"json",
             "options":{"temperature":0.2,"num_ctx":8192,"num_predict":64,"repeat_penalty":1.1,
-                "seed":7,"stop":["\n\n"],"min_p":0.0},
+                "seed":7,"stop":["\n\n"],"min_p":0.125},
             "messages":[{"role":"system","content":"Be brief."},
                 {"role":"user","content":"What is this?","images":["/9j/AAAA"]},
                 {"role":"assistant","content":"","thinking":"hm","tool_calls":[{"function":{"name":"look","arguments":{"x":1}}}]},
@@ -514,6 +509,7 @@ mod tests {
         assert_eq!(out["reasoning_effort"], "none");
         assert_eq!(out["response_format"]["type"], "json_object");
         assert_eq!(out["temperature"], 0.2);
+        assert_eq!(out["min_p"], 0.125);
         assert_eq!(out["max_tokens"], 64);
         assert_eq!(out["repetition_penalty"], 1.1);
         assert_eq!(out["seed"], 7);
@@ -538,7 +534,6 @@ mod tests {
     #[test]
     fn options_that_would_change_the_answer_are_refused() {
         for options in [
-            json!({"min_p":0.05}),
             json!({"mirostat":2}),
             json!({"typical_p":0.9}),
             json!({"num_predict":0}),

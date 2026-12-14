@@ -3476,6 +3476,8 @@ impl DrawRule {
         }
         (sampler.top_k == 0
             && sampler.top_p >= 1.0
+            && sampler.min_p == 0.0
+            && sampler.frequency_penalty == 0.0
             && sampler.repetition_penalty == 1.0
             && sampler.presence_penalty == 0.0
             && sampler.temperature.is_finite()

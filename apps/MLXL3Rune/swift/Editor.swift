@@ -209,17 +209,6 @@ public func mlxl3_preview_new(_ parent: UnsafeMutableRawPointer, _ source: Unsaf
   return Unmanaged.passRetained(preview as AnyObject).toOpaque()
 }
 
-/// `AppDelegate.applicationDidFinishLaunching`: the bundle's Dock icon, when there is one.
-@_cdecl("mlxl3_dock_icon")
-public func mlxl3_dock_icon() {
-  guard Thread.isMainThread else { return }
-  MainActor.assumeIsolated {
-    guard let url = Bundle.main.url(forResource: "MLXL3DockV2", withExtension: "icns"),
-          let image = NSImage(contentsOf: url) else { return }
-    NSApplication.shared.applicationIconImage = image
-  }
-}
-
 /// `HTMLWebView.pageZoom`, now or once the page is in.
 @_cdecl("mlxl3_preview_zoom")
 public func mlxl3_preview_zoom(_ handle: UnsafeMutableRawPointer, _ zoom: Double) {

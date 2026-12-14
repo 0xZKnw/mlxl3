@@ -18,7 +18,7 @@ for line in sys.stdin:
  request=json.loads(line)
  cancelled=False
  mode=request['messages'][0]['content']
- record({'request':mode})
+ record({'request':mode,'sampling':{k:request.get(k) for k in ('min_p','frequency_penalty')}})
  rid=request['request_id']
  def emit(kind,**kwargs):
   data=(json.dumps({'type':kind,'request_id':rid,**kwargs})+'\n').encode()
@@ -1139,15 +1139,17 @@ async fn capabilities_describe_validator_and_hide_private_ready_fields() {
             "{choice}"
         );
     }
-    assert_eq!(caps["api"]["sampling"]["frequency_penalty"], false);
+    assert_eq!(caps["api"]["sampling"]["frequency_penalty"], true);
     let mut body: Value = serde_json::from_str(&completion_body("eos", false)).unwrap();
-    body["frequency_penalty"] = json!(1);
+    body["frequency_penalty"] = json!(3);
     assert!(bridge_request(&body, "small").is_err());
     let mut body: Value = serde_json::from_str(&completion_body("eos", true)).unwrap();
     body["temperature"] = json!(0.7);
     body["top_k"] = json!(37);
     body["repetition_penalty"] = json!(1.12);
     body["top_p"] = json!(0.95);
+    body["min_p"] = json!(0.1);
+    body["frequency_penalty"] = json!(-2);
     body["presence_penalty"] = json!(1.5);
     assert!(bridge_request(&body, "small").is_ok());
     for field in [
@@ -1155,6 +1157,8 @@ async fn capabilities_describe_validator_and_hide_private_ready_fields() {
         "top_k",
         "repetition_penalty",
         "top_p",
+        "min_p",
+        "frequency_penalty",
         "presence_penalty",
     ] {
         assert_eq!(caps["api"]["sampling"][field], true);
@@ -2212,6 +2216,32 @@ async fn stop_sequences_end_the_answer_before_the_match_on_every_api() {
 }
 
 #[tokio::test]
+async fn min_p_and_frequency_survive_both_http_routes() {
+    let fixture = Fixture::new().await;
+    for route in ["/v1/chat/completions", "/api/chat"] {
+        let options = json!({"temperature":0.8,"min_p":0.125,"frequency_penalty":-0.75});
+        let mut body =
+            json!({"model":"small","stream":false,"messages":[{"role":"user","content":"eos"}]});
+        if route == "/api/chat" {
+            body["options"] = options;
+        } else {
+            body.as_object_mut()
+                .unwrap()
+                .extend(options.as_object().unwrap().clone());
+        }
+        let (status, response) = send(&fixture, post(route, body, BEARER)).await;
+        assert_eq!(status, StatusCode::OK, "{route} {response}");
+    }
+    let requests = recorded(&fixture, "sampling");
+    assert_eq!(requests.len(), 2);
+    for sent in requests {
+        assert_eq!(sent["min_p"], 0.125);
+        assert_eq!(sent["frequency_penalty"], -0.75);
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn seeds_metadata_and_any_model_name_are_accepted() {
     let fixture = Fixture::new().await;
     let body = json!({"model":"gpt-4o","user":"me","store":false,"metadata":{"a":"b"},
@@ -2227,7 +2257,7 @@ async fn seeds_metadata_and_any_model_name_are_accepted() {
     assert_eq!(recorded(&fixture, "seed").pop().unwrap(), json!(u64::MAX));
     // still refused: options that would change the answer
     for (key, value) in [
-        ("min_p", json!(0.1)),
+        ("min_p", json!(1.1)),
         ("logprobs", json!(true)),
         ("seed", json!("7")),
     ] {
@@ -2333,7 +2363,7 @@ async fn ollama_endpoints_list_show_and_generate() {
         &fixture,
         post(
             "/api/chat",
-            json!({"messages":[],"options":{"min_p":0.2}}),
+            json!({"messages":[{"role":"user","content":"eos"}],"options":{"min_p":-0.2}}),
             BEARER,
         ),
     )

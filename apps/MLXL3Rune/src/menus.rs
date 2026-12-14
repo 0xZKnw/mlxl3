@@ -118,6 +118,7 @@ impl State {
         }
         self.image_cancel_download();
         self.hub_pause();
+        self.sync_preferences();
         self.save_now();
         // `stopServices`.
         self.cancel_chat_file_import();

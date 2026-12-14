@@ -56,6 +56,8 @@ jobs:
         run: kani --harness workspace_limits apps/MLXL3Rune/src/guidance.rs
       - name: Verify context warning and download headroom
         run: kani --harness preflight_bounds apps/MLXL3Rune/src/guidance.rs
+      - name: Verify main window placement bounds
+        run: kani --harness window_frame_bounds apps/MLXL3Rune/src/window_frame.rs
       - name: Verify streaming deadlines
         run: kani --harness cadence apps/MLXL3Rune/src/streaming.rs
       - name: Verify landscape glyph encoding and local clock bounds
