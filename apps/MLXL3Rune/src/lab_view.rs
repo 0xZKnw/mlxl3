@@ -1632,7 +1632,11 @@ fn details(s: &State, v: &Value, sample: &Sample, p: &Palette) -> El {
             metric(st.prefill_tps, "tok/s"),
         ))
         .child(reading(
-            l("Premier token (moteur)", "First token (engine)"),
+            if raw["agent_timing"] == "client" {
+                l("Premier événement", "First event")
+            } else {
+                l("Premier token (moteur)", "First token (engine)")
+            },
             metric(st.ttft * 1000.0, "ms"),
         ));
     if let Some(e) = st.end_to_end_ttft {

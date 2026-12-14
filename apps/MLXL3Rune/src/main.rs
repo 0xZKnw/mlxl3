@@ -14,6 +14,7 @@ mod activity;
 mod agent_store;
 mod agent_studio;
 mod agent_studio_view;
+mod agent_usage;
 mod attach_state;
 mod attach_view;
 mod attachment;
@@ -2913,6 +2914,13 @@ fn scene_agent_transcript(s: &mut State) {
     }
     let id = a.id.clone();
     s.expanded.insert(format!("open:{id}-p2"));
+    s.expanded.insert(format!("stats-{id}"));
+    a.stats = Some(
+        serde_json::json!({"decode_tps":32.44,"prefill_tps":348.97,"ttft_seconds":19.659,
+        "elapsed_seconds":33.412,"prompt_tokens":22157,"generated_tokens":308,
+        "cached_prompt_tokens":13312,"evaluated_prompt_tokens":8845,
+        "first_prompt_tokens":7096,"first_cached_tokens":0,"agent_timing":"client"}),
+    );
 }
 fn scene_agent_transcript_light(s: &mut State) {
     scene_agent_transcript(s);
@@ -4869,20 +4877,25 @@ mod tests {
                 "10.7 s",
                 "2.50 GB",
                 "30/40",
-                "12/36"
+                "12/48"
             ]
         );
         assert_eq!(chips[4].1, i18n::l("pic MLX", "MLX peak"));
         assert_eq!(chips[5].1, "MTP 75%");
-        assert_eq!(chips[6].1, "cache 25%");
+        assert_eq!(chips[6].1, "cache 25.0%");
         // Disk size when no memory block; nothing at all without the core fields.
         let disk = serde_json::json!({"decode_tps": 1.0, "prefill_tps": 1.0, "ttft_seconds": 0.0, "prompt_tokens": 0, "generated_tokens": 0, "model_size_gb": 19.0});
         let chips = view::stat_chips(&disk).unwrap();
         assert_eq!(chips[3].0, "19.00 GB");
-        assert_eq!(
-            chips.last().unwrap(),
-            &("0/0".to_string(), "cache 0%".to_string())
-        );
+        assert_eq!(chips.len(), 4);
+        let mut agent = full.clone();
+        agent["first_prompt_tokens"] = serde_json::json!(34);
+        agent["first_cached_tokens"] = serde_json::json!(0);
+        let chips = view::stat_chips(&agent).unwrap();
+        assert_eq!(chips[7].0, "0.0%");
+        assert_eq!(chips[8].0, "85.7%");
+        agent["cached_prompt_tokens"] = serde_json::json!(i64::MAX);
+        assert_eq!(view::stat_chips(&agent).unwrap().len(), 6);
         assert!(view::stat_chips(&serde_json::json!({"decode_tps": 50.0})).is_none());
     }
 

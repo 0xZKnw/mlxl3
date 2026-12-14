@@ -455,9 +455,13 @@ pub fn processing(
         .into()
     } else {
         let done = l("Contexte lu", "Read the context");
-        progress
-            .split_once(" · ")
-            .map_or_else(|| done.into(), |(_, detail)| format!("{done} · {detail}"))
+        progress.split_once(" · ").map_or_else(
+            || done.into(),
+            |(_, detail)| {
+                let total = detail.split_once(" / ").map_or(detail, |(_, total)| total);
+                format!("{done} · {total}")
+            },
+        )
     };
     let time = if !live && elapsed < 1.0 {
         "< 1 s".into()

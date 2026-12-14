@@ -115,7 +115,7 @@ fn the_rendered_chat_updates_during_prefill_and_exposes_tool_details_and_unload(
         });
     });
     ui.frame(4.1);
-    assert!(shows(&ui, "Read the context · 16 / 32"));
+    assert!(shows(&ui, "Read the context · 32"));
     let tool_button = ui
         .elements()
         .into_iter()

@@ -2270,12 +2270,36 @@ pub(crate) fn stat_chips(stats: &serde_json::Value) -> Option<Vec<(String, Strin
     let (ttft, prefill, decode) = (f("ttft_seconds")?, f("prefill_tps")?, f("decode_tps")?);
     let (prompt, _generated) = (n("prompt_tokens")?, n("generated_tokens")?);
     let gb = |bytes: f64| format!("{:.2} GB", bytes / 1e9);
+    let client = stats["agent_timing"] == "client";
     let mut v = vec![
-        (format!("{decode:.1} tok/s"), "decode".to_string()),
-        (format!("{prefill:.1} tok/s"), "prefill".to_string()),
         (
-            format!("{:.0} ms", ttft * 1000.0),
-            l("TTFT moteur", "engine TTFT").to_string(),
+            if decode > 0. {
+                format!("{decode:.1} tok/s")
+            } else {
+                "—".into()
+            },
+            "decode".to_string(),
+        ),
+        (
+            if client {
+                format!("≈ {prefill:.1} tok/s")
+            } else {
+                format!("{prefill:.1} tok/s")
+            },
+            "prefill".into(),
+        ),
+        (
+            if ttft >= 1. {
+                format!("{ttft:.2} s")
+            } else {
+                format!("{:.0} ms", ttft * 1000.0)
+            },
+            if client {
+                l("premier événement", "first event")
+            } else {
+                l("TTFT moteur", "engine TTFT")
+            }
+            .to_string(),
         ),
     ];
     if let Some(e) = f("elapsed_seconds") {
@@ -2351,22 +2375,46 @@ pub(crate) fn stat_chips(stats: &serde_json::Value) -> Option<Vec<(String, Strin
             l("par bloc", "per block").into(),
         ))
     }
-    let cached = n("cached_prompt_tokens").unwrap_or(0);
-    let evaluated = n("evaluated_prompt_tokens").unwrap_or(prompt);
-    let total = cached + evaluated;
-    let hit = if total > 0 {
-        100.0 * cached as f64 / total as f64
-    } else {
-        0.0
-    };
-    v.push((format!("{cached}/{evaluated}"), format!("cache {hit:.0}%")));
+    if let Some(cached) = n("cached_prompt_tokens").filter(|c| *c >= 0) {
+        let evaluated =
+            n("evaluated_prompt_tokens").unwrap_or_else(|| prompt.saturating_sub(cached));
+        if let Some(total) = cached
+            .checked_add(evaluated)
+            .filter(|t| *t > 0 && *t >= cached)
+        {
+            let ratio =
+                |hits: i64, count: i64| format!("{:.1}%", 100. * hits as f64 / count as f64);
+            v.push((
+                format!("{cached}/{total}"),
+                format!("cache {}", ratio(cached, total)),
+            ));
+            if let (Some(first), Some(hit)) = (n("first_prompt_tokens"), n("first_cached_tokens"))
+                && first > 0
+                && first < total
+                && (0..=first.min(cached)).contains(&hit)
+                && cached - hit <= total - first
+            {
+                v.push((ratio(hit, first), l("premier appel", "first call").into()));
+                v.push((
+                    ratio(cached - hit, total - first),
+                    l("appels suivants", "later calls").into(),
+                ));
+            }
+        }
+    }
     Some(v)
 }
 
 fn stats_row(chips: Vec<(String, String)>, p: &Palette) -> El {
     // Graphite: numbers, not an icon per chip; columns of at least 132 pt, as the adaptive grid.
-    let mut r = row().w_full().pt(3.0).flex_wrap().gap(6.0);
+    let line = || row().w_full().flex_wrap().gap(12.0);
+    let mut lines = col().w_full().pt(3.0).gap(4.0);
+    let mut r = line();
     for (value, label) in chips {
+        if label.starts_with("cache ") {
+            lines = lines.child(r);
+            r = line();
+        }
         r = r.child(
             row()
                 .min_w(132.0)
@@ -2383,7 +2431,7 @@ fn stats_row(chips: Vec<(String, String)>, p: &Palette) -> El {
                 .child(text(label).font(style(11.0, 400.0)).color(p.quiet())),
         );
     }
-    r
+    lines.child(r)
 }
 
 /// One quiet icon button under a message; its name is its tooltip and accessibility label.
