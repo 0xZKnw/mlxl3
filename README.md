@@ -65,7 +65,7 @@ Speeds were measured on the engine release that introduced each change, not re-m
 | App | Rune in Trellis 3, SwiftUI in MLXL3 2 | [Tauri](https://tauri.app/) |
 | Install | DMG, one-line installer or Homebrew, with the `mlxl3` CLI | `setup.exe` installer |
 
-Both apps support EXL3. The Mac backend also supports selected QTIP, GLQ, EXLR8 and FITQ checkpoints. Windows uses a separate interface and backend. The macOS app is the reference: new features usually land there first. Each [release](https://github.com/0xZKnw/mlxl3/releases/latest) states which platform it covers.
+Both apps support EXL3. The Mac backend also supports selected MLX affine, QTIP, GLQ, EXLR8 and FITQ checkpoints. See the [Trellis 3 workspace guide](docs/desktop/trellis-v3.md) for model profiles, recovery and local diagnostics on Mac. Windows uses a separate interface and backend. The macOS app is the reference: new features usually land there first. Each [release](https://github.com/0xZKnw/mlxl3/releases/latest) states which platform it covers.
 
 ## Get started
 

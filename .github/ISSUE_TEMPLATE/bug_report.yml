@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a failure in Desktop, the engine, downloads or tools.
+description: Report a failure in Trellis Desktop, the engine, downloads or tools.
 title: "[Bug]: "
 labels: [bug]
 body:
@@ -47,7 +47,7 @@ body:
     id: versions
     attributes:
       label: App and engine versions
-      description: Find the app version/build and engine version in Settings. For a source build, include the commit and local changes.
+      description: Include the platform, release channel, app build and engine version from Settings. For a source build, include the commit and local changes.
       placeholder: |
         Desktop version / build:
         Engine version / commit:

@@ -81,6 +81,20 @@ private final class ReleaseNotesProtocol: URLProtocol, @unchecked Sendable {
         window.orderOut(nil)
         window.close()
       }
+      func hasFailure(_ recognized: String) -> Bool {
+        let failureText = recognized.replacingOccurrences(of: "\n", with: " ")
+        let expected =
+          code == 23
+          ? (language == .fr ? "interrompue" : "interrupted")
+          : (language == .fr ? "pas pu" : "could not be installed")
+        return failureText.localizedCaseInsensitiveContains(expected)
+            && failureText.localizedCaseInsensitiveContains(
+              language == .fr ? "Afficher le DMG" : "Show DMG")
+            && failureText.localizedCaseInsensitiveContains(
+              language == .fr ? "Voir le journal" : "Show log")
+            && !failureText.localizedCaseInsensitiveContains(language == .fr ? "could not" : "pas pu")
+            && failureText.localizedCaseInsensitiveContains("code \(code)")
+      }
       var recognized = ""
       for _ in 0..<40 {
         try await Task.sleep(for: .milliseconds(250))
@@ -91,7 +105,7 @@ private final class ReleaseNotesProtocol: URLProtocol, @unchecked Sendable {
         host.cacheDisplay(in: host.bounds, to: bitmap)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
-        request.recognitionLanguages = ["en-US"]
+        request.recognitionLanguages = language == .fr ? ["fr-FR", "en-US"] : ["en-US"]
         request.usesLanguageCorrection = false
         let stages = try request.supportedComputeStageDevices
         precondition(!stages.isEmpty, "No OCR compute stages")
@@ -104,7 +118,7 @@ private final class ReleaseNotesProtocol: URLProtocol, @unchecked Sendable {
         try VNImageRequestHandler(cgImage: bitmap.cgImage!).perform([request])
         recognized = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
           .joined(separator: "\n")
-        if recognized.localizedCaseInsensitiveContains("render correctly") {
+        if recognized.localizedCaseInsensitiveContains("render correctly"), hasFailure(recognized) {
           if let folder = ProcessInfo.processInfo.environment["MLXL3_UPDATE_NOTES_SNAPSHOT_DIR"] {
             try bitmap.representation(using: .png, properties: [:])!.write(
               to:
@@ -122,20 +136,7 @@ private final class ReleaseNotesProtocol: URLProtocol, @unchecked Sendable {
           && recognized.localizedCaseInsensitiveContains("Fixes")
           && recognized.localizedCaseInsensitiveContains("render correctly"),
         "Release note content is missing from the settings view")
-      let failureText = recognized.replacingOccurrences(of: "\n", with: " ")
-      let expected =
-        code == 23
-        ? (language == .fr ? "interrompue" : "interrupted")
-        : (language == .fr ? "pas pu" : "could not be installed")
-      precondition(
-        failureText.localizedCaseInsensitiveContains(expected)
-          && failureText.localizedCaseInsensitiveContains(
-            language == .fr ? "Afficher le DMG" : "Show DMG")
-          && failureText.localizedCaseInsensitiveContains(
-            language == .fr ? "Voir le journal" : "Show log")
-          && !failureText.localizedCaseInsensitiveContains(language == .fr ? "could not" : "pas pu")
-          && failureText.localizedCaseInsensitiveContains("code \(code)"),
-        "The failed installation is missing from the settings view, or in the wrong language")
+      precondition(hasFailure(recognized), "Missing or mistranslated install failure (\(language), \(code)): \(recognized)")
       // Vision can read the sparkles icon beside the section title as two asterisks.
       let notes = recognized.replacingOccurrences(
         of: #"(?m)^\*\* (?=Nouveautés de |What’s new in |What's new in )"#, with: "",
