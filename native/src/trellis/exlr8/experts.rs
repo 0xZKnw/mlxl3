@@ -1,6 +1,6 @@
 use super::{
     checksums::xxh64,
-    qwen4::{B, E, H, I, PROJS, U},
+    qwen4::{E, H, I, PROJS, Rate, U},
 };
 use crate::{
     array::{Array, Dtype, metal_kernel},
@@ -57,18 +57,36 @@ fn panel_header(base: &str) -> String {
 }
 
 impl KernelShape {
+    #[cfg(test)]
     fn new(input: i32, hidden: i32, experts: i32, picks: i32, reference: bool) -> Self {
-        let header = |i, o, layout| {
+        Self::for_rates(input, hidden, experts, picks, reference, [Rate::K2; 2])
+    }
+    fn for_rates(
+        input: i32,
+        hidden: i32,
+        experts: i32,
+        picks: i32,
+        reference: bool,
+        rates: [Rate; 2],
+    ) -> Self {
+        let reference = reference || rates != [Rate::K2; 2];
+        let header = |i, o, layout, rate: Rate| {
+            let width = rate as u32;
+            let (bits, vec, book, e4m3) = if rate.paired() {
+                (20, 2, 9, 0)
+            } else {
+                (16, 1, 7, 1)
+            };
             format!(
-                "#define IN {i}u\n#define OUT {o}u\n#define PICKS {picks}u\n#define EXPERTS {experts}u\n#define RATE2 4u\n#define STATE_BITS 16u\n#define VEC 1u\n#define BOOK 7u\n#define LUT_BITS 0u\n#define E4M3 1\n#define TRELLIS_LAYOUT {layout}\n#define EXLR8_REFERENCE {}\n{}\n{}\n{}",
+                "#define IN {i}u\n#define OUT {o}u\n#define PICKS {picks}u\n#define EXPERTS {experts}u\n#define RATE2 {width}u\n#define STATE_BITS {bits}u\n#define VEC {vec}u\n#define BOOK {book}u\n#define LUT_BITS 0u\n#define E4M3 {e4m3}\n#define TRELLIS_LAYOUT {layout}\n#define EXLR8_REFERENCE {}\n{}\n{}\n{}",
                 u8::from(reference),
                 include_str!("../../../shaders/trellis_packed.h"),
                 include_str!("../../../shaders/q4_exlr8_state.h"),
                 include_str!("../../../shaders/q4_exlr8_pair.h")
             )
         };
-        let gu = header(input, hidden, 2);
-        let down = header(hidden, input, 3);
+        let gu = header(input, hidden, 2, rates[0]);
+        let down = header(hidden, input, 3, rates[1]);
         Self {
             input,
             hidden,
@@ -109,26 +127,32 @@ impl Experts {
                 .with_context(|| format!("missing {prefix}.{suffix}"))
         };
         let array = |suffix: &str| checkpoint_array(c, &format!("{prefix}.{suffix}"));
-        let checksum = info("checksum")?.read_bytes()?;
-        ensure!(checksum.len() == E * 3 * U * 8, "wrong EXLR8 checksums");
+        let mut rates = [Rate::K2; 3];
         let mut weights = Vec::with_capacity(3);
-        let mut buffer = Vec::with_capacity(B + 2 * 128 + 2 * H / 128);
+        let mut buffer = Vec::with_capacity(Rate::K45.bytes() + 2 * 128 + 2 * H / 128);
         for (pi, p) in PROJS.iter().enumerate() {
+            let checksum = info(&format!("{p}.checksum"))?.read_bytes()?;
+            ensure!(checksum.len() == E * 3 * U * 8, "wrong EXLR8 checksums");
             let (block, channel) = if *p == "down" {
                 ("sv_block", "suh")
             } else {
                 ("su_block", "svh")
             };
-            let side = info(&format!("k2.{p}.{block}.base"))?.read_bytes()?;
-            let chan = info(&format!("k2.{p}.{channel}.base"))?.read_bytes()?;
-            let raw = info(&format!("trellis.{p}.mul1"))?.read_bytes()?;
+            let side = info(&format!("{p}.{block}.base"))?.read_bytes()?;
+            let chan = info(&format!("{p}.{channel}.base"))?.read_bytes()?;
+            let raw = info(&format!("trellis.{p}.codes"))?.read_bytes()?;
+            let rate = Rate::ALL
+                .into_iter()
+                .find(|r| raw.len() == E * U * r.bytes())
+                .context("invalid EXLR8 payload size")?;
+            rates[pi] = rate;
             ensure!(
-                raw.len() == E * U * B
+                raw.len() == E * U * rate.bytes()
                     && side.len() == E * (H / 128) * 2
                     && chan.len() == E * I * 2,
                 "invalid EXLR8 expert payload {p}"
             );
-            for (unit, codes) in raw.as_chunks::<B>().0.iter().enumerate() {
+            for (unit, codes) in raw.chunks_exact(rate.bytes()).enumerate() {
                 let e = unit / U;
                 let i = ((e * 3 + pi) * U + unit % U) * 8;
                 let expected = u64::from_le_bytes(checksum[i..i + 8].try_into()?);
@@ -156,25 +180,27 @@ impl Experts {
                 .collect();
             Array::from_f32(&v, &[H as i32])
         };
+        ensure!(rates[0] == rates[1], "inconsistent EXLR8 gate/up widths");
         Ok(Self {
-            kernel: KernelShape::new(
+            kernel: KernelShape::for_rates(
                 H as i32,
                 I as i32,
                 E as i32,
                 8,
                 !crate::trellis::q4_fast_path(),
+                [rates[0], rates[2]],
             ),
             weights: weights
                 .try_into()
                 .map_err(|_| anyhow::anyhow!("incomplete EXLR8 weights"))?,
             input_sign: sign("signs.in")?,
             output_sign: sign("signs.out")?,
-            gate_block: array("k2.gate.su_block")?,
-            up_block: array("k2.up.su_block")?,
-            down_block: array("k2.down.sv_block")?,
-            gate_scale: array("k2.gate.svh")?,
-            up_scale: array("k2.up.svh")?,
-            down_scale: array("k2.down.suh")?,
+            gate_block: array("gate.su_block")?,
+            up_block: array("up.su_block")?,
+            down_block: array("down.sv_block")?,
+            gate_scale: array("gate.svh")?,
+            up_scale: array("up.svh")?,
+            down_scale: array("down.suh")?,
         })
     }
 
