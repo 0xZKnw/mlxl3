@@ -3586,7 +3586,16 @@ fn qwen4_store_exchange(
             Err(error) => eprintln!("Stored Qwen4 prefix not restored: {error:#}"),
         }
     }
-    mlxl3_native::prefix_store::shared_boundary(&entries, tokens, chunk, restored)
+    mlxl3_native::prefix_store::shared_boundary(&entries, tokens, chunk, restored).or_else(|| {
+        if conversation != openai::SERVE_CONVERSATION
+            || std::env::var("MLXL3_DESKTOP_PROGRESS").as_deref() != Ok("1")
+            || prompt_cache_budget().ok()? == 0
+        {
+            return None;
+        }
+        let first = target.prefill_end(0, tokens.len(), true)?;
+        mlxl3_native::prefix_store::agent_boundary(tokens.len(), chunk, restored, first)
+    })
 }
 
 /// SPEED-2026-12-06-QWEN4-PREFIX-STORE: the prefill stands on the boundary this prompt shares

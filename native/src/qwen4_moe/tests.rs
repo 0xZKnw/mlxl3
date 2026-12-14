@@ -4536,7 +4536,7 @@ fn mtp_prefix_store_matches_cold_prefill() -> Result<()> {
     };
     let path = model.checkpoint_path().to_path_buf();
     let mut head = Qwen4MtpHead::load(&path, &model)?;
-    for (length, boundary) in [(1400usize, 1024usize), (2700, 2560)] {
+    for (length, boundary) in [(1400usize, 1024usize), (2990, 2048), (2700, 2560)] {
         let tokens = prompt_tokens(length);
         let turn = |model: &mut Qwen4Moe, head: &mut Qwen4MtpHead| -> Result<(Vec<u8>, Vec<u32>)> {
             let logits = mtp_prefill(model, head, &tokens)?;
