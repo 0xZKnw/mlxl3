@@ -42,6 +42,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - name: Test pi skill discovery
+        run: bun test apps/MLXL3Rune/src/pi_skills.test.js
       - name: Verify the format selector on bounded UTF-8 input
         uses: model-checking/kani-github-action@69d357bade1eb7b32bc3fc3d5c3d173c5bfa5237
         with:
@@ -58,6 +63,8 @@ jobs:
         run: kani --harness preflight_bounds apps/MLXL3Rune/src/guidance.rs
       - name: Verify main window placement bounds
         run: kani --harness window_frame_bounds apps/MLXL3Rune/src/window_frame.rs
+      - name: Verify Agent usage counters
+        run: kani --harness usage_bounds apps/MLXL3Rune/src/agent_usage.rs
       - name: Verify streaming deadlines
         run: kani --harness cadence apps/MLXL3Rune/src/streaming.rs
       - name: Verify landscape glyph encoding and local clock bounds

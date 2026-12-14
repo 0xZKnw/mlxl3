@@ -272,18 +272,26 @@ pub struct Translator {
     progress_sample: Option<(u32, u32, f64)>,
     request_first_piece: Option<f64>,
     request_timed: bool,
-    output_tokens: i64,
-    prompt_tokens: i64,
-    evaluated_tokens: i64,
-    cached_tokens: i64,
+    usage: crate::agent_usage::Usage,
+    calls: Vec<crate::agent_usage::Usage>,
+    timings: Vec<Value>,
+    last_context: i64,
     prefill_seconds: f64,
     decode_seconds: f64,
-    timed_prompt_tokens: i64,
     timed_output_tokens: i64,
     timed_requests: i64,
     last_error: Option<String>,
     tool_calls: i64,
     announced_calls: Vec<String>,
+}
+
+fn rate(tokens: i64, seconds: f64) -> f64 {
+    let value = tokens as f64 / seconds;
+    if value.is_finite() && value > 0. {
+        value
+    } else {
+        0.
+    }
 }
 
 impl Translator {
@@ -436,12 +444,11 @@ impl Translator {
                 let measured = self.request_start.is_some()
                     && self.request_first_piece.is_some()
                     && self.request_timed;
-                if measured
-                    && let (Some(start), Some(first)) =
-                        (self.request_start, self.request_first_piece)
-                {
+                if let (Some(start), Some(first)) = (self.request_start, self.request_first_piece) {
                     self.prefill_seconds += first - start;
-                    self.decode_seconds += now - first;
+                    if measured {
+                        self.decode_seconds += now - first;
+                    }
                 }
                 self.request_start = None;
                 self.request_first_piece = None;
@@ -460,24 +467,29 @@ impl Translator {
                     int(usage.get("cacheRead")).unwrap_or(0),
                     int(usage.get("output")).unwrap_or(0),
                 );
-                self.output_tokens += output;
-                self.evaluated_tokens += input;
-                if measured {
+                let Some(call) = crate::agent_usage::Usage::from_counts(input, cached, output)
+                else {
+                    return unfinished;
+                };
+                let Some(total) = self.usage.add(call) else {
+                    return unfinished;
+                };
+                self.usage = total;
+                self.last_context = call.context();
+                self.calls.push(call);
+                if measured && output > 0 {
                     self.timed_output_tokens += output;
-                    self.timed_prompt_tokens += input;
                     self.timed_requests += 1
                 }
-                self.prompt_tokens = input + cached;
-                self.cached_tokens += cached;
                 let Some(limit) = self.context_limit.filter(|c| *c > 0) else {
                     return unfinished;
                 };
-                if self.prompt_tokens + output <= 0 {
+                if self.last_context <= 0 {
                     return unfinished;
                 }
                 unfinished.push(self.event(
                     "context_usage",
-                    json!({"used_tokens": self.prompt_tokens + output, "context_limit": limit}),
+                    json!({"used_tokens": self.last_context, "context_limit": limit}),
                 ));
                 unfinished
             }
@@ -603,17 +615,61 @@ impl Translator {
             .collect()
     }
 
+    // Independent pipes can race, or an older engine may not emit measurements.
+    // Accept only a complete ordered match. Never combine clocks across calls.
+    fn engine_rates(&self) -> Option<(f64, f64, f64)> {
+        if self.calls.is_empty() || self.calls.len() != self.timings.len() {
+            return None;
+        }
+        let (mut prefill, mut decode, mut tokens) = (0., 0., 0);
+        for (u, t) in self.calls.iter().zip(&self.timings) {
+            if t["prompt"].as_i64()? != u.prompt()
+                || t["cached"].as_i64()? != u.cached
+                || t["output"].as_i64()? != u.output
+            {
+                return None;
+            }
+            let p = t["prefill"].as_f64()?;
+            let d = t["decode"].as_f64()?;
+            if p < 0. || d < 0. || (u.input > 0 && p == 0.) || (u.output > 1 && d == 0.) {
+                return None;
+            }
+            prefill += p;
+            decode += d;
+            tokens += (u.output - 1).max(0);
+        }
+        let ttft = self.timings[0]["ttft"].as_f64()?;
+        (ttft >= 0.).then(|| (ttft, rate(self.usage.input, prefill), rate(tokens, decode)))
+    }
+
     pub fn completion(&self, now: f64) -> Value {
-        let decode_tokens = (self.timed_output_tokens - self.timed_requests).max(0);
-        let mut stats = json!({
-            "ttft_seconds": self.first_output.map(|f| f - self.started_at).unwrap_or(0.0),
-            "prefill_tps": if self.prefill_seconds > 0.0 { self.timed_prompt_tokens as f64 / self.prefill_seconds } else { 0.0 },
-            "decode_tps": if self.decode_seconds > 0.0 && decode_tokens > 0 { decode_tokens as f64 / self.decode_seconds } else { 0.0 },
-            "prompt_tokens": self.prompt_tokens, "generated_tokens": self.output_tokens,
-            "cached_prompt_tokens": self.cached_tokens, "evaluated_prompt_tokens": self.evaluated_tokens,
-            "elapsed_seconds": now - self.started_at, "tool_rounds": self.tool_calls,
-            "context_used": self.prompt_tokens + self.output_tokens,
+        let client = self.first_output.map(|f| f - self.started_at).unwrap_or(0.);
+        let engine = self.engine_rates();
+        let (ttft, prefill, decode) = engine.unwrap_or_else(|| {
+            (
+                client,
+                rate(self.usage.input, self.prefill_seconds),
+                rate(
+                    self.timed_output_tokens - self.timed_requests,
+                    self.decode_seconds,
+                ),
+            )
         });
+        let mut stats = json!({
+            "ttft_seconds":ttft, "prefill_tps":prefill, "decode_tps":decode,
+            "agent_timing":if engine.is_some() {"engine"} else {"client"},
+            "prompt_tokens":self.usage.prompt(), "generated_tokens":self.usage.output,
+            "cached_prompt_tokens": self.usage.cached, "evaluated_prompt_tokens": self.usage.input,
+            "elapsed_seconds": now - self.started_at, "tool_rounds": self.tool_calls,
+            "context_used": self.last_context,
+        });
+        if engine.is_some() {
+            stats["end_to_end_ttft_seconds"] = json!(client);
+        }
+        if let Some(first) = self.calls.first() {
+            stats["first_prompt_tokens"] = json!(first.prompt());
+            stats["first_cached_tokens"] = json!(first.cached);
+        }
         if let Some(c) = self.context_limit {
             stats["context_limit"] = json!(c)
         }
@@ -1600,11 +1656,17 @@ impl State {
                 crate::store::atomic_write(&instructions_file, instructions.as_bytes())
                     .map_err(|e| e.to_string())?
             }
-            let extensions = if configuration.images && !self.planning(a) {
-                vec![crate::pi_screenshot::install(&agent_dir).map_err(|e| e.to_string())?]
-            } else {
-                vec![]
-            };
+            let mut extensions = Vec::new();
+            if !self.planning(a) {
+                extensions.push(
+                    crate::pi_screenshot::install_skills(&agent_dir).map_err(|e| e.to_string())?,
+                );
+                if configuration.images {
+                    extensions.push(
+                        crate::pi_screenshot::install(&agent_dir).map_err(|e| e.to_string())?,
+                    );
+                }
+            }
             let mut arguments = arguments(
                 &agent_dir,
                 &sessions,
@@ -1658,6 +1720,8 @@ impl State {
             .process
             .as_ref()
             .ok_or_else(|| l("pi n’a pas démarré.", "pi did not start.").to_string())?;
+        self.pi.server.timings.clear();
+        self.pi.server.prefill = None;
         self.pi.translator = Some(Translator::new(
             &a.request_id,
             self.clock,
@@ -1728,6 +1792,9 @@ impl State {
                 let Some(mut t) = self.pi.translator.take() else {
                     return;
                 };
+                if kind == Some("agent_settled") {
+                    t.timings = std::mem::take(&mut self.pi.server.timings);
+                }
                 let events = t.translate(&record, self.clock);
                 if !t.finished {
                     self.pi.translator = Some(t)

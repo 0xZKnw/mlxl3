@@ -58,6 +58,7 @@ pub struct LocalServer {
     pub error: Option<String>,
     pub log: String,
     pub(crate) prefill: Option<(u32, u32)>,
+    pub(crate) timings: Vec<Value>,
     process: Option<Process>,
     stopping: bool,
     ticket: u64,
@@ -284,6 +285,14 @@ impl LocalServer {
                 && let Some(counts) = crate::guidance::progress(done, total)
             {
                 self.prefill = Some(counts);
+            }
+            if self.which == Which::Pi
+                && self.running
+                && event["type"] == "desktop_timing"
+                && self.timings.len() < 512
+            {
+                self.timings.push(event);
+                continue;
             }
             let port = event.get("port").and_then(crate::decision::int);
             if event.get("type").and_then(Value::as_str) == Some("ready")
@@ -1261,6 +1270,8 @@ fn desktop_counts_require_a_live_server_and_a_complete_line() {
     assert_eq!(s.prefill, None);
     s.consume(b"\"total\":128}\n");
     assert_eq!(s.prefill.take(), Some((32, 128)));
+    s.consume(b"{\"type\":\"desktop_timing\",\"prompt\":123,\"ttft\":0.2}\n");
+    assert_eq!(s.timings[0]["prompt"].as_i64(), Some(123));
     s.consume(b"{\"type\":\"desktop_prefill\",\"completed\":99,\"total\":1}\n");
     assert_eq!(s.prefill, None);
 }

@@ -86,7 +86,7 @@ fn a_turn_streams_reads_tools_and_completes_with_the_bridges_stats() {
     );
     let long = t.translate(&json!({"type": "tool_execution_end", "toolCallId": "c2", "result": {"content": "é".repeat(25_000)}}), 105.5);
     assert_eq!(long[0]["text"].as_str().unwrap().chars().count(), 20_000);
-    // A request that starts with a tool call is left out of the rates.
+    // A buffered tool contributes to client prefill, but has no reliable decode interval.
     t.translate(&json!({"type": "turn_start"}), 106.0);
     t.translate(&update("toolcall_delta", json!({})), 107.0);
     t.translate(&end(500, 1000, 40, "toolUse"), 108.0);
@@ -118,7 +118,7 @@ fn a_turn_streams_reads_tools_and_completes_with_the_bridges_stats() {
             stats["cached_prompt_tokens"].as_i64(),
             stats["evaluated_prompt_tokens"].as_i64()
         ),
-        (Some(1500), Some(51), Some(1024), Some(1500))
+        (Some(2524), Some(51), Some(1024), Some(1500))
     );
     assert_eq!(
         (
@@ -127,7 +127,7 @@ fn a_turn_streams_reads_tools_and_completes_with_the_bridges_stats() {
             stats["context_limit"].as_i64(),
             stats["elapsed_seconds"].as_f64()
         ),
-        (Some(2), Some(1551), Some(8192), Some(10.0))
+        (Some(2), Some(1540), Some(8192), Some(10.0))
     );
     assert!(
         t.finished
@@ -524,7 +524,7 @@ fn an_agent_turn_runs_in_pi_against_the_served_model() {
         "{args}"
     );
     assert!(
-        !args.contains("--extension"),
+        args.contains("mlxl3-skills.js") && !args.contains("mlxl3-screenshot.js"),
         "no screenshot tool for a model without images"
     );
     assert_eq!(
@@ -1263,6 +1263,41 @@ fn beta12_plan_is_one_tool_free_turn_then_normal_pi_returns() {
             "{args}"
         );
         assert_eq!(args.contains(",+screenshot"), images);
-        assert_eq!(args.contains("--extension "), images);
+        assert!(args.contains("mlxl3-skills.js"));
+        assert_eq!(args.contains("mlxl3-screenshot.js"), images);
     }
+}
+
+#[test]
+fn buffered_tool_and_text_use_matching_engine_clocks_or_client_fallback() {
+    let mut t = Translator::new("probe", 0., None);
+    for (time, input, cached, output, kind) in [
+        (0., 300, 0, 31, "toolcall_start"),
+        (8., 20, 300, 11, "text_delta"),
+    ] {
+        t.translate(&json!({"type":"turn_start"}), time);
+        t.translate(&update(kind, json!({"delta":"hi"})), time + 2.);
+        t.translate(&end(input, cached, output, "stop"), time + 3.);
+    }
+    t.timings = vec![
+        json!({"prompt":300,"cached":0,"output":31,"ttft":1.1,"prefill":1.,"decode":0.8}),
+        json!({"prompt":320,"cached":300,"output":11,"ttft":0.7,"prefill":0.6,"decode":0.2}),
+    ];
+    let result = t.completion(12.);
+    let s = &result["stats"];
+    assert_eq!(s["agent_timing"], "engine");
+    assert_eq!(s["ttft_seconds"], 1.1);
+    assert_eq!(s["end_to_end_ttft_seconds"], 2.);
+    assert_eq!(s["prompt_tokens"], 620);
+    assert_eq!(s["context_used"], 331);
+    assert_eq!(s["decode_tps"], 40.);
+    assert_eq!(s["prefill_tps"], 200.);
+    assert_eq!(s["first_prompt_tokens"], 300);
+    t.timings.swap(0, 1);
+    assert_eq!(t.completion(12.)["stats"]["agent_timing"], "client");
+    t.timings.clear();
+    assert_eq!(t.completion(12.)["stats"]["prefill_tps"], 80.);
+    t.translate(&end(-10, 0, 1, "stop"), 13.);
+    t.translate(&end(i64::MAX, 0, 1, "stop"), 13.);
+    assert_eq!(t.completion(14.)["stats"]["context_used"], 331);
 }
