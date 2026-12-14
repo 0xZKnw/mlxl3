@@ -666,7 +666,8 @@ fn model_row(s: &State, i: usize, m: &crate::engine::LocalModel, working: bool, 
         m.size
     );
     let mut name_row = row().gap(8.0).center_y().child(
-        text(m.name.clone())
+        text(m.label())
+            .help(m.name.clone())
             .font(style(14.0, 500.0))
             .color(p.ink)
             .truncate_middle()
@@ -2066,11 +2067,16 @@ fn storage_row(s: &State, item: &Item, narrow: bool, p: &Palette) -> El {
     let selected = s.storage.selected.as_ref() == Some(&item.id);
     let id = item.id.clone();
     let mut words = col().grow(1.0).shrink().gap(4.0).child(
-        text(item.name.clone())
-            .font(style(13.0, 500.0))
-            .color(p.ink)
-            .wrap()
-            .max_lines(2),
+        text(
+            item.registry_name
+                .as_deref()
+                .map_or_else(|| item.name.clone(), |name| s.model_label(name)),
+        )
+        .help(item.name.clone())
+        .font(style(13.0, 500.0))
+        .color(p.ink)
+        .wrap()
+        .max_lines(2),
     );
     if narrow || !item.can_remove_files {
         words = words.child(

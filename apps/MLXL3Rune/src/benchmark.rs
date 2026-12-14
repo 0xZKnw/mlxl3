@@ -139,6 +139,7 @@ pub fn display_name(name: &str) -> String {
     let value = value
         .trim_matches(|c: char| crate::memories::space(c))
         .to_string();
+    let value = crate::engine::model_label(&value, None, false);
     let g: Vec<&str> = value.graphemes(true).collect();
     let value = if g.len() > 48 {
         format!("{}…", g[..47].concat())

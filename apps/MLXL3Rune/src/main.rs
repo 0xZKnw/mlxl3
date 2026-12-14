@@ -378,6 +378,13 @@ impl Default for State {
 
 impl State {
     /// `isGenerating`: a reply, or a Tune (which owns the engine too).
+    pub fn model_label(&self, raw: &str) -> String {
+        self.models.iter().find(|m| m.name == raw).map_or_else(
+            || engine::model_label(raw, None, false),
+            engine::LocalModel::label,
+        )
+    }
+
     pub fn generating(&self) -> bool {
         self.active.is_some() || self.tuning()
     }
@@ -2653,6 +2660,17 @@ fn scene_estampe(s: &mut State) {
     scene_home(s);
     s.set_style(prefs::Style::Estampe);
 }
+fn scene_estampe_qwen(s: &mut State) {
+    scene_estampe(s);
+    let name = "Qwen4-35B-A3B-EXL3-v2-12GB-0989dd0c".to_owned();
+    s.models[0].name = name.clone();
+    s.models[0].model_type = "qwen4_moe".into();
+    s.models[0].bits = Some(2.13);
+    s.ws.model = Some(name.clone());
+    if let EngineState::Ready { model, .. } = &mut s.engine {
+        *model = name;
+    }
+}
 fn scene_estampe_light(s: &mut State) {
     scene_light_home(s);
     s.set_style(prefs::Style::Estampe);
@@ -4001,6 +4019,7 @@ fn main() {
                 activity::open(s);
             }),
             ("estampe", scene_estampe),
+            ("estampe-qwen", scene_estampe_qwen),
             ("estampe-light", scene_estampe_light),
             ("estampe-first", scene_estampe_first),
             ("home-draft", scene_home_draft),

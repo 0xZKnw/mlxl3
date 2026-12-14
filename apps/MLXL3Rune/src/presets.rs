@@ -1,5 +1,4 @@
-//! Official sampling settings of the catalog models, as `SamplingPresets.swift`: from each
-//! model card (or its `generation_config.json`); models outside the catalog have none.
+//! Catalog sampling settings, including a labeled neutral fallback for base models.
 
 use crate::i18n::l;
 
@@ -180,6 +179,7 @@ const MINICPM5: &[Preset] = &[
     ),
 ];
 
+const NEUTRAL: &[Preset] = &[p("neutral", ("Neutre", "Neutral"), 1., 0, 1., 1., 0.)];
 /// Every catalog repository, alternative quantizations included.
 const BY_REPOSITORY: &[(&str, &[Preset])] = &[
     ("0xzknw/LFM3-1.7B-Heretic-NX-EXL3-8bpw", LFM3_RECOMMENDED),
@@ -191,6 +191,13 @@ const BY_REPOSITORY: &[(&str, &[Preset])] = &[
     ("0xzknw/LFM3-VL-2B-EXL3-4bpw", LFM3_RECOMMENDED),
     ("0xzknw/LFM2.5-24B-A2B-EXL3-4bpw", LFM25),
     ("UnstableLlama/Qwen3.6-35B-A3B-exl3-2.49bpw", QWEN36),
+    ("kindlingai/qwen3.8-27b-exlr8-bit235", QWEN38),
+    ("needmorevramog/LFM3-1.7B-FITQ-4.0bpw", LFM3),
+    ("relaxml/Llama-2-7b-QTIP-2Bit", NEUTRAL),
+    (
+        "xv0y5ncu/SmolLM2-360M-Instruct-GLQ-trellis-3inst-6bpw",
+        NEUTRAL,
+    ),
     ("turboderp/Qwen3.8-27B-exl3", QWEN38),
     ("turboderp/Qwen3.8-Flash-Next-exl3", QWEN38),
     ("turboderp/Qwen4-35B-A3B-exl3", QWEN38),

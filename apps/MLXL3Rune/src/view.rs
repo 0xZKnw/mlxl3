@@ -1553,6 +1553,7 @@ fn sidebar(s: &State, p: &Palette) -> El {
 }
 
 fn model_pill(s: &State, p: &Palette) -> El {
+    let label = |raw: &str| s.model_label(raw);
     let (dot, name) = match &s.engine {
         EngineState::Ready { model, .. } => (
             if s.generating() {
@@ -1562,22 +1563,24 @@ fn model_pill(s: &State, p: &Palette) -> El {
             } else {
                 srgb(0.086, 0.64, 0.36)
             },
-            model.clone(),
+            label(model),
         ),
-        EngineState::Loading(m) => (
-            p.live.alpha(0.6),
-            ls(format!("Chargement de {m}…"), format!("Loading {m}…")),
-        ),
+        EngineState::Loading(m) => (p.live.alpha(0.6), {
+            let m = label(m);
+            ls(format!("Chargement de {m}…"), format!("Loading {m}…"))
+        }),
         EngineState::Failed(_) => (
             srgb(0.95, 0.36, 0.33),
             s.ws.model
-                .clone()
+                .as_deref()
+                .map(label)
                 .unwrap_or_else(|| l("Moteur", "Engine").into()),
         ),
         EngineState::Idle => (
             p.quiet(),
             s.ws.model
-                .clone()
+                .as_deref()
+                .map(label)
                 .unwrap_or_else(|| l("Choisir un modèle", "Choose a model").into()),
         ),
     };
@@ -1589,7 +1592,7 @@ fn model_pill(s: &State, p: &Palette) -> El {
         .focusable(true)
         .label(l("Modèle", "Model"))
         .a11y_value(name.clone())
-        .help(name.clone())
+        .help(s.ws.model.clone().unwrap_or_else(|| name.clone()))
         .fill(if print { Color::TRANSPARENT } else { p.panel() })
         .h(30.0)
         .px(10.0)
@@ -1627,7 +1630,7 @@ fn model_pill(s: &State, p: &Palette) -> El {
                 menu = menu.item(
                     PopupItem::new(
                         format!("m:{}", m.name),
-                        format!("{}  ·  {}", m.name, m.size),
+                        format!("{}  ·  {}", m.label(), m.size),
                     )
                     .checked(s.ws.model.as_ref() == Some(&m.name)),
                 );
@@ -3860,10 +3863,11 @@ fn not_ported(page_: Page, p: &Palette) -> El {
 /// 1280 pt wide and over it below (a 0.28 scrim closes it).
 fn inspector_panel(s: &State, p: &Palette, overlay: bool) -> El {
     let (k, _) = kit(p);
-    let model =
-        s.ws.model
-            .clone()
-            .unwrap_or_else(|| l("Aucun modèle sélectionné", "No model selected").into());
+    let model = s
+        .selected_model()
+        .map(crate::engine::LocalModel::label)
+        .or_else(|| s.ws.model.as_deref().map(|name| s.model_label(name)))
+        .unwrap_or_else(|| l("Aucun modèle sélectionné", "No model selected").into());
     let title = if p.graphite {
         style(21.0, 600.0).tracking(-0.28)
     } else {

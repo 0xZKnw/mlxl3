@@ -561,6 +561,10 @@ extension StudioModel {
       "0xzknw/LFM2.5-24B-A2B-EXL3-4bpw": [[0.1, 50, 1, 1.05, 0]],
       "UnstableLlama/Qwen3.6-35B-A3B-exl3-2.49bpw": qwen36,
       "turboderp/Qwen3.8-27B-exl3": qwen38, "turboderp/Qwen3.8-Flash-Next-exl3": qwen38,
+      "kindlingai/qwen3.8-27b-exlr8-bit235": qwen38,
+      "needmorevramog/LFM3-1.7B-FITQ-4.0bpw": lfm3,
+      "relaxml/Llama-2-7b-QTIP-2Bit": [[1, 0, 1, 1, 0]],
+      "xv0y5ncu/SmolLM2-360M-Instruct-GLQ-trellis-3inst-6bpw": [[1, 0, 1, 1, 0]],
       "turboderp/Qwen4-35B-A3B-exl3": qwen38,
       "0xzknw/Qwen4-35B-A3B-EXL3-2.46bpw": qwen38,
       // SourceHat-Labs/Qwen4-35B-A3B-EXL3-2.0bpw installs share the 2.0bpw folder name below.

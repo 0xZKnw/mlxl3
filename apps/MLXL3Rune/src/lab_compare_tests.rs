@@ -62,6 +62,8 @@ fn comparison_recognizes_installed_trellis_models_and_skips_unknown_formats() {
         ("qwen3_5", "EXLR8"),
         ("lfm3", "FITQ"),
         ("qwen3", "EXL3"),
+        ("qwen4_moe", "EXL3"),
+        ("lfm3_omni", "MLX affine"),
         ("llama", "GGUF"),
         ("unknown", "QTIP"),
     ];
@@ -82,7 +84,9 @@ fn comparison_recognizes_installed_trellis_models_and_skips_unknown_formats() {
             .collect();
     assert_eq!(
         selected,
-        ["format-0", "format-1", "format-2", "format-3", "format-4"]
+        [
+            "format-0", "format-1", "format-2", "format-3", "format-4", "format-5", "format-6"
+        ]
     );
 }
 
@@ -287,7 +291,8 @@ fn two_models_run_one_after_the_other_with_greedy_requests() {
         ),
         (2, Some("2.5.20"), Some(900.0), Some(0.2), Some(20))
     );
-    assert_eq!(card.entries[1].model, "Beta-exl3-3bpw");
+    assert_eq!(card.entries[1].model, "Beta · 3 bpw");
+    assert_eq!(f.s.lab.compare.runs[1].model.name, "Beta-exl3-3bpw");
     // Nothing of it reached a conversation or the usage ledger.
     assert!(f.s.ws.conversations.is_empty() && f.s.lab.samples.is_empty());
 }
