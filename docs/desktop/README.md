@@ -4,6 +4,8 @@
 
 [Trellis 3 workspace guide for macOS](trellis-v3.md)
 
+[Command line and API on Mac](cli.md)
+
 These reports are historical: check their dates, revisions, and limitations before drawing conclusions.
 
 - [app-fluidite-implementation-2026-10-16](app-fluidite-implementation-2026-10-16.md)

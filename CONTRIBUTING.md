@@ -32,10 +32,37 @@ python3.12 -m venv .venv
 (cd apps/MLXL3Rune && cargo build --locked --bin mlxl3-rune-prototype)
 ```
 
-See [Build from source](README.md#build-from-source) for engine, converter and DMG
+See [Packaging](#packaging) for engine, converter and DMG
 packaging. Do not download large checkpoints just to change documentation or
 work on a CPU-only component. Use existing local models and small, redistributable
 fixtures. Keep credentials, personal conversations and model weights out of commits.
+
+## Packaging
+
+### macOS
+
+From the checkout above, install the bundle dependencies in the same environment.
+The default build creates a local disk image without replacing your installed app.
+
+```sh
+.venv/bin/python -m pip install -e '.[dev,bundle]' -c packaging/constraints-macos.txt
+export MLXL3_BUILD_PYTHON="$PWD/.venv/bin/python"
+export MLXL3_MLX_ROOT="$PWD/.venv/lib/python3.12/site-packages/mlx"
+export MLXL3_ENGINE_BACKEND=mlx
+scripts/build-rune-dmg.sh         # Trellis Desktop → dist/rune/*.dmg
+```
+
+### Windows
+
+Use Bun, Node.js, Rust and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for Windows. The installer bundles pinned, hash-checked `uv` binaries that set up the engine runtime. The [`windows-desktop`](.github/workflows/windows-desktop.yml) workflow is the reference build and shows how they are fetched.
+
+```sh
+cd apps/MLXL3Windows
+bun install --no-save
+bun run build                     # NSIS installer
+```
+
+Check the workflow for installer tests and release attachment conditions.
 
 ## Run the checks relevant to your change
 

@@ -1,4 +1,4 @@
-# Moving from MLXL3 2 to Trellis 3
+# Moving to Trellis 3
 
 Trellis 3 for Apple Silicon uses Rune. It needs macOS 26.2 or later. The macOS build uses an ad-hoc signature and has no Apple notarization. Windows still uses the separate Tauri app and its ExLlamaV3 backend.
 
@@ -45,7 +45,7 @@ Activity shows a suggested action for a failed load. The diagnostic summary incl
 ## Move a workspace
 
 1. Finish active tasks, export your conversations and quit Desktop. Back up your projects and the Desktop data directory in `~/Library/Application Support/io.mlxl3.desktop`. A conversation export does not contain every working file.
-2. Install manually once the [stable release](https://github.com/0xZKnw/trellis/releases/latest) shows version 3. MLXL3 2 and Trellis previews through Beta 16 validate the previous GitHub path and can miss the update after the rename.
+2. Install manually once the [stable release](https://github.com/0xZKnw/trellis/releases/latest) shows version 3. Version 2 and Trellis previews through Beta 16 validate the previous GitHub path and can miss the update after the rename.
    - **Homebrew** users can run `brew update` and `brew upgrade --cask --greedy 0xzknw/mlxl3/mlxl3-desktop` once the [cask](https://github.com/0xZKnw/homebrew-mlxl3/blob/main/Casks/mlxl3-desktop.rb) lists 3.0.0 or later.
    - **Manual installs** can use the Apple Silicon DMG from [Releases](https://github.com/0xZKnw/trellis/releases). Compare its SHA-256 with the release, then drag Trellis Desktop into Applications. If the old updater reported code 23, use this method too.
 3. Open Trellis Desktop. Its local history, models and preferences use the existing identifiers. Open a previous task from the sidebar and check your draft, source folder and selected model. Keep only one version running at a time.
