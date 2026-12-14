@@ -11,7 +11,7 @@ import Foundation
             let passed = condition()
             precondition(passed, message)
         }
-        let repo = "https://github.com/0xZKnw/mlxl3"
+        let repo = "https://github.com/0xZKnw/trellis"
         check(LegalNotice.licenseIdentifier == "GPL-3.0-or-later", "Wrong license identifier")
         check(LegalNotice.repository.absoluteString == repo, "Wrong repository URL")
         // Settings → License offers a star link that opens the repository itself.

@@ -41,7 +41,7 @@ function release(tag, prerelease, date, build = 33) {
         name,
         size: Buffer.byteLength(archive),
         digest: `sha256:${digest}`,
-        browser_download_url: `https://github.com/0xZKnw/mlxl3/releases/download/${tag}/${name}`,
+        browser_download_url: `https://github.com/0xZKnw/trellis/releases/download/${tag}/${name}`,
       },
     ],
   };
@@ -511,6 +511,12 @@ scenario(
   async (f) => {
     for (const change of [
       { browser_download_url: "https://evil.example/app.dmg" },
+      {
+        browser_download_url: stable.assets[0].browser_download_url.replace(
+          "/trellis/",
+          "/mlxl3/",
+        ),
+      },
       { digest: null },
       { size: 0 },
       { size: 536870913 },
@@ -948,24 +954,34 @@ scenario("explicit stable channel can replace an installed beta", async (f) => {
   );
 });
 
-for (const migrating of [false, true]) {
-  scenario(
-    `Trellis V3 installer preserves CLI destination (upgrade=${migrating})`,
-    async (f) => {
-      if (migrating) await f.existing();
-      const result = await f.run(["--channel", "beta"]);
-      assert.equal(result.code, 0, result.output);
-      const target = migrating
-        ? f.app
-        : join(f.home, "Applications/Trellis Desktop.app");
-      assert.equal(
-        await readlink(join(f.home, ".local/bin/mlxl3")),
-        join(target, "Contents/Resources/runtime/mlxl3"),
-      );
-    },
-    {
-      releases: [release("v3.0.0-beta.5", true, "2026-12-11T22:00:00Z", 124)],
-      appName: "Trellis Desktop.app",
-    },
-  );
+for (const preview of [true, false]) {
+  for (const migrating of [false, true]) {
+    scenario(
+      `Trellis V3 installer preserves CLI destination (upgrade=${migrating}, preview=${preview})`,
+      async (f) => {
+        if (migrating) await f.existing();
+        const result = await f.run(preview ? ["--channel", "beta"] : []);
+        assert.equal(result.code, 0, result.output);
+        const target = migrating
+          ? f.app
+          : join(f.home, "Applications/Trellis Desktop.app");
+        assert.ok(result.output.includes(`Open ${target}.`), result.output);
+        assert.equal(
+          await readlink(join(f.home, ".local/bin/mlxl3")),
+          join(target, "Contents/Resources/runtime/mlxl3"),
+        );
+      },
+      {
+        releases: [
+          release(
+            preview ? "v3.0.0-beta.16" : "v3.0.0",
+            preview,
+            "2026-12-11T22:00:00Z",
+            preview ? 135 : 136,
+          ),
+        ],
+        appName: "Trellis Desktop.app",
+      },
+    );
+  }
 }

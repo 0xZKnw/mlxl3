@@ -4,7 +4,7 @@
 //! not marked prerelease) or, on the beta channel, `vX.Y.Z-beta.N` (marked prerelease),
 //! it is newer than the running build and it carries exactly
 //! `MLXL3-Desktop-<tag>-Windows-x64-setup.exe` with a GitHub `sha256:` digest and a
-//! download URL under `https://github.com/0xZKnw/mlxl3/releases/download/<tag>/`.
+//! download URL under `https://github.com/0xZKnw/trellis/releases/download/<tag>/`.
 //! Ordering matches the Mac: `2.1.0-beta.2 < 2.1.0-beta.10 < 2.1.0`.
 //! The installer is downloaded in the background, verified, then run by the user
 //! with Tauri's NSIS flags `/P /UPDATE /R` (passive, keep data, restart the app).
@@ -17,8 +17,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-pub const REPOSITORY: &str = "0xZKnw/mlxl3";
-pub const RELEASES_URL: &str = "https://api.github.com/repos/0xZKnw/mlxl3/releases?per_page=30";
+pub const REPOSITORY: &str = "0xZKnw/trellis";
+pub const RELEASES_URL: &str = "https://api.github.com/repos/0xZKnw/trellis/releases?per_page=30";
 pub const MAX_INSTALLER_BYTES: u64 = 1_500_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -316,8 +316,8 @@ mod tests {
     fn release(tag: &str, asset: &str, digest: &str, prerelease: bool) -> String {
         format!(
             r#"{{"tag_name":"{tag}","draft":false,"prerelease":{prerelease},"body":"notes {tag}","assets":[
-              {{"name":"MLXL3-Desktop-{tag}-b9-Apple-Silicon.dmg","size":10,"browser_download_url":"https://github.com/0xZKnw/mlxl3/releases/download/{tag}/x.dmg","digest":"sha256:{d}"}},
-              {{"name":"{asset}","size":12,"browser_download_url":"https://github.com/0xZKnw/mlxl3/releases/download/{tag}/{asset}","digest":"{digest}"}}]}}"#,
+              {{"name":"MLXL3-Desktop-{tag}-b9-Apple-Silicon.dmg","size":10,"browser_download_url":"https://github.com/0xZKnw/trellis/releases/download/{tag}/x.dmg","digest":"sha256:{d}"}},
+              {{"name":"{asset}","size":12,"browser_download_url":"https://github.com/0xZKnw/trellis/releases/download/{tag}/{asset}","digest":"{digest}"}}]}}"#,
             d = "a".repeat(64)
         )
     }
@@ -468,16 +468,17 @@ mod tests {
     #[test]
     fn rejects_untrusted_urls_and_duplicate_assets() {
         assert!(trusted_url(
-            "https://github.com/0xZKnw/mlxl3/releases/download/v1.0.0/a.exe",
+            "https://github.com/0xZKnw/trellis/releases/download/v1.0.0/a.exe",
             "v1.0.0",
             "a.exe"
         ));
         for bad in [
-            "http://github.com/0xZKnw/mlxl3/releases/download/v1.0.0/a.exe",
-            "https://github.com.evil/0xZKnw/mlxl3/releases/download/v1.0.0/a.exe",
+            "https://github.com/0xZKnw/mlxl3/releases/download/v1.0.0/a.exe",
+            "http://github.com/0xZKnw/trellis/releases/download/v1.0.0/a.exe",
+            "https://github.com.evil/0xZKnw/trellis/releases/download/v1.0.0/a.exe",
             "https://github.com/other/mlxl3/releases/download/v1.0.0/a.exe",
-            "https://github.com/0xZKnw/mlxl3/releases/download/v1.0.0/a.exe?x=1",
-            "https://github.com/0xZKnw/mlxl3/releases/download/v0.9.0/a.exe",
+            "https://github.com/0xZKnw/trellis/releases/download/v1.0.0/a.exe?x=1",
+            "https://github.com/0xZKnw/trellis/releases/download/v0.9.0/a.exe",
         ] {
             assert!(!trusted_url(bad, "v1.0.0", "a.exe"), "{bad}");
         }
@@ -493,7 +494,7 @@ mod tests {
         let duplicate = format!(
             r#"[{{"tag_name":"v1.1.0","assets":[{a},{a}]}}]"#,
             a = format!(
-                r#"{{"name":"{name}","size":5,"browser_download_url":"https://github.com/0xZKnw/mlxl3/releases/download/v1.1.0/{name}","digest":"{sha}"}}"#
+                r#"{{"name":"{name}","size":5,"browser_download_url":"https://github.com/0xZKnw/trellis/releases/download/v1.1.0/{name}","digest":"{sha}"}}"#
             )
         );
         assert_eq!(
@@ -509,7 +510,7 @@ mod tests {
         let update = Update {
             tag: "v1.1.0".into(),
             version: "1.1.0".into(),
-            url: format!("https://github.com/0xZKnw/mlxl3/releases/download/v1.1.0/{name}"),
+            url: format!("https://github.com/0xZKnw/trellis/releases/download/v1.1.0/{name}"),
             asset: name,
             size: body.len() as u64,
             sha256: hex(body),

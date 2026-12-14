@@ -23,7 +23,7 @@ RELEASE = {
     "draft": False,
     "tag_name": "v2.0.0-beta.14",
     "name": "MLXL3 Desktop beta 14",
-    "html_url": "https://github.com/0xZKnw/mlxl3/releases/tag/v2.0.0-beta.14",
+    "html_url": "https://github.com/0xZKnw/trellis/releases/tag/v2.0.0-beta.14",
     "body": "## Changes\n- Better model cards",
 }
 
@@ -134,7 +134,7 @@ class DiscordReleaseTests(unittest.TestCase):
         self.assertEqual(result, "message-2")
         self.assertEqual(
             opener.requests[0][0].full_url,
-            "https://api.github.com/repos/0xZKnw/mlxl3/releases/tags/v2.0.0-beta.14",
+            "https://api.github.com/repos/0xZKnw/trellis/releases/tags/v2.0.0-beta.14",
         )
         self.assertEqual(opener.requests[0][0].get_header("Authorization"), "Bearer github-token")
 

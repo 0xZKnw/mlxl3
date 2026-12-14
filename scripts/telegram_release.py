@@ -1,4 +1,4 @@
-"""Post a GitHub release to the MLXL3 Telegram channel (t.me/mlxl3) as a bot."""
+"""Post a GitHub release to the Trellis Telegram channel (t.me/mlxl3) as a bot."""
 
 import html
 import json
@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-REPOSITORY = "0xZKnw/mlxl3"
+REPOSITORY = "0xZKnw/trellis"
 DEFAULT_CHAT = "@mlxl3"
 TELEGRAM_API = "https://api.telegram.org"
 # Posts stay short so the channel's own messages are not buried:
@@ -25,7 +25,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def request_json(url, headers=None, *, data=None, opener=None):
-    headers = {"Accept": "application/json", "User-Agent": "MLXL3-release-bot", **(headers or {})}
+    headers = {"Accept": "application/json", "User-Agent": "Trellis-release-bot", **(headers or {})}
     if data is not None:
         headers["Content-Type"] = "application/json"
     request = Request(

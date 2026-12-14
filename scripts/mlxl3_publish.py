@@ -20,7 +20,7 @@ import re
 import sys
 from pathlib import Path
 
-PROJECT_URL = "https://github.com/0xZKnw/mlxl3"
+PROJECT_URL = "https://github.com/0xZKnw/trellis"
 MAX_JSON = 8 * 1024 * 1024
 # Top-level files a converted bundle may hold; anything else is left out of the upload.
 UPLOADED_SUFFIXES = (".safetensors", ".json", ".jinja", ".txt", ".model", ".tiktoken")

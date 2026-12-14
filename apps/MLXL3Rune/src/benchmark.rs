@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::view::{Palette, glyph, style};
 
-pub const PROJECT_URL: &str = "github.com/0xZKnw/mlxl3";
+pub const PROJECT_URL: &str = "github.com/0xZKnw/trellis";
 pub const MISSING: &str = "—";
 pub const WIDTH: f32 = 1200.0;
 pub const HEIGHT: f32 = 675.0;

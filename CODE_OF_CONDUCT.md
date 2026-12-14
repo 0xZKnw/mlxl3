@@ -60,7 +60,7 @@ representative at an online or offline event.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported by private Discord message to **0xzknw**.
-You can join the [MLXL3 community](https://discord.gg/9hU46NVNnY) to find the
+You can join the [Trellis community](https://discord.gg/9hU46NVNnY) to find the
 maintainer; do not post sensitive reports in public channels.
 All complaints will be reviewed and investigated promptly and fairly.
 

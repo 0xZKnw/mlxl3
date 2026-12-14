@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn links_open_a_repository_and_refuse_the_rest() {
     assert_eq!(
-        parse("mlxl3://models/download?repo=Qwen/Qwen3-8B"),
+        parse("trellis://models/download?repo=Qwen/Qwen3-8B"),
         Ok(Link {
             repo: "Qwen/Qwen3-8B".into(),
             revision: None
@@ -42,7 +42,7 @@ fn links_open_a_repository_and_refuse_the_rest() {
         Err(Failure::InvalidParameter("repo".into()))
     );
     assert_eq!(
-        parse("mlxl3://models/download?repo=a/b&token=x"),
+        parse("trellis://models/download?repo=a/b&token=x"),
         Err(Failure::InvalidParameter("token".into()))
     );
     assert_eq!(

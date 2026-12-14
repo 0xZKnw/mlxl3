@@ -190,7 +190,7 @@ final class ModelLibrary: ObservableObject {
     @Published private(set) var pending: [PendingDownload] = []
     @Published private(set) var discardingStorageID: String?
     @Published var authMessage: String?
-    /// The repository a `mlxl3://` link opened, shown with a note that nothing downloads without a click.
+    /// The repository a `trellis://` link opened, shown with a note that nothing downloads without a click.
     @Published private(set) var linkedRepo: String?
     private var resultLimit = 60
     private var cacheDate = Date()
@@ -227,14 +227,14 @@ final class ModelLibrary: ObservableObject {
         }
     }
 
-    /// Opens the repository a `mlxl3://models/download` link names. A repository without a
+    /// Opens the repository a `trellis://models/download` link names. A repository without a
     /// supported checkpoint is refused on the search page; nothing is ever downloaded here.
     func openFromLink(_ link: HubDeepLink) {
         query = ""
         open(link.repo, revision: link.revision, fromLink: true)
     }
 
-    /// Shows why a `mlxl3://` link was refused, on the search page.
+    /// Shows why a `trellis://` link was refused, on the search page.
     func refuseLink(_ message: String) {
         detailTask?.cancel()
         loadingDetail = false

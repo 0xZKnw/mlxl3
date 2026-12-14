@@ -26,7 +26,7 @@ RELEASE = {
     "prerelease": False,
     "tag_name": "v2.4.1",
     "name": "MLXL3 Desktop 2.4.1 — new fonts",
-    "html_url": "https://github.com/0xZKnw/mlxl3/releases/tag/v2.4.1",
+    "html_url": "https://github.com/0xZKnw/trellis/releases/tag/v2.4.1",
     "body": "# MLXL3 Desktop 2.4.1\n\nNew interface font.\n\n## Changes\n- More",
 }
 
@@ -70,7 +70,7 @@ class TelegramReleaseTests(unittest.TestCase):
             message["text"],
             "🚀 New release · <b>MLXL3 Desktop 2.4.1 — new fonts</b>\n"
             "New interface font.\n"
-            '<a href="https://github.com/0xZKnw/mlxl3/releases/tag/v2.4.1">Release notes</a>',
+            '<a href="https://github.com/0xZKnw/trellis/releases/tag/v2.4.1">Release notes</a>',
         )
         self.assertEqual(message["chat_id"], CHAT)
         self.assertEqual(message["parse_mode"], "HTML")
@@ -169,7 +169,7 @@ class TelegramReleaseTests(unittest.TestCase):
         self.assertEqual(result, 42)
         self.assertEqual(
             opener.requests[0][0].full_url,
-            "https://api.github.com/repos/0xZKnw/mlxl3/releases/tags/v2.4.1",
+            "https://api.github.com/repos/0xZKnw/trellis/releases/tags/v2.4.1",
         )
         self.assertEqual(opener.requests[0][0].get_header("Authorization"), "Bearer github-token")
 

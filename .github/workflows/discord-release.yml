@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   announce:
-    if: github.repository == '0xZKnw/mlxl3'
+    if: github.repository == '0xZKnw/trellis'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

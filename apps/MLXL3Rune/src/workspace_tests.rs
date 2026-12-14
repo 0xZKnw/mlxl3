@@ -741,7 +741,42 @@ fn beta12_agent_activity_and_plan_fit_and_return_to_the_draft() {
 }
 
 #[test]
-fn beta12_activity_resumes_a_partial_download_and_warns_on_pressure() {
+fn memory_pressure_stays_in_activity_without_moving_the_chat() {
+    let shortcut = KeyEvent {
+        key: Key::Command('j'),
+        mods: Mods {
+            cmd: true,
+            shift: true,
+            ..Mods::default()
+        },
+    };
+    for (scene, content) in [
+        (crate::scene_estampe as fn(&mut State), "trellis-mark"),
+        (scene_chat, "messages"),
+    ] {
+        for width in [820., 1180.] {
+            let mut ui = window(scene, width);
+            assert!(ui.state.ready_info().is_some());
+            let before = ui.presented(content).unwrap().0;
+            ui.update(|s, _| s.activity.pressure = true);
+            ui.frame(0.1);
+            ui.settle_all();
+            ui.frame(0.3);
+            assert!(ui.find("memory-activity").is_none());
+            assert_eq!(ui.presented(content).unwrap().0, before);
+            ui.update(|s, tx| assert!(crate::on_key(s, &shortcut, tx)));
+            ui.frame(0.4);
+            ui.settle_all();
+            ui.frame(0.6);
+            assert!(ui.state.activity.open);
+            let tree = ui.accessibility_json().to_string();
+            assert!(tree.contains("High pressure") || tree.contains("Pression élevée"));
+        }
+    }
+}
+
+#[test]
+fn beta12_activity_resumes_a_partial_download() {
     let mut ui = window(crate::scene_estampe, 820.);
     ui.update(|s, _| {
         s.activity.pressure = true;
@@ -753,7 +788,7 @@ fn beta12_activity_resumes_a_partial_download_and_warns_on_pressure() {
         }];
     });
     ui.frame(0.1);
-    ui.click("memory-activity");
+    ui.click("activity-open");
     ui.frame(0.2);
     ui.settle_all();
     ui.frame(0.4);

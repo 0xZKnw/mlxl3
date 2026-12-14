@@ -130,7 +130,7 @@ if (preview && typeof preview.showModal === "function" && viewport && zoom) {
 }
 
 // Keep both static links usable while GitHub responds or if it rate-limits us.
-const releases = "https://github.com/0xZKnw/mlxl3/releases";
+const releases = "https://github.com/0xZKnw/trellis/releases";
 /** @param {unknown} data @param {"mac" | "windows"} platform */
 function latestInstaller(data, platform) {
   if (!Array.isArray(data)) return;
@@ -190,7 +190,7 @@ async function updateDownloads() {
   const controller = new window.AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 5000);
   try {
-    const api = "https://api.github.com/repos/0xZKnw/mlxl3/releases";
+    const api = "https://api.github.com/repos/0xZKnw/trellis/releases";
     const options = /** @type {RequestInit} */ ({
       signal: controller.signal,
       referrerPolicy: "no-referrer",

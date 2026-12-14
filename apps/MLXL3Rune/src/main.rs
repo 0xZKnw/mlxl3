@@ -3080,7 +3080,7 @@ fn scene_settings_updates(s: &mut State) {
 fn demo_release(tag: &str, asset: &str) -> updater::Release {
     updater::Release { version: tag.trim_start_matches("engine-").trim_start_matches('v').into(), tag: tag.into(), title: format!("Trellis {tag}"),
         notes: "## What's new\n- Faster prefill on long prompts\n- Fix: the menu bar shows the last decode speed".into(),
-        page_url: format!("https://github.com/0xZKnw/mlxl3/releases/tag/{tag}"),
+        page_url: format!("https://github.com/0xZKnw/trellis/releases/tag/{tag}"),
         asset: updater::Asset { name: asset.into(), download_url: String::new(), size: 412_000_000, digest: None } }
 }
 /// A verified DMG waiting for Restart and install; the engine is current. The sidebar shows its badge.

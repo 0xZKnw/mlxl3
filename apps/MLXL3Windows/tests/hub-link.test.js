@@ -1,4 +1,4 @@
-// mlxl3:// links (Hugging Face "Use this model → MLXL3"): what Models shows for each payload the
+// trellis:// links (Hugging Face "Use this model → Trellis"): what Models shows for each payload the
 // Rust parser (core/src/deeplink.rs) hands over, and that the link path never downloads.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -61,7 +61,7 @@ test("the link path opens a page and never starts a download", () => {
   }
 });
 
-test("the installer registers the mlxl3 scheme and a second launch hands over its link", () => {
+test("the installer registers Trellis and legacy MLXL3 links and a second launch hands over its link", () => {
   assert.deepEqual(config.plugins["deep-link"].desktop.schemes, ["trellis", "mlxl3"]);
   assert.match(main, /tauri_plugin_single_instance::init/);
   assert.ok(main.indexOf("tauri_plugin_single_instance::init") < main.indexOf("tauri_plugin_deep_link::init"),

@@ -642,8 +642,8 @@ private struct UpdateSettingsCard: View {
                 "Check for new engine and interface versions.")
         case .checking:
             L(
-                "Lecture de la dernière release publique de 0xZKnw/mlxl3.",
-                "Reading the latest public release of 0xZKnw/mlxl3.")
+                "Lecture de la dernière release publique de 0xZKnw/trellis.",
+                "Reading the latest public release of 0xZKnw/trellis.")
         case .upToDate:
             L(
                 "Le moteur et l’interface utilisent la dernière version publiée.",

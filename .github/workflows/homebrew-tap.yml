@@ -21,7 +21,7 @@ concurrency:
 jobs:
   dispatch:
     # The tap only follows stable releases.
-    if: github.repository == '0xZKnw/mlxl3' && github.event.release.prerelease != true
+    if: github.repository == '0xZKnw/trellis' && github.event.release.prerelease != true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

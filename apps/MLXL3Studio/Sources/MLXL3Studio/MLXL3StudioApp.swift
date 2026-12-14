@@ -89,7 +89,7 @@ struct MLXL3StudioApp: App {
                         appDelegate.configureMenuBar(with: studio)
                     }
                 }
-                // `mlxl3://` links (Hugging Face "Use this model") go to the open window instead of a new one.
+                // `trellis://` links (Hugging Face "Use this model") go to the open window instead of a new one.
                 .handlesExternalEvents(preferring: Set(HubDeepLink.schemes), allowing: ["*"])
                 .onOpenURL { url in studio.handleOpenURL(url) }
         }

@@ -2,7 +2,7 @@
 
 The macOS app for Trellis 3.0 uses [Rune](https://github.com/anomalyco/rune). Windows uses Tauri. Build the macOS release with `scripts/build-rune-dmg.sh`.
 
-- Beta 12 defaults to **Woodcut** (Estampe). Preview the home screen with the `estampe`,
+- Trellis 3 defaults to **Woodcut** (Estampe). Preview the home screen with the `estampe`,
   `estampe-light` and `estampe-first` scenes. The compact rail expands to the full task list.
   Graphite and Aurora ASCII remain available in Appearance and as scenes.
 - Rune pinned at `dev` rev `6365b8198c58fc295ca0a532d671b5c98f9c8cb3`, with `rune-kit` (markdown,

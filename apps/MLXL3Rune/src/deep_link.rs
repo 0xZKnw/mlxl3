@@ -1,5 +1,5 @@
-//! `mlxl3://models/download?repo=<owner>/<name>[&revision=<sha|branch>]` (`HubDeepLink.swift`), the
-//! link behind Hugging Face's "Use this model → MLXL3" button. It only names a public repository: the
+//! `trellis://models/download?repo=<owner>/<name>[&revision=<sha|branch>]` (`HubDeepLink.swift`), the
+//! link behind Hugging Face's "Use this model → Trellis" button. It only names a public repository: the
 //! app opens that repository's page in Models and waits for the user to click Download.
 
 use crate::i18n::{l, ls};
@@ -370,7 +370,7 @@ pub fn refusal(support: Support, repo: &str) -> Option<String> {
 mod tests;
 
 impl crate::State {
-    /// `handleOpenURL`: a `mlxl3://` link opens its repository in Models, or says why it cannot.
+    /// `handleOpenURL`: a `trellis://` link opens its repository in Models, or says why it cannot.
     pub fn handle_open_url(&mut self, url: &str) {
         if self.accel.dry_run && !cfg!(test) {
             return;

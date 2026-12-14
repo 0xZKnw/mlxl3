@@ -272,7 +272,7 @@ fn a_link_opens_its_repository_in_models_and_an_unusable_one_says_why() {
         (Some("404"), false, true)
     );
     // An invalid link says why at once; another scheme is not ours.
-    s.handle_open_url("mlxl3://models/download?repo=org");
+    s.handle_open_url("trellis://models/download?repo=org");
     assert_eq!(
         s.lib.error,
         Some(crate::deep_link::Failure::InvalidRepository.message())
@@ -289,7 +289,7 @@ fn a_link_during_a_lab_comparison_opens_models_when_it_ends() {
     s.mode = Page::Lab;
     s.page = Page::Settings;
     s.lab.compare.running = true;
-    s.handle_open_url("mlxl3://models/download?repo=org/Model");
+    s.handle_open_url("trellis://models/download?repo=org/Model");
     assert_eq!(
         s.page,
         Page::Lab,

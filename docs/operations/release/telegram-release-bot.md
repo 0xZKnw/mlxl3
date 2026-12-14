@@ -11,7 +11,7 @@ The `Telegram release announcement` workflow posts published GitHub releases
 2. In the `mlxl3` channel: Manage channel → Administrators → Add admin, pick the
    bot, and leave only **Post messages** enabled.
 3. Store the token as the Actions secret `TELEGRAM_BOT_TOKEN`
-   (`gh secret set TELEGRAM_BOT_TOKEN --repo 0xZKnw/mlxl3`, which prompts for
+   (`gh secret set TELEGRAM_BOT_TOKEN --repo 0xZKnw/trellis`, which prompts for
    the value without echoing it). Never commit, print or share the token.
 4. Optional: the Actions variable `TELEGRAM_CHAT_ID` overrides the target chat
    (`@username` or a `-100…` numeric channel id). It defaults to `@mlxl3`.

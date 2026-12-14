@@ -82,7 +82,7 @@ def test_dry_run_card_states_format_source_license_and_project(bundle):
         "| Vision tower | kept unquantized (2.00 MB); MLXL3 runs this model as text only |" in card
     )
     assert "| Output head | 6 bits |" in card
-    assert "Converted with [MLXL3](https://github.com/0xZKnw/mlxl3)." in card
+    assert "Converted with [MLXL3](https://github.com/0xZKnw/trellis)." in card
     assert "engine 2.0.43 (`0123456789ab`)" in card
     assert "tied embeddings" in card
     # No measurement was passed: the card says so instead of inventing one.
