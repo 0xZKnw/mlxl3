@@ -19,7 +19,7 @@ On an Apple M5 with 24 GB, we tested [Qwen4 35B A3B EXL3 v2, 2 bpw](https://hugg
 ## Installation and compatibility
 
 - **Mac** requires Apple Silicon and macOS 26.2 or later. Back up your workspace. Select the beta update channel, or verify the DMG checksum, open the disk image and drag Trellis Desktop into Applications. The app is ad-hoc signed without Apple notarization.
-- **Windows x64** uses the separate Tauri app and ExLlamaV3 backend. The Rune and MLX changes above apply to Mac. The installer will be attached by the Windows release workflow.
+- **Windows x64** uses the separate Tauri app and ExLlamaV3 backend. The Rune and MLX changes above apply to Mac. The [Windows workflow](https://github.com/0xZKnw/mlxl3/actions/runs/49184038926) attaches the installer and its SHA-256 file to [this release](https://github.com/0xZKnw/mlxl3/releases/tag/v3.0.0-beta.15). Verify the installer against its checksum before running it.
 - The stable channel remains on MLXL3 Desktop 2.5.20. No separate engine update is published.
 
 ## Source and downloads
@@ -32,6 +32,9 @@ On an Apple M5 with 24 GB, we tested [Qwen4 35B A3B EXL3 v2, 2 bpw](https://hugg
 | [MLXL3-Desktop-v3.0.0-beta.15-b134-Apple-Silicon.dmg.sha256](https://github.com/0xZKnw/mlxl3/releases/download/v3.0.0-beta.15/MLXL3-Desktop-v3.0.0-beta.15-b134-Apple-Silicon.dmg.sha256) | 118 | `8a3f6304bd1d267a279c95cfe5e25e54901453c8f9912803e1129165cac1da45` |
 
 ## Verification and known limits
+
+- The public Mac downloads match the local files byte for byte. The updater selected build 134 on the beta channel and 2.5.20 on stable.
+- Windows release checks passed 55 simulated worker tests, 96 UI tests and 136 Rust tests on Linux. Installation and GPU inference on a physical Windows PC remain unverified.
 
 - The mounted DMG passed image verification, strict deep signature checks, runtime manifest checks and an Agent integration test with MTP off and on. Missing psm and blake3 debug objects may limit crash symbolication.
 - Local suites passed 1,403 Rust tests and two Bun tests. Of 574 tests skipped by default, three were run separately on the M5. Two GPU checks matched cold prefill logits and greedy output on the tested prefixes. Targeted Kani checks covered prefix boundaries and two-call accounting. These checks do not prove general GPU correctness.
