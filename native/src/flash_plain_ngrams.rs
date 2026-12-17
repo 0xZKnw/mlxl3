@@ -712,16 +712,9 @@ impl PlainNgrams {
         let encoding = match trellis {
             Some(bias) => {
                 let words = words.context("PLE trellis without shards")?;
-                let bits = (words - 1) * 16;
-                ensure!(
-                    bits.is_multiple_of(row_width) && (1..=8).contains(&(bits / row_width)),
-                    "unsupported PLE trellis rows of {words} words"
-                );
-                PleEncoding::Trellis(Trellis {
-                    k: bits / row_width,
-                    words,
-                    bias,
-                })
+                let k = crate::checkpoint::ngram_trellis_bits(words, row_width)
+                    .with_context(|| format!("unsupported PLE trellis rows of {words} words"))?;
+                PleEncoding::Trellis(Trellis { k, words, bias })
             }
             None if is_fitq => PleEncoding::Int8Row(scales.into_values().collect()),
             None => nf4_stride.map_or(PleEncoding::Bf16, PleEncoding::Nf4),

@@ -249,6 +249,79 @@ fn derived_storage(tensors: &BTreeMap<String, TensorInfo>) -> serde_json::Map<St
         .collect()
 }
 
+/// A PLE row has one f16 scale followed by `width` values packed at K bits.
+/// Inspection and the row reader must accept the same ring sizes.
+pub(crate) fn ngram_trellis_bits(words: usize, width: usize) -> Option<usize> {
+    let bits = words.checked_sub(1)?.checked_mul(16)?;
+    let k = bits.checked_div(width)?;
+    ((1..=8).contains(&k) && bits.is_multiple_of(width)).then_some(k)
+}
+
+/// Mia v3 repeats each PLE shard as a standalone EXL3 entry. Only treat it
+/// as an alias when the table declares the very same tensor. PlainNgrams
+/// checks the full table (head ranges, contiguous shards, etc.) at load time.
+fn qwen4_ngram_alias(
+    prefix: &str,
+    storage: &serde_json::Map<String, Value>,
+    tensors: &BTreeMap<String, TensorInfo>,
+    t: &TensorInfo,
+) -> bool {
+    let Some((table, index)) = prefix.rsplit_once(".shard_") else {
+        return false;
+    };
+    let Some(layer) = table
+        .strip_prefix("model.language_model.layers.")
+        .and_then(|s| s.strip_suffix(".ple.ple_embedding.ngram_embedding"))
+    else {
+        return false;
+    };
+    let canonical = |s: &str| s.parse::<usize>().is_ok_and(|n| n.to_string() == s);
+    if !canonical(layer) || !canonical(index) {
+        return false;
+    }
+    let Some(parent) = storage.get(table) else {
+        return false;
+    };
+    let Some(stored) = storage[prefix]["stored_tensors"].as_object() else {
+        return false;
+    };
+    let name = format!("{prefix}.trellis");
+    let Some(spec) = stored.get(&name) else {
+        return false;
+    };
+    let Some(bias) = tensors.get(&format!("{table}.head_bias")) else {
+        return false;
+    };
+    let ([rows, words], [heads, width]) = (t.shape.as_slice(), bias.shape.as_slice()) else {
+        return false;
+    };
+    stored.len() == 1
+        && parent["stored_tensors"].get(&name) == Some(spec)
+        && matches!(t.dtype.as_str(), "I16" | "U16")
+        && bias.dtype == "F16"
+        && *rows > 0
+        && *heads > 0
+        && ngram_trellis_bits(*words, *width).is_some()
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn qwen4_ngram_row_widths() {
+    let words: usize = kani::any();
+    let k = ngram_trellis_bits(words, 128);
+    kani::cover!(words == 33 && k == Some(4));
+    kani::cover!(words == usize::MAX && k.is_none());
+    kani::cover!(words == 65 && k == Some(8));
+    assert_eq!(
+        k.is_some(),
+        matches!(words, 9 | 17 | 25 | 33 | 41 | 49 | 57 | 65)
+    );
+    if let Some(k) = k {
+        assert_eq!(1 + 8 * k, words);
+    }
+    assert_eq!(ngram_trellis_bits(words, 0), None);
+}
+
 impl Checkpoint {
     pub(crate) fn packed(&self, prefix: &str) -> Option<&crate::trellis::Packed> {
         self.tensors
@@ -605,6 +678,12 @@ pub fn inspect(path: &Path) -> Result<Checkpoint> {
         let t = tensors
             .get(&format!("{prefix}.trellis"))
             .with_context(|| format!("missing trellis {prefix}"))?;
+        if model_type == "qwen4_moe"
+            && t.shape.len() == 2
+            && qwen4_ngram_alias(prefix, storage, &tensors, t)
+        {
+            continue;
+        }
         ensure!(
             matches!(t.dtype.as_str(), "U16" | "I16")
                 && t.shape.len() == 3
@@ -754,6 +833,77 @@ mod dense_tests {
         bytes.extend_from_slice(header.as_bytes());
         bytes.resize(bytes.len() + offset, 0);
         fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn qwen4_ngram_aliases_are_table_rows_not_projections() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let config = root.join("config.json");
+        let descriptor = root.join("quantization_config.json");
+        fs::write(&config, r#"{"model_type":"qwen4_moe"}"#).unwrap();
+        fs::write(root.join("tokenizer.json"), "{}").unwrap();
+        zeroed(
+            &root.join("model.safetensors"),
+            &[
+                ("proj.trellis", "I16", &[1, 2, 32]),
+                ("proj.suh", "F16", &[16]),
+                ("proj.svh", "F16", &[32]),
+            ],
+        );
+        let table = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding";
+        let shard = format!("{table}.shard_0");
+        let key = format!("{shard}.trellis");
+        let bias = format!("{table}.head_bias");
+        let sidecar = root.join("ngram_embedding.safetensors");
+        let write_rows = |dtype: &str, width: usize| {
+            zeroed(
+                &sidecar,
+                &[(&key, dtype, &[2, width]), (&bias, "F16", &[16, 128])],
+            );
+        };
+        write_rows("I16", 33);
+        let spec = json!({"shape":[2,33],"dtype":"torch.int16","n_bytes":132});
+        let mut quant = json!({"quant_method":"exl3","tensor_storage":{
+            "proj":{"quant_format":"exl3"},
+            (table):{"stored_tensors":{(&key):spec}}
+        }});
+        let save = |q: &Value| fs::write(&descriptor, q.to_string()).unwrap();
+        save(&quant);
+        let v2 = inspect(root).unwrap();
+        quant["tensor_storage"][&shard] = json!({
+            "quant_format":"exl3","stored_tensors":{(&key):spec}
+        });
+        save(&quant);
+        let v3 = inspect(root).unwrap();
+        assert_eq!(v3.modules, ["proj"]);
+        assert_eq!(v3.modules, v2.modules);
+        assert_eq!(v3.tensors[&key].read_bytes().unwrap().len(), 132);
+        let registry = dir.path().join("registry.json");
+        let entry = crate::registry::register(&registry, "v3", root, false).unwrap();
+        assert_eq!(entry.modules, 1);
+        assert_eq!(fs::read_to_string(&descriptor).unwrap(), quant.to_string());
+
+        let mut bad = quant.clone();
+        bad["tensor_storage"][table]["stored_tensors"][&key]["n_bytes"] = json!(64);
+        save(&bad);
+        assert!(inspect(root).is_err());
+        bad = quant.clone();
+        bad["tensor_storage"].as_object_mut().unwrap().remove(table);
+        save(&bad);
+        assert!(inspect(root).is_err());
+        save(&quant);
+        write_rows("F16", 33);
+        assert!(inspect(root).is_err());
+        write_rows("I16", 32);
+        assert!(inspect(root).is_err());
+        write_rows("I16", 33);
+        zeroed(&sidecar, &[(&key, "I16", &[2, 33])]);
+        assert!(inspect(root).is_err());
+        write_rows("I16", 33);
+        fs::write(&config, r#"{"model_type":"qwen4_exp"}"#).unwrap();
+        assert!(inspect(root).is_err());
     }
 
     /// ENGINE-2026-12-06-EXL3-NO-DESCRIPTOR: without `quantization_config.json` the EXL3

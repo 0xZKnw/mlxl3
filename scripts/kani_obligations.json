@@ -1,6 +1,7 @@
 {
   "baseline_sha": "f3f2c1d5e564cacf1b2bf2675bf972c8fc4f3ea6",
   "required_harnesses": [
+    "checkpoint::qwen4_ngram_row_widths",
     "contracts::mia_prefill::mia_tail_and_pair_are_bounded",
     "contracts::mia_prefill::mia_chunk_and_mapped_shapes_are_exact",
     "contracts::mia_expert::mia_prefill_expert_admission",
