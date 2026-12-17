@@ -2,6 +2,8 @@
 
 [Documentation](../../README.md)
 
+[Trellis Engine 2.0.67 · Mistral 5 Nano for Mac](release-engine-v2.0.67.md) · [Download](https://github.com/0xZKnw/trellis/releases/tag/engine-v2.0.67)
+
 These reports are historical: check their dates, revisions, and limitations before drawing conclusions.
 
 - [release-engine-v1.2.1](release-engine-v1.2.1.md)
