@@ -8,6 +8,8 @@ use crate::{
 };
 use std::{collections::HashMap, time::Instant};
 
+include!("prefill.rs");
+
 struct Weights {
     checkpoint: Checkpoint,
     projections: HashMap<String, Exl3Linear>,
@@ -121,7 +123,7 @@ impl Weights {
             .sigmoid()?
             .to_f32()?;
         let bias = self.tensor(&format!("{p}.router_biases"))?.to_f32()?;
-        let (ids, weights) = route(&scores, &bias)?;
+        let (ids, weights) = route(&scores, &bias).with_context(|| format!("route {p}"))?;
         let latent = self.project(&format!("{p}.routed_expert_down_proj"), shortcut)?;
         let mut outputs = Vec::with_capacity(TOP);
         for id in ids {
@@ -383,6 +385,29 @@ impl TextModel {
         ids: &[usize],
         max_tokens: usize,
         cancelled: &std::sync::atomic::AtomicBool,
+        choose: impl FnMut(Vec<f32>) -> Result<usize>,
+        emit: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<Value> {
+        let block = std::env::var("TRELLIS_NANO_BLOCK")
+            .unwrap_or_else(|_| "0".into())
+            .parse::<usize>()
+            .context("invalid TRELLIS_NANO_BLOCK")?;
+        ensure!(block <= 128, "TRELLIS_NANO_BLOCK must be in 0..=128");
+        // Even the short path builds a Metal library containing cooperative kernels.
+        let block = if block > 0 && array::supports_exl3_tensor_ops()? {
+            block
+        } else {
+            0
+        };
+        self.decode_with_block(ids, max_tokens, cancelled, block, choose, emit)
+    }
+
+    fn decode_with_block(
+        &self,
+        ids: &[usize],
+        max_tokens: usize,
+        cancelled: &std::sync::atomic::AtomicBool,
+        size: usize,
         mut choose: impl FnMut(Vec<f32>) -> Result<usize>,
         mut emit: impl FnMut(&[u8]) -> Result<()>,
     ) -> Result<Value> {
@@ -401,7 +426,17 @@ impl TextModel {
         let loaded = Instant::now();
         let mut mixers: Vec<_> = (0..PATTERN.len()).map(|_| Mixer::default()).collect();
         let mut token = ids[0];
-        for &next in &ids[1..] {
+        // A short scalar suffix keeps the readout close to single-token decode.
+        let tail = if ids.len() < 32 { 4 } else { 8 };
+        let batched = nano_prefix(ids.len(), size, tail);
+        if batched > 0 {
+            for chunk in ids[..batched].chunks(size) {
+                check()?;
+                prefill_chunk(w, &mut mixers, chunk, &check)?.eval()?;
+            }
+            token = ids[batched];
+        }
+        for &next in &ids[batched + 1..] {
             check()?;
             step(w, &mut mixers, token)?.eval()?;
             token = next;

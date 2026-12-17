@@ -1,7 +1,10 @@
 {
  "source": "GitHub Actions run 46622388884 (Native Rust checks, origin/main 33428f6a4, 2026-12-01), Kani 0.68.0 on ubuntu-22.04; seconds per harness as printed by kani_ci.py, compilation included; the eight Inkling and Flash Next conversion proofs added 2026-12-03 from PR runs 46956056552 (0xZKnw/mlxl3#250) and 46978174215 (0xZKnw/mlxl3#251), same Kani version and runner; Qwen4 template selection measured on run 48691721167 (PR #282), same Kani version and runner; the twelve Qwen4 packed, prefill, decode and loading proofs added 2026-12-11/12 were timed locally with Kani 0.68.0 on Apple M5, compilation included, two Mia v2 kernel scheduling estimates from local compile plus verification seconds on Apple M5, Kani 0.68.0 (2026-12-12), five Mia EXL3 prefill estimates from local compile plus verification seconds on Apple M5, Kani 0.68.0 (2026-12-12), LFM3 close estimate based on Apple M5 Kani 0.68.0 compilation and verification on 2026-12-12; Qwen4 n-gram row width estimate from Apple M5 Kani 0.68.0 compilation and verification on 2026-12-17",
  "nemochonk_source": "2026-12-17, Apple M5, Kani 0.68.0: local scheduling estimates from 4.10 s compilation plus per-harness verification time in build/nemochonk-20261217/06-kani-all.log.",
+ "nano_prefill_source": "2026-12-17, M5, Kani 0.68.0, local scheduling estimates including 13.77s of cold compilation and each verification.",
  "seconds": {
+  "nemochonk::nano_buffers_fit": 13.86,
+  "nemochonk::nano_prefix_bounds": 13.96,
   "nemochonk::nemo_bridge_budget": 4.18,
   "nemochonk::nemo_causal_budget": 4.12,
   "nemochonk::nemochonk_add_slot": 4.17,
