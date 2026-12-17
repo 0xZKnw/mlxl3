@@ -16,13 +16,15 @@ Upgrading from Desktop 3.0.0 also brings the [Qwen4 EXL3 v3 Engram import fix](h
 
 Requires Apple Silicon and macOS 26.2 or later. Use the Desktop updater from 3.0.0 or [download the DMG](https://github.com/0xZKnw/trellis/releases/download/v3.0.1/MLXL3-Desktop-v3.0.1-b137-Apple-Silicon.dmg). The app is ad-hoc signed and macOS may ask for approval. Users of v2 or earlier previews should follow the [manual upgrade instructions](https://github.com/0xZKnw/trellis/releases/tag/v3.0.0).
 
-The Windows installer is built separately after publication. The Windows runtime is unchanged. Mistral 5 Nano requires the Mac MLX engine.
+The [Windows x64 installer](https://github.com/0xZKnw/trellis/releases/download/v3.0.1/MLXL3-Desktop-v3.0.1-Windows-x64-setup.exe) uses the existing Windows runtime. Mistral 5 Nano requires the Mac MLX engine.
 
 ## Verification and limits
 
 On an Apple M5 with 24 GB of memory, the Hub verified all 73 cached weight shards and downloaded the companion files into a separate library. The mounted DMG passed signature verification. Its French catalog showed the recommendation, and the Rune chat bridge used the bundled engine and registered checkpoint to answer “What is two plus two?” with `4`. The same engine recalled a project code on the second turn and handled cancellation.
 
 The local Rune suite passed 373 tests with 32 opt-in tests skipped. The packaged chat test ran separately and passed. The catalog check used the app’s built-in preview scene; the Hub import used the real repository.
+
+The [Windows release workflow](https://github.com/0xZKnw/trellis/actions/runs/50162538105) passed on its second attempt after a timeout in the MCP streaming test. The downloaded installer matched its checksum. No Windows GPU inference was tested for this release.
 
 The download size describes files on disk. Peak memory, long conversations and numerical agreement with the original model have not been established. No Desktop speed comparison is available.
 
@@ -31,6 +33,8 @@ The download size describes files on disk. Peak memory, long conversations and n
 - Source: [`6a555eddeef06a9c6d9dc04aa24f17880504b16a`](https://github.com/0xZKnw/trellis/commit/6a555eddeef06a9c6d9dc04aa24f17880504b16a), tag `v3.0.1`.
 - `MLXL3-Desktop-v3.0.1-b137-Apple-Silicon.dmg` (165,286,697 bytes), SHA-256: `aa4c1adb4dafc54117a3708994af00b007ba9db28227cf76ba191ddc50978ecd`.
 - `MLXL3-Desktop-v3.0.1-b137-Apple-Silicon.dmg.sha256` (110 bytes), SHA-256: `e215c5efd1e7614164aa6b5494858b98a8666248b37769a3f134590ebd6692c2`.
+- `MLXL3-Desktop-v3.0.1-Windows-x64-setup.exe` (26,014,317 bytes), SHA-256: `8a865987fcb1466fd6519b0dc95e688fe68c5fd9f3051b47f030471383ec4f22`.
+- `MLXL3-Desktop-v3.0.1-Windows-x64-setup.exe.sha256` (108 bytes), SHA-256: `7882437b7e60982ad6ed663c488a48ed9c2893c8bed571548383de832957d4ba`.
 
 ## Acknowledgements
 
