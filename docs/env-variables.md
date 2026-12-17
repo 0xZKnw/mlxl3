@@ -483,11 +483,11 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_QSA_REPORT` | `native/src/gpu/qsa.rs:1527` |
 | `MLXL3_QSA_TEST_CLASS` | `native/src/gpu/qsa.rs:1542` |
 | `MLXL3_QSA_TEST_CLASSIC` | `native/src/gpu/qsa.rs:1546` |
-| `MLXL3_QWEN4_EMBED_MODEL` | `native/src/flash_plain_ngrams.rs:1114`, `native/src/flash_plain_ngrams.rs:1114` |
-| `MLXL3_QWEN4_EMBED_ORACLE` | `native/src/flash_plain_ngrams.rs:1116`, `native/src/flash_plain_ngrams.rs:1116` |
+| `MLXL3_QWEN4_EMBED_MODEL` | `native/src/flash_plain_ngrams.rs:1107`, `native/src/flash_plain_ngrams.rs:1107` |
+| `MLXL3_QWEN4_EMBED_ORACLE` | `native/src/flash_plain_ngrams.rs:1109`, `native/src/flash_plain_ngrams.rs:1109` |
 | `MLXL3_QWEN4_FRAC_MODEL` | `native/src/moe.rs:5710`, `native/src/moe.rs:5710` |
-| `MLXL3_QWEN4_NGRAM_MODEL` | `native/src/flash_plain_ngrams.rs:1162`, `native/src/flash_plain_ngrams.rs:1162` |
-| `MLXL3_QWEN4_NGRAM_ORACLE` | `native/src/flash_plain_ngrams.rs:1164`, `native/src/flash_plain_ngrams.rs:1164` |
+| `MLXL3_QWEN4_NGRAM_MODEL` | `native/src/flash_plain_ngrams.rs:1155`, `native/src/flash_plain_ngrams.rs:1155` |
+| `MLXL3_QWEN4_NGRAM_ORACLE` | `native/src/flash_plain_ngrams.rs:1157`, `native/src/flash_plain_ngrams.rs:1157` |
 | `MLXL3_QWEN_NATIVE_ORACLE` | `native/src/gpu/qwen.rs:1712`, `native/src/gpu/qwen.rs:1825`, `native/src/qwen35.rs:4192` |
 | `MLXL3_QWEN_PREFILL_PROMPT` | `native/src/qwen35.rs:4571`, `native/src/qwen35.rs:5296`, `native/src/qwen35.rs:5409` |
 | `MLXL3_QWEN_REFERENCE_DIR` | `native/src/qwen35.rs:6326` |
