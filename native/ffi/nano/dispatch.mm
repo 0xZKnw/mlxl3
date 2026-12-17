@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "prefill.hpp"
+#include <cstdio>
+#include <array>
+#include <cerrno>
+#include <dispatch/dispatch.h>
+
+namespace {
+struct Runner {
+    id<MTLDevice> device;
+    id<MTLCommandQueue> queue;
+    nano::Kernel kernel;
+    nano::Scratch scratch;
+    nano::Buffer x, ids, scores, y, active;
+    Runner(NSString* shader)
+        : device(MTLCreateSystemDefaultDevice()), queue([device newCommandQueue]),
+          kernel(device,shader), scratch(device,128), x(nano::allocate(device,128*768*2)),
+          ids(nano::allocate(device,128*40)),scores(nano::allocate(device,128*40)),
+          y(nano::allocate(device,128*768*4)) {}
+};
+}
+
+// The borrowed host slices remain valid until this function returns. One
+// synchronization per routed layer, no CPU transfer between W1 and W2.
+extern "C" int nano_batch(const char* shader, int fd, int layer, uint32_t rows,
+                         const uint16_t* x, const uint32_t* ids, const float* scores, float* out) noexcept {
+    @autoreleasepool {
+        try {
+            if (!rows || rows>128 || !shader || fd<0 || !x || !ids || !scores || !out) return -1;
+            static thread_local Runner run([NSString stringWithUTF8String:shader]);
+            nano::Layer bank(run.device,fd,layer,run.active);
+            // The checked spans of distinct experts do not overlap. Preserve
+            // file offsets in one reusable device buffer across all layers.
+            {
+                bool errors[4]={};
+                auto failures=errors;
+                auto* dst=(uint8_t*)run.active.contents;
+                auto* table=(const Expert*)bank.table.contents;
+                bool seen[512]={};
+                for (uint32_t r=0;r<rows*10;++r) {
+                    if (ids[r]>=512) return -1;
+                    seen[ids[r]]=true;
+                }
+                std::array<unsigned,512> list;
+                size_t used=0;
+                for (unsigned i=0;i<512;++i) if (seen[i]) list[used++]=i;
+                auto work=list.data();
+                dispatch_apply(4,dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t j) {
+                    for (size_t t=j*used/4;t<(j+1)*used/4;++t) {
+                        auto e=table[work[t]];
+                        auto copy=[&](uint32_t off, uint32_t len) {
+                            while (len) {
+                                auto count=pread(fd,dst+off,len,off);
+                                if (count<0 && errno==EINTR) continue;
+                                if (count<=0) { failures[j]=true; return; }
+                                off+=uint32_t(count);
+                                len-=uint32_t(count);
+                            }
+                        };
+                        copy(e.up,786432); copy(e.down,393216*e.k);
+                        copy(e.in1,1536); copy(e.out1,8192);
+                        copy(e.in2,8192); copy(e.out2,1536);
+                    }
+                });
+                for (bool error:errors) if (error) return -1;
+            }
+            memcpy(run.x.contents,x,rows*768*2);
+            memcpy(run.ids.contents,ids,rows*40);
+            memcpy(run.scores.contents,scores,rows*40);
+            auto cmd=[run.queue commandBuffer];
+            auto enc=[cmd computeCommandEncoder];
+            run.kernel.encode(enc,bank,run.scratch,run.x,run.ids,run.scores,run.y,rows);
+            [enc endEncoding]; [cmd commit]; [cmd waitUntilCompleted];
+            if (cmd.status!=MTLCommandBufferStatusCompleted)
+                throw std::runtime_error(cmd.error.localizedDescription.UTF8String ?: "Nano GPU command failed");
+            memcpy(out,run.y.contents,rows*768*4);
+            return 0;
+        } catch (const std::exception& e) {
+            fprintf(stderr,"Nano layer %d failed (%s)\n",layer,e.what());
+            return -1;
+        } catch (...) {
+            // No Objective-C or C++ exception may unwind across the Rust ABI.
+            return -1;
+        }
+    }
+}

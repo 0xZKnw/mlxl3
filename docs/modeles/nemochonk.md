@@ -17,6 +17,25 @@ Le parcours accepte **2 048 tokens au total** (contrôles et budget de sortie in
 
 Dans **Trellis Desktop 3.0.1 pour Mac**, ouvrir le catalogue → **Recommandés → Mistral → Mistral 5 Nano**. Télécharger le modèle, puis le sélectionner dans le chat. Le moteur 2.0.67 conserve les poids chargés et réencode l’historique à chaque tour avec Tekken v15. Les réglages d’échantillonnage du chat s’appliquent. L’historique et la réponse partagent les 2 048 tokens ; ouvrir une nouvelle conversation si le contexte est plein. Texte uniquement, sans outils, vision, MTP ni serveur HTTP.
 
+## Préremplissage par blocs sur M5
+
+Le moteur conserve le calcul séquentiel par défaut. Pour tester la lecture
+groupée des experts EXL3 MCG de l’export ci-dessus sur un M5 compatible,
+définir `TRELLIS_NANO_BLOCK` sur le processus qui lance `nemo` ou `bridge`.
+
+```sh
+TRELLIS_NANO_BLOCK=128 target/release/trellis nemo "$model" -p 'Quelle est la capitale de la France ?' -n 16
+```
+
+La valeur indique le nombre maximal de jetons par bloc, entre 1 et 128.
+La valeur 0 désactive ce chemin. Si le matériel ou le système ne prend
+pas en charge les opérations coopératives requises, le moteur utilise
+le chemin séquentiel. Le lecteur par blocs attend un fichier par couche
+contenant exclusivement ses 512 paires d’experts, W1 en K2 et W2 en K1 ou K2.
+Pour les autres organisations de fichiers, laisser la variable à 0.
+Les arrondis peuvent modifier le routage et les réponses.
+Voir le [protocole, les mesures et les limites](../measurements/nemochonk-prefill-m5-20261217/README.md).
+
 ## Prototype SSD MUL1 antérieur
 
 Les sections suivantes décrivent le prototype séparé `plan-nemochonk`. Ses estimations de cache et de contexte ne s’appliquent pas à `nemo`. Son option `--exl3` exige des enregistrements MUL1 contigus et ne peut pas valider le checkpoint MCG ci-dessus.

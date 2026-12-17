@@ -3100,7 +3100,7 @@
   "native/src/nemochonk.rs": {
     ".sum": 1,
     "array::from_fn": 2,
-    "mlx": 15
+    "mlx": 16
   },
   "native/src/nemochonk/dsa.rs": {
     ".dtype": 2,
@@ -3160,7 +3160,7 @@
     ".add": 5,
     ".astype": 4,
     ".broadcast_to": 1,
-    ".eval": 5,
+    ".eval": 6,
     ".exp": 4,
     ".log": 1,
     ".matmul": 8,
@@ -3189,7 +3189,59 @@
     "Array::from_f32": 3,
     "Array::zeros_dtype": 2,
     "array::Dtype": 1,
-    "array::set_default_cache_limit": 1
+    "array::set_default_cache_limit": 1,
+    "array::supports_exl3_tensor_ops": 1
+  },
+  "native/src/nemochonk/prefill.rs": {
+    ".add": 1,
+    ".astype": 2,
+    ".broadcast_to": 1,
+    ".eval": 1,
+    ".reshape": 5,
+    ".shape": 1,
+    ".slice": 1,
+    ".sqrt": 1,
+    ".take": 1,
+    ".to_f16_bits": 1,
+    "Array::from_f32": 1,
+    "Array::from_u32": 1,
+    "array::Dtype": 1,
+    "array::supports_exl3_tensor_ops": 1,
+    "shader nano.metal": 1
+  },
+  "native/src/nemochonk/prefill_mixer.rs": {
+    ".add": 3,
+    ".exp": 3,
+    ".log": 1,
+    ".matmul": 2,
+    ".maximum": 1,
+    ".minimum": 1,
+    ".mul": 5,
+    ".negative": 2,
+    ".reshape": 14,
+    ".rms_norm_without_weight": 1,
+    ".scalar_add": 1,
+    ".scalar_mul": 1,
+    ".shape": 5,
+    ".sigmoid": 1,
+    ".silu": 2,
+    ".slice": 1,
+    ".softmax_precise": 1,
+    ".sum": 1,
+    ".take": 5,
+    ".transpose": 2,
+    "Array::async_eval_all": 1,
+    "Array::concatenate": 4,
+    "Array::from_f32": 2,
+    "Array::from_i32": 2,
+    "Array::zeros_dtype": 2
+  },
+  "native/src/nemochonk/prefill_routed.rs": {
+    ".dtype": 3,
+    ".rms_norm": 1,
+    ".shape": 4,
+    ".sigmoid": 1,
+    ".to_f32": 2
   },
   "native/src/nemochonk/tekken.rs": {
     ".start": 1

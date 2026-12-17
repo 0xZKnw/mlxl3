@@ -254,6 +254,8 @@ def test_required_obligations_preserve_baseline_and_complete_partitions():
         ]
     )
     added = {
+        "nemochonk::nano_buffers_fit",
+        "nemochonk::nano_prefix_bounds",
         "nemochonk::nemo_bridge_budget",
         "nemochonk::nemo_causal_budget",
         "nemochonk::nemochonk_add_slot",

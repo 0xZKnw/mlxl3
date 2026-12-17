@@ -556,3 +556,6 @@ fn nemochonk_add_slot() {
         kani::cover!(count == 512 && budget >= bytes);
     }
 }
+
+#[cfg(any(kani, all(feature = "mlx", feature = "chat")))]
+include!("nemochonk/bounds.rs");

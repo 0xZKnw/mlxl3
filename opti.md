@@ -1,3 +1,12 @@
+### NEMOCHONK-20261217-08 — préfill M5 validé sur quatre prompts, activation explicite
+
+- Base aaddc84608ef840d60942ec3ab9d9ee14ee7258e. Les sources du moteur sont inchangées depuis 6a555eddeef06a9c6d9dc04aa24f17880504b16a. Après 06 et 07, tester le préfill par blocs de l'EXL3 MCG Henk0o 2,045 bits, sur M5 24 Gio. La boucle série 2.0.67 reste le témoin et le comportement par défaut.
+- Hypothèse et protocole. Reprendre le prototype 08g mesuré localement, durcir les erreurs FFI et limiter les options expérimentales. Vérifier format, compilation, tests CPU et GPU NemoChonk, inventaires et bornes Kani, puis la parité des sorties et des logits du premier jeton avant chronométrage. Rejouer le test de 66 jetons avec le pont après chauffe, trois paires alternées. Conserver les échecs et distinguer le binaire testé localement du correctif proposé.
+- Résultat sur le correctif proposé. Sur le prompt de 66 jetons, le délai médian avant le premier jeton passe de 14,236 s à 4,981 s hors chargement, soit un rapport de 2,86 sur ce cas. Les huit réponses sont Paris. Dispersion plus forte sur la première paire. La CLI retrouve CEDAR-42 sur 184 jetons sans comparaison des logits sur ce cas.
+- Sur quatre prompts de 13 à 66 jetons, les identifiants générés sont identiques et le maximum L2 relatif des premiers logits vaut 0,019420 pour une limite fixée à 0,02. Les variantes 08a à 08f dépassent cette limite sur au moins un prompt. Six tests GPU, treize tests hôte NemoChonk et deux harnais Kani réussis. Les seize échecs liés aux restrictions du bac à sable passent sur l’hôte.
+- Décision. Garder `TRELLIS_NANO_BLOCK=128` sur demande. Le seuil de longueur dépend des exemples étudiés. La parité sur des contextes longs et la consommation mémoire maximale restent à évaluer.
+- [Rapport et limites](docs/measurements/nemochonk-prefill-m5-20261217/README.md).
+
 ### NEMOCHONK-20261217-07 — validé sur chat court, publié sur Mac, performances non mesurées
 
 - Après 06, demande de publication et recommandation Desktop. Pas de nouvelle optimisation. Même export 9ae5d759, même M5, base 3a8852241 et fichiers locaux de 06. Réutiliser la boucle courte pour le bridge Desktop, charger Tekken depuis le Hub, borner le contexte et vérifier l’historique, les erreurs, le flux et l’annulation. Contrôle de régression de 06 : question France en greedy, même réponse attendue dans le bridge empaqueté. Vérifier la révision du catalogue, le binaire et les signatures, sans activer le modèle par défaut. Aucun nouveau benchmark prévu.

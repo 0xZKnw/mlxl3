@@ -192,10 +192,25 @@ fn main() {
         .arg(root.join("include"))
         .arg("-I")
         .arg(root.join("include/metal_cpp")));
-    run(Command::new("/usr/bin/ar")
-        .arg("crs")
-        .arg(&archive)
-        .arg(&object));
+    let mut ar = Command::new("/usr/bin/ar");
+    ar.arg("crs").arg(&archive).arg(&object);
+    if env::var_os("CARGO_FEATURE_CHAT").is_some() {
+        println!("cargo:rerun-if-changed=native/ffi/nano");
+        let nano = out.join("nano.o");
+        run(Command::new("/usr/bin/clang++")
+            .args([
+                "-std=c++17",
+                "-O3",
+                "-fobjc-arc",
+                "-fblocks",
+                "-c",
+                "native/ffi/nano/dispatch.mm",
+                "-o",
+            ])
+            .arg(&nano));
+        ar.arg(nano);
+    }
+    run(&mut ar);
     println!("cargo:rustc-link-search=native={}", out.display());
     println!(
         "cargo:rustc-link-search=native={}",
