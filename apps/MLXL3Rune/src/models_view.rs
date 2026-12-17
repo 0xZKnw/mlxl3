@@ -1388,6 +1388,7 @@ fn details(s: &State, detail: &models::HubDetails, p: &Palette) -> El {
         }
         let plan = models::advice(v.size_bytes, v.preview.as_ref(), lib.advice_context);
         let flash = v.preview.as_ref().and_then(|p| p.model_type.as_deref()) == Some("qwen4_exp");
+        let nano = detail.id == models::NEMO;
         let mut checks = vec![];
         if let Some(free) = lib.free_disk {
             let bytes = models::byte_count(free.min(i64::MAX as u64) as i64);
@@ -1396,7 +1397,7 @@ fn details(s: &State, detail: &models::HubDetails, p: &Palette) -> El {
                 format!("{bytes} free on disk"),
             ));
         }
-        if !flash && plan.weights > 0 {
+        if !flash && !nano && plan.weights > 0 {
             let bytes = models::byte_count(plan.weights);
             checks.push(if plan.cache.is_some() {
                 ls(
@@ -1418,7 +1419,12 @@ fn details(s: &State, detail: &models::HubDetails, p: &Palette) -> El {
                     .wrap(),
             );
         }
-        if flash {
+        if nano {
+            out = out.child(text(l(
+                "Aperçu expérimental · Chat texte uniquement, 2 048 tokens par conversation, réponse comprise. Les experts sont lus à la demande sur SSD. Testé sur Mac M5 avec 24 Go de mémoire.",
+                "Experimental preview · Text chat only, 2,048 tokens including history and reply. Experts are read from SSD on demand. Tested on a Mac M5 with 24 GB of memory.",
+            )).font(style(12.0, 400.0)).color(p.secondary()).wrap());
+        } else if flash {
             out = out.child(text(l(
                 "Flash Next utilise le streaming SSD : la taille du téléchargement n’est pas la RAM requise. Le moteur charge les experts à la demande dans un cache borné ; l’empreinte dépend du contexte et de la mémoire disponible.",
                 "Flash Next uses SSD streaming: download size is not the required RAM. The engine loads experts on demand into a bounded cache; memory use depends on context and available memory.")).font(style(12.0, 400.0)).color(p.secondary()).wrap());

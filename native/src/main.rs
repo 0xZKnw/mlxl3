@@ -1,6 +1,8 @@
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 mod cli;
+#[cfg(all(feature = "mlx", feature = "chat"))]
+mod nemo_bridge;
 #[cfg(all(
     feature = "chat",
     any(feature = "mlx", all(target_os = "macos", feature = "direct-metal"))
@@ -1808,6 +1810,42 @@ fn run(cli: Cli) -> Result<()> {
                     );
                 }
             }
+        }
+        Command::PlanNemochonk {
+            source,
+            exl3,
+            cache_mib,
+            context,
+        } => {
+            println!(
+                "{}",
+                mlxl3_native::nemochonk::plan(&source, exl3.as_deref(), cache_mib, context)?
+            );
+        }
+        #[cfg(all(feature = "mlx", feature = "chat"))]
+        Command::Nemo {
+            path,
+            prompt,
+            max_tokens,
+            raw,
+            think,
+        } => {
+            use std::io::Write;
+            let stats = mlxl3_native::nemochonk::generate(
+                &registry::expand_home(&path)?,
+                &prompt,
+                max_tokens,
+                raw,
+                think,
+                |bytes| {
+                    let mut out = std::io::stdout().lock();
+                    out.write_all(bytes)?;
+                    out.flush()?;
+                    Ok(())
+                },
+            )?;
+            println!();
+            eprintln!("{stats}");
         }
         Command::Inspect { path, summary } => {
             let checkpoint = checkpoint::inspect(&registry::expand_home(&path)?)?;
@@ -8393,6 +8431,9 @@ fn native_bridge(
     }
     let checkpoint = checkpoint::inspect(&path)?;
     emit_event(json!({"type":"loading", "model":name}))?;
+    if checkpoint.model_type == "mistral_large5" {
+        return nemo_bridge::run(checkpoint, name, requested);
+    }
     let started = Instant::now();
     let tokenizer = ChatTokenizer::load(&path)?;
     let converted_embedding = checkpoint.tensors.iter().any(|(name, tensor)| {

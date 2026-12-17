@@ -889,7 +889,7 @@
     "mlx": 1
   },
   "native/src/cli.rs": {
-    "mlx": 3
+    "mlx": 4
   },
   "native/src/codec.rs": {
     ".to_f32": 2,
@@ -2841,7 +2841,7 @@
     "config MLXL3_QWEN4_PROMPT_CACHE": 1,
     "config MLXL3_QWEN4_TEST_MODEL": 3,
     "config MLXL3_RETAIN_LOAD_CACHE": 1,
-    "mlx": 404,
+    "mlx": 406,
     "mlx_enabled": 1
   },
   "native/src/mcp.rs": {
@@ -3091,6 +3091,111 @@
     "config MLXL3_EXPECT_PREFIX_CACHE": 1,
     "config MLXL3_FLASH_DRAFT_MODEL": 1,
     "config MLXL3_FLASH_MODEL": 1
+  },
+  "native/src/nemo_bridge.rs": {
+    "array::memory_stats": 2,
+    "config MLXL3_BUILD_REVISION": 1,
+    "config MLXL3_MLX_VERSION": 1
+  },
+  "native/src/nemochonk.rs": {
+    ".sum": 1,
+    "array::from_fn": 2,
+    "mlx": 15
+  },
+  "native/src/nemochonk/dsa.rs": {
+    ".dtype": 2,
+    ".shape": 4,
+    ".slice": 3,
+    ".slice_update": 2,
+    ".take": 1,
+    ".try_clone": 1,
+    "Array::eval_many": 1,
+    "Array::from_u32": 1,
+    "Array::zeros_dtype": 1,
+    "array::metal_kernel": 2,
+    "shader ../../shaders/nemochonk_fp8_read.metal": 1,
+    "shader ../../shaders/nemochonk_fp8_write.metal": 1
+  },
+  "native/src/nemochonk/dsa/tests.rs": {
+    ".backing": 3,
+    ".eval": 6,
+    ".shape": 1,
+    ".to_bytes": 2,
+    ".to_f16_bits": 6,
+    ".to_f32": 4,
+    "Array::from_f16_bits": 2,
+    "Array::zeros": 1,
+    "Array::zeros_dtype": 2,
+    "array::from_fn": 1,
+    "array::memory_stats": 4,
+    "array::synchronize": 1
+  },
+  "native/src/nemochonk/experts.rs": {
+    ".astype": 6,
+    ".broadcast_to": 1,
+    ".dtype": 3,
+    ".eval": 2,
+    ".exp": 1,
+    ".matmul": 1,
+    ".maximum": 1,
+    ".mul": 2,
+    ".reshape": 2,
+    ".rms_norm": 1,
+    ".scalar_mul": 2,
+    ".shape": 4,
+    ".sigmoid": 1,
+    ".sqrt": 1,
+    ".sum": 1,
+    ".tanh": 4,
+    ".to_f32": 9,
+    ".transpose": 1,
+    ".try_clone": 1,
+    "Array::async_eval_all": 1,
+    "Array::from_f32": 3,
+    "Array::read_records": 1,
+    "Array::uninitialized": 1,
+    "Array::zeros": 2
+  },
+  "native/src/nemochonk/generate.rs": {
+    ".add": 5,
+    ".astype": 4,
+    ".broadcast_to": 1,
+    ".eval": 5,
+    ".exp": 4,
+    ".log": 1,
+    ".matmul": 8,
+    ".maximum": 1,
+    ".minimum": 1,
+    ".mul": 10,
+    ".negative": 3,
+    ".reshape": 13,
+    ".rms_norm": 2,
+    ".rms_norm_without_weight": 1,
+    ".rsqrt": 1,
+    ".scalar_add": 3,
+    ".scalar_mul": 4,
+    ".shape": 2,
+    ".sigmoid": 5,
+    ".silu": 2,
+    ".slice": 5,
+    ".softmax_precise": 1,
+    ".sqrt": 2,
+    ".sub": 1,
+    ".sum": 2,
+    ".take": 3,
+    ".to_f32": 6,
+    ".transpose": 4,
+    "Array::concatenate": 4,
+    "Array::from_f32": 3,
+    "Array::zeros_dtype": 2,
+    "array::Dtype": 1,
+    "array::set_default_cache_limit": 1
+  },
+  "native/src/nemochonk/tekken.rs": {
+    ".start": 1
+  },
+  "native/src/nemochonk/tests.rs": {
+    ".sum": 1
   },
   "native/src/openai.rs": {
     ".apply": 1,

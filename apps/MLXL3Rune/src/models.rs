@@ -183,8 +183,22 @@ const fn ch(id: &'static str, label: &'static str, revision: &'static str) -> Ch
     }
 }
 
+pub const NEMO: &str = "Henk0o/NemoChonk-Nano-95B-A7B-Preview-EXL3-2.045bpw";
+
 /// `ModelLibrary.recommendedFamilies`, in the app's order and with its pinned revisions.
 pub static FAMILIES: &[(&str, &[Recommended])] = &[
+    (
+        "Mistral",
+        &[rec(
+            NEMO,
+            "Mistral 5 Nano",
+            ("95B · A7B · Preview", "2.045 bpw · 2K"),
+            "square.stack.3d.up",
+            "9ae5d759dc913e1477eb2f6b006c8bad473cc962",
+            Some(""),
+            &[],
+        )],
+    ),
     (
         "LFM",
         &[
@@ -1913,9 +1927,13 @@ mod tests {
         let all: Vec<&Recommended> = FAMILIES.iter().flat_map(|(_, m)| m.iter()).collect();
         assert_eq!(
             all.len(),
-            17,
-            "4 LFM, 2 Decision, 5 Qwen, Inkling, MiniCPM and 4 native format cards"
+            18,
+            "Mistral, 4 LFM, 2 Decision, 5 Qwen, Inkling, MiniCPM and 4 native format cards"
         );
+        let nano = all.iter().find(|m| m.id == NEMO).unwrap();
+        assert_eq!(nano.title, "Mistral 5 Nano");
+        assert_eq!(nano.revision, "9ae5d759dc913e1477eb2f6b006c8bad473cc962");
+        assert_eq!(nano.preferred_variant, Some(""));
         for m in &all {
             assert_eq!(m.revision.len(), 40, "{}", m.id);
             assert!(

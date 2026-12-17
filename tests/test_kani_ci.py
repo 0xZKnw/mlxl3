@@ -254,6 +254,12 @@ def test_required_obligations_preserve_baseline_and_complete_partitions():
         ]
     )
     added = {
+        "nemochonk::nemo_bridge_budget",
+        "nemochonk::nemo_causal_budget",
+        "nemochonk::nemochonk_add_slot",
+        "nemochonk::nemochonk_page_bounds",
+        "nemochonk::nemochonk_slot_ranges",
+        "nemochonk::nemochonk_total_ram_bound",
         "checkpoint::qwen4_ngram_row_widths",
         "trellis::exlr8::qwen4::proofs::exlr8_grouped_routes_cover_the_tail",
         "convert_qwen_flash::ngrams::packed_rows::nf4_wire_indices_are_lossless_and_in_bounds",

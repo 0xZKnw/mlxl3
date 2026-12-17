@@ -19,6 +19,31 @@ pub(crate) struct Cli {
 pub(crate) enum Command {
     /// Machine-readable engine identity; no model or registry mutation.
     RuntimeInfo,
+    /// Generate text with a local NemoChonk Nano MCG checkpoint (experimental, 2048 tokens).
+    #[cfg(all(feature = "mlx", feature = "chat"))]
+    Nemo {
+        path: PathBuf,
+        #[arg(short, long)]
+        prompt: String,
+        #[arg(short = 'n', long, default_value_t = 32)]
+        max_tokens: usize,
+        /// Complete plain text instead of wrapping a user instruction.
+        #[arg(long)]
+        raw: bool,
+        /// Allow a reasoning trace instead of prefilling an empty THINK block.
+        #[arg(long, conflicts_with = "raw")]
+        think: bool,
+    },
+    /// Estimate slots for the experimental uniform MUL1 SSD cache.
+    PlanNemochonk {
+        source: PathBuf,
+        #[arg(long)]
+        exl3: Option<PathBuf>,
+        #[arg(long)]
+        cache_mib: Option<u64>,
+        #[arg(long, default_value_t = 131072)]
+        context: u32,
+    },
     #[command(alias = "ls")]
     List {
         #[arg(long)]

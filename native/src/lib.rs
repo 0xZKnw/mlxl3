@@ -172,6 +172,7 @@ pub mod moe;
 pub mod mtp;
 #[cfg(any(all(target_os = "macos", feature = "direct-metal"), test, kani))]
 mod native_executor;
+pub mod nemochonk;
 #[cfg(test)]
 mod parser_fuzz_tests;
 #[cfg(any(all(target_os = "macos", feature = "direct-metal"), test, kani))]

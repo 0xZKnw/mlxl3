@@ -346,7 +346,13 @@ fn embedded_trellis(config: &Value) -> bool {
 fn model_preview(config: &Value) -> ModelPreview {
     let text = config.get("text_config").unwrap_or(config);
     let model_type = config["model_type"].as_str().map(str::to_owned);
-    let architecture_supported = model_type_supported(model_type.as_deref());
+    // Only the Nano text checkpoint has an adapter. Do not advertise Flash
+    // or other Large 5 formats through the generic architecture allowlist.
+    let nano = model_type.as_deref() == Some("mistral_large5")
+        && text["hidden_size"] == 3072
+        && text["num_hidden_layers"] == 40
+        && embedded_exl3(config);
+    let architecture_supported = nano || model_type_supported(model_type.as_deref());
     let qwen_cache = || -> Option<(u64, u64)> {
         let kinds = text["layer_types"].as_array()?;
         if kinds.len() as u64 != text["num_hidden_layers"].as_u64()?
@@ -411,9 +417,13 @@ fn model_preview(config: &Value) -> ModelPreview {
     ModelPreview {
         model_type,
         architecture_supported,
-        maximum_context: text["max_position_embeddings"]
-            .as_u64()
-            .filter(|value| *value > 0),
+        maximum_context: if nano {
+            Some(2048)
+        } else {
+            text["max_position_embeddings"]
+                .as_u64()
+                .filter(|value| *value > 0)
+        },
         kv_bytes_per_token: cache.map(|value| value.0),
         recurrent_bytes: cache.map(|value| value.1),
     }
@@ -1644,6 +1654,8 @@ pub fn variants(files: &BTreeMap<String, u64>) -> Vec<Variant> {
                 if matches!(
                     base,
                     "config.json"
+                        | "tekken.json"
+                        | "params.json"
                         | "generation_config.json"
                         | "merges.txt"
                         | "vocab.json"
@@ -1752,7 +1764,12 @@ fn preview_variants(
             previews.insert(path.clone(), config);
         }
         if let Some(Some((preview, packed))) = previews.get(path) {
-            variant.preview = Some(preview.clone());
+            let mut preview = preview.clone();
+            if preview.model_type.as_deref() == Some("mistral_large5") {
+                preview.architecture_supported &= variant.files.contains_key("tekken.json")
+                    && variant.files.contains_key("params.json");
+            }
+            variant.preview = Some(preview);
             return described || *packed;
         }
         described
@@ -2105,8 +2122,11 @@ fn run_download(
             .context("selected checkpoint file disappeared")?
             .content_identity()?;
     }
-    // Resolve before any transfer: a checkpoint without tokenizer.json can never load.
-    let companions = if selected.files.contains_key("tokenizer.json")
+    let tekken = selected.preview.as_ref().is_some_and(|p| {
+        p.model_type.as_deref() == Some("mistral_large5") && p.architecture_supported
+    });
+    let companions = if tekken
+        || selected.files.contains_key("tokenizer.json")
         || selected
             .files
             .contains_key("tokenizer-compat/tokenizer.json")
@@ -2504,6 +2524,39 @@ mod tests {
             }),
             blob_id: (!lfs).then(|| "b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0".into()),
         }
+    }
+
+    #[test]
+    fn nano_requires_tekken_and_params_and_caps_the_preview() {
+        let mut files: BTreeMap<_, _> = [
+            "config.json",
+            "quantization_config.json",
+            "model.safetensors",
+            "tekken.json",
+            "params.json",
+        ]
+        .into_iter()
+        .map(|n| (n.to_owned(), 1))
+        .collect();
+        let config = serde_json::json!({"model_type":"mistral_large5","hidden_size":3072,"num_hidden_layers":40,"max_position_embeddings":1048576,"quantization_config":{"quant_method":"exl3"}});
+        for missing in [None, Some("params.json"), Some("tekken.json")] {
+            if let Some(name) = missing {
+                files.remove(name);
+            }
+            let mut list = variants(&files);
+            preview_variants(&mut list, |_| Some(config.clone()));
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].files.len(), files.len());
+            let p = list[0].preview.as_ref().unwrap();
+            assert_eq!(p.maximum_context, Some(2048));
+            assert_eq!(p.architecture_supported, missing.is_none());
+            if let Some(name) = missing {
+                files.insert(name.into(), 1);
+            }
+        }
+        let mut flash = config;
+        flash["hidden_size"] = serde_json::json!(6144);
+        assert!(!model_preview(&flash).architecture_supported);
     }
 
     #[test]
