@@ -119,7 +119,7 @@ prompt = ("Remember the key CEDAR-42. Here is a list of colors. "
 
 ### Earlier local experiments and decision
 
-The following exploratory variants preceded this change. Entries 08a
+The following exploratory variants preceded this change. Local prefill prototypes 08a
 through 08e missed the 0.02 threshold on the 66-token case.
 
 | Prototype | Relative L2 |
@@ -153,3 +153,19 @@ sizes of 0–128 and tails of 1–16. File I/O, FFI, GPU indexing and
 numerical equivalence remain outside these proofs. The Linux-only Kani
 CI suite was skipped on macOS. Its manifest and duration checks were
 also exercised directly.
+
+### Known generation failure
+
+The [upstream decode investigation](../../performance/general/nemochonk-decode-20261217.md)
+documents a failure on a French explanation of rainbows. After that report
+landed, the same release binary measured here was checked with the prompt
+below, first with the block setting unset and then with it set to 128.
+
+```sh
+target/release/mlxl3-rs nemo "$NEMO_TEST_SNAPSHOT" \
+    -p 'Explique en français, en trois paragraphes détaillés, comment se forme un arc-en-ciel.' -n 64
+```
+
+Both runs emitted the same 111 bytes before exiting with status 2 and
+`invalid NemoChonk logits`. This remains a known limitation. The prefill
+change preserves the rejection of non-finite logits.
