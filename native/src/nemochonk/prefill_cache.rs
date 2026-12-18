@@ -13,6 +13,7 @@ impl Mixer {
     fn snapshot(&self) -> Result<Self> {
         let copy = |a: &Option<Array>| a.as_ref().map(Array::try_clone).transpose();
         Ok(Self {
+            cache: Cache::default(),
             history: [
                 copy(&self.history[0])?,
                 copy(&self.history[1])?,
@@ -112,6 +113,8 @@ fn full_prefix_reuse_matches_cold_continuation() -> Result<()> {
             },
         )?;
         let first = logits.context("missing first logits")?;
+        assert_eq!(stats["nano_prefill_tokens"], input.len() - 8);
+        assert_eq!(stats["mtp_active"], false);
         assert_eq!(first.len(), 262144);
         assert!(first.iter().all(|v| v.is_finite()));
         Ok((

@@ -16,6 +16,252 @@ pub use dsa::DsaCache;
 #[cfg(all(feature = "mlx", feature = "chat"))]
 mod generate;
 #[cfg(all(feature = "mlx", feature = "chat"))]
+mod grouped;
+#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
+mod pipeline;
+
+// A rejected proposal, EOS or the last available output slot ends a window.
+#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
+fn keep_second(remaining: usize, proposal: usize, winner: usize) -> bool {
+    remaining >= 2 && proposal == winner && winner != 2
+}
+
+// Leave the final prompt token for the first vocabulary projection.
+#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
+fn paired_prefix(prompt: usize) -> usize {
+    prompt.saturating_sub(1) & !1
+}
+
+#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
+pub(crate) const DRAFT_BLOCKS: usize = 320;
+
+#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
+fn draft_token(block: u32, slot: usize) -> Option<usize> {
+    if block >= 2048 || slot >= DRAFT_BLOCKS * 128 {
+        return None;
+    }
+    Some(block as usize * 128 + slot % 128)
+}
+
+// Keep the low IDs plus the most recent distinct high blocks. Only confirmed
+// tokens are observed, including prompts and the token before a bonus.
+#[cfg(any(test, all(feature = "mlx", feature = "chat")))]
+#[derive(Default)]
+struct DraftBlocks(Vec<u32>);
+
+#[cfg(any(test, all(feature = "mlx", feature = "chat")))]
+impl DraftBlocks {
+    fn observe(&mut self, token: usize) {
+        let block = (token / 128) as u32;
+        if block >= 256 {
+            self.0.retain(|&b| b != block);
+            if self.0.len() == DRAFT_BLOCKS - 256 {
+                self.0.remove(0);
+            }
+            self.0.push(block);
+        }
+    }
+
+    fn sorted(&self) -> [u32; DRAFT_BLOCKS] {
+        let mut blocks = std::array::from_fn(|i| i as u32);
+        let mut next = 256;
+        for b in &self.0 {
+            if *b >= DRAFT_BLOCKS as u32 {
+                while self.0.contains(&next) {
+                    next += 1;
+                }
+                blocks[next as usize] = *b;
+                next += 1;
+            }
+        }
+        blocks[256..].sort_unstable();
+        blocks
+    }
+}
+
+// Two misses in the last eight proposals end speculation for this request.
+#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
+#[derive(Default)]
+struct DraftHistory(u8);
+
+#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
+impl DraftHistory {
+    fn record(&mut self, hit: bool) {
+        self.0 = (self.0 << 1) | u8::from(!hit);
+    }
+
+    fn stop(&self) -> bool {
+        self.0.count_ones() >= 2
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(11)]
+fn nemo_mtp_window() {
+    let remaining: usize = kani::any();
+    let draft: usize = kani::any();
+    let id: usize = kani::any();
+    let n = 1 + usize::from(keep_second(remaining, draft, id));
+    if remaining > 0 {
+        assert!(n <= remaining);
+    }
+    if id == 2 || id != draft || remaining < 2 {
+        assert_eq!(n, 1);
+    } else {
+        assert_eq!(n, 2);
+    }
+    kani::cover!(n == 2 && remaining == 2);
+    kani::cover!(draft == id && id == 2 && remaining > 1);
+    kani::cover!(n == 1 && draft != id && remaining > 1);
+    kani::cover!(remaining == 1 && draft == id && id != 2);
+    let prompt: usize = kani::any();
+    let paired = paired_prefix(prompt);
+    assert!(paired.is_multiple_of(2));
+    if prompt != 0 {
+        assert!(paired < prompt && prompt - paired <= 2);
+    } else {
+        assert_eq!(paired, 0);
+    }
+    kani::cover!(prompt == 2047 && paired == 2046);
+    kani::cover!(prompt == 2046 && paired == 2044);
+    let bits: u8 = kani::any();
+    let hit: bool = kani::any();
+    let mut history = DraftHistory(bits);
+    history.record(hit);
+    let misses = (bits & 127).count_ones() + u32::from(!hit);
+    assert_eq!(history.stop(), misses > 1);
+    kani::cover!(bits == 128 && !hit && !history.stop());
+    kani::cover!(bits == 64 && !hit && history.stop());
+    let block: u32 = kani::any();
+    let slot: usize = kani::any();
+    let token = draft_token(block, slot);
+    assert_eq!(token.is_some(), block < 2048 && slot < 40960);
+    if let Some(id) = token {
+        assert!(id < 262144 && id / 128 == block as usize && id % 128 == slot % 128);
+        kani::cover!(id == 262143 && slot == 40959);
+    }
+    kani::cover!(block == 2048 && slot == 0 && token.is_none());
+    let first: [u32; TOP] = kani::any();
+    let expert: u32 = kani::any();
+    let resident: bool = kani::any();
+    let read = pipeline::second_read(&first, expert, resident);
+    let index: usize = kani::any();
+    if read {
+        assert!(expert < 512 && !resident);
+        if index < TOP {
+            assert_ne!(expert, first[index]);
+        }
+        kani::cover!(expert == 511);
+    }
+    kani::cover!(!read && !resident && expert == first[9] && expert < 512);
+}
+
+// Use the proposal as the incumbent, including on ties. The target's
+// lowest-index tie break must hold even when the draft picked a later ID.
+#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
+fn verify_draft(values: &[f32], proposal: usize) -> Option<usize> {
+    let mut best = proposal;
+    if best >= values.len() {
+        return None;
+    }
+    for (i, &v) in values.iter().enumerate() {
+        if !v.is_finite() {
+            return None;
+        }
+        if v > values[best] || (v == values[best] && i < best) {
+            best = i;
+        }
+    }
+    Some(best)
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(5)]
+fn nemo_mtp_verify() {
+    let scores: [f32; 4] = kani::any();
+    let draft: usize = kani::any();
+    let result = verify_draft(&scores, draft);
+    assert_eq!(
+        result.is_some(),
+        draft < 4 && scores.iter().all(|v| v.is_finite())
+    );
+    if let Some(id) = result {
+        assert!(id < 4);
+        for i in 0..4 {
+            assert!(scores[id] >= scores[i]);
+            assert!(i >= id || scores[i] < scores[id]);
+        }
+        kani::cover!(id == draft);
+        kani::cover!(id == 2 && id != draft);
+        kani::cover!(id < draft && scores[draft] == scores[id]);
+    } else {
+        kani::cover!(draft == 0 && scores[1].is_nan());
+        kani::cover!(draft >= 4);
+    }
+}
+
+#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
+fn rotation_grid(rows: usize, width: i32) -> Option<[i32; 3]> {
+    if (!(1..=TOP).contains(&rows) && rows != 2 * TOP) || !matches!(width, 768 | 4096) {
+        return None;
+    }
+    Some([width / 128 * 8, rows as i32, 1])
+}
+
+#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
+fn expert_words(input: i32, output: i32, bits: i32) -> Option<i32> {
+    match (input, output, bits) {
+        (768, 4096, 2) | (4096, 768, 1 | 2) => Some(input / 16 * (output / 16) * 8 * bits),
+        _ => None,
+    }
+}
+
+#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
+fn gdp_grid(shape: &[i32]) -> Option<i32> {
+    // One 32-lane SIMD group owns 16 value columns for all 128 keys.
+    match shape {
+        [24, 128, 64] => Some(24 * 4 * 32),
+        _ => None,
+    }
+}
+
+// Each M5 threadgroup produces nt adjacent tiles of 16 columns. Only
+// two-row projections can opt into the measured Nano geometries.
+#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
+pub(crate) fn nemo_tile(
+    input: i32,
+    output: i32,
+    bits: usize,
+    tune_pair: bool,
+) -> Option<(i32, i32)> {
+    if !(128..=12288).contains(&input)
+        || !(128..=262144).contains(&output)
+        || input % 128 != 0
+        || output % 128 != 0
+        || !(4..=6).contains(&bits)
+    {
+        return None;
+    }
+    let standard = if output >= 16384 { 2 } else { 4 };
+    // See the two-row sweep in nemochonk-mcg-20261217, experiment 33.
+    // Changing only the column partition preserves the reduction tree.
+    let nt = if tune_pair {
+        match (input, output, bits) {
+            (3072, 1536 | 4096 | 4608 | 9216, 4)
+            | (3072, 768, 5)
+            | (4096, 3072, 5)
+            | (3072, 262144, 6) => 1,
+            (3072, 256 | 3072 | 12288, 4) | (4096 | 12288, 3072, 4) | (768 | 1536, 3072, 5) => 2,
+            _ => standard,
+        }
+    } else {
+        standard
+    };
+    Some((nt, output / 16 / nt * 256))
+}
+#[cfg(all(feature = "mlx", feature = "chat"))]
 pub use generate::{TextModel, generate};
 
 /// Desktop uses -1 for the remaining context, and permits a shorter reply
@@ -78,6 +324,237 @@ const TOP: usize = 10;
 const LATENT: usize = 768;
 const INNER: usize = 4096;
 const HIDDEN: usize = 3072;
+
+#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
+mod decode_budget {
+    use super::TOP;
+    pub(super) const PROCESS_LIMIT: u64 = 10_000_000_000;
+    // Two trellises, plus one 16 KiB allocation allowance per scale vector.
+    pub(super) const SMALL: u64 = 3 * 393_216 + 4 * 16_384;
+    pub(super) const LARGE: u64 = SMALL + 393_216;
+    pub(super) const LAYER_MAX: u64 = 192 << 20;
+    pub(super) const SLOTS: usize = (LAYER_MAX / SMALL) as usize;
+
+    pub(super) fn layer_limit(resident: u64) -> Option<u64> {
+        // Charge the full FP32 KV fallback. Leave a further GiB for GDP,
+        // allocator cache, in-flight reads, MLX graphs and process overhead.
+        let spare = PROCESS_LIMIT
+            .checked_sub(resident.max(3 << 30))?
+            .checked_sub((1 << 30) + (32 << 20))?;
+        let bytes = (spare / 28).min(LAYER_MAX);
+        (bytes >= TOP as u64 * LARGE).then_some(bytes)
+    }
+
+    // Both intervals must be in the same shard (checked by the caller).
+    pub(super) fn adjacent(start: u64, bytes: u64, next: u64) -> bool {
+        bytes != 0 && start.checked_add(bytes) == Some(next)
+    }
+
+    // Both MCG trellis sizes have an integral number of 16 KiB pages per
+    // half. Leave scales and batches with enough large reads intact.
+    pub(super) fn split_at(misses: usize, bytes: usize) -> Option<usize> {
+        ((1..=2).contains(&misses) && matches!(bytes, 1_179_648 | 1_572_864)).then_some(bytes / 2)
+    }
+
+    pub(super) fn row_offset(base: u64, token: usize, element: usize) -> Option<u64> {
+        if token >= 262_144 || !matches!(element, 2 | 4) {
+            return None;
+        }
+        let width = 3072 * element as u64;
+        let start = base.checked_add(token as u64 * width)?;
+        start.checked_add(width)?;
+        Some(start)
+    }
+}
+
+// On the measured M5, 32 slots avoided compression and won the short
+// decode comparisons. Larger caches remain selectable for higher reuse.
+#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
+fn default_expert_slots(m5: bool, memory_bytes: Option<u64>) -> Option<usize> {
+    (m5 && memory_bytes.is_some_and(|bytes| bytes >= 24 << 30)).then_some(32)
+}
+
+// Keep the entire current cohort. The remainder is the most recently used
+// subset of the previous cohort, after extracting all hits.
+#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
+fn retain_experts(capacity: usize, old: usize, hits: usize) -> Option<usize> {
+    if !(TOP..=decode_budget::SLOTS).contains(&capacity)
+        || old > capacity
+        || hits > TOP
+        || hits > old
+    {
+        return None;
+    }
+    Some((old - hits).min(capacity - TOP))
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn nemo_expert_capacity() {
+    use decode_budget::*;
+    let input: i32 = kani::any();
+    let output: i32 = kani::any();
+    let bits: i32 = kani::any();
+    if let Some(words) = expert_words(input, output, bits) {
+        assert!(bits == 1 || bits == 2);
+        assert_eq!(words * 4, if bits == 1 { 393216 } else { 786432 });
+        let tile: i32 = kani::any();
+        if (0..input / 16 * (output / 16)).contains(&tile) {
+            let last = tile * (8 * bits) + (8 * bits - 1);
+            assert!(last >= 0 && last < words);
+            kani::cover!(last == words - 1 && bits == 1);
+            kani::cover!(last == words - 1 && bits == 2);
+        }
+    }
+    let rows: usize = kani::any();
+    let width: i32 = kani::any();
+    if let Some([threads, n, z]) = rotation_grid(rows, width) {
+        assert!(((1..=10).contains(&n) || n == 20) && n as usize == rows && z == 1);
+        assert!(threads > 0 && threads % 8 == 0 && threads / 8 * 128 == width);
+        assert_eq!(
+            (n - 1) * width + (threads / 8 - 1) * 128 + 7 * 16 + 15,
+            n * width - 1
+        );
+        kani::cover!(n == 10 && width == 4096);
+        kani::cover!(n == 1 && width == 768);
+        kani::cover!(n == 20 && width == 768);
+        kani::cover!(n == 20 && width == 4096);
+    } else {
+        assert!(rows == 0 || (rows > 10 && rows != 20) || !matches!(width, 768 | 4096));
+    }
+    let plan: pipeline::Pipeline = kani::any();
+    let grouped: bool = kani::any();
+    if plan.submit_early(grouped) {
+        assert!(grouped && plan.adaptive() && !plan.ahead() && !plan.overlap());
+        kani::cover!(plan == pipeline::Pipeline::Scheduled);
+    } else {
+        assert!(!grouped || plan != pipeline::Pipeline::Scheduled);
+        kani::cover!(plan == pipeline::Pipeline::Scheduled && !grouped);
+    }
+    let shape: [i32; 3] = kani::any();
+    if let Some(grid) = gdp_grid(&shape) {
+        assert_eq!(shape, [24, 128, 64]);
+        let tid: u32 = kani::any();
+        let i: u32 = kani::any();
+        if tid < grid as u32 && i < 16 {
+            let head = tid / 128;
+            let col = (tid / 32 % 4) * 16 + (tid % 4) * 4;
+            let row = (tid % 32 / 4) * 4 + (i / 4) * 32 + i % 4;
+            assert!(head < 24 && col + 3 < 64 && row < 128);
+            assert!((head * 128 + row) * 64 + col + 3 < 24 * 128 * 64);
+            kani::cover!(head == 23 && row == 127 && col == 60);
+        }
+    } else {
+        assert_ne!(shape, [24, 128, 64]);
+        kani::cover!(shape[0] == 0);
+    }
+    let input: i32 = kani::any();
+    let output: i32 = kani::any();
+    let bits: usize = kani::any();
+    let tune_pair: bool = kani::any();
+    if let Some((nt, grid)) = nemo_tile(input, output, bits, tune_pair) {
+        assert!(grid > 0 && grid % 256 == 0 && matches!(nt, 1 | 2 | 4));
+        if !tune_pair {
+            assert_eq!(nt, if output >= 16384 { 2 } else { 4 });
+        }
+        assert!(nt * 16 * 2 <= 256);
+        assert_eq!(grid / 256 * nt * 16, output);
+        assert!(input / 128 * 8 > 0 && output / 128 * 8 > 0);
+        assert!(input / 16 * (output / 16) * 8 * (bits as i32) > 0);
+        kani::cover!(input == 3072 && output == 262144 && bits == 6 && nt == 1);
+        kani::cover!(input == 768 && output == 3072 && bits == 5 && nt == 2);
+        kani::cover!(!tune_pair && nt == 4);
+        kani::cover!(tune_pair && nt == 4);
+    }
+    let reused: usize = kani::any();
+    let adaptive = pipeline::capacity(reused);
+    assert!((24..=96).contains(&adaptive));
+    assert!(adaptive >= TOP && adaptive <= SLOTS);
+    assert!(adaptive as u64 * LARGE * 28 <= 4_404_019_200);
+    kani::cover!(adaptive == 24);
+    kani::cover!(adaptive == 96);
+    let hot: usize = kani::any();
+    let cold: usize = kani::any();
+    if pipeline::can_overlap(hot, cold) {
+        assert!(hot >= 2 && cold >= 2 && hot + cold == TOP);
+        kani::cover!(hot == 8);
+        kani::cover!(cold == 8);
+    }
+    let resident: u64 = kani::any();
+    let reserved = u128::from(resident).max(3_221_225_472) + 1_107_296_256;
+    let limit = layer_limit(resident);
+    assert_eq!(
+        limit.is_some(),
+        reserved + 28 * 10 * 1_638_400 <= 10_000_000_000
+    );
+    if let Some(b) = limit {
+        assert!(reserved + 28 * u128::from(b) <= 10_000_000_000);
+        assert!(b >= 10 * LARGE && b <= LAYER_MAX);
+        kani::cover!(b == LAYER_MAX);
+        kani::cover!(b == 10 * LARGE);
+    }
+    kani::cover!(resident == u64::MAX && limit.is_none());
+    let base: u64 = kani::any();
+    let len: u64 = kani::any();
+    let next: u64 = kani::any();
+    assert_eq!(adjacent(base, len, next), next > base && next - base == len);
+    kani::cover!(adjacent(base, len, next) && len == 786432);
+    kani::cover!(base == u64::MAX && len == 1 && !adjacent(base, len, next));
+    let misses: usize = kani::any();
+    let size: usize = kani::any();
+    let cut = split_at(misses, size);
+    assert_eq!(
+        cut.is_some(),
+        (misses == 1 || misses == 2) && (size == 72 * 16384 || size == 96 * 16384)
+    );
+    if let Some(mid) = cut {
+        assert!(mid > 0 && mid < size && mid % 16384 == 0 && mid + mid == size);
+        if let Some(end) = base.checked_add(size as u64) {
+            assert_eq!(base + mid as u64 + (size - mid) as u64, end);
+        }
+        kani::cover!(misses == 1 && mid == 589824);
+        kani::cover!(misses == 2 && mid == 786432);
+    }
+    kani::cover!(misses == 3 && size == 1572864 && cut.is_none());
+    let token: usize = kani::any();
+    let element: usize = kani::any();
+    if let Some(start) = row_offset(base, token, element) {
+        assert!(token < 262144 && (element == 2 || element == 4));
+        let width = 3072 * element as u64;
+        assert_eq!(start - base, token as u64 * width);
+        assert!(u128::from(start + width) <= u128::from(base) + 262144 * u128::from(width));
+        kani::cover!(token == 262143 && element == 2);
+    }
+    let m5: bool = kani::any();
+    let bytes: Option<u64> = kani::any();
+    let slots = default_expert_slots(m5, bytes);
+    assert_eq!(
+        slots.is_some(),
+        m5 && bytes.unwrap_or(0) / 1_073_741_824 >= 24
+    );
+    if let Some(cap) = slots {
+        assert!(cap == 32 && retain_experts(cap, cap, 0) == Some(22));
+        kani::cover!(bytes == Some(25_769_803_776));
+    }
+    kani::cover!(slots.is_none() && m5 && bytes.is_none());
+    kani::cover!(slots.is_none() && !m5 && bytes == Some(u64::MAX));
+    let capacity: usize = kani::any();
+    let old: usize = kani::any();
+    let hits: usize = kani::any();
+    let keep = retain_experts(capacity, old, hits);
+    assert_eq!(
+        keep.is_some(),
+        capacity >= 10 && capacity <= 161 && old <= capacity && hits <= old && hits <= 10
+    );
+    if let Some(n) = keep {
+        assert!(n + hits <= old && n + TOP <= capacity);
+        assert!(n + hits == old || n + TOP == capacity);
+        assert!((n + TOP) as u64 * SMALL <= LAYER_MAX);
+        kani::cover!(n == 0 && hits == 10);
+        kani::cover!(n == 151 && hits == 0);
+    }
+    kani::cover!(keep.is_none() && capacity == usize::MAX);
+}
 
 fn moe_layers() -> impl Iterator<Item = usize> {
     PATTERN.match_indices('E').map(|(i, _)| i - 1)

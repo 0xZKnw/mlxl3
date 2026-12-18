@@ -72,10 +72,8 @@ fn nano_experts(
 
 fn prompt_streams(w: &Weights, ids: &[usize]) -> Result<Array> {
     let n = ids.len() as i32;
-    let idx = Array::from_u32(&ids.iter().map(|&v| v as u32).collect::<Vec<_>>(), &[n])?;
-    w.tensor("tok_embeddings.weight")?
-        .take(&idx, 0)?
-        .astype(Float32)?
+    let rows = ids.iter().map(|&id| w.embedding(id)).collect::<Result<Vec<_>>>()?;
+    Array::concatenate(&rows.iter().collect::<Vec<_>>(), 0)?
         .reshape(&[n, 1, 3072])?
         .broadcast_to(&[n, 3, 3072])
 }

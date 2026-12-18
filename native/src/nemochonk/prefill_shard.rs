@@ -202,6 +202,21 @@ mod nano_shard_tests {
         let size_bytes = 8 + json.len() as u64 + end;
         file.set_len(size_bytes)?;
         Ok(Weights {
+            mode: Mode::Reference,
+            reader: grouped::Reader::default(),
+            pipeline: Pipeline::Off,
+            profile: false,
+            embedding_type: Dtype::Float16,
+            layer_limit: 0,
+            plans: HashMap::new(),
+            window: HashMap::new(),
+            draft_plan: None,
+            parallel_reads: false,
+            joint_experts: false,
+            coefficients: HashMap::new(),
+            fused_gdp: false,
+            expert_rotations: false,
+            router_bias: HashMap::new(),
             checkpoint: Checkpoint {
                 path: path.into(),
                 model_type: "mistral_large5".into(),

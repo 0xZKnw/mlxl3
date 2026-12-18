@@ -59,6 +59,140 @@ routées occupent au total 448 Kio. Les activations des nouveaux blocs
 peuvent coexister en mémoire jusqu’à la fin de la couche.
 Voir les [mesures de lecture et les temps de réponse](../measurements/nemochonk-expert-reads-m5-20261218/README.md).
 
+Une taille de bloc non nulle est incompatible avec `MLXL3_NEMO_MTP_HEAD`.
+Pour le MTP glouton, laisser `TRELLIS_NANO_BLOCK` absent ou à `0` :
+le préremplissage par blocs peut modifier les décisions de la cible.
+Le moteur lit cette option au chargement du modèle. La CLI indique dans
+`nano_prefill_tokens` la longueur du préfixe traité par blocs, reprise
+incluse, et dans `nano_reused_tokens` la part reprise. Les deux compteurs
+restent à zéro en MTP.
+
+## Décodage MCG dans la version de développement
+
+Le moteur peut garder les deux matrices de chaque expert en mémoire pendant la requête. À chaque couche, il réutilise les experts présents, charge les poids manquants avec quatre lecteurs au maximum par lot, puis traite les dix W1 ensemble. Pour W2, il regroupe les experts de même largeur K et rétablit l’ordre du routeur avant la pondération. Les poids sont immuables : une opération GPU en attente conserve ses entrées même après leur éviction du cache. Chaque appel recrée le cache d’experts. Seul le bridge avec des blocs de 128 peut reprendre les états de la conversation décrits ci-dessus.
+
+Sur un M5 avec au moins 24 Gio de mémoire physique, le moteur choisit automatiquement `32`. Les autres machines gardent `reference`. Pour comparer les modes avec la CLI ou le bridge, définir `MLXL3_NEMO_DECODE` avant le démarrage du moteur :
+
+| Valeur | Comportement |
+|---|---|
+| `reference` | Projections individuelles et évaluations synchrones |
+| `deferred` | Projections individuelles, évaluations différées et travail partagé lancé pendant les lectures |
+| `10`, `32`, `64` | Évaluations différées, projections groupées et nombre maximal de paires par couche |
+| `budget` | Projections groupées, cache ajusté à la taille de chaque expert et au budget de 10 Go |
+
+Les limites de 10, 32 et 64 représentent respectivement jusqu’à **0,45, 1,43 et 2,85 Go** de poids conservés pour 28 couches. Il faut ajouter les autres poids, les lectures et calculs en cours, les états, la mémoire de l’allocateur et celle du processus. Les configurations de poids incompatibles avec les lots MCG utilisent les projections individuelles.
+
+Deux protections s’appliquent aux projections du checkpoint indiqué :
+
+- Pour W1 des experts routés, le GPU calcule aussi la rotation et la mise à l’échelle en FP32. Il garde chaque résultat FP16 fini et utilise la seconde valeur arrondie en FP16 pour les autres éléments.
+- Si les scores de sortie ne sont pas finis, le moteur recalcule une seule fois le dernier bloc dense à partir des mêmes entrées. Il effectue la rotation et la mise à l’échelle de W2 en FP32, sans rejouer la récurrence ni modifier le routage. Des scores encore invalides interrompent la génération.
+
+La CLI indique `readout_retries`, `expert_slots` (plafond par couche), `expert_cached` (nombre total de paires conservées), `expert_hits` (prompt inclus), `kv_bytes` et les compteurs `memory` sur stderr. Ces changements ne figurent pas dans le binaire publié avec Desktop 3.0.1.
+
+### Budget du moteur MCG
+
+Le moteur lit la ligne d'embedding demandée (6 144 octets en BF16) à la place du tableau entier de 1,61 Go. Les modes différé et groupés conservent les clés et valeurs au type produit par les projections, puis les convertissent en FP32 pour l'attention. Sur ce checkpoint, les huit caches passent de 32 à **16 Mio à 2 048 positions** sans nouvelle quantification. Le contexte reste limité à 2 048 tokens : le modèle nécessite une sélection DSA au-delà.
+
+Le calcul du budget part de 10 000 000 000 octets, déduit la mémoire mesurée après chargement (au moins 3 Gio), 1 Gio pour les allocations temporaires, l'allocateur et la récurrence, et 32 Mio pour le KV. Les 28 couches se partagent le solde à parts égales, au maximum 192 Mio chacune. Chaque paire coûte 1 245 184 ou 1 638 400 octets dans ce budget, selon la largeur de W2 et avec une provision d'alignement des échelles. `expert_charged_bytes` indique ce décompte. Le nombre retenu dépend des experts sélectionnés.
+
+L'empreinte du processus et les compteurs MLX sont contrôlés entre les tokens. Le moteur interrompt la requête si la marge de 512 Mio est épuisée. Le budget ne constitue pas un plafond imposé par macOS. Les allocations transitoires, la compression mémoire et les autres applications peuvent modifier la consommation et le débit.
+
+### Lecture et diagnostic
+
+`MLXL3_NEMO_READER=packed` (par défaut) vérifie que les treillis W1/W2 sont contigus et que les quatre vecteurs d’échelle le sont aussi. Le moteur peut alors les charger en deux lectures par paire manquante, sans réécrire les fichiers. Si une couche ne respecte pas cette disposition, le lecteur y charge les six tenseurs séparément. `MLXL3_NEMO_READER=separate` force cette seconde méthode. `packed_layers` compte les couches éligibles au premier chemin.
+
+L'option expérimentale `MLXL3_NEMO_READER=split` répartit la lecture des treillis en deux parties quand il manque seulement un ou deux experts dans une couche éligible. Elle conserve les mêmes poids, les mêmes échelles et la même limite de quatre lecteurs.
+
+`MLXL3_NEMO_PROFILE=1` ajoute `decode_profile` aux statistiques CLI lorsqu'au moins deux tokens sont émis. Chaque couche indique le nombre de paires absentes (`misses`), les plages demandées (`records`), les durées murales cumulées en nanosecondes du routage et des attentes (`router_ns`), de l'allocation et de la lecture (`read_ns`) et de la gestion du cache (`cache_ns`). Le préremplissage, le premier token et EOS sont exclus. Un temps d’attente peut inclure des calculs GPU antérieurs ; une plage de fichier demandée peut déjà être dans le cache de macOS.
+
+### Essais de cache et de prélecture (moteur local)
+
+`MLXL3_NEMO_PIPELINE` vaut `off` par défaut. Pour tester une option, lancer la CLI ou le bridge avec `MLXL3_NEMO_DECODE=32`. Les autres capacités explicites sont incompatibles avec ces essais. Le routage réel choisit toujours dix experts, dans le même ordre.
+
+| Valeur | Effet |
+|---|---|
+| `adaptive` | Chaque couche démarre à 32 paires et ajuste sa cible entre 24 et 96 toutes les huit positions. Le cache protège les dix experts courants et tient compte de la fréquence et de la récence des sélections réelles. Le budget en octets reste prioritaire. |
+| `scheduled` | Utilise le même cache que `adaptive` et soumet l’attention, le bloc partagé et la projection du raccourci avant d’attendre les scores du routeur. `early_submissions` compte ces soumissions, prompt compris. La lecture des poids attend toujours les dix identifiants réels. |
+| `ahead` | Le routeur de la deuxième couche MoE à venir estime quels poids lire à partir du résultat d’attention courant. Au plus deux paires absentes sont lues en avance pour cette couche. Il faut au moins une couche compatible avec le lecteur groupé. |
+| `overlap` | Quand deux à huit experts sont déjà en cache, le moteur soumet leurs projections au GPU avant de lire les poids manquants. Il remet les dix lignes dans l’ordre du routeur avant la somme pondérée. |
+| `all` | Combine `adaptive`, `ahead` et `overlap`. |
+
+Une prélecture n'occupe aucun emplacement dans le cache tant que le routeur réel ne demande pas l'expert. Une erreur de lecture anticipée déclenche une nouvelle lecture à la demande si nécessaire. Un échec de cette dernière interrompt la requête.
+
+La CLI indique les cibles finales des 28 couches dans `expert_layer_slots`. `expert_prefetched` compte les paires soumises en avance, `expert_prefetch_hits` celles utilisées après confirmation et `expert_overlaps` les lots divisés. Ces compteurs incluent le prompt. Ils ne mesurent ni les octets lus sur le SSD ni la durée de travail simultané du GPU et des lecteurs.
+
+### Projections et récurrence GDP (moteur local)
+
+Les options suivantes sont désactivées par défaut et s'appliquent au décodage groupé. Les [mesures sur M5](../performance/general/nemochonk-mcg-20261217.md) utilisent `MLXL3_NEMO_DECODE=32` et le cache adaptatif, avec `MLXL3_NEMO_PIPELINE=adaptive` ou `scheduled` selon la version.
+
+- `MLXL3_NEMO_DENSE=weights` précalcule les coefficients fixes des connexions résiduelles et de la décroissance. `qmv` prépare les projections MCG hors experts compatibles sur M5. `both` combine les deux ; `off` reprend le chemin habituel. La CLI indique `dense_plans` et `fixed_coefficients`.
+- `MLXL3_NEMO_GDP=1` regroupe dans un kernel Metal les trois corrections successives de l'état et sa lecture. Le moteur vérifie au chargement que MLX utilise la troncature TF32 attendue pour le produit externe sur M5. Si ce contrôle échoue, il conserve la suite d'opérations MLX. `fused_gdp` indique le choix effectif. `0` désactive l'option.
+- `MLXL3_NEMO_EXPERT_ROTATIONS=1` permet au kernel de lire les échelles de chaque expert directement sur M5. La première projection effectue aussi l'activation en conservant le calcul de secours pour les débordements en demi-précision. `expert_rotations` indique le choix effectif. `0` désactive l'option.
+
+### Reproduire le test de décodage sur M5
+
+Avec le checkpoint épinglé ci-dessus dans `$model`, depuis la racine du dépôt :
+
+```sh
+cargo build --locked --release --no-default-features --features mlx,chat --bin mlxl3-rs
+MLXL3_NEMO_DECODE=32 MLXL3_NEMO_PIPELINE=scheduled \
+MLXL3_NEMO_DENSE=both MLXL3_NEMO_GDP=1 MLXL3_NEMO_EXPERT_ROTATIONS=0 \
+target/release/mlxl3-rs nemo "$model" \
+  -p 'Explique en français, en trois paragraphes détaillés, comment se forme un arc-en-ciel.' -n 64
+```
+
+Le test utilise une seule séquence, sans MTP. Vérifier dans le JSON `prompt_tokens=26`, `tokens=64`, `early_submissions=2492`, `dense_plans=313`, `fixed_coefficients=277` et `fused_gdp=true`. Pour comparer les rotations, remplacer `MLXL3_NEMO_EXPERT_ROTATIONS=0` par `1` et vérifier `expert_rotations=true`. La seconde tâche utilise `-p 'List the numbers from 1 to 30, separated by commas.' -n 24`. Le [rapport de performance](../performance/general/nemochonk-mcg-20261217.md) donne les résultats par version, les répétitions et les conditions d’alimentation.
+
+### Tête MTP de Shelf (expérimental, moteur local)
+
+Sur M5, `MLXL3_NEMO_MTP_WINDOW=2-io` avec `MLXL3_NEMO_MTP_TILES=1` a reproduit les logits et les états confirmés du calcul scalaire sur [une requête de 1 984 tokens d’entrée et 64 tokens de réponse](../performance/general/nemochonk-mcg-20261217.md#essai-45--parité-à-la-limite-de-contexte). Ce contrôle à la limite des 2 048 tokens concerne la tête complète.
+
+Le checkpoint Henk0o ne fournit pas de poids MTP. Le script ci-dessous récupère les **4 142 tenseurs MTP** de [l’export EXL3-INT8 de kusuriya-labs](https://huggingface.co/kusuriya-labs/NemoChonk-Nano-95B-A7B-Preview-EXL3-INT8/tree/791d8242d4a87ee782be21033d3b712e08f8886c) par plages HTTP. Il requiert Python 3.10+ et curl 7.84+, vérifie le SHA-256 du résultat et refuse d’écraser un fichier existant. Conserver la tête hors du répertoire du modèle. La [licence Mistral 5](https://huggingface.co/kusuriya-labs/NemoChonk-Nano-95B-A7B-Preview-EXL3-INT8/blob/791d8242d4a87ee782be21033d3b712e08f8886c/LICENSE.md) s’applique aux poids.
+
+```sh
+mkdir -p build
+python3 scripts/nemo_mtp.py build/shelf-mtp.safetensors
+MLXL3_NEMO_MTP_HEAD="$PWD/build/shelf-mtp.safetensors" \
+MLXL3_NEMO_DECODE=32 MLXL3_NEMO_PIPELINE=scheduled \
+MLXL3_NEMO_DENSE=both MLXL3_NEMO_GDP=1 MLXL3_NEMO_EXPERT_ROTATIONS=1 \
+target/release/mlxl3-rs nemo "$model" -p 'Quelle est la capitale de la France ?' -n 24
+```
+
+Le fichier de 1 388 767 348 octets a pour SHA-256 `f75abb1f08ef56cbbb055342f12b5ad84b916f847090bed1174443c88c4760ce`. Le moteur conserve la quantification EXL3-MCG de la cible. La tête auxiliaire utilise ses propres projections Shelf et son propre cache KV. Elle partage avec la cible la table d’embeddings et la projection de sortie. La limite reste de 2 048 tokens, prompt compris.
+
+La CLI active la tête quand `MLXL3_NEMO_MTP_HEAD` est défini. Dans le bridge, définir cette variable au lancement puis demander `mtp: true`, `mtp_depth: 1` avec sélection gloutonne sans pénalité et au moins deux tokens disponibles. Sinon le bridge conserve l’échantillonnage habituel. Le champ `mtp_supported` indique si la tête est chargée ; `mtp_active` indique si la requête l’utilise.
+
+Après le premier token, chaque proposition est vérifiée par la cible avant émission. `mtp_proposed` compte les propositions vérifiées, EOS compris, et `mtp_accepted` les accords avec la cible.
+
+- `MLXL3_NEMO_MTP_WINDOW=1` (par défaut) vérifie une position à la fois. Ce mode de référence conserve le coût du décodage cible et y ajoute le calcul de la tête.
+- `MLXL3_NEMO_MTP_WINDOW=2` vérifie le dernier token confirmé et la proposition dans un même passage. Si la proposition est correcte, les logits de la seconde position fournissent directement le token suivant. Sinon, le moteur écarte les états de cette position. Une proposition EOS ou un seul emplacement restant impose une vérification simple.
+- `MLXL3_NEMO_MTP_WINDOW=auto` utilise la même fenêtre. Après deux refus parmi les huit dernières propositions, le moteur finit la réponse sans appeler la tête (`mtp_stopped: true`). Le compteur repart à zéro à la requête suivante. Le moteur évite aussi de demander une proposition lorsqu’il ne reste qu’un emplacement.
+- `MLXL3_NEMO_MTP_WINDOW=compact` limite **la proposition** à 40 960 tokens : les 32 768 premiers et 64 blocs de 128 tokens privilégiant les blocs récemment rencontrés. Le choix de la tête peut changer. La cible conserve les 262 144 scores et tranche chaque décision. `mtp_draft_vocab` vaut 40 960 dans ce mode, 262 144 pour la tête complète et 0 sans MTP.
+- `MLXL3_NEMO_MTP_TILES=1` applique aux projections fixes à deux positions les [largeurs de tuiles mesurées sur M5](../performance/general/nemochonk-mcg-20261217.md#essai-33--tuiles-des-projections-à-deux-positions-en-mtp1). Cette option expérimentale exige une fenêtre à deux positions. La valeur `0` ou l’absence de la variable conserve le réglage initial. La CLI indique dans `mtp_tile_counts` le nombre de projections à une, deux et quatre tuiles par groupe, dans cet ordre. Sur le modèle Henk0o 2,045 bpw, le réglage passe de `[0, 1, 312]` à `[169, 144, 0]`. Les projections simples, la tête de proposition et les experts routés sont inchangés.
+- `MLXL3_NEMO_MTP_WINDOW=2-io` et `compact-io` ajoutent respectivement aux modes `2` et `compact` la lecture anticipée des experts manquants propres à la seconde position. `expert_prefetched` et `expert_prefetch_hits` dans la CLI comptent les paires lancées et utilisées pour le calcul, y compris si la proposition est ensuite refusée. Seule la confirmation autorise leur admission dans le cache.
+- `MLXL3_NEMO_MTP_JOINT=1` regroupe le calcul des dix experts de chaque position en un lot de vingt contributions. Chaque position garde son ordre de routage et sa propre somme pondérée. Cette option expérimentale est désactivée par défaut. Elle exige une fenêtre à deux positions et `MLXL3_NEMO_EXPERT_ROTATIONS=1`. La CLI compte les lots exécutés dans `mtp_joint_batches`, préremplissage et propositions refusées compris.
+
+Sur M5, laisser `MLXL3_NEMO_MTP_JOINT` désactivé : le regroupement a ralenti les 24 comparaisons appariées de [l’essai sur secteur](../performance/general/nemochonk-mcg-20261217.md#débit-sur-secteur). Parmi les variantes MTP testées, `2-io` a donné la meilleure médiane sur l’explication en français et `compact-io` sur le comptage. Le chargeur requiert toujours une tête Shelf ; les [variantes MLX et BF16](../performance/general/nemochonk-mcg-20261217.md#essai-26--changer-de-tête-pour-nano) ont été évaluées hors ligne.
+
+Tous les modes à deux positions exigent la tête, un M5, `MLXL3_NEMO_DECODE=32`, `MLXL3_NEMO_PIPELINE=scheduled`, `MLXL3_NEMO_DENSE=both` ou `qmv`, les 28 couches d’experts compatibles et le profilage désactivé. Ils préremplissent le prompt par paires (`mtp_prefill_pairs`), en réservant le dernier token à la première prédiction.
+
+La profondeur du bridge reste `mtp_depth: 1` : une seule proposition est en jeu. `mtp_windows` compte les passages à deux positions et `mtp_bonus` les décisions supplémentaires de la cible obtenues ainsi, EOS compris. Les compteurs de cache et `early_submissions` portent sur les positions confirmées. La fenêtre réserve 512 Mio dans le budget existant pour les experts et les états provisoires.
+
+### Mesurer la génération de code Python sur M5
+
+La [troisième tâche de décodage](../performance/general/nemochonk-mcg-20261217.md#trois-tâches-de-décodage) demande de fusionner deux listes triées. Avec les poids et la tête préparés ci-dessus :
+
+```sh
+MLXL3_NEMO_MTP_HEAD="$PWD/build/shelf-mtp.safetensors" \
+MLXL3_NEMO_MTP_WINDOW=2-io MLXL3_NEMO_MTP_TILES=1 \
+MLXL3_NEMO_DECODE=32 MLXL3_NEMO_PIPELINE=scheduled \
+MLXL3_NEMO_DENSE=both MLXL3_NEMO_GDP=1 MLXL3_NEMO_EXPERT_ROTATIONS=1 \
+target/release/mlxl3-rs nemo "$model" \
+  -p 'Write a Python function that merges two sorted lists. Include a short example.' -n 64
+```
+
+Pour tester la tête compacte, remplacer `2-io` par `compact-io`. Pour le témoin sans MTP, retirer les deux premières lignes de variables. Vérifier que les trois sorties ont les mêmes 64 identifiants `ids`. Le débit `decode_tok_s` porte sur les 63 décisions après le premier token. Comparer aussi `mtp_accepted` à `mtp_proposed` et relever `mtp_bonus` : un accord sur la dernière place disponible ne produit aucun token supplémentaire. La limite de 64 tokens coupe la fonction en cours d’écriture.
+
 ## Prototype SSD MUL1 antérieur
 
 Les sections suivantes décrivent le prototype séparé `plan-nemochonk`. Ses estimations de cache et de contexte ne s’appliquent pas à `nemo`. Son option `--exl3` exige des enregistrements MUL1 contigus et ne peut pas valider le checkpoint MCG ci-dessus.

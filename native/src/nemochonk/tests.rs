@@ -1,4 +1,59 @@
 #[test]
+fn automatic_experts_require_a_supported_gpu_and_enough_ram() {
+    let minimum = 24 * 1024u64.pow(3);
+    assert_eq!(default_expert_slots(true, None), None);
+    assert_eq!(default_expert_slots(false, Some(u64::MAX)), None);
+    assert_eq!(default_expert_slots(true, Some(minimum - 1)), None);
+    assert_eq!(default_expert_slots(true, Some(minimum)), Some(32));
+    assert_eq!(default_expert_slots(true, Some(u64::MAX)), Some(32));
+    use decode_budget::*;
+    assert_eq!(layer_limit(0), Some(192 << 20));
+    let boundary = 10_000_000_000 - (1 << 30) - (32 << 20) - 28 * 10 * 1_638_400;
+    assert_eq!(layer_limit(boundary), Some(16_384_000));
+    assert_eq!(layer_limit(boundary + 1), None);
+    assert!(adjacent(20, 786432, 786452));
+    for next in [20, 786451, 786453] {
+        assert!(!adjacent(20, 786432, next));
+    }
+    assert!(!adjacent(u64::MAX, 1, 0));
+    assert_eq!(layer_limit(u64::MAX), None);
+    assert_eq!(row_offset(6148, 262143, 2), Some(1610618884 - 6144));
+    assert_eq!(row_offset(0, 262144, 2), None);
+    assert_eq!(row_offset(u64::MAX - 6143, 0, 2), None);
+    assert_eq!(row_offset(0, 0, 1), None);
+}
+
+#[test]
+fn trellis_split_only_for_short_batches() {
+    for misses in 0..=10 {
+        for (size, half) in [(1_179_648, 589_824), (1_572_864, 786_432)] {
+            let expected = matches!(misses, 1 | 2).then_some(half);
+            assert_eq!(decode_budget::split_at(misses, size), expected);
+            for other in [0, 19456, size - 1, size + 1, usize::MAX] {
+                assert_eq!(decode_budget::split_at(misses, other), None);
+            }
+        }
+    }
+}
+
+#[test]
+fn expert_retention_bounds() {
+    for cap in [0, 9, 10, 11, 32, 64, 65, 161, 162, usize::MAX] {
+        for used in 0..=216 {
+            for hits in 0..=11 {
+                let keep = retain_experts(cap, used, hits);
+                if (10..=161).contains(&cap) && used <= cap && hits <= used && hits <= 10 {
+                    let total = used + (10 - hits);
+                    assert_eq!(keep.unwrap() + 10, total.min(cap));
+                } else {
+                    assert!(keep.is_none());
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn short_context_includes_the_prompt() {
     assert!(super::short_context(2047, 1));
     assert!(super::short_context(1, 2047));
@@ -254,4 +309,208 @@ fn spare_budget_matches_exhaustive_mixed_banks() {
         }
     }
     assert_eq!(spread_spare(&[5, 5, 5], 10, 21), (vec![12, 11, 11], 1));
+}
+#[test]
+fn dense_tiles_cover_the_output_and_reject_invalid_geometry() {
+    assert_eq!(super::rotation_grid(1, 768), Some([48, 1, 1]));
+    assert_eq!(super::rotation_grid(10, 4096), Some([256, 10, 1]));
+    assert_eq!(super::rotation_grid(20, 4096), Some([256, 20, 1]));
+    assert_eq!(super::rotation_grid(20, 768), Some([48, 20, 1]));
+    assert_eq!(super::expert_words(768, 4096, 2), Some(196608));
+    assert_eq!(super::expert_words(4096, 768, 1), Some(98304));
+    assert_eq!(super::expert_words(4096, 768, 2), Some(196608));
+    assert_eq!(super::expert_words(768, 4096, 1), None);
+    assert_eq!(super::expert_words(4096, 768, 3), None);
+    for (n, d) in [
+        (0, 768),
+        (11, 4096),
+        (19, 768),
+        (21, 768),
+        (usize::MAX, 768),
+        (1, 128),
+        (1, -1),
+    ] {
+        assert!(super::rotation_grid(n, d).is_none());
+    }
+    assert_eq!(super::gdp_grid(&[24, 128, 64]), Some(3072));
+    for dims in [
+        &[24, 128][..],
+        &[24, 64, 128],
+        &[23, 128, 64],
+        &[24, 128, 64, 1],
+    ] {
+        assert!(super::gdp_grid(dims).is_none());
+    }
+    for (input, output, k, nt) in [
+        (3072, 262144, 6, 2),
+        (3072, 256, 4, 4),
+        (12288, 3072, 4, 4),
+        (768, 3072, 5, 4),
+    ] {
+        assert_eq!(
+            super::nemo_tile(input, output, k, false),
+            Some((nt, output * 16 / nt))
+        );
+    }
+    for (input, output, k) in [
+        (0, 256, 4),
+        (3072, 129, 4),
+        (128, 262272, 4),
+        (12289, 256, 4),
+        (128, 128, 7),
+        (128, 128, usize::MAX),
+        (i32::MIN, i32::MAX, 5),
+    ] {
+        for tuned in [false, true] {
+            assert!(super::nemo_tile(input, output, k, tuned).is_none());
+        }
+    }
+}
+
+#[test]
+fn paired_tiles_match_the_m5_sweep_and_preserve_unmeasured_shapes() {
+    for (input, output, bits, width) in [
+        (12288, 3072, 4, 2),
+        (1536, 3072, 5, 2),
+        (3072, 12288, 4, 2),
+        (3072, 1536, 4, 1),
+        (3072, 256, 4, 2),
+        (3072, 262144, 6, 1),
+        (3072, 3072, 4, 2),
+        (3072, 4096, 4, 1),
+        (3072, 4608, 4, 1),
+        (3072, 768, 5, 1),
+        (3072, 9216, 4, 1),
+        (4096, 3072, 4, 2),
+        (4096, 3072, 5, 1),
+        (768, 3072, 5, 2),
+        (3072, 4096, 5, 4),
+        (3072, 262144, 4, 2),
+        (3072, 40960, 6, 2),
+    ] {
+        assert_eq!(
+            super::nemo_tile(input, output, bits, true),
+            Some((width, output * 16 / width))
+        );
+        let original = if output == 262144 || output == 40960 {
+            2
+        } else {
+            4
+        };
+        assert_eq!(
+            super::nemo_tile(input, output, bits, false),
+            Some((original, output * 16 / original))
+        );
+    }
+}
+#[test]
+fn mtp_history_counts_only_the_last_eight_proposals() {
+    for sequence in 0..1024u32 {
+        let mut history = DraftHistory::default();
+        let mut misses = Vec::new();
+        for i in 0..10 {
+            let hit = sequence & (1 << i) == 0;
+            if !hit {
+                misses.push(i);
+            }
+            history.record(hit);
+            assert_eq!(
+                history.stop(),
+                misses.iter().filter(|&&m| i - m < 8).count() >= 2
+            );
+        }
+    }
+}
+
+#[test]
+fn mtp_commits_only_a_confirmed_nonterminal_second_row() {
+    for (prompt, paired) in [
+        (0, 0),
+        (1, 0),
+        (2, 0),
+        (3, 2),
+        (4, 2),
+        (2046, 2044),
+        (2047, 2046),
+    ] {
+        assert_eq!(paired_prefix(prompt), paired);
+    }
+    for (budget, draft, winner, keep) in [
+        (0, 7, 7, false),
+        (1, 7, 7, false),
+        (2, 7, 7, true),
+        (2, 2, 2, false),
+        (2, 9, 2, false),
+        (2047, 2, 9, false),
+        (2047, 5, 6, false),
+        (2047, 0, 0, true),
+    ] {
+        assert_eq!(keep_second(budget, draft, winner), keep);
+    }
+}
+
+#[test]
+fn mtp_rejects_bad_scores_and_preserves_target_ties() {
+    for a in -2..=2 {
+        for b in -2..=2 {
+            for c in -2..=2 {
+                let expected = [a, b, c].iter().position(|&x| x == a.max(b).max(c));
+                for proposal in 0..3 {
+                    assert_eq!(
+                        verify_draft(&[a as f32, b as f32, c as f32], proposal),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(verify_draft(&[], 0), None);
+    assert_eq!(verify_draft(&[0.], usize::MAX), None);
+    assert_eq!(verify_draft(&[0., -0.], 1), Some(0));
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(verify_draft(&[0., bad], 0), None);
+        assert_eq!(verify_draft(&[0., bad], 1), None);
+    }
+}
+#[test]
+fn draft_blocks_retain_recent_context_and_map_complete_rotations() {
+    let mut recent = super::DraftBlocks::default();
+    assert_eq!(recent.sorted(), std::array::from_fn(|i| i as u32));
+    for block in 256..320 {
+        recent.observe(block * 128);
+    }
+    recent.observe(256 * 128 + 127);
+    recent.observe(262143);
+    recent.observe(2);
+    let blocks = recent.sorted();
+    assert_eq!(&blocks[255..258], &[255, 256, 258]);
+    assert_eq!(&blocks[318..], &[319, 2047]);
+    assert!(blocks.windows(2).all(|p| p[0] < p[1]));
+    for (i, &block) in blocks.iter().enumerate() {
+        for j in 0..128 {
+            assert_eq!(
+                super::draft_token(block, i * 128 + j),
+                Some(block as usize * 128 + j)
+            );
+        }
+    }
+    assert_eq!(super::draft_token(2048, 0), None);
+    assert_eq!(super::draft_token(0, 40960), None);
+    let mut history = Vec::new();
+    for i in 0..2048 {
+        let id = (i * 7919) % 262144;
+        recent.observe(id);
+        history.push((id / 128) as u32);
+        let result = recent.sorted();
+        assert!(result.windows(2).all(|p| p[0] < p[1]));
+        assert_eq!(result[255], 255);
+        let mut seen = std::collections::BTreeSet::new();
+        for &b in history.iter().rev().filter(|&&b| b >= 256) {
+            assert!(result.contains(&b));
+            seen.insert(b);
+            if seen.len() == 64 {
+                break;
+            }
+        }
+    }
 }

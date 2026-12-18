@@ -5,6 +5,8 @@ use crate::{
     codec::{self, Codebook, reference_reduction_header},
 };
 use anyhow::{Context, Result, ensure};
+#[cfg(feature = "chat")]
+pub(crate) mod nemo;
 pub(crate) mod packed;
 
 #[cfg(test)]
@@ -1072,7 +1074,42 @@ impl Exl3Linear {
             *shape.last_mut().context("empty EXL3 batch shape")? = self.cols;
             return Array::concatenate(&rows.iter().collect::<Vec<_>>(), 0)?.reshape(&shape);
         }
-        let fused = self.fused_glue(x.dtype());
+        self.forward_vector(x, VectorOutput::Standard)
+    }
+
+    #[cfg(feature = "chat")]
+    pub(crate) fn nemo_expert_w1(&self, x: &Array) -> Result<Array> {
+        if self.cb == Codebook::Mcg
+            && self.k == 2
+            && !self.fractional()
+            && (self.rows, self.cols) == (768, 4096)
+            && x.shape() == [1, 768]
+            && self.svh.dtype() == Dtype::Float16
+            && self.bias.is_none()
+        {
+            return self.forward_vector(x, VectorOutput::NemoExpert);
+        }
+        self.forward(x)
+    }
+
+    /// Retry the last NemoChonk FFN after a non-finite readout. Its unnormalized
+    /// Hadamard intermediates can exceed FP16 even for a finite scaled result.
+    #[cfg(feature = "chat")]
+    pub(crate) fn nemo_readout_retry(&self, x: &Array) -> Result<Array> {
+        ensure!(
+            self.cb == Codebook::Mcg
+                && self.k == 4
+                && !self.fractional()
+                && (self.rows, self.cols) == (12288, 3072)
+                && x.shape() == [1, self.rows]
+                && self.bias.is_none(),
+            "unsupported NemoChonk readout projection"
+        );
+        self.forward_vector(x, VectorOutput::Wide)
+    }
+
+    fn forward_vector(&self, x: &Array, epilogue: VectorOutput) -> Result<Array> {
+        let fused = matches!(epilogue, VectorOutput::Standard) && self.fused_glue(x.dtype());
         let (xhat, lane_order) = if fused {
             let lane = lane_order_selected(self.lane_indices.as_ref(), 1);
             (
@@ -1221,12 +1258,24 @@ impl Exl3Linear {
                 partials.sum(0, false)?
             }
         };
+        let rotation = match epilogue {
+            VectorOutput::Standard => Dtype::Float16,
+            #[cfg(feature = "chat")]
+            VectorOutput::Wide => Dtype::Float32,
+            #[cfg(feature = "chat")]
+            VectorOutput::NemoExpert => {
+                return nemo_w1_output(
+                    &output.reshape(&[1, 4096])?,
+                    &self.svh.reshape(&[1, 4096])?,
+                );
+            }
+        };
         let y = output
-            .astype(Dtype::Float16)?
+            .astype(rotation)?
             .reshape(&[1, self.cols / 128, 128])?
             .hadamard_transform(Some(1.0 / 128.0f32.sqrt()))?
             .reshape(&[self.cols])?
-            .mul(&self.svh.astype(Dtype::Float16)?)?;
+            .mul(&self.svh.astype(rotation)?)?;
         let mut shape = x.shape().to_vec();
         *shape.last_mut().context("empty input shape")? = self.cols;
         let y = y.astype(x.dtype())?.reshape(&shape)?;
@@ -4480,6 +4529,57 @@ fn expert_mapped_layout(
     #[cfg(test)]
     crate::flash_profile::stage("exl3_output_hadamard_scale", &output)?;
     Ok(output)
+}
+
+enum VectorOutput {
+    Standard,
+    #[cfg(feature = "chat")]
+    Wide,
+    #[cfg(feature = "chat")]
+    NemoExpert,
+}
+
+/// A finite sum can overflow inside the unnormalized half butterfly. In
+/// particular, multiplying the resulting infinity by a zero scale poisons
+/// the whole next projection. Keep every finite half result bit-for-bit.
+#[cfg(feature = "chat")]
+pub(crate) fn nemo_w1_output(raw: &Array, scale: &Array) -> Result<Array> {
+    ensure!(
+        matches!(raw.shape(), [1..=10, 4096])
+            && scale.shape() == raw.shape()
+            && raw.dtype() == Dtype::Float32
+            && scale.dtype() == Dtype::Float16,
+        "invalid NemoChonk W1 output"
+    );
+    let rows = raw.shape()[0];
+    let rotate = |dtype| {
+        raw.astype(dtype)?
+            .reshape(&[rows, 32, 128])?
+            .hadamard_transform(Some(1. / 128f32.sqrt()))?
+            .reshape(raw.shape())
+    };
+    let narrow = rotate(Dtype::Float16)?.mul(scale)?;
+    let wide = rotate(Dtype::Float32)?.mul(&scale.astype(Dtype::Float32)?)?;
+    let kernel = array::prepared_kernel("nemo_w1_output", [0; 16], || {
+        array::PreparedKernel::new(
+            "nemo_w1_output",
+            &["narrow", "wide"],
+            &["out"],
+            "",
+            "uint i = thread_position_in_grid.x;
+             half h = narrow[i];
+             out[i] = (as_type<ushort>(h) & 0x7c00u) == 0x7c00u ? float(half(wide[i])) : float(h);",
+        )
+    })?;
+    Ok(kernel
+        .run(
+            &[&narrow, &wide],
+            &[raw.shape()],
+            &[Dtype::Float32],
+            [rows * 4096, 1, 1],
+            [256, 1, 1],
+        )?
+        .remove(0))
 }
 
 fn split_count(input_tiles: i32, output_tiles: i32) -> i32 {

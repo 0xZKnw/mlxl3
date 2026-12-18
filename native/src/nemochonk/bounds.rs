@@ -50,6 +50,19 @@ fn nano_prefix(n: usize, block: usize, tail: usize) -> usize {
     if partial < 4 { count - partial } else { count }
 }
 
+// The approximate block path must not alter the target verified by MTP.
+fn nano_block_allowed(block: usize, mtp: bool) -> bool {
+    block <= 128 && (!mtp || block == 0)
+}
+
+#[test]
+fn nano_blocks_and_mtp_are_exclusive() {
+    for n in (0..=129).chain([usize::MAX]) {
+        assert_eq!(nano_block_allowed(n, true), n == 0);
+        assert_eq!(nano_block_allowed(n, false), n < 129);
+    }
+}
+
 // A shorter final block can change the projection shapes on the next turn.
 fn nano_checkpoint_end(prefix: usize, block: usize) -> usize {
     if block == 128 {
@@ -62,6 +75,13 @@ fn nano_checkpoint_end(prefix: usize, block: usize) -> usize {
 #[cfg(kani)]
 #[kani::proof]
 fn nano_prefix_bounds() {
+    let request: usize = kani::any();
+    let head: bool = kani::any();
+    let allowed = nano_block_allowed(request, head);
+    assert_eq!(allowed, request == 0 || (!head && request < 129));
+    kani::cover!(head && request == 128 && !allowed);
+    kani::cover!(!head && request == 128 && allowed);
+    kani::cover!(head && allowed);
     let n: usize = kani::any();
     let block: usize = kani::any();
     let tail: usize = kani::any();

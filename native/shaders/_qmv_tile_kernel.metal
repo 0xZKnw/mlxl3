@@ -15,6 +15,14 @@
 #ifdef MLXL3_INDEX_KEY_TILES
             tile_n += 32u;
 #endif
+#ifdef MLXL3_NEMO_DRAFT_BLOCKS
+            // Read a complete H128 block from the original matrix. Writes
+            // stay contiguous in the smaller, block-sorted result.
+            static_assert(8u % MLXL3_QMV_NT == 0u && !MLXL3_FUSE_OUTPUT);
+            uint source_tile = blocks[tile_n / 8u] * 8u + tile_n % 8u;
+#else
+            uint source_tile = tile_n;
+#endif
 #ifdef MLXL3_INDEPENDENT_QMV_JOBS
             uint row_base = 0u;
 #else
@@ -69,7 +77,7 @@
                     uint tk = tile_pair + u * MLXL3_QMV_SG;
                     if (tk >= tile_end) continue;
                     for (uint ot = 0u; ot < MLXL3_QMV_NT; ++ot) {
-                        const device uint* src = trellis + (tk * uint(TILES_N) + tile_n + ot) * uint(PACKED_U32);
+                        const device uint* src = trellis + (tk * uint(TILES_N) + source_tile + ot) * uint(PACKED_U32);
 #if MLXL3_AR30_COOPERATIVE
                         if (cooperative) {
                             uint owned = ar30_cooperative_load(src, lane, uint(K));
@@ -138,7 +146,7 @@
                     ++output_tile
                 ) {
                     const device uint* words = trellis +
-                        (tile_k * uint(TILES_N) + tile_n + output_tile)
+                        (tile_k * uint(TILES_N) + source_tile + output_tile)
                         * uint(PACKED_U32);
 #if MLXL3_AR30_COOPERATIVE && !MLXL3_AR20_PRELOAD
                     uint owned = cooperative ? ar30_cooperative_load(words, lane, uint(K)) : 0u;

@@ -34,7 +34,7 @@ pub(super) fn run(checkpoint: Checkpoint, name: &str, requested: i32) -> Result<
     emit_event(
         json!({"type":"ready","bridge_protocol":1,"model":name,"modules":modules,
         "context_limit":limit,"model_context_limit":2048,"chat_supported":true,
-        "images_supported":false,"mtp_supported":false,"dflash_supported":false,
+        "images_supported":false,"mtp_supported":model.mtp_supported(),"dflash_supported":false,
         "agent_loop_supported":false,"load_seconds":started.elapsed().as_secs_f64(),
         "runtime_version":env!("CARGO_PKG_VERSION"),"runtime_commit":env!("MLXL3_BUILD_REVISION"),
         "mlx_version":env!("MLXL3_MLX_VERSION"),"memory":array::memory_stats(false)?}),
@@ -105,38 +105,44 @@ fn turn(
         *random = seeded_state(seed);
     }
     let mut history = History::from_tokens(&ids.iter().map(|&v| v as u32).collect::<Vec<_>>());
-    emit_generation_mode(r, false, false, 0, None)?;
+    let mtp = r.mtp && r.mtp_depth == 1 && sampler.is_greedy() && model.mtp_supported() && n > 1;
+    emit_generation_mode(r, mtp, false, 0, None)?;
     emit_event(
         json!({"type":"context_usage","request_id":id,"used_tokens":ids.len(),"context_limit":limit}),
     )?;
     let mut answer = String::new();
     let mut bytes = Vec::new();
-    let result = model.decode(
-        &ids,
-        n,
-        cancelled,
-        |values| {
-            let token = super::sample_values(values, &history, &sampler, random)?;
-            history.push(token);
-            Ok(token as usize)
-        },
-        |chunk| {
-            bytes.extend_from_slice(chunk);
-            // A byte BPE token can end inside a UTF-8 scalar.
-            match std::str::from_utf8(&bytes) {
-                Err(e) if e.error_len().is_none() => return Ok(()),
-                _ => bridge_emit_delta(
-                    id,
-                    "answer",
-                    &String::from_utf8_lossy(&bytes),
-                    false,
-                    &mut answer,
-                )?,
-            }
-            bytes.clear();
-            Ok(())
-        },
-    )?;
+    let emit = |chunk: &[u8]| {
+        bytes.extend_from_slice(chunk);
+        // A byte BPE token can end inside a UTF-8 scalar.
+        match std::str::from_utf8(&bytes) {
+            Err(e) if e.error_len().is_none() => return Ok(()),
+            _ => bridge_emit_delta(
+                id,
+                "answer",
+                &String::from_utf8_lossy(&bytes),
+                false,
+                &mut answer,
+            )?,
+        }
+        bytes.clear();
+        Ok(())
+    };
+    let result = if mtp {
+        model.decode_mtp(&ids, n, cancelled, emit)?
+    } else {
+        model.decode(
+            &ids,
+            n,
+            cancelled,
+            |values| {
+                let token = super::sample_values(values, &history, &sampler, random)?;
+                history.push(token);
+                Ok(token as usize)
+            },
+            emit,
+        )?
+    };
     if !bytes.is_empty() {
         bridge_emit_delta(
             id,
@@ -154,6 +160,11 @@ fn turn(
         json!({"type":"complete","request_id":id,"assistant_context":answer,
         "stop_reason":if result["eos"]==true {"stop"}else{"length"},
         "context_full":used>=limit,"stats":{"prompt_tokens":ids.len(),"generated_tokens":count,
+        "mtp_proposed":result["mtp_proposed"],"mtp_accepted":result["mtp_accepted"],
+        "mtp_windows":result["mtp_windows"],"mtp_bonus":result["mtp_bonus"],
+        "mtp_prefill_pairs":result["mtp_prefill_pairs"],
+        "mtp_draft_vocab":result["mtp_draft_vocab"],
+        "mtp_stopped":result["mtp_stopped"],
         "context_used":used,"context_limit":limit,"ttft_seconds":first,"elapsed_seconds":elapsed,
         "decode_tps":result["decode_tok_s"],"prefill_tps":ids.len() as f64/first.max(1e-9)}}),
     )

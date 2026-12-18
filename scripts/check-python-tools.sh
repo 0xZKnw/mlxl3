@@ -12,6 +12,8 @@ ruff=("$python" -m ruff)
 # Files formatted and linted with the repository Ruff settings.
 formatted=(
     scripts/copy-test-runtime.py
+    scripts/nemo_mtp.py
+    tests/test_nemo_mtp.py
     tests/test_copy_test_runtime.py
     tests/test_desktop_swift_toolchain.py
     apps/MLXL3Studio/Resources/Image21/edit_vision.py

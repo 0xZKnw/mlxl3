@@ -136,18 +136,13 @@ fn prefill_suffix(
         "invalid NemoChonk suffix"
     );
     check()?;
-    let embeddings = w.tensor("tok_embeddings.weight")?;
     let mut streams = ids
         .iter()
-        .map(|&id| {
-            embeddings
-                .slice(0, id as i32, id as i32 + 1)?
-                .astype(Float32)?
-                .broadcast_to(&[3, 3072])
-        })
+        .map(|&id| w.embedding(id)?.broadcast_to(&[3, 3072]))
         .collect::<Result<Vec<_>>>()?;
 
-    for (i, symbol) in PATTERN.bytes().enumerate() {
+    // The common readout owns the last stateless FFN, including its retry.
+    for (i, symbol) in PATTERN.bytes().take(PATTERN.len() - 1).enumerate() {
         if symbol == b'E' {
             continue;
         }
@@ -194,13 +189,7 @@ fn prefill_suffix(
         } else {
             None
         };
-        // The final dense FFN has no history. Only the last row feeds readout.
-        let first = if symbol == b'-' && i + 1 == PATTERN.len() {
-            streams.len() - 1
-        } else {
-            0
-        };
-        for s in &mut streams[first..] {
+        for s in &mut streams {
             if symbol == b'-' {
                 let y = w.ffn(&format!("{ffn}.ffn"), &input(&ffn, s)?)?;
                 *s = w.write(s, &ffn, &y)?;
@@ -236,16 +225,12 @@ fn prefill_suffix(
         }
         // The last history slices are siblings of the convolution outputs.
         // Materialize them explicitly and bound the lazy graph to one layer.
-        let mut pending = streams[first..].iter().collect::<Vec<_>>();
+        let mut pending = streams.iter().collect::<Vec<_>>();
         pending.extend(mixer.history.iter().flatten());
         pending.extend(&mixer.state);
         Array::eval_many(&pending).with_context(|| format!("evaluating suffix layer {i}"))?;
     }
-    w.read(
-        streams.last().context("missing suffix output")?,
-        "wide_residual_readout.read_logit",
-        "norm.weight",
-    )
+    streams.pop().context("missing suffix output")
 }
 
 #[test]
