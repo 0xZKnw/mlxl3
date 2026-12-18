@@ -5869,3 +5869,6 @@ pub(crate) fn lfm3_prefill_options(qualified: bool) -> [bool; 2] {
         }
     })
 }
+
+#[cfg(feature = "chat")]
+mod nano_exact;

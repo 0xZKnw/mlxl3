@@ -17,6 +17,37 @@ Le parcours accepte **2 048 tokens au total** (contrôles et budget de sortie in
 
 Dans **Trellis Desktop 3.0.1 pour Mac**, ouvrir le catalogue → **Recommandés → Mistral → Mistral 5 Nano**. Télécharger le modèle, puis le sélectionner dans le chat. Le moteur 2.0.67 conserve les poids chargés et réencode l’historique à chaque tour avec Tekken v15. Les réglages d’échantillonnage du chat s’appliquent. L’historique et la réponse partagent les 2 048 tokens ; ouvrir une nouvelle conversation si le contexte est plein. Texte uniquement, sans outils, vision, MTP ni serveur HTTP.
 
+## Préremplissage exact sur M5
+
+Pour demander les mêmes logits que le calcul séquentiel du checkpoint EXL3
+ci-dessus, lancer le moteur local avec MLX 0.32.2 et la valeur `exact`.
+
+```sh
+TRELLIS_NANO_BLOCK=exact target/release/trellis nemo "$model" -p 'Quelle est la capitale de la France ?' -n 16
+```
+
+Le réglage fonctionne également avec `mlxl3-rs bridge`. Le champ
+`prefill_mode` des statistiques indique le chemin effectivement choisi
+pour cette demande. Il vaut `exact` quand le préremplissage par couche
+s’exécute. Il vaut `sequential` pour une entrée d’un seul jeton ou quand
+le moteur détecte un matériel, un format de projection ou un noyau GDP
+incompatible. Les validations des fichiers restent obligatoires. Un
+fichier incomplet, altéré ou mal réparti peut provoquer une erreur.
+
+Le chemin exact traite chaque position sans réutiliser de préfixe. Il
+conserve l’ordre des produits et des sommes du décodeur dans les projections
+EXL3 et les dix experts. L’attention reste causale et conserve les coupures
+de réduction de MLX. Chaque tour repart d’états vides. Les jetons générés
+passent ensuite par le décodeur habituel. Le temps jusqu’au premier jeton
+inclut les contrôles de démarrage effectués pendant cette requête.
+
+L’égalité bit à bit a été testée sur le modèle quantifié Henk0o, Apple M5
+et MLX 0.32.2. Elle dépend du calcul de référence sur cette configuration.
+Les erreurs de valeurs non finies du modèle restent des erreurs et le moteur
+peut les signaler plus tôt, dès la sortie d’un expert. Voir les [contrôles et
+mesures sur 1 924 jetons](../measurements/nano-exact-20261218/README.md).
+La valeur `0` conserve le décodeur séquentiel, qui reste le choix par défaut.
+
 ## Préremplissage par blocs sur M5
 
 Le moteur conserve le calcul séquentiel par défaut. Pour tester la lecture

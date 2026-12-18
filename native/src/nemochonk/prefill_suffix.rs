@@ -193,7 +193,7 @@ fn prefill_suffix(
         } else {
             0
         };
-        let mut grouped = if symbol == b'M' && use_nano_gdp() {
+        let mut grouped = if symbol == b'M' && use_nano_gdp(false) {
             let inputs = streams
                 .iter()
                 .map(|s| input(&attn, s))

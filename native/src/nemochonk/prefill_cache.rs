@@ -100,7 +100,7 @@ fn full_prefix_reuse_matches_cold_continuation() -> Result<()> {
             input,
             12,
             &AtomicBool::new(false),
-            128,
+            NanoPrefill::Blocks(128),
             |values| {
                 let id = greedy(&values)?;
                 logits.get_or_insert(values);
@@ -160,7 +160,7 @@ fn full_prefix_reuse_matches_cold_continuation() -> Result<()> {
                 &extended,
                 1,
                 &AtomicBool::new(true),
-                128,
+                NanoPrefill::Blocks(128),
                 |_| unreachable!(),
                 |_| unreachable!()
             )

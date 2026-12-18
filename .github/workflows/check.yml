@@ -54,6 +54,15 @@ jobs:
         run: |
           python scripts/env_inventory.py --check
           python -m pytest -q tests/test_env_inventory.py tests/test_windows_ports.py
+      - name: Check Nano prefill benchmark and context bounds
+        working-directory: docs/measurements/nano-exact-20261218
+        run: |
+          python -m ruff format --line-length 110 --check bench.py test_bench.py
+          python -m ruff check bench.py test_bench.py
+          python -B -m unittest -v test_bench
+          PYTHONPATH=. crosshair check bench.fits_context --analysis_kind=PEP316 --report_all --per_condition_timeout=10 > "$RUNNER_TEMP/nano-bounds.log" 2>&1
+          cat "$RUNNER_TEMP/nano-bounds.log"
+          test "$(grep -Fc 'info: Confirmed over all paths.' "$RUNNER_TEMP/nano-bounds.log")" = 1
       - name: Search native capture budget contracts
         run: |
           mkdir -p build/proofs

@@ -5058,3 +5058,6 @@ fn q36_head_lane_layout_admission_and_grid() {
     kani::cover!(prepared && splits == 2 && simdgroups == 8 && rows == 3 && layout.is_none());
     kani::cover!(!prepared && splits == 1 && simdgroups == 8 && rows == 4 && layout.is_none());
 }
+
+#[cfg(any(all(feature = "mlx", feature = "chat"), test, kani))]
+pub(crate) mod nano_exact;

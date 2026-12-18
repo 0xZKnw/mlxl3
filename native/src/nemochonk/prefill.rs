@@ -16,6 +16,18 @@ unsafe extern "C" {
         scores: *const f32,
         output: *mut f32,
     ) -> i32;
+    fn nano_batch_exact(
+        source: *const std::ffi::c_char,
+        fd: i32,
+        layer: i32,
+        rows: u32,
+        bytes: u32,
+        experts: *const u32,
+        x: *const u16,
+        ids: *const u32,
+        scores: *const f32,
+        output: *mut f32,
+    ) -> i32;
 }
 
 // Scope the reusable shard to the synchronous prefix, including cancellation
@@ -36,6 +48,17 @@ fn nano_experts(
     ids: &[u32],
     scores: &[f32],
 ) -> Result<Array> {
+    nano_products(w, layer, x, ids, scores, false)
+}
+
+fn nano_products(
+    w: &Weights,
+    layer: usize,
+    x: &[u16],
+    ids: &[u32],
+    scores: &[f32],
+    exact: bool,
+) -> Result<Array> {
     use std::os::fd::AsRawFd;
     let n = ids.len() / TOP;
     ensure!(
@@ -51,7 +74,12 @@ fn nano_experts(
         shard.experts.len() == EXPERTS,
         "incomplete Nano expert table"
     );
-    const MSL: &str = concat!(include_str!("nano.metal"), "\0");
+    let run = if exact { nano_batch_exact } else { nano_batch };
+    let source = if exact {
+        concat!(include_str!("nano_exact.metal"), "\0")
+    } else {
+        concat!(include_str!("nano.metal"), "\0")
+    };
     ensure!(
         x.iter().all(|v| v & 0x7c00 != 0x7c00),
         "invalid expert input {layer}"
@@ -62,8 +90,8 @@ fn nano_experts(
     // The inspected file stays open. Its 512 records of eight u32 values
     // are contiguous and reference fully validated disjoint byte ranges.
     let ok = unsafe {
-        nano_batch(
-            MSL.as_ptr().cast(),
+        run(
+            source.as_ptr().cast(),
             shard.file.as_raw_fd(),
             i32::try_from(layer)?,
             n as u32,
@@ -242,7 +270,7 @@ fn blocked_first_logits_match_sequential_decode() -> Result<()> {
                 &ids,
                 12,
                 &cancelled,
-                block,
+                NanoPrefill::Blocks(block),
                 |values| {
                     let top = greedy(&values)?;
                     first.get_or_insert(values);
@@ -387,3 +415,6 @@ fn short_expert_groups_preserve_individual_products() -> Result<()> {
     assert_eq!(unsafe { nano_release_staging() }, 0);
     Ok(())
 }
+
+#[cfg(test)]
+include!("exact_expert_tests.rs");
