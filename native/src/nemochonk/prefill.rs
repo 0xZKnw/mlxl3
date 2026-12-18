@@ -8,6 +8,8 @@ unsafe extern "C" {
         fd: i32,
         layer: i32,
         rows: u32,
+        bytes: u32,
+        experts: *const u32,
         x: *const u16,
         ids: *const u32,
         scores: *const f32,
@@ -18,42 +20,43 @@ unsafe extern "C" {
 fn nano_experts(
     w: &Weights,
     layer: usize,
-    latent: &Array,
+    x: &[u16],
     ids: &[u32],
     scores: &[f32],
 ) -> Result<Array> {
     use std::os::fd::AsRawFd;
     let n = ids.len() / TOP;
     ensure!(
-        valid_nano_batch(n, ids.len(), scores.len()) && latent.shape() == [n as i32, 768],
+        valid_nano_span(n, ids.len(), scores.len(), x.len()),
         "invalid Nano layer {layer} input"
     );
     ensure!(
         ids.iter().all(|&x| x < 512) && scores.iter().all(|x| x.is_finite()),
         "invalid expert metadata"
     );
-    let (file, _) = w
-        .checkpoint
-        .tensors
-        .get(&format!("layers.{layer}.experts.0.w1.trellis"))
-        .context("missing Nano shard")?
-        .source()?;
-    const MSL: &str = concat!(include_str!("nano.metal"), "\0");
-    let x = latent.astype(crate::array::Dtype::Float16)?.to_f16_bits()?;
+    let shard = w.nano_shard(layer)?;
     ensure!(
-        x.len() == n * 768 && x.iter().all(|v| v & 0x7c00 != 0x7c00),
+        shard.experts.len() == EXPERTS,
+        "incomplete Nano expert table"
+    );
+    const MSL: &str = concat!(include_str!("nano.metal"), "\0");
+    ensure!(
+        x.iter().all(|v| v & 0x7c00 != 0x7c00),
         "invalid expert input {layer}"
     );
     let mut y = vec![f32::NAN; n * 768];
     // SAFETY: n is bounded above, all slices have checked lengths and remain
     // alive until the synchronous call returns. The source string is terminated.
-    // The inspected file stays open and the native side borrows its descriptor.
+    // The inspected file stays open. Its 512 records of eight u32 values
+    // are contiguous and reference fully validated disjoint byte ranges.
     let ok = unsafe {
         nano_batch(
             MSL.as_ptr().cast(),
-            file.as_raw_fd(),
+            shard.file.as_raw_fd(),
             i32::try_from(layer)?,
             n as u32,
+            shard.bytes,
+            shard.experts.as_ptr().cast(),
             x.as_ptr(),
             ids.as_ptr(),
             scores.as_ptr(),
@@ -67,26 +70,40 @@ fn nano_experts(
     Array::from_f32(&y, &[n as i32, 768])
 }
 
-fn prefill_chunk(
-    w: &Weights,
-    mixers: &mut [Mixer],
-    ids: &[usize],
-    check: &impl Fn() -> Result<()>,
-) -> Result<Array> {
-    ensure!(
-        (1..=128).contains(&ids.len()) && ids.iter().all(|&id| id < 262144),
-        "invalid Nano chunk"
-    );
+fn prompt_streams(w: &Weights, ids: &[usize]) -> Result<Array> {
     let n = ids.len() as i32;
     let idx = Array::from_u32(&ids.iter().map(|&v| v as u32).collect::<Vec<_>>(), &[n])?;
-    let mut streams = w
-        .tensor("tok_embeddings.weight")?
+    w.tensor("tok_embeddings.weight")?
         .take(&idx, 0)?
         .astype(Float32)?
         .reshape(&[n, 1, 3072])?
-        .broadcast_to(&[n, 3, 3072])?;
+        .broadcast_to(&[n, 3, 3072])
+}
+
+// Move the layer loop outside the block loop. Only the expert file reads
+// span blocks. All projections, attention masks and reductions retain their
+// original shapes, and each mixer's state advances in chronological order.
+fn prefill_span(
+    w: &Weights,
+    mixers: &mut [Mixer],
+    ids: &[usize],
+    mut snapshot: Option<&mut NanoPrefix>,
+    check: &impl Fn() -> Result<()>,
+) -> Result<()> {
+    ensure!(
+        (1..=2048).contains(&ids.len())
+            && ids.iter().all(|&id| id < 262144)
+            && mixers.len() == PATTERN.len(),
+        "invalid Nano prefix"
+    );
+    let mut streams = ids
+        .chunks(128)
+        .map(|part| prompt_streams(w, part))
+        .collect::<Result<Vec<_>>>()?;
+    let full = ids.len() / 128;
     for (i, symbol) in PATTERN.bytes().enumerate() {
-        if symbol == b'E' {
+        // The last stateless FFN feeds only the discarded prefix readout.
+        if symbol == b'E' || (symbol == b'-' && i + 1 == PATTERN.len()) {
             continue;
         }
         check()?;
@@ -97,46 +114,81 @@ fn prefill_chunk(
                 &format!("{p}.{part}_connection.reader.read_logit"),
                 &format!("{p}.{part}_norm.weight"),
             )?
-            .reshape(&[n, 3072])
+            .reshape(&[s.shape()[0], 3072])
         };
         let write = |s: &Array, name: &str, y: &Array| {
-            w.write(s, &format!("{p}.{name}"), &y.reshape(&[n, 1, 3072])?)
+            w.write(
+                s,
+                &format!("{p}.{name}"),
+                &y.reshape(&[s.shape()[0], 1, 3072])?,
+            )
         };
-        if symbol == b'-' {
-            let ff = w.ffn(&format!("{p}.ffn.ffn"), &input("ffn", &streams)?)?;
-            streams = write(&streams, "ffn", &ff)?;
-        } else {
-            let x = input("attention", &streams)?;
-            let name = format!("{p}.attention");
-            let attn = if symbol == b'M' {
-                mixers[i].prefill_gdp(w, &name, &x)?
-            } else {
-                mixers[i].prefill_mqa(w, &name, &x)?
-            };
-            let updated = write(&streams, "attention", &attn)?;
-            streams = if PATTERN.as_bytes().get(i + 1) == Some(&b'E') {
+        let routed = symbol != b'-' && PATTERN.as_bytes().get(i + 1) == Some(&b'E');
+        let mut routes = Vec::new();
+        if routed {
+            // The input shortcut is independent of this layer's recurrent state.
+            for s in &streams {
+                check()?;
                 let shortcut = w
                     .read(
-                        &streams,
+                        s,
                         &format!("{p}.shortcut_moe_reader.read_logit"),
                         &format!("{p}.shortcut_moe_pre_norm.weight"),
                     )?
-                    .reshape(&[n, 3072])?;
-                let shared = w.ffn(&format!("{p}.shared_experts"), &input("ffn", &updated)?)?;
-                let routed = prefill_routed(w, &p, &shortcut, i)
-                    .with_context(|| format!("batch route {i}"))?;
-                write(&updated, "ffn", &shared.add(&routed)?)?
-            } else {
-                updated
-            };
+                    .reshape(&[s.shape()[0], 3072])?;
+                routes.push(prepare_route(w, &p, &shortcut)?);
+            }
         }
-        streams.eval().with_context(|| format!("batch layer {i}"))?;
+        let mut shared = Vec::new();
+        for (index, s) in streams.iter_mut().enumerate() {
+            check()?;
+            if symbol == b'-' {
+                let ff = w.ffn(&format!("{p}.ffn.ffn"), &input("ffn", s)?)?;
+                *s = write(s, "ffn", &ff)?;
+            } else {
+                let x = input("attention", s)?;
+                let name = format!("{p}.attention");
+                let attn = if symbol == b'M' {
+                    mixers[i].prefill_gdp(w, &name, &x)?
+                } else {
+                    mixers[i].prefill_mqa(w, &name, &x)?
+                };
+                if index + 1 == full
+                    && let Some(prefix) = snapshot.as_deref_mut()
+                {
+                    // Capture before the partial block advances this mixer.
+                    prefix.mixers[i] = mixers[i].snapshot()?;
+                }
+                *s = write(s, "attention", &attn)?;
+            }
+            if routed {
+                let ff = w.ffn(&format!("{p}.shared_experts"), &input("ffn", s)?)?;
+                Array::async_eval_all(&[&ff])?;
+                shared.push(ff);
+            } else {
+                s.eval().with_context(|| format!("batch layer {i}"))?;
+            }
+        }
+        if routed {
+            check()?;
+            let mixed =
+                prefill_routed(w, &p, routes, i).with_context(|| format!("batch route {i}"))?;
+            let mut start = 0;
+            for (s, ff) in streams.iter_mut().zip(shared) {
+                check()?;
+                let end = start + s.shape()[0];
+                let output = mixed.slice(0, start, end)?;
+                let normed =
+                    output.rms_norm(w.tensor(&format!("{p}.routed_expert_norm.weight"))?, 1e-5)?;
+                let y = w.project(&format!("{p}.routed_expert_up_proj"), &normed)?;
+                *s = write(s, "ffn", &ff.add(&y)?)?;
+                s.eval().with_context(|| format!("batch layer {i}"))?;
+                start = end;
+            }
+            ensure!(start == ids.len() as i32, "incomplete Nano block coverage");
+        }
     }
-    w.read(
-        &streams.slice(0, n - 1, n)?.reshape(&[3, 3072])?,
-        "wide_residual_readout.read_logit",
-        "norm.weight",
-    )
+    Ok(())
 }
 
 #[test]

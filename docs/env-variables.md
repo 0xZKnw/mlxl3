@@ -176,7 +176,7 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_MLX_HELPER` | `build.rs:10`, `native/src/hybrid_main.rs:19` |
 | `MLXL3_MLX_HELPER_SHA256` | `native/src/hybrid_main.rs:20` |
 | `MLXL3_MLX_ROOT` | `build.rs:142`, `native/src/array.rs:408` |
-| `MLXL3_MLX_VERSION` | `native/src/main.rs:8332`, `native/src/main.rs:8512`, `native/src/mtp_tune.rs:105`, `native/src/nemo_bridge.rs:40` (+1) |
+| `MLXL3_MLX_VERSION` | `native/src/main.rs:8332`, `native/src/main.rs:8512`, `native/src/mtp_tune.rs:105`, `native/src/nemo_bridge.rs:40` (+2) |
 | `MLXL3_MODELS_DIR` (set by the apps) | `native/src/hub.rs:731` |
 | `MLXL3_MOE_CHECKPOINT` | `native/src/ssd_moe/row_oracle.rs:19` |
 | `MLXL3_MOE_FIXTURES` | `native/src/ssd_moe/row_oracle.rs:17` |

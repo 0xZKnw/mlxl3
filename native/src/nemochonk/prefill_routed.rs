@@ -20,7 +20,14 @@ fn prefill_route_rows(
     Ok((ids, scores))
 }
 
-fn prefill_routed(w: &Weights, p: &str, shortcut: &Array, layer: usize) -> Result<Array> {
+// The shortcut depends only on the previous layer. Submit both branches before
+// building the attention graph and request the exact dtype read by nano_experts.
+struct PrefillRoute {
+    probabilities: Array,
+    latent: Array,
+}
+
+fn prepare_route(w: &Weights, p: &str, shortcut: &Array) -> Result<PrefillRoute> {
     let [rows @ 1..=128, width] = *shortcut.shape() else {
         anyhow::bail!("expected a prefill shortcut with 1..=128 rows at {p}");
     };
@@ -33,21 +40,52 @@ fn prefill_routed(w: &Weights, p: &str, shortcut: &Array, layer: usize) -> Resul
         probabilities.shape() == [rows, EXPERTS as i32],
         "invalid router score shape at {p}"
     );
-    let bias = w.tensor(&format!("{p}.router_biases"))?.to_f32()?;
-    let (ids, scores) = prefill_route_rows(rows as usize, &probabilities.to_f32()?, &bias)
-        .with_context(|| format!("prefill router at {p}"))?;
     let latent = w.project(&format!("{p}.routed_expert_down_proj"), shortcut)?;
     ensure!(
         latent.shape() == [rows, LATENT as i32] && latent.dtype() == Float32,
         "invalid routed expert input at {p}"
     );
-    let mixed = nano_experts(w, layer, &latent, &ids, &scores)?;
+    let latent = latent.astype(crate::array::Dtype::Float16)?;
+    Array::async_eval_all(&[&probabilities, &latent])?;
+    Ok(PrefillRoute {
+        probabilities,
+        latent,
+    })
+}
+
+fn prefill_routed(
+    w: &Weights,
+    p: &str,
+    prepared: Vec<PrefillRoute>,
+    layer: usize,
+) -> Result<Array> {
     ensure!(
-        mixed.shape() == [rows, LATENT as i32] && mixed.dtype() == Float32,
+        (1..=16).contains(&prepared.len()),
+        "invalid Nano block count"
+    );
+    let last = prepared.len() - 1;
+    let bias = w.tensor(&format!("{p}.router_biases"))?.to_f32()?;
+    let mut ids = Vec::new();
+    let mut scores = Vec::new();
+    let mut inputs = Vec::new();
+    for (index, route) in prepared.into_iter().enumerate() {
+        let n = route.probabilities.shape()[0] as usize;
+        let (selected, weights) = prefill_route_rows(n, &route.probabilities.to_f32()?, &bias)
+            .with_context(|| format!("prefill router at {p}"))?;
+        ensure!(
+            valid_nano_batch(n, selected.len(), weights.len()) && (index == last || n == 128),
+            "invalid Nano projection boundary"
+        );
+        ids.extend(selected);
+        scores.extend(weights);
+        inputs.extend(route.latent.to_f16_bits()?);
+    }
+    let mixed = nano_experts(w, layer, &inputs, &ids, &scores)?;
+    ensure!(
+        mixed.shape() == [(ids.len() / TOP) as i32, LATENT as i32] && mixed.dtype() == Float32,
         "invalid routed expert output at {p}"
     );
-    let normed = mixed.rms_norm(w.tensor(&format!("{p}.routed_expert_norm.weight"))?, 1e-5)?;
-    w.project(&format!("{p}.routed_expert_up_proj"), &normed)
+    Ok(mixed)
 }
 
 #[test]

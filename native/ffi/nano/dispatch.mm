@@ -21,14 +21,16 @@ struct Runner {
 }
 
 // The borrowed host slices remain valid until this function returns. One
-// synchronization per routed layer, no CPU transfer between W1 and W2.
+// checked read per selected expert per layer, including across 128-row
+// blocks. The GPU still uses a separate route plan for each original block.
 extern "C" int nano_batch(const char* shader, int fd, int layer, uint32_t rows,
+                         uint32_t bytes, const uint32_t* records,
                          const uint16_t* x, const uint32_t* ids, const float* scores, float* out) noexcept {
     @autoreleasepool {
         try {
-            if (!rows || rows>128 || !shader || fd<0 || !x || !ids || !scores || !out) return -1;
+            if (!rows || rows>2048 || !shader || fd<0 || !x || !ids || !scores || !out) return -1;
             static thread_local Runner run([NSString stringWithUTF8String:shader]);
-            nano::Layer bank(run.device,fd,layer,run.active);
+            nano::Layer bank(run.device,fd,bytes,records,run.active);
             // The checked spans of distinct experts do not overlap. Preserve
             // file offsets in one reusable device buffer across all layers.
             {
@@ -57,23 +59,39 @@ extern "C" int nano_batch(const char* shader, int fd, int layer, uint32_t rows,
                                 len-=uint32_t(count);
                             }
                         };
-                        copy(e.up,786432); copy(e.down,393216*e.k);
-                        copy(e.in1,1536); copy(e.out1,8192);
-                        copy(e.in2,8192); copy(e.out2,1536);
+                        // Merge only contiguous checked spans of this expert. Never
+                        // read across another expert, even on a reordered export.
+                        if (uint64_t(e.up) + 786432 == e.down) {
+                            copy(e.up, 786432 + 393216 * e.k);
+                        } else {
+                            copy(e.up, 786432); copy(e.down, 393216 * e.k);
+                        }
+                        if (uint64_t(e.in1) + 1536 == e.out1 &&
+                            uint64_t(e.out1) + 8192 == e.in2 &&
+                            uint64_t(e.in2) + 8192 == e.out2) {
+                            copy(e.in1, 2 * (1536 + 8192));
+                        } else {
+                            copy(e.in1, 1536); copy(e.out1, 8192);
+                            copy(e.in2, 8192); copy(e.out2, 1536);
+                        }
                     }
                 });
                 for (bool error:errors) if (error) return -1;
             }
-            memcpy(run.x.contents,x,rows*768*2);
-            memcpy(run.ids.contents,ids,rows*40);
-            memcpy(run.scores.contents,scores,rows*40);
-            auto cmd=[run.queue commandBuffer];
-            auto enc=[cmd computeCommandEncoder];
-            run.kernel.encode(enc,bank,run.scratch,run.x,run.ids,run.scores,run.y,rows);
-            [enc endEncoding]; [cmd commit]; [cmd waitUntilCompleted];
-            if (cmd.status!=MTLCommandBufferStatusCompleted)
-                throw std::runtime_error(cmd.error.localizedDescription.UTF8String ?: "Nano GPU command failed");
-            memcpy(out,run.y.contents,rows*768*4);
+            // Keep GPU scratch bounded and preserve partial-tile rounding.
+            for (uint32_t offset=0; offset<rows; offset+=128) {
+                uint32_t count=std::min(128u,rows-offset);
+                memcpy(run.x.contents,x+offset*768,count*768*2);
+                memcpy(run.ids.contents,ids+offset*10,count*40);
+                memcpy(run.scores.contents,scores+offset*10,count*40);
+                auto cmd=[run.queue commandBuffer];
+                auto enc=[cmd computeCommandEncoder];
+                run.kernel.encode(enc,bank,run.scratch,run.x,run.ids,run.scores,run.y,count);
+                [enc endEncoding]; [cmd commit]; [cmd waitUntilCompleted];
+                if (cmd.status!=MTLCommandBufferStatusCompleted)
+                    throw std::runtime_error(cmd.error.localizedDescription.UTF8String ?: "Nano GPU command failed");
+                memcpy(out+offset*768,run.y.contents,count*768*4);
+            }
             return 0;
         } catch (const std::exception& e) {
             fprintf(stderr,"Nano layer %d failed (%s)\n",layer,e.what());

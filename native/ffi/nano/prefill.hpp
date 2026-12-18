@@ -4,9 +4,11 @@
 #include <cstdint>
 #include <stdexcept>
 #include <algorithm>
-struct Expert { uint32_t up, down, in1, out1, in2, out2, k, pad; };
-static_assert(sizeof(Expert) == 32);
+#include <cstring>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "shard.hpp"
+static_assert(sizeof(Expert) == 8 * sizeof(uint32_t));
 
 namespace nano {
 using Buffer = id<MTLBuffer>;
@@ -18,9 +20,17 @@ inline Buffer allocate(id<MTLDevice> d, size_t bytes) {
 }
 struct Layer {
     Buffer table, weights;
-    Layer(id<MTLDevice> device, int fd, int layer, __strong Buffer& active) {
+    Layer(id<MTLDevice> device, int fd, uint32_t length, const uint32_t* records,
+          __strong Buffer& active) {
+        struct stat st {};
+        if (!records || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size != length)
+            throw std::runtime_error("Invalid Nano expert shard");
         table = allocate(device,512*sizeof(Expert));
-        auto length=readShard(fd,layer,(Expert*)table.contents);
+        std::memcpy(table.contents, records, 512 * sizeof(Expert));
+        auto experts = static_cast<const Expert*>(table.contents);
+        for (size_t i = 0; i < 512; ++i)
+            if (!validExpert(experts[i], length))
+                throw std::runtime_error("Invalid Nano expert span");
         if (!active || active.length<length) active=allocate(device,length);
         weights=active;
     }
