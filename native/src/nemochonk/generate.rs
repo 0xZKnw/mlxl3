@@ -1,5 +1,6 @@
 //! Short-context, single-sequence text path. The default prompt path uses
-//! the decode step. The optional block path keeps a scalar-shape suffix.
+//! the decode step. Numeric block sizes keep a scalar-shape suffix.
+//! Exact prefill finishes the whole prompt before the next decode step.
 use super::{experts::relu2, tekken::Tekken, *};
 use crate::{
     array::{self, Array, Dtype::Float32},
@@ -11,6 +12,7 @@ use std::{collections::HashMap, time::Instant};
 include!("embeddings.rs");
 include!("prefill_shard.rs");
 include!("prefill.rs");
+include!("prefill_exact.rs");
 include!("prefill_suffix.rs");
 include!("prefill_cache.rs");
 
@@ -18,6 +20,7 @@ struct Weights {
     checkpoint: Checkpoint,
     embeddings: NanoEmbeddings,
     nano_shards: Vec<std::cell::OnceCell<NanoShard>>,
+    exact_expert_layout: bool,
     projections: HashMap<String, Exl3Linear>,
     tensors: HashMap<String, Array>,
 }
@@ -50,9 +53,12 @@ impl Weights {
                 );
             }
         }
+        let exact_expert_layout = nano_expert_banks(&checkpoint.tensors);
         for name in checkpoint.tensors.keys() {
+            if name.contains(".experts.") {
+                continue;
+            }
             if name == NANO_EMBEDDINGS
-                || name.contains(".experts.")
                 || name.contains(".indexer.")
                 || [".trellis", ".suh", ".svh", ".mcg"]
                     .iter()
@@ -67,6 +73,7 @@ impl Weights {
         Ok(Self {
             checkpoint,
             embeddings,
+            exact_expert_layout,
             nano_shards: (0..PATTERN.len())
                 .map(|_| std::cell::OnceCell::new())
                 .collect(),
@@ -102,7 +109,7 @@ impl Weights {
         mix.rms_norm(self.tensor(norm)?, 1e-5)
     }
 
-    fn write(&self, streams: &Array, p: &str, y: &Array) -> Result<Array> {
+    fn writer_coefficients(&self, p: &str) -> Result<(Array, Array)> {
         let write = self
             .tensor(&format!("{p}_connection.writer.write_logit"))?
             .sigmoid()?
@@ -115,6 +122,11 @@ impl Weights {
             .scalar_mul(-0.1)?
             .scalar_add(1.)?
             .reshape(&[3, 1])?;
+        Ok((keep, write))
+    }
+
+    fn write(&self, streams: &Array, p: &str, y: &Array) -> Result<Array> {
+        let (keep, write) = self.writer_coefficients(p)?;
         streams.mul(&keep)?.add(&write.mul(y)?)
     }
 
@@ -433,17 +445,8 @@ impl TextModel {
         choose: impl FnMut(Vec<f32>) -> Result<usize>,
         emit: impl FnMut(&[u8]) -> Result<()>,
     ) -> Result<Value> {
-        let block = std::env::var("TRELLIS_NANO_BLOCK")
-            .unwrap_or_else(|_| "0".into())
-            .parse::<usize>()
-            .context("invalid TRELLIS_NANO_BLOCK")?;
-        ensure!(block <= 128, "TRELLIS_NANO_BLOCK must be in 0..=128");
-        // Even the short path builds a Metal library containing cooperative kernels.
-        let block = if block > 0 && array::supports_exl3_tensor_ops()? {
-            block
-        } else {
-            0
-        };
+        let setting = std::env::var("TRELLIS_NANO_BLOCK").unwrap_or_else(|_| "0".into());
+        let block = NanoPrefill::parse(&setting)?;
         self.decode_with_block(ids, max_tokens, cancelled, block, choose, emit)
     }
 
@@ -452,7 +455,7 @@ impl TextModel {
         ids: &[usize],
         max_tokens: usize,
         cancelled: &std::sync::atomic::AtomicBool,
-        size: usize,
+        mode: NanoPrefill,
         mut choose: impl FnMut(Vec<f32>) -> Result<usize>,
         mut emit: impl FnMut(&[u8]) -> Result<()>,
     ) -> Result<Value> {
@@ -469,8 +472,35 @@ impl TextModel {
         );
         let w = &self.weights;
         let loaded = Instant::now();
+        let requested_exact = mode == NanoPrefill::Exact;
+        let mode = match mode {
+            NanoPrefill::Exact
+                if ids.len() == 1
+                    || !w.exact_expert_layout
+                    || !w.exact_input_shapes()
+                    || !array::is_m5_gpu()?
+                    || !w.projections.iter().all(|(name, projection)| {
+                        name == "output"
+                            || name.contains(".indexer.")
+                            || projection.supports_nano_exact()
+                    })
+                    || !Exl3Linear::nano_hybrid_available()
+                    || !use_nano_gdp(true) =>
+            {
+                NanoPrefill::Blocks(0)
+            }
+            NanoPrefill::Blocks(n) if n > 0 && !array::supports_exl3_tensor_ops()? => {
+                NanoPrefill::Blocks(0)
+            }
+            m => m,
+        };
 
         let mut token = ids[0];
+        // Exact and sequential requests never consume the approximate block cache.
+        let size = match mode {
+            NanoPrefill::Blocks(n) => n,
+            NanoPrefill::Exact => 0,
+        };
         // A short scalar suffix keeps the readout close to single-token decode.
         let tail = if ids.len() < 32 { 4 } else { 8 };
         let batched = nano_prefix(ids.len(), size, tail);
@@ -495,7 +525,10 @@ impl TextModel {
         } else {
             None
         };
-        let mut prompt_output = if batched > 0 {
+        let mut prompt_output = if mode == NanoPrefill::Exact {
+            let _staging = NanoStaging;
+            Some(prefill_exact(w, &mut mixers, ids, &check)?)
+        } else if batched > 0 {
             // Held states at offset are already the snapshot when the user
             // appended less than one full block. Otherwise update each layer
             // at its last complete block before advancing to the remainder.
@@ -556,9 +589,17 @@ impl TextModel {
             check()?;
             slot.set(pending);
         }
-        Ok(json!({"prompt_tokens":ids.len(),"tokens":output.len(),
+        let mut stats = json!({"prompt_tokens":ids.len(),"tokens":output.len(),
         "first_token_s":first.map(|t|(t-loaded).as_secs_f64()),"decode_s":decode,
-        "decode_tok_s":rate,"ids":output,"eos":token==2}))
+        "decode_tok_s":rate,"ids":output,"eos":token==2});
+        if requested_exact {
+            stats["prefill_mode"] = json!(if mode == NanoPrefill::Exact {
+                "exact"
+            } else {
+                "sequential"
+            });
+        }
+        Ok(stats)
     }
 }
 

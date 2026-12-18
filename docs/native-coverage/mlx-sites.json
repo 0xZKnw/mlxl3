@@ -482,6 +482,9 @@
   "native/shaders/mul1_pairs.h": {
     "mlxl3_mul1_pairs": 1
   },
+  "native/shaders/nano_hybrid_mcg.metal": {
+    "mlxl3_decode_codeword": 2
+  },
   "native/shaders/quantize_tiles.metal": {
     "mlxl3_quantize_codeword": 4,
     "mlxl3_quantize_tiles": 1
@@ -901,10 +904,15 @@
   },
   "native/src/contracts.rs": {
     ".pow": 4,
-    "mlx": 58
+    "mlx": 59
   },
   "native/src/contracts/mia_hc.rs": {
     "mlx": 1
+  },
+  "native/src/contracts/nano_exact.rs": {
+    "array::from_fn": 1,
+    "shader ../../shaders/nano_h128.metal": 1,
+    "shader ../nemochonk/nano_exact.metal": 1
   },
   "native/src/convert_basis.rs": {
     ".sqrt": 5,
@@ -2622,6 +2630,45 @@
     "config MLXL3_LFM3_MODEL": 5,
     "config MLXL3_LFM3_REFERENCE": 1
   },
+  "native/src/linear/nano_exact.rs": {
+    ".add": 1,
+    ".astype": 6,
+    ".dtype": 7,
+    ".reshape": 5,
+    ".shape": 5,
+    ".slice": 1,
+    ".to_u32": 1,
+    ".try_clone": 1,
+    ".view": 1,
+    "Array::from_f32": 1,
+    "array::from_fn": 1,
+    "array::metal_kernel": 5,
+    "array::supports_exl3_tensor_ops": 1,
+    "shader ../../shaders/ar20_trellis.metal": 1,
+    "shader ../../shaders/nano_ffn.metal": 1,
+    "shader ../../shaders/nano_h128.metal": 2,
+    "shader ../../shaders/nano_hybrid_activation.metal": 1,
+    "shader ../../shaders/nano_hybrid_mcg.metal": 1,
+    "shader ../../shaders/nano_hybrid_mma.metal": 1,
+    "shader ../../shaders/nano_hybrid_probe.metal": 1,
+    "shader mlxl3_rs_nano_ffn": 1
+  },
+  "native/src/linear/nano_exact/tests.rs": {
+    ".add": 2,
+    ".astype": 5,
+    ".dtype": 4,
+    ".reshape": 2,
+    ".shape": 5,
+    ".slice": 4,
+    ".to_f16_bits": 2,
+    ".to_f32": 8,
+    "Array::concatenate": 1,
+    "Array::from_f16_bits": 2,
+    "Array::from_f32": 2,
+    "Array::zeros_dtype": 3,
+    "array::set_default_cache_limit": 1,
+    "array::supports_exl3_tensor_ops": 2
+  },
   "native/src/linear/packed.rs": {
     ".astype": 4,
     ".dtype": 3,
@@ -3102,6 +3149,10 @@
     "array::from_fn": 2,
     "mlx": 16
   },
+  "native/src/nemochonk/conv_plan.rs": {
+    "shader mlxl3_rs_nano_gdp": 3,
+    "shader mlxl3_rs_nano_gdp_exact": 2
+  },
   "native/src/nemochonk/dsa.rs": {
     ".dtype": 2,
     ".shape": 4,
@@ -3141,6 +3192,15 @@
     "Array::from_u16": 1,
     "Array::from_u32": 2,
     "array::Dtype": 3
+  },
+  "native/src/nemochonk/exact_expert_tests.rs": {
+    ".matmul": 1,
+    ".shape": 1,
+    ".to_f32": 1,
+    "Array::concatenate": 1,
+    "Array::from_f16_bits": 1,
+    "Array::from_f32": 1,
+    "shader nano_exact.metal": 1
   },
   "native/src/nemochonk/experts.rs": {
     ".astype": 6,
@@ -3201,6 +3261,7 @@
     "Array::from_f32": 3,
     "Array::zeros_dtype": 2,
     "array::Dtype": 1,
+    "array::is_m5_gpu": 1,
     "array::set_default_cache_limit": 1,
     "array::supports_exl3_tensor_ops": 1
   },
@@ -3217,7 +3278,8 @@
     "Array::eval_many": 1,
     "Array::from_f32": 1,
     "array::supports_exl3_tensor_ops": 1,
-    "shader nano.metal": 1
+    "shader nano.metal": 1,
+    "shader nano_exact.metal": 1
   },
   "native/src/nemochonk/prefill_cache.rs": {
     ".take": 4,
@@ -3225,6 +3287,104 @@
     ".try_clone": 2,
     "Array::try_clone": 1,
     "array::supports_exl3_tensor_ops": 1
+  },
+  "native/src/nemochonk/prefill_exact.rs": {
+    ".astype": 2,
+    ".async_eval": 1,
+    ".broadcast_to": 1,
+    ".eval": 1,
+    ".reshape": 5,
+    ".rms_norm": 1,
+    ".shape": 4,
+    ".sigmoid": 1,
+    ".slice": 2,
+    ".take": 1,
+    ".to_f16_bits": 1,
+    ".to_f32": 2,
+    ".transpose": 1,
+    "Array::async_eval_all": 1,
+    "Array::concatenate": 3,
+    "array::Dtype": 1
+  },
+  "native/src/nemochonk/prefill_exact_gdp.rs": {
+    ".astype": 1,
+    ".dtype": 3,
+    ".mul": 1,
+    ".reshape": 9,
+    ".shape": 9,
+    ".silu": 1,
+    ".slice": 2,
+    ".sum": 1,
+    ".take": 3,
+    ".transpose": 3,
+    "Array::concatenate": 2,
+    "Array::from_f32": 1,
+    "Array::from_i32": 2,
+    "Array::zeros_dtype": 2,
+    "array::Dtype": 1,
+    "array::metal_kernel": 1,
+    "shader mlxl3_rs_nano_conv_unit": 1
+  },
+  "native/src/nemochonk/prefill_exact_mqa.rs": {
+    ".add": 1,
+    ".astype": 1,
+    ".dtype": 2,
+    ".matmul": 5,
+    ".reshape": 4,
+    ".scalar_mul": 2,
+    ".shape": 6,
+    ".slice": 17,
+    ".softmax_precise": 2,
+    ".to_f32": 2,
+    ".transpose": 2,
+    "Array::concatenate": 2,
+    "Array::from_f32": 2,
+    "Array::zeros_dtype": 1,
+    "array::Dtype": 1
+  },
+  "native/src/nemochonk/prefill_exact_ops.rs": {
+    ".add": 1,
+    ".astype": 2,
+    ".broadcast_to": 1,
+    ".dtype": 3,
+    ".matmul": 4,
+    ".mul": 2,
+    ".negative": 1,
+    ".reshape": 4,
+    ".scalar_add": 1,
+    ".scalar_mul": 2,
+    ".shape": 12,
+    ".sigmoid": 2,
+    ".slice": 8,
+    ".to_bytes": 2,
+    ".transpose": 3,
+    "Array::concatenate": 1,
+    "Array::from_f32": 2,
+    "array::Dtype": 2,
+    "array::metal_kernel": 2,
+    "shader ../../shaders/flash_hc_gemv_rows.metal": 1,
+    "shader mlxl3_rs_nano_gemv_512": 1,
+    "shader mlxl3_rs_nano_write": 1
+  },
+  "native/src/nemochonk/prefill_exact_tests.rs": {
+    ".astype": 1,
+    ".broadcast_to": 1,
+    ".dtype": 3,
+    ".eval": 3,
+    ".reshape": 7,
+    ".scalar_mul": 1,
+    ".shape": 7,
+    ".slice": 13,
+    ".take": 5,
+    ".to_bytes": 2,
+    ".to_f32": 3,
+    "Array::concatenate": 4,
+    "Array::from_f32": 2,
+    "array::Dtype": 1,
+    "array::is_m5_gpu": 3,
+    "array::supports_exl3_tensor_ops": 1,
+    "array::with_metal_os_for_test": 1,
+    "config MLXL3_DISABLE_TENSOR_OPS": 1
   },
   "native/src/nemochonk/prefill_gdp.rs": {
     ".dtype": 3,
@@ -3240,8 +3400,7 @@
     "Array::zeros_dtype": 1,
     "array::metal_kernel": 1,
     "array::supports_exl3_tensor_ops": 1,
-    "config MLXL3_MLX_VERSION": 1,
-    "shader mlxl3_rs_nano_gdp": 1
+    "config MLXL3_MLX_VERSION": 1
   },
   "native/src/nemochonk/prefill_mixer.rs": {
     ".add": 3,
@@ -3252,22 +3411,22 @@
     ".minimum": 1,
     ".mul": 5,
     ".negative": 2,
-    ".reshape": 14,
+    ".reshape": 17,
     ".rms_norm_without_weight": 1,
     ".scalar_add": 1,
     ".scalar_mul": 1,
-    ".shape": 5,
+    ".shape": 6,
     ".sigmoid": 1,
     ".silu": 2,
     ".slice": 1,
     ".softmax_precise": 1,
     ".sum": 1,
-    ".take": 5,
-    ".transpose": 2,
+    ".take": 7,
+    ".transpose": 3,
     "Array::async_eval_all": 1,
     "Array::concatenate": 4,
     "Array::from_f32": 2,
-    "Array::from_i32": 2,
+    "Array::from_i32": 4,
     "Array::zeros_dtype": 2
   },
   "native/src/nemochonk/prefill_routed.rs": {
@@ -3297,11 +3456,38 @@
     "Array::from_f32": 1,
     "array::Dtype": 1
   },
+  "native/src/nemochonk/prefill_transition.rs": {
+    ".dtype": 5,
+    ".reshape": 1,
+    ".shape": 5,
+    ".sigmoid": 1,
+    ".transpose": 1,
+    "array::metal_kernel": 1,
+    "shader mlxl3_rs_nano_transition_{add}_{dual}": 1,
+    "shader transition.metal": 1
+  },
   "native/src/nemochonk/tekken.rs": {
     ".start": 1
   },
   "native/src/nemochonk/tests.rs": {
     ".sum": 1
+  },
+  "native/src/nemochonk/transition_tests.rs": {
+    ".add": 2,
+    ".astype": 1,
+    ".broadcast_to": 1,
+    ".matmul": 1,
+    ".mul": 2,
+    ".negative": 1,
+    ".reshape": 3,
+    ".rms_norm": 1,
+    ".scalar_add": 1,
+    ".scalar_mul": 2,
+    ".shape": 4,
+    ".sigmoid": 3,
+    ".try_clone": 1,
+    "Array::from_f32": 1,
+    "array::Dtype": 1
   },
   "native/src/openai.rs": {
     ".apply": 1,
@@ -4654,6 +4840,9 @@
   },
   "native/tests/contracts.rs": {
     "mlx": 3
+  },
+  "native/tests/nano_exact_fragments.metal": {
+    "mlxl3_decode_codeword": 1
   },
   "native/tests/prepared_metal.cpp": {
     "mlx": 3,

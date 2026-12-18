@@ -1,18 +1,65 @@
 use std::{fs, process::Command};
 
 #[cfg(all(feature = "mlx", feature = "chat"))]
-#[test]
-#[ignore = "physical Apple GPU and local Henk0o 2.045 bpw snapshot required"]
-fn desktop_bridge_recovers_and_streams_a_text_turn() -> anyhow::Result<()> {
-    use serde_json::{Value, json};
+fn run_device(
+    cmd: &mut Command,
+    dir: &std::path::Path,
+    mode: Option<&str>,
+) -> anyhow::Result<std::process::Output> {
     use std::{
         thread,
         time::{Duration, Instant},
     };
+    let output = dir.join("events");
+    let errors = dir.join("errors");
+    cmd.env_remove("TRELLIS_NANO_BLOCK")
+        .env_remove("MLXL3_MLX_ROOT")
+        .env("MLXL3_HOME", dir)
+        .stdout(fs::File::create(&output)?)
+        .stderr(fs::File::create(&errors)?);
+    if let Some(value) = mode {
+        cmd.env("TRELLIS_NANO_BLOCK", value);
+    }
+    let mut child = cmd.spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+            other => {
+                let _ = child.kill();
+                child.wait()?;
+                anyhow::bail!("Nano process timed out or failed: {other:?}");
+            }
+        }
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: fs::read(output)?,
+        stderr: fs::read(errors)?,
+    })
+}
+
+#[cfg(all(feature = "mlx", feature = "chat"))]
+#[test]
+#[ignore = "physical Apple GPU and local Henk0o 2.045 bpw snapshot required"]
+fn desktop_bridge_recovers_and_streams_a_text_turn() -> anyhow::Result<()> {
+    check_bridge(None)
+}
+
+#[cfg(all(feature = "mlx", feature = "chat"))]
+#[test]
+#[ignore = "physical Apple M5, MLX 0.32.2 and Henk0o Nano snapshot required"]
+fn exact_bridge_recovers_and_streams_a_text_turn() -> anyhow::Result<()> {
+    check_bridge(Some("exact"))
+}
+
+#[cfg(all(feature = "mlx", feature = "chat"))]
+fn check_bridge(mode: Option<&str>) -> anyhow::Result<()> {
+    use serde_json::{Value, json};
     let path = std::env::var("NEMO_TEST_SNAPSHOT")?;
     let dir = tempfile::tempdir()?;
     let input = dir.path().join("requests");
-    let output = dir.path().join("events");
     let requests = [
         json!({"type":"generate","request_id":"bad","messages":[{"role":"user","content":"describe","images":["x"]}]}),
         json!({"type":"generate","request_id":"ok","max_tokens":-1,"temperature":0.0,"messages":[{"role":"user","content":"Quelle est la capitale de la France ?"}]}),
@@ -26,28 +73,19 @@ fn desktop_bridge_recovers_and_streams_a_text_turn() -> anyhow::Result<()> {
             .collect::<Vec<_>>()
             .join("\n"),
     )?;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mlxl3-rs"))
-        .env("MLXL3_HOME", dir.path())
-        .args(["bridge", &path, "--context-length", "37"])
-        .stdin(fs::File::open(input)?)
-        .stdout(fs::File::create(&output)?)
-        .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(120);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                assert!(status.success());
-                break;
-            }
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
-            other => {
-                let _ = child.kill();
-                child.wait()?;
-                anyhow::bail!("bridge timed out or failed: {other:?}");
-            }
-        }
-    }
-    let events = fs::read_to_string(output)?
+    let out = run_device(
+        Command::new(env!("CARGO_BIN_EXE_mlxl3-rs"))
+            .args(["bridge", &path, "--context-length", "37"])
+            .stdin(fs::File::open(input)?),
+        dir.path(),
+        mode,
+    )?;
+    anyhow::ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let events = std::str::from_utf8(&out.stdout)?
         .lines()
         .map(serde_json::from_str::<Value>)
         .collect::<Result<Vec<_>, _>>()?;
@@ -66,6 +104,12 @@ fn desktop_bridge_recovers_and_streams_a_text_turn() -> anyhow::Result<()> {
     assert_eq!(done["request_id"], "ok");
     assert_eq!(done["assistant_context"], answer);
     assert_eq!(done["stats"]["prompt_tokens"], 13);
+    assert_eq!(
+        done["stats"]
+            .get("prefill_mode")
+            .map(|v| v.as_str().unwrap()),
+        mode
+    );
     assert!((1..=24).contains(&done["stats"]["generated_tokens"].as_u64().unwrap()));
     Ok(())
 }
@@ -74,13 +118,42 @@ fn desktop_bridge_recovers_and_streams_a_text_turn() -> anyhow::Result<()> {
 #[test]
 #[ignore = "physical Apple GPU and local Henk0o 2.045 bpw snapshot required"]
 fn nemo_answers_in_french() -> anyhow::Result<()> {
+    check_cli(None)
+}
+
+#[cfg(all(feature = "mlx", feature = "chat"))]
+#[test]
+#[ignore = "physical Apple M5, MLX 0.32.2 and Henk0o Nano snapshot required"]
+fn nemo_exact_answers_in_french() -> anyhow::Result<()> {
+    check_cli(Some("exact"))?;
+    let path = std::env::var_os("NEMO_TEST_SNAPSHOT").unwrap();
+    let dir = tempfile::tempdir()?;
+    let out = run_device(
+        Command::new(env!("CARGO_BIN_EXE_trellis"))
+            .arg("nemo")
+            .arg(path)
+            .args(["-p", "hello", "-n", "1"]),
+        dir.path(),
+        Some("exactx"),
+    )?;
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("invalid TRELLIS_NANO_BLOCK"));
+    Ok(())
+}
+
+#[cfg(all(feature = "mlx", feature = "chat"))]
+fn check_cli(mode: Option<&str>) -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
     let path = std::env::var_os("NEMO_TEST_SNAPSHOT")
         .ok_or_else(|| anyhow::anyhow!("set NEMO_TEST_SNAPSHOT to the local checkpoint"))?;
-    let out = Command::new(env!("CARGO_BIN_EXE_trellis"))
-        .arg("nemo")
-        .arg(path)
-        .args(["-p", "Quelle est la capitale de la France ?", "-n", "24"])
-        .output()?;
+    let out = run_device(
+        Command::new(env!("CARGO_BIN_EXE_trellis"))
+            .arg("nemo")
+            .arg(path)
+            .args(["-p", "Quelle est la capitale de la France ?", "-n", "24"]),
+        dir.path(),
+        mode,
+    )?;
     assert!(
         out.status.success(),
         "{}",
@@ -90,6 +163,7 @@ fn nemo_answers_in_french() -> anyhow::Result<()> {
     assert!(answer.contains("Paris"), "{answer}");
     let stats: serde_json::Value = serde_json::from_slice(&out.stderr)?;
     assert_eq!(stats["prompt_tokens"], 13);
+    assert_eq!(stats.get("prefill_mode").map(|v| v.as_str().unwrap()), mode);
     let ids = stats["ids"].as_array().unwrap();
     assert!(!ids.is_empty() && ids.len() <= 24);
     assert_eq!(stats["tokens"], ids.len());

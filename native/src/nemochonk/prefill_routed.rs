@@ -9,11 +9,54 @@ fn prefill_route_rows(
         (1..=128).contains(&rows) && probabilities.len() == rows * EXPERTS && bias.len() == EXPERTS,
         "invalid prefill router dimensions"
     );
-    let mut ids = Vec::with_capacity(rows * TOP);
-    let mut scores = Vec::with_capacity(rows * TOP);
-    for (i, row) in probabilities.as_chunks::<EXPERTS>().0.iter().enumerate() {
+    collect_nano_routes(probabilities, |row| route(row, bias))
+}
+
+fn exact_route_rows(
+    rows: usize,
+    probabilities: &[f32],
+    bias: &[f32],
+) -> Result<(Vec<u32>, Vec<f32>)> {
+    ensure!(
+        valid_nano_exact_rows(rows)
+            && probabilities.len() == rows * EXPERTS
+            && bias.len() == EXPERTS,
+        "invalid Nano router dimensions"
+    );
+    collect_nano_routes(probabilities, |row| {
+        // Keep only ten sorted keys while scanning the 512 experts once.
+        let mut ranked = [(f32::NEG_INFINITY, 0u32); TOP];
+        for (i, &score) in row.iter().enumerate() {
+            let key = score + bias[i];
+            ensure!(
+                (0.0..=1.0).contains(&score) && key.is_finite(),
+                "invalid router score"
+            );
+            nano_insert_route(&mut ranked, key, i as u32);
+        }
+        let ids = ranked.map(|x| x.1);
+        // Preserve the decoder's unbiased FP32 sum and division order.
+        let values = ids.map(|id| row[id as usize]);
+        let sum = values.iter().sum::<f32>();
+        ensure!(sum > 0., "zero routing mass");
+        Ok((ids, values.map(|v| v / sum * 3.16)))
+    })
+}
+
+fn collect_nano_routes(
+    probabilities: &[f32],
+    select: impl Fn(&[f32; EXPERTS]) -> Result<([u32; TOP], [f32; TOP])>,
+) -> Result<(Vec<u32>, Vec<f32>)> {
+    let (rows, rest) = probabilities.as_chunks::<EXPERTS>();
+    ensure!(
+        rest.is_empty() && valid_nano_exact_rows(rows.len()),
+        "invalid Nano router rows"
+    );
+    let mut ids = Vec::with_capacity(rows.len() * TOP);
+    let mut scores = Vec::with_capacity(rows.len() * TOP);
+    for (i, row) in rows.iter().enumerate() {
         let (selected, weights) =
-            route(row, bias).with_context(|| format!("routing prefill row {i}"))?;
+            select(row).with_context(|| format!("routing prefill row {i}"))?;
         ids.extend_from_slice(&selected);
         scores.extend_from_slice(&weights);
     }
@@ -107,5 +150,51 @@ fn prefill_router_preserves_row_order_and_validates_every_row() -> Result<()> {
     assert!(prefill_route_rows(1, &values[..EXPERTS], &bias[1..]).is_err());
     values[128 * EXPERTS - 1] = f32::NAN;
     assert!(prefill_route_rows(128, &values, &bias).is_err());
+    Ok(())
+}
+
+#[test]
+fn exact_router_keeps_scalar_ties_and_unbiased_weights() -> Result<()> {
+    let mut seed = 0x7d84_6f31u32;
+    let mut sample = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 27) as f32 / 32.
+    };
+    let mut bias = [-1.; EXPERTS];
+    let mut data = (0..128 * EXPERTS).map(|_| sample()).collect::<Vec<_>>();
+    // Make the last spot a tie between two opposite signed zeros.
+    bias[..TOP - 1].fill(0.);
+    bias[TOP - 1] = -0.;
+    bias[TOP] = 0.;
+    data[..TOP - 1].fill(1.);
+    data[TOP - 1] = -0.;
+    data[TOP] = 0.;
+    for biased in [false, true] {
+        if biased {
+            bias = [(); EXPERTS].map(|_| sample() - 0.5);
+        }
+        let (ids, weights) = exact_route_rows(128, &data, &bias)?;
+        assert_eq!((ids.len(), weights.len()), (128 * TOP, 128 * TOP));
+        for (i, row) in data.as_chunks::<EXPERTS>().0.iter().enumerate() {
+            let (expected, scores) = route(row, &bias)?;
+            let chunk = i * TOP..(i + 1) * TOP;
+            assert_eq!(ids[chunk.clone()], expected);
+            for (&a, b) in weights[chunk].iter().zip(scores) {
+                assert!(a.is_finite() && b.is_finite());
+                assert_eq!(a.to_bits(), b.to_bits());
+            }
+        }
+        if !biased {
+            assert_eq!(ids[TOP - 1], (TOP - 1) as u32);
+            assert_eq!(weights[TOP - 1].to_bits(), (-0.0f32).to_bits());
+        }
+    }
+    assert!(exact_route_rows(1, &[0.; EXPERTS], &bias).is_err());
+    assert!(exact_route_rows(128, &data, &bias[1..]).is_err());
+    bias[EXPERTS - 1] = f32::INFINITY;
+    assert!(exact_route_rows(128, &data, &bias).is_err());
+    bias[EXPERTS - 1] = 0.;
+    *data.last_mut().unwrap() = -0.5;
+    assert!(exact_route_rows(128, &data, &bias).is_err());
     Ok(())
 }

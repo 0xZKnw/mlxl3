@@ -254,7 +254,18 @@ def test_required_obligations_preserve_baseline_and_complete_partitions():
         ]
     )
     added = {
+        "contracts::nano_exact::exact_prefill_dense_storage",
+        "contracts::nano_exact::nano_ffn_bounds",
+        "contracts::nano_exact::exact_prefill_dense_layout",
+        "nemochonk::nano_exact_rows_fit",
+        "nemochonk::nano_first_row_identity",
+        "nemochonk::nano_mqa_ranges",
         "nemochonk::nano_buffers_fit",
+        "nemochonk::nano_bank_partition",
+        "nemochonk::nano_native_ranges",
+        "nemochonk::nano_conv_ranges",
+        "nemochonk::nano_exact_ops_fit",
+        "nemochonk::nano_stable_route_insertion",
         "nemochonk::nano_prefix_bounds",
         "nemochonk::nemo_bridge_budget",
         "nemochonk::nemo_causal_budget",

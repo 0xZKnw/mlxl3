@@ -150,11 +150,13 @@ fn turn(
     let used = ids.len() + count;
     let elapsed = started.elapsed().as_secs_f64();
     let first = result["first_token_s"].as_f64().unwrap_or(elapsed);
-    emit_event(
-        json!({"type":"complete","request_id":id,"assistant_context":answer,
+    let mut event = json!({"type":"complete","request_id":id,"assistant_context":answer,
         "stop_reason":if result["eos"]==true {"stop"}else{"length"},
         "context_full":used>=limit,"stats":{"prompt_tokens":ids.len(),"generated_tokens":count,
         "context_used":used,"context_limit":limit,"ttft_seconds":first,"elapsed_seconds":elapsed,
-        "decode_tps":result["decode_tok_s"],"prefill_tps":ids.len() as f64/first.max(1e-9)}}),
-    )
+        "decode_tps":result["decode_tok_s"],"prefill_tps":ids.len() as f64/first.max(1e-9)}});
+    if let Some(mode) = result.get("prefill_mode") {
+        event["stats"]["prefill_mode"] = mode.clone();
+    }
+    emit_event(event)
 }

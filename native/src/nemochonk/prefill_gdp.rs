@@ -24,6 +24,9 @@ const NANO_GDP_SOURCE: &str = r#"
             for (uint j = 0; j < count; ++j) s[j] *= decay[h];
         }
         // Three ordered writes, followed by one read.
+        #ifdef NANO_EXACT_GDP
+        #pragma clang loop unroll(full)
+        #endif
         for (uint pass = 0; pass < 4; ++pass) {
             uint slot = h * 3 + pass;
             float key[count];
@@ -63,10 +66,13 @@ fn gdp_block(
     v: &Array,
     beta: &Array,
     decay: &Array,
+    exact: bool,
 ) -> Result<(Array, Array)> {
-    let [t @ 1..=128, 24, 1, 128] = *q.shape() else {
+    let [t, 24, 1, 128] = *q.shape() else {
         anyhow::bail!("invalid Nano GDP query shape");
     };
+    let (name, header, grid) =
+        nano_gdp_launch(t, exact).context("invalid Nano GDP query length")?;
     ensure!(
         k.shape() == [t, 24, 3, 128]
             && v.shape() == [t, 24, 3, 64]
@@ -87,15 +93,15 @@ fn gdp_block(
         }
     };
     let outputs = array::metal_kernel(
-        "mlxl3_rs_nano_gdp",
+        name,
         &["incoming", "q", "k", "v", "beta", "decay"],
         &["outgoing", "y"],
-        "",
+        header,
         NANO_GDP_SOURCE,
         &[incoming, q, k, v, beta, decay],
         &[vec![24, 128, 64], vec![t, 24, 64]],
         &[Float32, Float32],
-        [32, 16, 24],
+        grid,
         [32, 1, 1],
     )?;
     let [state, y]: [Array; 2] = outputs
@@ -106,16 +112,18 @@ fn gdp_block(
 
 // MLX can select different matmul implementations depending on device and
 // runtime. Compare the full state and readout once before enabling this path.
-fn use_nano_gdp() -> bool {
-    static VERIFIED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *VERIFIED.get_or_init(|| {
+fn use_nano_gdp(exact: bool) -> bool {
+    // The compiled kernels differ. Check each variant before its first use.
+    use std::sync::OnceLock;
+    static VERIFIED: [OnceLock<bool>; 2] = [const { OnceLock::new() }; 2];
+    *VERIFIED[usize::from(exact)].get_or_init(|| {
         env!("MLXL3_MLX_VERSION") == "0.32.2"
             && array::supports_exl3_tensor_ops().unwrap_or(false)
-            && verify_nano_gdp(2, true).is_ok()
+            && verify_nano_gdp(2, true, exact).is_ok()
     })
 }
 
-fn verify_nano_gdp(t: i32, seeded: bool) -> Result<()> {
+fn verify_nano_gdp(t: i32, seeded: bool, exact: bool) -> Result<()> {
     let mut seed = 0x7d84_6f31u32;
     let mut sample = |shape: &[i32], scale: f32, offset: f32| {
         let n = shape.iter().product::<i32>();
@@ -137,10 +145,10 @@ fn verify_nano_gdp(t: i32, seeded: bool) -> Result<()> {
         .transpose()?;
     #[cfg(test)]
     {
-        assert!(gdp_block(Some(&q), &q, &k, &v, &beta, &decay).is_err());
-        assert!(gdp_block(None, &q, &k, &v, &decay, &beta).is_err());
+        assert!(gdp_block(Some(&q), &q, &k, &v, &beta, &decay, exact).is_err());
+        assert!(gdp_block(None, &q, &k, &v, &decay, &beta, exact).is_err());
     }
-    let (actual_state, actual_y) = gdp_block(state.as_ref(), &q, &k, &v, &beta, &decay)?;
+    let (actual_state, actual_y) = gdp_block(state.as_ref(), &q, &k, &v, &beta, &decay, exact)?;
     let mut outputs = Vec::new();
     for i in 0..t {
         let row = |a: &Array| a.slice(0, i, i + 1)?.reshape(&a.shape()[1..]);
@@ -180,10 +188,12 @@ fn verify_nano_gdp(t: i32, seeded: bool) -> Result<()> {
 #[test]
 #[ignore = "requires a physical Apple M5 GPU with MLX 0.32.2"]
 fn gdp_block_matches_ordered_updates() -> Result<()> {
-    for (t, seeded) in [(1, true), (2, false), (58, true), (128, false)] {
-        verify_nano_gdp(t, seeded)?;
+    for exact in [false, true] {
+        for (t, seeded) in [(1, true), (2, false), (58, true), (128, false)] {
+            verify_nano_gdp(t, seeded, exact)?;
+        }
+        assert!(use_nano_gdp(exact));
     }
-    assert!(use_nano_gdp());
     Ok(())
 }
 
@@ -208,6 +218,7 @@ impl Mixer {
             &stack(|r| &r.v)?,
             &stack(|r| &r.beta)?,
             &stack(|r| &r.decay)?,
+            false,
         )?;
         self.state = Some(state);
         inputs
@@ -236,7 +247,7 @@ fn suffix_gdp_matches_individual_rows_and_histories() -> Result<()> {
         Ok(())
     }
 
-    assert!(use_nano_gdp());
+    assert!(use_nano_gdp(false));
     let path = std::env::var_os("NEMO_TEST_SNAPSHOT").context("set NEMO_TEST_SNAPSHOT")?;
     let model = TextModel::load(checkpoint::inspect(Path::new(&path))?)?;
     let w = &model.weights;

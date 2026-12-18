@@ -116,6 +116,15 @@ jobs:
           xcrun -sdk macosx metal -c native/shaders/exl3.metal -DMLXL3_AR33_CODEWORD_TABLE=1 -o "$RUNNER_TEMP/exl3-codeword-table.air"
           xcrun -sdk macosx metal -c native/shaders/exl3.metal -DMLXL3_DEVICE_RESIDENT_ROUTE=1 -DMLXL3_AR20_TESTS=1 -DMLXL3_AR30_COOPERATIVE=0 -o "$RUNNER_TEMP/exl3-device-hot.air"
           xcrun -sdk macosx metal -c native/shaders/qwen_gdn.metal -o "$RUNNER_TEMP/qwen-gdn.air" -DHIDDEN=2048 -DKEY_HEADS=16 -DVALUE_HEADS=32 -DKEY_DIM=128 -DVALUE_DIM=128 -DKEYS=2048 -DCONV_DIMS=8192 -DCONV_LENGTH=4 -DCONV_HISTORY=3
+          xcrun -sdk macosx metal -c native/src/nemochonk/nano_exact.metal -o "$RUNNER_TEMP/nano-exact.air"
+          xcrun -sdk macosx metal -std=metal4.0 -DNANO_EXACT_MPP=1 -c native/src/nemochonk/nano_exact.metal -o "$RUNNER_TEMP/nano-exact-mpp.air"
+          for k in 4 5; do
+            for dual in 0 1; do
+              for extra in 0 1; do
+                xcrun -sdk macosx metal -std=metal4.0 -DNANO_TEST_K="$k" -DNANO_TEST_DUAL="$dual" -DNANO_TEST_ADD="$extra" -c native/tests/nano_exact_fragments.metal -o "$RUNNER_TEMP/nano-$k-$dual-$extra.air"
+              done
+            done
+          done
           xcrun -sdk macosx metal -c native/shaders/qwen_mtp_affine.metal -o "$RUNNER_TEMP/qwen-mtp-affine.air"
       # The quantizer CLI test drives the real binary with invalid requests (no GPU
       # allocation); it only exists in the direct-metal build.
@@ -142,10 +151,17 @@ jobs:
           build/ci/kernel-cache-key
           c++ -std=c++17 -Wall -Wextra -Werror -I native/ffi -fsyntax-only native/tests/kernel_cache_key_proof.cpp
           c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only native/tests/uninitialized_bank_proof.cpp
-      - name: Check Nano Metal block offsets without a GPU
+      - name: Check Nano Metal offsets and exact routing without a GPU
         run: |
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -I native/ffi native/tests/nano_offsets.cpp -o build/ci/nano-offsets
           build/ci/nano-offsets
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -I native/ffi native/tests/nano_exact_order.cpp -o build/ci/nano-exact-order
+          build/ci/nano-exact-order
+      - name: Compile the Nano M5 exactness guard without running Metal
+        if: matrix.os == 'macos-26'
+        run: >-
+          xcrun clang++ -std=c++17 -Wall -Wextra -Werror -fobjc-arc -fblocks -I native/ffi -fsyntax-only native/tests/nano_exact_guard.mm
+          native/tests/nano_exact_activation.mm
       - name: Check SSD ranges, actual I/O bytes and failure draining
         if: matrix.os == 'macos-26'
         run: |

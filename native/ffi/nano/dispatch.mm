@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "prefill.hpp"
+#include "exact.hpp"
+#include <type_traits>
+#include <optional>
 #include <cstdio>
 #include <array>
 #include <cerrno>
@@ -7,19 +9,24 @@
 
 namespace {
 // Do not pin a complete expert shard for the lifetime of a bridge thread.
-struct Staging { nano::Buffer weights; };
+struct Staging { nano::Buffer weights; nano::ExactScratch exact; };
 thread_local Staging staging;
+template<bool Exact>
 struct Runner {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
-    nano::Kernel kernel;
-    nano::Scratch scratch;
+    std::conditional_t<Exact,nano::ExactKernel,nano::Kernel> kernel;
+    std::optional<nano::Scratch> scratch;
     nano::Buffer x, ids, scores, y;
     Runner(NSString* shader)
         : device(MTLCreateSystemDefaultDevice()), queue([device newCommandQueue]),
-          kernel(device,shader), scratch(device,128), x(nano::allocate(device,2048*768*2)),
-          ids(nano::allocate(device,2048*40)),scores(nano::allocate(device,2048*40)),
-          y(nano::allocate(device,2048*768*4)) {}
+          kernel(device,shader), x(nano::allocate(device,2048*768*2)),
+          scores(nano::allocate(device,2048*40)), y(nano::allocate(device,2048*768*4)) {
+        if constexpr (!Exact) {
+            scratch.emplace(device,128);
+            ids=nano::allocate(device,2048*40);
+        }
+    }
 };
 }
 
@@ -27,19 +34,21 @@ struct Runner {
 extern "C" uint64_t nano_release_staging() noexcept {
     uint64_t bytes=staging.weights.length;
     staging.weights=nil;
+    staging.exact.clear();
     return bytes;
 }
 
 // The borrowed host slices remain valid until this function returns. One
 // checked read per selected expert per layer, including across 128-row
-// blocks. The GPU still uses a separate route plan for each original block.
-extern "C" int nano_batch(const char* shader, int fd, int layer, uint32_t rows,
+// blocks. The original path retains a separate plan per 128-row block.
+template<bool Exact>
+static int submit(const char* shader, int fd, int layer, uint32_t rows,
                          uint32_t bytes, const uint32_t* records,
                          const uint16_t* x, const uint32_t* ids, const float* scores, float* out) noexcept {
     @autoreleasepool {
         try {
             if (!rows || rows>2048 || !shader || fd<0 || !x || !ids || !scores || !out) return -1;
-            static thread_local Runner run([NSString stringWithUTF8String:shader]);
+            static thread_local Runner<Exact> run([NSString stringWithUTF8String:shader]);
             nano::Layer bank(run.device,fd,bytes,records,staging.weights);
             // The checked spans of distinct experts do not overlap. Preserve
             // file offsets in one reusable device buffer across all layers.
@@ -91,13 +100,18 @@ extern "C" int nano_batch(const char* shader, int fd, int layer, uint32_t rows,
             // Serial dispatches reuse the same scratch and indirect arguments.
             // Retain distinct I/O until the entire layer has completed.
             memcpy(run.x.contents,x,rows*768*2);
-            memcpy(run.ids.contents,ids,rows*40);
+            if constexpr (!Exact) memcpy(run.ids.contents,ids,rows*40);
             memcpy(run.scores.contents,scores,rows*40);
             auto cmd=[run.queue commandBuffer];
             auto enc=[cmd computeCommandEncoder];
-            for (uint32_t offset=0; offset<rows; offset+=128) {
-                uint32_t count=std::min(128u,rows-offset);
-                run.kernel.encode(enc,bank,run.scratch,run.x,run.ids,run.scores,run.y,count,offset);
+            if constexpr (Exact) {
+                staging.exact.prepare(run.device);
+                run.kernel.encode(enc,bank,staging.exact,run.x,ids,run.scores,run.y,rows);
+            } else {
+                for (uint32_t offset=0; offset<rows; offset+=128) {
+                    uint32_t count=std::min(128u,rows-offset);
+                    run.kernel.encode(enc,bank,*run.scratch,run.x,run.ids,run.scores,run.y,count,offset);
+                }
             }
             [enc endEncoding]; [cmd commit]; [cmd waitUntilCompleted];
             if (cmd.status!=MTLCommandBufferStatusCompleted)
@@ -112,4 +126,16 @@ extern "C" int nano_batch(const char* shader, int fd, int layer, uint32_t rows,
             return -1;
         }
     }
+}
+
+extern "C" int nano_batch(const char* shader, int fd, int layer, uint32_t rows,
+                         uint32_t bytes, const uint32_t* records,
+                         const uint16_t* x, const uint32_t* ids, const float* scores, float* out) noexcept {
+    return submit<false>(shader,fd,layer,rows,bytes,records,x,ids,scores,out);
+}
+
+extern "C" int nano_batch_exact(const char* shader, int fd, int layer, uint32_t rows,
+                         uint32_t bytes, const uint32_t* records,
+                         const uint16_t* x, const uint32_t* ids, const float* scores, float* out) noexcept {
+    return submit<true>(shader,fd,layer,rows,bytes,records,x,ids,scores,out);
 }

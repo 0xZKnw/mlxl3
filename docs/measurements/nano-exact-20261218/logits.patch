@@ -1,0 +1,27 @@
+diff --git a/native/src/nemochonk/generate.rs b/native/src/nemochonk/generate.rs
+index 54d4b45f..fe80daef 100644
+--- a/native/src/nemochonk/generate.rs
++++ b/native/src/nemochonk/generate.rs
+@@ -514,7 +514,8 @@ impl TextModel {
+             }
+             Some(prefill_suffix(w, &mut mixers, &ids[batched..], &check)?)
+         } else {
+-            for &next in &ids[1..] {
++            for (ix, &next) in ids[1..].iter().enumerate() {
++                if ix % 128 == 0 { eprintln!("position {ix}"); }
+                 check()?;
+                 step(w, &mut mixers, token)?.eval()?;
+                 token = next;
+@@ -535,6 +536,12 @@ impl TextModel {
+                 logits.len() == 262144 && logits.iter().all(|v| v.is_finite()),
+                 "invalid NemoChonk logits"
+             );
++            {
++                use sha2::{Sha256, Digest};
++                let mut h=Sha256::new();
++                for v in &logits {h.update(v.to_le_bytes());}
++                eprintln!("LOGITS {} {} {} {:x}",ids.len(),output.len(),logits.len(),h.finalize());
++            }
+             token = choose(logits)?;
+             check()?;
+             if token == 2 {

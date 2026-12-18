@@ -23,9 +23,129 @@ fn valid_nano_span(n: usize, ids: usize, scores: usize, elements: usize) -> bool
     (1..=2048).contains(&n) && ids == n * 10 && scores == ids && elements == n * 768
 }
 
+// A complete safetensors shard can be legal for scalar reads while its
+// byte layout cannot be passed to the native Metal loader. End offsets
+// are exclusive. The partition and multiplier checks still run on use.
+fn nano_native_span(base: u64, offsets: [u64; 2], marker: bool) -> bool {
+    let alignment = if marker { 4 } else { 8 };
+    (16..=8 + (8 << 20)).contains(&base)
+        && base.is_multiple_of(8)
+        && offsets[0] < offsets[1]
+        && offsets[0].is_multiple_of(alignment)
+        && offsets[1] <= u64::from(u32::MAX) - base
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn nano_native_ranges() {
+    let base: u64 = kani::any();
+    let offsets: [u64; 2] = kani::any();
+    let marker: bool = kani::any();
+    let selected = nano_native_span(base, offsets, marker);
+    let absolute = u128::from(base) + u128::from(offsets[0]);
+    let end = u128::from(base) + u128::from(offsets[1]);
+    let aligned = absolute % (if marker { 4 } else { 8 }) == 0;
+    assert_eq!(
+        selected,
+        base >= 16
+            && base <= 8388616
+            && base % 8 == 0
+            && absolute < end
+            && end <= u128::from(u32::MAX)
+            && aligned
+    );
+    if selected {
+        let start = base + offsets[0];
+        let stop = base + offsets[1];
+        assert!((start as u32) < (stop as u32));
+        assert_eq!(u64::from(start as u32), start);
+        assert_eq!(u64::from(stop as u32), stop);
+        kani::cover!(marker && start % 8 == 4);
+        kani::cover!(!marker && base == 8388616 && offsets[0] == 0 && stop == u64::from(u32::MAX));
+    }
+    kani::cover!(!selected && base == 16 && absolute == 20 && !marker && end == 1556);
+    kani::cover!(!selected && base == 8388624 && offsets[0] == 0 && offsets[1] == 4);
+    kani::cover!(!selected && base == 16 && offsets[1] == u64::MAX);
+}
+
+// NanoShard uses one pinned handle per routed layer. A new handle may
+// not be shared across layers. Existing handles must remain unchanged.
+fn accept_nano_bank(banks: &mut [Option<usize>], layer: usize, file: usize) -> bool {
+    match banks.get(layer) {
+        None => false,
+        Some(Some(old)) => *old == file,
+        Some(None) if banks.contains(&Some(file)) => false,
+        Some(None) => {
+            banks[layer] = Some(file);
+            true
+        }
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(74)]
+fn nano_bank_partition() {
+    // All layer slots, including the non-routed ones. No assumptions on
+    // uniqueness or validity of the supplied array, file, layer or witness.
+    let mut banks: [Option<usize>; PATTERN.len()] = kani::any();
+    let before = banks;
+    let layer: usize = kani::any();
+    let file: usize = kani::any();
+    let witness: usize = kani::any();
+    let ok = accept_nano_bank(&mut banks, layer, file);
+    let old = before.get(layer);
+    let first = before.iter().position(|v| *v == Some(file));
+    assert_eq!(
+        ok,
+        match old {
+            None => false,
+            Some(Some(v)) => *v == file,
+            Some(None) => first.is_none(),
+        }
+    );
+    if ok {
+        assert_eq!(banks[layer], Some(file));
+    }
+    if witness < banks.len() && (!ok || witness != layer) {
+        assert_eq!(before[witness], banks[witness]);
+    }
+    kani::cover!(ok && old == Some(&None) && layer == PATTERN.len() - 1);
+    kani::cover!(ok && old == Some(&Some(file)));
+    kani::cover!(!ok && old == Some(&None) && first.is_some());
+    kani::cover!(!ok && matches!(old, Some(Some(_))));
+    kani::cover!(!ok && layer == usize::MAX);
+}
+
+// Accepted I16 trellis shapes. W1 is always K2, W2 may be K1 or K2.
+fn nano_exact_trellis(up: bool, shape: &[usize]) -> bool {
+    if up {
+        shape == [48, 256, 32]
+    } else {
+        matches!(shape, [256, 48, 16 | 32])
+    }
+}
+
 #[cfg(kani)]
 #[kani::proof]
 fn nano_buffers_fit() {
+    let up: bool = kani::any();
+    let dimensions: [usize; 3] = kani::any();
+    let [a, b, c] = dimensions;
+    let valid = nano_exact_trellis(up, &dimensions);
+    assert_eq!(
+        valid,
+        (up && a == 48 && b == 256 && c == 32)
+            || (!up && a == 256 && b == 48 && (c == 16 || c == 32))
+    );
+    if valid {
+        let bytes = a * b * c * 2;
+        assert!(bytes == 786432 || (!up && bytes == 393216));
+        kani::cover!(up);
+        kani::cover!(!up && c == 16);
+        kani::cover!(!up && c == 32);
+    }
+    kani::cover!(!valid && c == usize::MAX);
     let n: usize = kani::any();
     let token: usize = kani::any();
     let row = nano_embedding_id(token);
@@ -189,3 +309,41 @@ fn nano_span_limits_host_inputs_and_keeps_each_gpu_batch_bounded() {
     assert!(!valid_nano_span(2049, 20490, 20490, 2049 * 768));
     assert!(!valid_nano_span(usize::MAX, 0, 0, 0));
 }
+
+fn valid_nano_exact_rows(rows: usize) -> bool {
+    (1..=2048).contains(&rows)
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn nano_exact_rows_fit() {
+    let n: usize = kani::any();
+    let valid = valid_nano_exact_rows(n);
+    assert_eq!(valid, n > 0 && n <= 2048);
+    if valid {
+        let t = n as i32;
+        assert!(t > 0 && t as usize == n);
+        assert!(valid_nano_span(n, n * TOP, n * TOP, n * LATENT));
+        assert!(n * EXPERTS <= 1_048_576);
+        assert!(t * 3 * 3072 <= 18_874_368);
+        assert!(t * 16 * 256 <= 8_388_608);
+        let row: usize = kani::any();
+        if row < n {
+            assert!(row + 3 < n + 3);
+            assert!((row + 1) * 24 * 3 * 128 <= 18_874_368);
+            assert!((row + 1) * TOP <= n * TOP);
+            assert!(row * EXPERTS + 511 < n * EXPERTS);
+        }
+        kani::cover!(n == 2048 && row == 2047);
+        kani::cover!(n == 1 && row == 0);
+    }
+    kani::cover!(!valid && n == usize::MAX);
+}
+
+include!("mqa_plan.rs");
+
+include!("conv_plan.rs");
+include!("ops_plan.rs");
+include!("route_plan.rs");
+
+include!("first_plan.rs");
