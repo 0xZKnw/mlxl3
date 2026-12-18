@@ -57,9 +57,21 @@ extern "C" int nano_batch(const char* shader, int fd, int layer, uint32_t rows,
                                 len-=uint32_t(count);
                             }
                         };
-                        copy(e.up,786432); copy(e.down,393216*e.k);
-                        copy(e.in1,1536); copy(e.out1,8192);
-                        copy(e.in2,8192); copy(e.out2,1536);
+                        // Merge only contiguous checked spans of this expert. Never
+                        // read across another expert, even on a reordered export.
+                        if (uint64_t(e.up) + 786432 == e.down) {
+                            copy(e.up, 786432 + 393216 * e.k);
+                        } else {
+                            copy(e.up, 786432); copy(e.down, 393216 * e.k);
+                        }
+                        if (uint64_t(e.in1) + 1536 == e.out1 &&
+                            uint64_t(e.out1) + 8192 == e.in2 &&
+                            uint64_t(e.in2) + 8192 == e.out2) {
+                            copy(e.in1, 2 * (1536 + 8192));
+                        } else {
+                            copy(e.in1, 1536); copy(e.out1, 8192);
+                            copy(e.in2, 8192); copy(e.out2, 1536);
+                        }
                     }
                 });
                 for (bool error:errors) if (error) return -1;

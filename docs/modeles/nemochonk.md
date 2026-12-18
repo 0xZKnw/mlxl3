@@ -34,7 +34,20 @@ le chemin séquentiel. Le lecteur par blocs attend un fichier par couche
 contenant exclusivement ses 512 paires d’experts, W1 en K2 et W2 en K1 ou K2.
 Pour les autres organisations de fichiers, laisser la variable à 0.
 Les arrondis peuvent modifier le routage et les réponses.
-Voir le [protocole, les mesures et les limites](../measurements/nemochonk-prefill-m5-20261217/README.md).
+Le [premier essai par blocs](../measurements/nemochonk-prefill-m5-20261217/README.md)
+documente la comparaison au chemin séquentiel.
+
+Avec un bloc de 128, le pont de chat peut reprendre le dernier préfixe
+commun constitué de blocs complets. Il vérifie les identifiants de tous
+les jetons du préfixe avant de le réutiliser. Un seul état est conservé
+en mémoire par modèle chargé. Fermer le pont libère cet état. La commande
+`nemo` reste indépendante d’une requête à la suivante.
+
+Le moteur regroupe les lectures contiguës, garde un ordre stable des
+routes et traite le suffixe couche par couche. Sur M5 avec MLX 0.32.2,
+il vérifie au premier usage que le noyau GDP reproduit la récurrence
+sur un exemple déterministe. En cas d’écart, il garde la récurrence MLX.
+Voir les [contrôles et mesures sur trois tours](../measurements/nemochonk-prefill-m5-20261218/README.md).
 
 ## Prototype SSD MUL1 antérieur
 

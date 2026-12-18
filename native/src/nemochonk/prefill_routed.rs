@@ -20,7 +20,14 @@ fn prefill_route_rows(
     Ok((ids, scores))
 }
 
-fn prefill_routed(w: &Weights, p: &str, shortcut: &Array, layer: usize) -> Result<Array> {
+// The shortcut depends only on the previous layer. Submit both branches before
+// building the attention graph and request the exact dtype read by nano_experts.
+struct PrefillRoute {
+    probabilities: Array,
+    latent: Array,
+}
+
+fn prepare_route(w: &Weights, p: &str, shortcut: &Array) -> Result<PrefillRoute> {
     let [rows @ 1..=128, width] = *shortcut.shape() else {
         anyhow::bail!("expected a prefill shortcut with 1..=128 rows at {p}");
     };
@@ -33,14 +40,28 @@ fn prefill_routed(w: &Weights, p: &str, shortcut: &Array, layer: usize) -> Resul
         probabilities.shape() == [rows, EXPERTS as i32],
         "invalid router score shape at {p}"
     );
-    let bias = w.tensor(&format!("{p}.router_biases"))?.to_f32()?;
-    let (ids, scores) = prefill_route_rows(rows as usize, &probabilities.to_f32()?, &bias)
-        .with_context(|| format!("prefill router at {p}"))?;
     let latent = w.project(&format!("{p}.routed_expert_down_proj"), shortcut)?;
     ensure!(
         latent.shape() == [rows, LATENT as i32] && latent.dtype() == Float32,
         "invalid routed expert input at {p}"
     );
+    let latent = latent.astype(crate::array::Dtype::Float16)?;
+    Array::async_eval_all(&[&probabilities, &latent])?;
+    Ok(PrefillRoute {
+        probabilities,
+        latent,
+    })
+}
+
+fn prefill_routed(w: &Weights, p: &str, prepared: PrefillRoute, layer: usize) -> Result<Array> {
+    let PrefillRoute {
+        probabilities,
+        latent,
+    } = prepared;
+    let rows = probabilities.shape()[0];
+    let bias = w.tensor(&format!("{p}.router_biases"))?.to_f32()?;
+    let (ids, scores) = prefill_route_rows(rows as usize, &probabilities.to_f32()?, &bias)
+        .with_context(|| format!("prefill router at {p}"))?;
     let mixed = nano_experts(w, layer, &latent, &ids, &scores)?;
     ensure!(
         mixed.shape() == [rows, LATENT as i32] && mixed.dtype() == Float32,

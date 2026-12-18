@@ -29,6 +29,15 @@ fn nano_prefix(n: usize, block: usize, tail: usize) -> usize {
     if partial < 4 { count - partial } else { count }
 }
 
+// A shorter final block can change the projection shapes on the next turn.
+fn nano_checkpoint_end(prefix: usize, block: usize) -> usize {
+    if block == 128 {
+        prefix - prefix % 128
+    } else {
+        0
+    }
+}
+
 #[cfg(kani)]
 #[kani::proof]
 fn nano_prefix_bounds() {
@@ -39,6 +48,15 @@ fn nano_prefix_bounds() {
     let p = nano_prefix(n, block, tail);
     assert!(p < n);
     assert!(p + 1 <= n);
+    let boundary = nano_checkpoint_end(p, block);
+    assert!(boundary <= p && boundary % 128 == 0);
+    assert!(block == 128 || boundary == 0);
+    assert!(block != 128 || p - boundary < 128);
+    if p > 0 && (tail == 4 || tail == 8) {
+        assert!(n - p <= 11);
+    }
+    kani::cover!(boundary == 128 && p > boundary);
+    kani::cover!(boundary == 0 && p > 0);
     assert!(p == 0 || (block > 0 && p + tail <= n && p + tail + 3 >= n));
     kani::cover!(n == 1 && p == 0);
     kani::cover!(block == 128 && p == 128 && n == 134);
@@ -51,6 +69,16 @@ fn nano_prefix_preserves_the_suffix_and_absorbs_small_remainders() {
             let tail = if n < 32 { 4 } else { 8 };
             let prefix = nano_prefix(n, block, tail);
             assert!(prefix < n);
+            let boundary = nano_checkpoint_end(prefix, block);
+            assert!(boundary <= prefix && boundary.is_multiple_of(128));
+            assert!(if block == 128 {
+                prefix - boundary < 128
+            } else {
+                boundary == 0
+            });
+            if prefix > 0 {
+                assert!((1..=11).contains(&(n - prefix)));
+            }
             if block == 0 || n <= tail {
                 assert_eq!(prefix, 0);
             } else {

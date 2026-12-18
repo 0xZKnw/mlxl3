@@ -39,7 +39,7 @@ fn nano_experts(
         .context("missing Nano shard")?
         .source()?;
     const MSL: &str = concat!(include_str!("nano.metal"), "\0");
-    let x = latent.astype(crate::array::Dtype::Float16)?.to_f16_bits()?;
+    let x = latent.to_f16_bits()?;
     ensure!(
         x.len() == n * 768 && x.iter().all(|v| v & 0x7c00 != 0x7c00),
         "invalid expert input {layer}"
@@ -106,6 +106,18 @@ fn prefill_chunk(
             let ff = w.ffn(&format!("{p}.ffn.ffn"), &input("ffn", &streams)?)?;
             streams = write(&streams, "ffn", &ff)?;
         } else {
+            let prepared = if PATTERN.as_bytes().get(i + 1) == Some(&b'E') {
+                let shortcut = w
+                    .read(
+                        &streams,
+                        &format!("{p}.shortcut_moe_reader.read_logit"),
+                        &format!("{p}.shortcut_moe_pre_norm.weight"),
+                    )?
+                    .reshape(&[n, 3072])?;
+                Some(prepare_route(w, &p, &shortcut)?)
+            } else {
+                None
+            };
             let x = input("attention", &streams)?;
             let name = format!("{p}.attention");
             let attn = if symbol == b'M' {
@@ -114,16 +126,11 @@ fn prefill_chunk(
                 mixers[i].prefill_mqa(w, &name, &x)?
             };
             let updated = write(&streams, "attention", &attn)?;
-            streams = if PATTERN.as_bytes().get(i + 1) == Some(&b'E') {
-                let shortcut = w
-                    .read(
-                        &streams,
-                        &format!("{p}.shortcut_moe_reader.read_logit"),
-                        &format!("{p}.shortcut_moe_pre_norm.weight"),
-                    )?
-                    .reshape(&[n, 3072])?;
+            streams = if let Some(prepared) = prepared {
                 let shared = w.ffn(&format!("{p}.shared_experts"), &input("ffn", &updated)?)?;
-                let routed = prefill_routed(w, &p, &shortcut, i)
+                // Run the independent shared branch during expert I/O.
+                Array::async_eval_all(&[&shared])?;
+                let routed = prefill_routed(w, &p, prepared, i)
                     .with_context(|| format!("batch route {i}"))?;
                 write(&updated, "ffn", &shared.add(&routed)?)?
             } else {

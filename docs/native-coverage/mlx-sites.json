@@ -3160,7 +3160,7 @@
     ".add": 5,
     ".astype": 4,
     ".broadcast_to": 1,
-    ".eval": 6,
+    ".eval": 7,
     ".exp": 4,
     ".log": 1,
     ".matmul": 8,
@@ -3182,7 +3182,7 @@
     ".sqrt": 2,
     ".sub": 1,
     ".sum": 2,
-    ".take": 3,
+    ".take": 4,
     ".to_f32": 6,
     ".transpose": 4,
     "Array::concatenate": 4,
@@ -3194,7 +3194,7 @@
   },
   "native/src/nemochonk/prefill.rs": {
     ".add": 1,
-    ".astype": 2,
+    ".astype": 1,
     ".broadcast_to": 1,
     ".eval": 1,
     ".reshape": 5,
@@ -3203,11 +3203,35 @@
     ".sqrt": 1,
     ".take": 1,
     ".to_f16_bits": 1,
+    "Array::async_eval_all": 1,
     "Array::from_f32": 1,
     "Array::from_u32": 1,
-    "array::Dtype": 1,
     "array::supports_exl3_tensor_ops": 1,
     "shader nano.metal": 1
+  },
+  "native/src/nemochonk/prefill_cache.rs": {
+    ".take": 3,
+    ".transpose": 1,
+    ".try_clone": 2,
+    "Array::try_clone": 1,
+    "array::supports_exl3_tensor_ops": 1
+  },
+  "native/src/nemochonk/prefill_gdp.rs": {
+    ".dtype": 3,
+    ".mul": 1,
+    ".reshape": 2,
+    ".shape": 9,
+    ".slice": 1,
+    ".take": 1,
+    ".to_f32": 2,
+    ".transpose": 1,
+    "Array::concatenate": 1,
+    "Array::from_f32": 2,
+    "Array::zeros_dtype": 1,
+    "array::metal_kernel": 1,
+    "array::supports_exl3_tensor_ops": 1,
+    "config MLXL3_MLX_VERSION": 1,
+    "shader mlxl3_rs_nano_gdp": 1
   },
   "native/src/nemochonk/prefill_mixer.rs": {
     ".add": 3,
@@ -3237,11 +3261,28 @@
     "Array::zeros_dtype": 2
   },
   "native/src/nemochonk/prefill_routed.rs": {
+    ".astype": 1,
     ".dtype": 3,
     ".rms_norm": 1,
-    ".shape": 4,
+    ".shape": 5,
     ".sigmoid": 1,
-    ".to_f32": 2
+    ".to_f32": 2,
+    "Array::async_eval_all": 1,
+    "array::Dtype": 1
+  },
+  "native/src/nemochonk/prefill_suffix.rs": {
+    ".add": 1,
+    ".astype": 1,
+    ".broadcast_to": 1,
+    ".matmul": 1,
+    ".rms_norm": 1,
+    ".sigmoid": 1,
+    ".slice": 1,
+    ".to_f32": 2,
+    "Array::async_eval_all": 2,
+    "Array::concatenate": 1,
+    "Array::eval_many": 1,
+    "Array::from_f32": 1
   },
   "native/src/nemochonk/tekken.rs": {
     ".start": 1

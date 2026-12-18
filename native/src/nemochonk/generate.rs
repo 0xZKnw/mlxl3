@@ -1,5 +1,5 @@
-//! Short-context, single-sequence text path. Every prompt token uses the same
-//! recurrent step as decode. Only routed weights are fetched on demand.
+//! Short-context, single-sequence text path. The default prompt path uses
+//! the decode step. The optional block path keeps a scalar-shape suffix.
 use super::{experts::relu2, tekken::Tekken, *};
 use crate::{
     array::{self, Array, Dtype::Float32},
@@ -9,6 +9,8 @@ use crate::{
 use std::{collections::HashMap, time::Instant};
 
 include!("prefill.rs");
+include!("prefill_suffix.rs");
+include!("prefill_cache.rs");
 
 struct Weights {
     checkpoint: Checkpoint,
@@ -157,7 +159,7 @@ struct Mixer {
     kv: Option<(Array, Array)>,
 }
 
-fn conv(history: &mut Option<Array>, x: &Array, weight: &Array) -> Result<Array> {
+fn conv(history: &mut Option<Array>, x: &Array, weight: &Array, defer: bool) -> Result<Array> {
     let channels = x.shape()[1];
     let old = match history.take() {
         Some(old) => old,
@@ -165,7 +167,9 @@ fn conv(history: &mut Option<Array>, x: &Array, weight: &Array) -> Result<Array>
     };
     let window = Array::concatenate(&[&old, x], 0)?;
     let next = window.slice(0, 1, 4)?;
-    next.eval()?;
+    if !defer {
+        next.eval()?;
+    }
     *history = Some(next);
     window
         .mul(&weight.transpose(&[1, 0])?)?
@@ -199,13 +203,14 @@ fn delta(
 }
 
 impl Mixer {
-    fn gdp(&mut self, w: &Weights, p: &str, x: &Array) -> Result<Array> {
+    fn gdp(&mut self, w: &Weights, p: &str, x: &Array, defer: bool) -> Result<Array> {
         let mut filtered = |i: usize, name: &str| {
             let a = w.project(&format!("{p}.w{name}"), x)?;
             conv(
                 &mut self.history[i],
                 &a,
                 w.tensor(&format!("{p}.{name}_conv1d.weight"))?,
+                defer,
             )
         };
         let q = unit(&filtered(0, "q")?.reshape(&[24, 1, 128])?)?;
@@ -233,7 +238,9 @@ impl Mixer {
             None => Array::zeros_dtype(&[24, 128, 64], Float32)?,
         };
         let (state, y) = delta(state, &q, &k, &v, &beta)?;
-        state.eval()?;
+        if !defer {
+            state.eval()?;
+        }
         self.state = Some(state);
         let gate = w.project(&format!("{p}.wo_gate"), x)?.silu()?;
         let gated = y
@@ -289,7 +296,7 @@ fn step(w: &Weights, mixers: &mut [Mixer], token: usize) -> Result<Array> {
             let x = input("attention", &streams)?;
             let attn = format!("{p}.attention");
             let y = if symbol == b'M' {
-                mixers[i].gdp(w, &attn, &x)?
+                mixers[i].gdp(w, &attn, &x, false)?
             } else {
                 mixers[i].mqa(w, &attn, &x)?
             };
@@ -355,6 +362,7 @@ pub fn generate(
 pub struct TextModel {
     tokenizer: Tekken,
     weights: Weights,
+    prefix: Option<std::cell::Cell<Option<NanoPrefix>>>,
 }
 
 impl TextModel {
@@ -373,7 +381,15 @@ impl TextModel {
         Ok(Self {
             tokenizer,
             weights: Weights::load(checkpoint)?,
+            prefix: None,
         })
+    }
+
+    /// Allow a single local Desktop session to resume its last full input
+    /// blocks. The CLI and standalone model users stay stateless by default.
+    pub fn with_prefix_reuse(mut self) -> Self {
+        self.prefix = Some(std::cell::Cell::new(None));
+        self
     }
 
     pub fn conversation(&self, messages: &[Value]) -> Result<Vec<usize>> {
@@ -424,29 +440,59 @@ impl TextModel {
         );
         let w = &self.weights;
         let loaded = Instant::now();
-        let mut mixers: Vec<_> = (0..PATTERN.len()).map(|_| Mixer::default()).collect();
+
         let mut token = ids[0];
         // A short scalar suffix keeps the readout close to single-token decode.
         let tail = if ids.len() < 32 { 4 } else { 8 };
         let batched = nano_prefix(ids.len(), size, tail);
-        if batched > 0 {
-            for chunk in ids[..batched].chunks(size) {
+        // A failed or cancelled turn must never publish partially updated state.
+        let boundary = if self.prefix.is_some() {
+            nano_checkpoint_end(batched, size)
+        } else {
+            0
+        };
+        let saved = self
+            .prefix
+            .as_ref()
+            .and_then(std::cell::Cell::take)
+            .filter(|entry| entry.matches(&ids[..boundary]));
+        let (mut offset, mut mixers) = match saved {
+            Some(entry) => (entry.ids.len(), entry.mixers),
+            None => (0, (0..PATTERN.len()).map(|_| Mixer::default()).collect()),
+        };
+        let mut pending = None;
+        let mut prompt_output = if batched > 0 {
+            if boundary > 0 {
+                for chunk in ids[offset..boundary].as_chunks::<128>().0 {
+                    check()?;
+                    prefill_chunk(w, &mut mixers, chunk, &check)?.eval()?;
+                }
+                check()?;
+                pending = Some(NanoPrefix::capture(&ids[..boundary], &mixers)?);
+                offset = boundary;
+            }
+            for chunk in ids[offset..batched].chunks(size) {
                 check()?;
                 prefill_chunk(w, &mut mixers, chunk, &check)?.eval()?;
             }
-            token = ids[batched];
-        }
-        for &next in &ids[batched + 1..] {
-            check()?;
-            step(w, &mut mixers, token)?.eval()?;
-            token = next;
-        }
+            Some(prefill_suffix(w, &mut mixers, &ids[batched..], &check)?)
+        } else {
+            for &next in &ids[1..] {
+                check()?;
+                step(w, &mut mixers, token)?.eval()?;
+                token = next;
+            }
+            None
+        };
         let mut output = Vec::new();
         let mut first = None;
         let mut last = None;
         for _ in 0..max_tokens {
             check()?;
-            let hidden = step(w, &mut mixers, token)?;
+            let hidden = match prompt_output.take() {
+                Some(first) => first,
+                None => step(w, &mut mixers, token)?,
+            };
             let logits = w.project("output", &hidden)?.to_f32()?;
             ensure!(
                 logits.len() == 262144 && logits.iter().all(|v| v.is_finite()),
@@ -469,6 +515,10 @@ impl TextModel {
         let rate = decode
             .filter(|&s| s > 0. && output.len() > 1)
             .map(|s| (output.len() - 1) as f64 / s);
+        if let Some(slot) = &self.prefix {
+            check()?;
+            slot.set(pending);
+        }
         Ok(json!({"prompt_tokens":ids.len(),"tokens":output.len(),
         "first_token_s":first.map(|t|(t-loaded).as_secs_f64()),"decode_s":decode,
         "decode_tok_s":rate,"ids":output,"eos":token==2}))
@@ -504,7 +554,7 @@ fn ordered_updates_and_causal_conv() -> Result<()> {
     let mut history = None;
     let kernel = a(&[0., 0., 1., -1.], &[1, 4])?;
     for (x, expected) in [(1., -1f32), (3., -2.), (2., 1.)] {
-        let y = conv(&mut history, &a(&[x], &[1, 1])?, &kernel)?.to_f32()?;
+        let y = conv(&mut history, &a(&[x], &[1, 1])?, &kernel, false)?.to_f32()?;
         assert_eq!(y.len(), 1);
         assert!((y[0] - expected / (1. + (-expected).exp())).abs() < 1e-5);
     }

@@ -10,7 +10,7 @@ impl Mixer {
     fn prefill_gdp(&mut self, w: &Weights, p: &str, x: &Array) -> Result<Array> {
         let t = Self::block_rows(x)?;
         if t == 1 {
-            return self.gdp(w, p, x);
+            return self.gdp(w, p, x, false);
         }
 
         // Gather each causal four-tap window in the scalar convolution's order.
@@ -54,19 +54,24 @@ impl Mixer {
             .exp()?
             .reshape(&[t, 24, 1, 1])?;
 
-        // Reuse the original FP32 recurrence. Its states stay on the device.
-        let mut outputs = Vec::with_capacity(t as usize);
-        for i in 0..t {
-            let row = |a: &Array| a.slice(0, i, i + 1)?.reshape(&a.shape()[1..]);
-            let state = match self.state.take() {
-                Some(s) => s.mul(&row(&decay)?)?,
-                None => Array::zeros_dtype(&[24, 128, 64], Float32)?,
-            };
-            let (next, y) = delta(state, &row(&q)?, &row(&k)?, &row(&v)?, &row(&beta)?)?;
+        let y = if use_nano_gdp() {
+            let (next, y) = gdp_block(self.state.as_ref(), &q, &k, &v, &beta, &decay)?;
             self.state = Some(next);
-            outputs.push(y);
-        }
-        let y = Array::concatenate(&outputs.iter().collect::<Vec<_>>(), 0)?;
+            y
+        } else {
+            let mut outputs = Vec::with_capacity(t as usize);
+            for i in 0..t {
+                let row = |a: &Array| a.slice(0, i, i + 1)?.reshape(&a.shape()[1..]);
+                let state = match self.state.take() {
+                    Some(s) => s.mul(&row(&decay)?)?,
+                    None => Array::zeros_dtype(&[24, 128, 64], Float32)?,
+                };
+                let (next, y) = delta(state, &row(&q)?, &row(&k)?, &row(&v)?, &row(&beta)?)?;
+                self.state = Some(next);
+                outputs.push(y);
+            }
+            Array::concatenate(&outputs.iter().collect::<Vec<_>>(), 0)?
+        };
         let gate = w.project(&format!("{p}.wo_gate"), x)?.silu()?;
         let gated = y
             .reshape(&[t, 1536])?
@@ -114,3 +119,5 @@ impl Mixer {
         w.project(&format!("{p}.wo"), &y)
     }
 }
+
+include!("prefill_gdp.rs");

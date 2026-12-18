@@ -41,7 +41,6 @@ kernel void nano_plan(device const uint* ids [[buffer(3)]],
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     offset += prefix[sg];
-    atomic_store_explicit(&heads[i], offset.x, memory_order_relaxed);
     for (uint b = 0; b < blocks; ++b) {
         uint local = b * width, count = min(width, rows-local);
         uint target = 1 + offset.y + b;
@@ -58,8 +57,13 @@ kernel void nano_plan(device const uint* ids [[buffer(3)]],
         groups[1+i]=uint4(i<2 ? 128 : 64,n,1,0);
         groups[5+i]=uint4(i<2 ? 24 : 12,n,1,0);
     }
-    for (uint r = i; r < p.routes; r += 512)
-        inverse[r] = atomic_fetch_add_explicit(&heads[min(ids[r],511u)], 1u, memory_order_relaxed);
+    // Give each expert its rows in input order. With more than 32 routes the
+    // tail can use a different kernel, so atomic arrival order changes logits.
+    // Each thread writes only its expert's slots. There are at most 1280 routes.
+    uint assigned = 0;
+    for (uint r = 0; assigned < rows && r < p.routes; ++r) {
+        if (min(ids[r], 511u) == i) inverse[r] = offset.x + assigned++;
+    }
 }
 
 inline float4 h128(float4 x, uint lane) {

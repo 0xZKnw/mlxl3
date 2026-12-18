@@ -1,5 +1,5 @@
-//! Text-only Desktop bridge. The model stays loaded, while each turn starts
-//! with fresh GDP/KV state and replays the supplied conversation.
+//! Text-only Desktop bridge. With 128-row prefill, a loaded model can reuse
+//! matching complete prompt blocks from the previous successful turn.
 use super::{BridgeRequest, bridge_emit_delta, emit_event, emit_generation_mode};
 use anyhow::{Result, ensure};
 use mlxl3_native::{
@@ -27,7 +27,7 @@ pub(super) fn run(checkpoint: Checkpoint, name: &str, requested: i32) -> Result<
     };
     let started = Instant::now();
     let modules = checkpoint.modules.len();
-    let model = TextModel::load(checkpoint)?;
+    let model = TextModel::load(checkpoint)?.with_prefix_reuse();
     let cancelled = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGUSR1, Arc::clone(&cancelled))?;
     let mut random = seeded_state(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos() as u64);
