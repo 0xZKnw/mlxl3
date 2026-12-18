@@ -128,9 +128,8 @@ fn prefill_suffix(
     ids: &[usize],
     check: &impl Fn() -> Result<()>,
 ) -> Result<Array> {
-    // At most eight reserved positions plus three leftover prefix positions.
     ensure!(
-        (1..=11).contains(&ids.len())
+        valid_nano_suffix(ids.len())
             && ids.iter().all(|&id| id < 262144)
             && mixers.len() == PATTERN.len(),
         "invalid NemoChonk suffix"
@@ -200,17 +199,27 @@ fn prefill_suffix(
         } else {
             0
         };
+        let mut grouped = if symbol == b'M' && use_nano_gdp() {
+            let inputs = streams
+                .iter()
+                .map(|s| input(&attn, s))
+                .collect::<Result<Vec<_>>>()?;
+            Some(mixer.suffix_gdp(w, &attn, &inputs)?.into_iter())
+        } else {
+            None
+        };
         for s in &mut streams[first..] {
             if symbol == b'-' {
                 let y = w.ffn(&format!("{ffn}.ffn"), &input(&ffn, s)?)?;
                 *s = w.write(s, &ffn, &y)?;
                 continue;
             }
-            let x = input(&attn, s)?;
-            let y = if symbol == b'M' {
-                mixer.gdp(w, &attn, &x, true)?
+            let y = if let Some(outputs) = &mut grouped {
+                outputs.next().context("missing suffix GDP row")?
+            } else if symbol == b'M' {
+                mixer.gdp(w, &attn, &input(&attn, s)?, true)?
             } else {
-                mixer.mqa(w, &attn, &x)?
+                mixer.mqa(w, &attn, &input(&attn, s)?)?
             };
             *s = w.write(s, &attn, &y)?;
             if routed {

@@ -252,3 +252,74 @@ fn blocked_first_logits_match_sequential_decode() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "physical M5 GPU and local Henk0o 2.045 bpw snapshot required"]
+fn short_expert_groups_preserve_individual_products() -> Result<()> {
+    let path = std::env::var_os("NEMO_TEST_SNAPSHOT").context("set NEMO_TEST_SNAPSHOT")?;
+    let model = TextModel::load(checkpoint::inspect(Path::new(&path))?)?;
+    let w = &model.weights;
+    let shard = w.nano_shard(5)?;
+    let mut experts = Vec::new();
+    for rate in [1, 2] {
+        let id = shard
+            .experts
+            .iter()
+            .position(|e| e[6] == rate)
+            .context("missing W2 rate")?;
+        experts.push(id as u32);
+    }
+    for id in 0..EXPERTS as u32 {
+        if experts.len() == TOP {
+            break;
+        }
+        if !experts.contains(&id) {
+            experts.push(id);
+        }
+    }
+
+    // Reorder the same ten experts in each row, so every group sees
+    // different inputs and the reduction must restore the original slots.
+    let mut seed = 0x7d84_6f31u32;
+    let x = (0..64 * LATENT)
+        .map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            half::f16::from_f32((seed >> 8) as f32 / 8388608. - 1.).to_bits()
+        })
+        .collect::<Vec<_>>();
+    let ids = (0..64 * TOP)
+        .map(|i| experts[(i + i / TOP) % TOP])
+        .collect::<Vec<_>>();
+    let scores = (0..64 * TOP)
+        .map(|i| (1 + i % TOP) as f32 / 16.)
+        .collect::<Vec<_>>();
+    let run = |x: &[u16], ids: &[u32], scores: &[f32]| -> Result<Vec<u32>> {
+        let y = nano_experts(w, 5, x, ids, scores)?;
+        assert_eq!(y.shape(), &[(ids.len() / TOP) as i32, LATENT as i32]);
+        let values = y.to_f32()?;
+        assert_eq!(values.len(), x.len());
+        assert!(values.iter().all(|v| v.is_finite()));
+        assert!(values.iter().any(|&v| v != 0.));
+        Ok(values.into_iter().map(f32::to_bits).collect())
+    };
+    assert!(nano_experts(w, 5, &x, &ids[..ids.len() - 1], &scores).is_err());
+    let mut single = Vec::new();
+    for i in 0..63 {
+        let slots = i * TOP..(i + 1) * TOP;
+        single.extend(run(
+            &x[i * LATENT..(i + 1) * LATENT],
+            &ids[slots.clone()],
+            &scores[slots],
+        )?);
+        let n = i + 1;
+        if matches!(n, 2 | 3 | 4 | 5 | 63) {
+            let grouped = run(&x[..n * LATENT], &ids[..n * TOP], &scores[..n * TOP])?;
+            assert!(grouped == single, "direct mismatch at {n} rows");
+        }
+    }
+    // Both sides use full 32-row cooperative tiles above the direct cutoff.
+    let adaptive = run(&x, &ids, &scores)?;
+    let doubled = run(&x.repeat(2), &ids.repeat(2), &scores.repeat(2))?;
+    assert!(doubled == adaptive.repeat(2));
+    Ok(())
+}

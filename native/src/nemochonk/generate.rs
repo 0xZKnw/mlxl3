@@ -207,8 +207,16 @@ fn delta(
     Ok((state, y))
 }
 
+struct GdpRow {
+    q: Array,
+    k: Array,
+    v: Array,
+    beta: Array,
+    decay: Array,
+}
+
 impl Mixer {
-    fn gdp(&mut self, w: &Weights, p: &str, x: &Array, defer: bool) -> Result<Array> {
+    fn gdp_row(&mut self, w: &Weights, p: &str, x: &Array, defer: bool) -> Result<GdpRow> {
         let mut filtered = |i: usize, name: &str| {
             let a = w.project(&format!("{p}.w{name}"), x)?;
             conv(
@@ -238,6 +246,23 @@ impl Mixer {
             .negative()?
             .exp()?
             .reshape(&[24, 1, 1])?;
+        Ok(GdpRow {
+            q,
+            k,
+            v,
+            beta,
+            decay,
+        })
+    }
+
+    fn gdp(&mut self, w: &Weights, p: &str, x: &Array, defer: bool) -> Result<Array> {
+        let GdpRow {
+            q,
+            k,
+            v,
+            beta,
+            decay,
+        } = self.gdp_row(w, p, x, defer)?;
         let state = match self.state.take() {
             Some(s) => s.mul(&decay)?,
             None => Array::zeros_dtype(&[24, 128, 64], Float32)?,
@@ -247,6 +272,10 @@ impl Mixer {
             state.eval()?;
         }
         self.state = Some(state);
+        Self::gdp_output(w, p, x, &y)
+    }
+
+    fn gdp_output(w: &Weights, p: &str, x: &Array, y: &Array) -> Result<Array> {
         let gate = w.project(&format!("{p}.wo_gate"), x)?.silu()?;
         let gated = y
             .reshape(&[1, 1536])?

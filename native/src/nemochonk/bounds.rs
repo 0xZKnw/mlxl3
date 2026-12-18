@@ -41,6 +41,11 @@ fn nano_buffers_fit() {
     kani::cover!(!valid && n == usize::MAX);
 }
 
+// At most eight reserved positions plus three carried over from a short block.
+fn valid_nano_suffix(rows: usize) -> bool {
+    (1..=11).contains(&rows)
+}
+
 fn nano_prefix(n: usize, block: usize, tail: usize) -> usize {
     if block == 0 || tail == 0 {
         return 0;
@@ -74,7 +79,16 @@ fn nano_prefix_bounds() {
     assert!(block == 128 || boundary == 0);
     assert!(block != 128 || p - boundary < 128);
     if p > 0 && (tail == 4 || tail == 8) {
-        assert!(n - p <= 11);
+        let rows = n - p;
+        assert!(valid_nano_suffix(rows));
+        assert!(rows * 24 * 3 * 128 <= 101376);
+        let row: usize = kani::any();
+        if row < rows {
+            assert!(row as i32 >= 0 && (row as i32 + 1) <= rows as i32);
+            assert!((row + 1) * 1536 <= rows * 24 * 64);
+        }
+        kani::cover!(block == 128 && rows == 11 && row == 10);
+        kani::cover!(block == 128 && rows == 4 && row == 0);
     }
     kani::cover!(boundary == 128 && p > boundary);
     kani::cover!(boundary == 0 && p > 0);
@@ -98,7 +112,7 @@ fn nano_prefix_preserves_the_suffix_and_absorbs_small_remainders() {
                 boundary == 0
             });
             if prefix > 0 {
-                assert!((1..=11).contains(&(n - prefix)));
+                assert!(valid_nano_suffix(n - prefix));
             }
             if block == 0 || n <= tail {
                 assert_eq!(prefix, 0);

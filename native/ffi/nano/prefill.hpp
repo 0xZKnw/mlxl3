@@ -51,7 +51,7 @@ struct Scratch {
     }
 };
 struct Kernel {
-    Pipeline plan, input, bridge, reduce, up[4], down[4];
+    Pipeline plan, input, bridge, reduce, up[4], down[4], shortUp, shortDown;
     Kernel(id<MTLDevice> d, NSString* source) {
         if (!d || !source) throw std::runtime_error("Missing Metal device or Nano shader");
         NSError* error = nil;
@@ -72,6 +72,7 @@ struct Kernel {
         };
         plan=build(@"nano_plan"); input=build(@"nano_input");
         bridge=build(@"nano_bridge"); reduce=build(@"nano_reduce");
+        shortUp=build(@"nano_up4"); shortDown=build(@"nano_down4");
         unsigned idx=0;
         for (auto m : {1,8,116,132}) {
             up[idx]=build([NSString stringWithFormat:@"nano_up%d",m]);
@@ -86,8 +87,9 @@ struct Kernel {
         if (!enc || !tokens || tokens>s.capacity)
             throw std::invalid_argument("Invalid Nano routed expert batch");
         uint32_t rows = tokens*10;
-        // A small number of routes rarely amortizes the indirect plan.
-        uint32_t tile = tokens<64 ? 1 : 0;
+        // At most 630 groups for a short block. The plan packs one 16-byte
+        // record per group after its header, within the adaptive scratch.
+        uint32_t tile = tokens<64 ? 4 : 0;
         Buffer buffers[] = {layer.weights,layer.table,x,ids,scores,s.small,s.wide,s.inverse,s.groups,y};
         NSUInteger offsets[10] = {};
         [enc setBuffers:buffers offsets:offsets withRange:NSMakeRange(0,10)];
@@ -101,7 +103,7 @@ struct Kernel {
         auto projection = [&](bool first) {
             auto* kernels = first ? up : down;
             if (tile) {
-                dispatch(kernels[0],first ? 128 : 24,rows,64);
+                dispatch(first ? shortUp : shortDown,first ? 128 : 24,rows,64);
                 return;
             }
             // Buckets are direct, SIMD-8, cooperative-16 and cooperative-32.
