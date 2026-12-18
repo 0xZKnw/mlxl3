@@ -145,7 +145,7 @@ Le test utilise une seule séquence, sans MTP. Vérifier dans le JSON `prompt_to
 
 ### Tête MTP de Shelf (expérimental, moteur local)
 
-Sur M5, `MLXL3_NEMO_MTP_WINDOW=2-io` avec `MLXL3_NEMO_MTP_TILES=1` a reproduit les logits et les états confirmés du calcul scalaire sur [une requête de 1 984 tokens d’entrée et 64 tokens de réponse](../performance/general/nemochonk-mcg-20261217.md#essai-45--parité-à-la-limite-de-contexte). Ce contrôle à la limite des 2 048 tokens concerne la tête complète.
+Sur M5, `MLXL3_NEMO_MTP_WINDOW=2-io` avec `MLXL3_NEMO_MTP_TILES=1` a reproduit les logits et les états confirmés du calcul scalaire sur [une requête de 1 984 tokens d’entrée et 64 tokens de réponse](../performance/general/nemochonk-mcg-20261217.md#essai-45--parité-à-la-limite-de-contexte). Ce contrôle à la limite des 2 048 tokens concerne la tête complète sur le moteur de l’essai 37, avant l’intégration de la PR #323.
 
 Le checkpoint Henk0o ne fournit pas de poids MTP. Le script ci-dessous récupère les **4 142 tenseurs MTP** de [l’export EXL3-INT8 de kusuriya-labs](https://huggingface.co/kusuriya-labs/NemoChonk-Nano-95B-A7B-Preview-EXL3-INT8/tree/791d8242d4a87ee782be21033d3b712e08f8886c) par plages HTTP. Il requiert Python 3.10+ et curl 7.84+, vérifie le SHA-256 du résultat et refuse d’écraser un fichier existant. Conserver la tête hors du répertoire du modèle. La [licence Mistral 5](https://huggingface.co/kusuriya-labs/NemoChonk-Nano-95B-A7B-Preview-EXL3-INT8/blob/791d8242d4a87ee782be21033d3b712e08f8886c/LICENSE.md) s’applique aux poids.
 

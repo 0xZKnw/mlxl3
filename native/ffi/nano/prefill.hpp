@@ -31,7 +31,10 @@ struct Layer {
         for (size_t i = 0; i < 512; ++i)
             if (!validExpert(experts[i], length))
                 throw std::runtime_error("Invalid Nano expert span");
-        if (!active || active.length<length) active=allocate(device,length);
+        if (!active || active.length<length) {
+            active=nil;
+            active=allocate(device,length);
+        }
         weights=active;
     }
 };
@@ -51,7 +54,7 @@ struct Scratch {
     }
 };
 struct Kernel {
-    Pipeline plan, input, bridge, reduce, up[4], down[4];
+    Pipeline plan, input, bridge, reduce, up[4], down[4], shortUp, shortDown;
     Kernel(id<MTLDevice> d, NSString* source) {
         if (!d || !source) throw std::runtime_error("Missing Metal device or Nano shader");
         NSError* error = nil;
@@ -72,6 +75,7 @@ struct Kernel {
         };
         plan=build(@"nano_plan"); input=build(@"nano_input");
         bridge=build(@"nano_bridge"); reduce=build(@"nano_reduce");
+        shortUp=build(@"nano_up4"); shortDown=build(@"nano_down4");
         unsigned idx=0;
         for (auto m : {1,8,116,132}) {
             up[idx]=build([NSString stringWithFormat:@"nano_up%d",m]);
@@ -82,14 +86,17 @@ struct Kernel {
 
     // Serial encoder. No command submission, synchronization or readback inside.
     void encode(id<MTLComputeCommandEncoder> enc, const Layer& layer, Scratch& s,
-                Buffer x, Buffer ids, Buffer scores, Buffer y, uint32_t tokens) const {
-        if (!enc || !tokens || tokens>s.capacity)
+                Buffer x, Buffer ids, Buffer scores, Buffer y,
+                uint32_t tokens, uint32_t start) const {
+        NanoOffsets block;
+        if (!enc || tokens>s.capacity || !nanoOffsets(start,tokens,block))
             throw std::invalid_argument("Invalid Nano routed expert batch");
         uint32_t rows = tokens*10;
-        // A small number of routes rarely amortizes the indirect plan.
-        uint32_t tile = tokens<64 ? 1 : 0;
+        // At most 630 groups for a short block. The plan packs one 16-byte
+        // record per group after its header, within the adaptive scratch.
+        uint32_t tile = tokens<64 ? 4 : 0;
         Buffer buffers[] = {layer.weights,layer.table,x,ids,scores,s.small,s.wide,s.inverse,s.groups,y};
-        NSUInteger offsets[10] = {};
+        NSUInteger offsets[] = {0,0,block.input,block.routing,block.routing,0,0,0,0,block.output};
         [enc setBuffers:buffers offsets:offsets withRange:NSMakeRange(0,10)];
         uint32_t params[] = {rows,tile};
         [enc setBytes:params length:sizeof(params) atIndex:10];
@@ -101,7 +108,7 @@ struct Kernel {
         auto projection = [&](bool first) {
             auto* kernels = first ? up : down;
             if (tile) {
-                dispatch(kernels[0],first ? 128 : 24,rows,64);
+                dispatch(first ? shortUp : shortDown,first ? 128 : 24,rows,64);
                 return;
             }
             // Buckets are direct, SIMD-8, cooperative-16 and cooperative-32.

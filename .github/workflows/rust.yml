@@ -142,6 +142,10 @@ jobs:
           build/ci/kernel-cache-key
           c++ -std=c++17 -Wall -Wextra -Werror -I native/ffi -fsyntax-only native/tests/kernel_cache_key_proof.cpp
           c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only native/tests/uninitialized_bank_proof.cpp
+      - name: Check Nano Metal block offsets without a GPU
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -I native/ffi native/tests/nano_offsets.cpp -o build/ci/nano-offsets
+          build/ci/nano-offsets
       - name: Check SSD ranges, actual I/O bytes and failure draining
         if: matrix.os == 'macos-26'
         run: |

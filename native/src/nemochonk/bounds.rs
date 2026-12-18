@@ -1,4 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+const NANO_VOCAB: usize = 262_144;
+
+fn nano_embedding_id(token: usize) -> Option<u32> {
+    if token < NANO_VOCAB {
+        Some(token as u32)
+    } else {
+        None
+    }
+}
+
+fn valid_nano_embedding_rows(n: usize) -> bool {
+    (1..=128).contains(&n)
+}
+
 fn valid_nano_batch(n: usize, ids: usize, scores: usize) -> bool {
     (1..=128).contains(&n) && ids == n * 10 && scores == n * 10
 }
@@ -13,6 +27,21 @@ fn valid_nano_span(n: usize, ids: usize, scores: usize, elements: usize) -> bool
 #[kani::proof]
 fn nano_buffers_fit() {
     let n: usize = kani::any();
+    let token: usize = kani::any();
+    let row = nano_embedding_id(token);
+    assert_eq!(row.is_some(), token < 262_144);
+    if let Some(id) = row {
+        assert_eq!(id as usize, token);
+        assert!((token + 1) * HIDDEN * 2 <= 1_610_612_736);
+    }
+    let rows = valid_nano_embedding_rows(n);
+    assert_eq!(rows, n > 0 && n <= 128);
+    if rows {
+        assert!(n as i32 > 0 && n * HIDDEN * 2 <= 786_432);
+    }
+    kani::cover!(rows && n == 128 && token == 262_143);
+    kani::cover!(rows && n == 1 && token == 0);
+    kani::cover!(!rows && n == 129 && token == usize::MAX);
     let ids: usize = kani::any();
     let scores: usize = kani::any();
     let valid = valid_nano_batch(n, ids, scores);
@@ -39,6 +68,11 @@ fn nano_buffers_fit() {
     kani::cover!(valid && n == 1);
     kani::cover!(valid && n == 128);
     kani::cover!(!valid && n == usize::MAX);
+}
+
+// At most eight reserved positions plus three carried over from a short block.
+fn valid_nano_suffix(rows: usize) -> bool {
+    (1..=11).contains(&rows)
 }
 
 fn nano_prefix(n: usize, block: usize, tail: usize) -> usize {
@@ -94,13 +128,38 @@ fn nano_prefix_bounds() {
     assert!(block == 128 || boundary == 0);
     assert!(block != 128 || p - boundary < 128);
     if p > 0 && (tail == 4 || tail == 8) {
-        assert!(n - p <= 11);
+        let rows = n - p;
+        assert!(valid_nano_suffix(rows));
+        assert!(rows * 24 * 3 * 128 <= 101376);
+        let row: usize = kani::any();
+        if row < rows {
+            assert!(row as i32 >= 0 && (row as i32 + 1) <= rows as i32);
+            assert!((row + 1) * 1536 <= rows * 24 * 64);
+        }
+        kani::cover!(block == 128 && rows == 11 && row == 10);
+        kani::cover!(block == 128 && rows == 4 && row == 0);
     }
     kani::cover!(boundary == 128 && p > boundary);
     kani::cover!(boundary == 0 && p > 0);
     assert!(p == 0 || (block > 0 && p + tail <= n && p + tail + 3 >= n));
     kani::cover!(n == 1 && p == 0);
     kani::cover!(block == 128 && p == 128 && n == 134);
+}
+
+#[test]
+fn nano_embedding_inputs_are_checked_before_narrowing() {
+    for token in 0..262_144 {
+        assert_eq!(nano_embedding_id(token), Some(token as u32));
+    }
+    for token in [262_144, 1usize << 32, usize::MAX] {
+        assert_eq!(nano_embedding_id(token), None);
+    }
+    for n in [0, 129, usize::MAX] {
+        assert!(!valid_nano_embedding_rows(n));
+    }
+    for n in 1..=128 {
+        assert!(valid_nano_embedding_rows(n));
+    }
 }
 
 #[test]
@@ -118,7 +177,7 @@ fn nano_prefix_preserves_the_suffix_and_absorbs_small_remainders() {
                 boundary == 0
             });
             if prefix > 0 {
-                assert!((1..=11).contains(&(n - prefix)));
+                assert!(valid_nano_suffix(n - prefix));
             }
             if block == 0 || n <= tail {
                 assert_eq!(prefix, 0);

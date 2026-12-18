@@ -128,17 +128,16 @@ fn prefill_suffix(
     ids: &[usize],
     check: &impl Fn() -> Result<()>,
 ) -> Result<Array> {
-    // At most eight reserved positions plus three leftover prefix positions.
     ensure!(
-        (1..=11).contains(&ids.len())
+        valid_nano_suffix(ids.len())
             && ids.iter().all(|&id| id < 262144)
             && mixers.len() == PATTERN.len(),
         "invalid NemoChonk suffix"
     );
     check()?;
-    let mut streams = ids
-        .iter()
-        .map(|&id| w.embedding(id)?.broadcast_to(&[3, 3072]))
+    let embeddings = w.embeddings.rows(ids)?;
+    let mut streams = (0..ids.len() as i32)
+        .map(|row| embeddings.slice(0, row, row + 1)?.broadcast_to(&[3, 3072]))
         .collect::<Result<Vec<_>>>()?;
 
     // The common readout owns the last stateless FFN, including its retry.
@@ -189,17 +188,27 @@ fn prefill_suffix(
         } else {
             None
         };
+        let mut grouped = if symbol == b'M' && use_nano_gdp() {
+            let inputs = streams
+                .iter()
+                .map(|s| input(&attn, s))
+                .collect::<Result<Vec<_>>>()?;
+            Some(mixer.suffix_gdp(w, &attn, &inputs)?.into_iter())
+        } else {
+            None
+        };
         for s in &mut streams {
             if symbol == b'-' {
                 let y = w.ffn(&format!("{ffn}.ffn"), &input(&ffn, s)?)?;
                 *s = w.write(s, &ffn, &y)?;
                 continue;
             }
-            let x = input(&attn, s)?;
-            let y = if symbol == b'M' {
-                mixer.gdp(w, &attn, &x, true)?
+            let y = if let Some(outputs) = &mut grouped {
+                outputs.next().context("missing suffix GDP row")?
+            } else if symbol == b'M' {
+                mixer.gdp(w, &attn, &input(&attn, s)?, true)?
             } else {
-                mixer.mqa(w, &attn, &x)?
+                mixer.mqa(w, &attn, &input(&attn, s)?)?
             };
             *s = w.write(s, &attn, &y)?;
             if routed {

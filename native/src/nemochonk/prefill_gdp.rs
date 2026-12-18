@@ -186,3 +186,104 @@ fn gdp_block_matches_ordered_updates() -> Result<()> {
     assert!(use_nano_gdp());
     Ok(())
 }
+
+// Keep projections and convolution histories at the decode shape. Only the
+// recurrence spans rows. The kernel applies decay to the incoming state.
+impl Mixer {
+    fn suffix_gdp(&mut self, w: &Weights, p: &str, inputs: &[Array]) -> Result<Vec<Array>> {
+        ensure!(valid_nano_suffix(inputs.len()), "invalid GDP suffix length");
+        let rows = inputs
+            .iter()
+            .map(|x| {
+                let q = w.project(&format!("{p}.wq"), x)?;
+                let k = w.project(&format!("{p}.wk"), x)?;
+                let v = w.project(&format!("{p}.wv"), x)?;
+                self.prepare_gdp(w, p, x, [&q, &k, &v], false)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let stack = |field: fn(&GdpRow) -> &Array| {
+            let values = rows.iter().map(field).collect::<Vec<_>>();
+            let shape = values[0].shape();
+            Array::concatenate(&values, 0)?.reshape(&[rows.len() as i32, 24, shape[1], shape[2]])
+        };
+        let (state, y) = gdp_block(
+            self.state.as_ref(),
+            &stack(|r| &r.q)?,
+            &stack(|r| &r.k)?,
+            &stack(|r| &r.v)?,
+            &stack(|r| &r.beta)?,
+            &stack(|r| &r.decay)?,
+        )?;
+        self.state = Some(state);
+        inputs
+            .iter()
+            .enumerate()
+            .map(|(i, x)| {
+                let i = i as i32;
+                let gate = w.project(&format!("{p}.wo_gate"), x)?;
+                let gated = Self::gdp_output(w, p, &gate, &y.slice(0, i, i + 1)?)?;
+                w.project(&format!("{p}.wo"), &gated)
+            })
+            .collect()
+    }
+}
+
+#[test]
+#[ignore = "physical Apple M5, MLX 0.32.2 and Henk0o Nano snapshot required"]
+fn suffix_gdp_matches_individual_rows_and_histories() -> Result<()> {
+    fn exact(a: &Array, b: &Array, shape: &[i32]) -> Result<()> {
+        assert_eq!(a.shape(), shape);
+        assert_eq!(b.shape(), shape);
+        let x = a.to_f32()?;
+        let y = b.to_f32()?;
+        assert_eq!(x.len(), shape.iter().product::<i32>() as usize);
+        assert_eq!(y.len(), x.len());
+        assert!(x.iter().chain(&y).all(|v| v.is_finite()));
+        assert!(x.iter().zip(&y).all(|(a, b)| a.to_bits() == b.to_bits()));
+        Ok(())
+    }
+
+    assert!(use_nano_gdp());
+    let path = std::env::var_os("NEMO_TEST_SNAPSHOT").context("set NEMO_TEST_SNAPSHOT")?;
+    let model = TextModel::load(checkpoint::inspect(Path::new(&path))?)?;
+    let w = &model.weights;
+    let p = "layers.0.attention";
+    let mut grouped = Mixer::default();
+    let mut serial = Mixer::default();
+    let mut seed = 0xdecafbad_u32;
+    let mut sample = || {
+        let data = (0..3072)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 8) as f32 / 8388608. - 1.
+            })
+            .collect::<Vec<_>>();
+        Array::from_f32(&data, &[1, 3072])
+    };
+    let invalid = (0..12).map(|_| sample()).collect::<Result<Vec<_>>>()?;
+    assert!(grouped.suffix_gdp(w, p, &[]).is_err());
+    assert!(grouped.suffix_gdp(w, p, &invalid).is_err());
+    assert!(grouped.state.is_none() && grouped.history.iter().all(Option::is_none));
+    // First call starts empty. Later calls continue with nonzero state and histories.
+    for n in [4, 1, 8, 9, 10, 11] {
+        let inputs = (0..n).map(|_| sample()).collect::<Result<Vec<_>>>()?;
+        let actual = grouped.suffix_gdp(w, p, &inputs)?;
+        assert_eq!(actual.len(), n);
+        for (x, y) in inputs.iter().zip(&actual) {
+            exact(y, &serial.gdp(w, p, x, false)?, &[1, 3072])?;
+        }
+        exact(
+            grouped.state.as_ref().unwrap(),
+            serial.state.as_ref().unwrap(),
+            &[24, 128, 64],
+        )?;
+        for (i, channels) in [3072, 9216, 4608].into_iter().enumerate() {
+            exact(
+                grouped.history[i].as_ref().unwrap(),
+                serial.history[i].as_ref().unwrap(),
+                &[3, channels],
+            )?;
+        }
+    }
+    Ok(())
+}

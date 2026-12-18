@@ -6,18 +6,28 @@
 #include <dispatch/dispatch.h>
 
 namespace {
+// Do not pin a complete expert shard for the lifetime of a bridge thread.
+struct Staging { nano::Buffer weights; };
+thread_local Staging staging;
 struct Runner {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
     nano::Kernel kernel;
     nano::Scratch scratch;
-    nano::Buffer x, ids, scores, y, active;
+    nano::Buffer x, ids, scores, y;
     Runner(NSString* shader)
         : device(MTLCreateSystemDefaultDevice()), queue([device newCommandQueue]),
-          kernel(device,shader), scratch(device,128), x(nano::allocate(device,128*768*2)),
-          ids(nano::allocate(device,128*40)),scores(nano::allocate(device,128*40)),
-          y(nano::allocate(device,128*768*4)) {}
+          kernel(device,shader), scratch(device,128), x(nano::allocate(device,2048*768*2)),
+          ids(nano::allocate(device,2048*40)),scores(nano::allocate(device,2048*40)),
+          y(nano::allocate(device,2048*768*4)) {}
 };
+}
+
+// All command buffers using the shard have completed when nano_batch returns.
+extern "C" uint64_t nano_release_staging() noexcept {
+    uint64_t bytes=staging.weights.length;
+    staging.weights=nil;
+    return bytes;
 }
 
 // The borrowed host slices remain valid until this function returns. One
@@ -30,13 +40,13 @@ extern "C" int nano_batch(const char* shader, int fd, int layer, uint32_t rows,
         try {
             if (!rows || rows>2048 || !shader || fd<0 || !x || !ids || !scores || !out) return -1;
             static thread_local Runner run([NSString stringWithUTF8String:shader]);
-            nano::Layer bank(run.device,fd,bytes,records,run.active);
+            nano::Layer bank(run.device,fd,bytes,records,staging.weights);
             // The checked spans of distinct experts do not overlap. Preserve
             // file offsets in one reusable device buffer across all layers.
             {
                 bool errors[4]={};
                 auto failures=errors;
-                auto* dst=(uint8_t*)run.active.contents;
+                auto* dst=(uint8_t*)staging.weights.contents;
                 auto* table=(const Expert*)bank.table.contents;
                 bool seen[512]={};
                 for (uint32_t r=0;r<rows*10;++r) {
@@ -78,20 +88,21 @@ extern "C" int nano_batch(const char* shader, int fd, int layer, uint32_t rows,
                 });
                 for (bool error:errors) if (error) return -1;
             }
-            // Keep GPU scratch bounded and preserve partial-tile rounding.
+            // Serial dispatches reuse the same scratch and indirect arguments.
+            // Retain distinct I/O until the entire layer has completed.
+            memcpy(run.x.contents,x,rows*768*2);
+            memcpy(run.ids.contents,ids,rows*40);
+            memcpy(run.scores.contents,scores,rows*40);
+            auto cmd=[run.queue commandBuffer];
+            auto enc=[cmd computeCommandEncoder];
             for (uint32_t offset=0; offset<rows; offset+=128) {
                 uint32_t count=std::min(128u,rows-offset);
-                memcpy(run.x.contents,x+offset*768,count*768*2);
-                memcpy(run.ids.contents,ids+offset*10,count*40);
-                memcpy(run.scores.contents,scores+offset*10,count*40);
-                auto cmd=[run.queue commandBuffer];
-                auto enc=[cmd computeCommandEncoder];
-                run.kernel.encode(enc,bank,run.scratch,run.x,run.ids,run.scores,run.y,count);
-                [enc endEncoding]; [cmd commit]; [cmd waitUntilCompleted];
-                if (cmd.status!=MTLCommandBufferStatusCompleted)
-                    throw std::runtime_error(cmd.error.localizedDescription.UTF8String ?: "Nano GPU command failed");
-                memcpy(out+offset*768,run.y.contents,count*768*4);
+                run.kernel.encode(enc,bank,run.scratch,run.x,run.ids,run.scores,run.y,count,offset);
             }
+            [enc endEncoding]; [cmd commit]; [cmd waitUntilCompleted];
+            if (cmd.status!=MTLCommandBufferStatusCompleted)
+                throw std::runtime_error(cmd.error.localizedDescription.UTF8String ?: "Nano GPU command failed");
+            memcpy(out,run.y.contents,rows*768*4);
             return 0;
         } catch (const std::exception& e) {
             fprintf(stderr,"Nano layer %d failed (%s)\n",layer,e.what());

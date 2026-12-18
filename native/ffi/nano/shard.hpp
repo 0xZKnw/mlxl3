@@ -16,3 +16,15 @@ inline bool validExpert(const Expert& e, uint32_t bytes) {
            nanoSpanFits(bytes, e.in1, 1536) && nanoSpanFits(bytes, e.out1, 8192) &&
            nanoSpanFits(bytes, e.in2, 8192) && nanoSpanFits(bytes, e.out2, 1536);
 }
+
+// Byte offsets into the layer-wide Metal buffers. Only the scratch, plan
+// and dispatch geometry remain local to each 128-token block.
+struct NanoOffsets { uint32_t input, routing, output; };
+
+inline bool nanoOffsets(uint32_t start, uint32_t count, NanoOffsets& offsets) {
+    if (start >= 2048 || start % 128 || !count || count > 128) return false;
+    offsets.input = start * 768 * 2;
+    offsets.routing = start * 10 * 4;
+    offsets.output = start * 768 * 4;
+    return true;
+}

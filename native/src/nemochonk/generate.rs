@@ -19,18 +19,19 @@ mod mtp;
 #[path = "window.rs"]
 mod window;
 
+include!("embeddings.rs");
 include!("prefill_shard.rs");
 include!("prefill.rs");
 include!("prefill_suffix.rs");
 include!("prefill_cache.rs");
 
 pub(super) struct Weights {
+    embeddings: NanoEmbeddings,
     nano_shards: Vec<std::cell::OnceCell<NanoShard>>,
     mode: Mode,
     pub(super) reader: grouped::Reader,
     pub(super) pipeline: Pipeline,
     pub(super) profile: bool,
-    embedding_type: Dtype,
     pub(super) layer_limit: u64,
     pub(super) checkpoint: Checkpoint,
     projections: HashMap<String, Exl3Linear>,
@@ -52,23 +53,11 @@ impl Weights {
             checkpoint.model_type == "mistral_large5",
             "expected Mistral Large 5"
         );
+        let embeddings = NanoEmbeddings::load(&checkpoint)?;
         let mut projections = HashMap::new();
         let mut tensors = HashMap::new();
         let mut router_bias = HashMap::new();
         let mut mode = Mode::configured()?;
-        let table = checkpoint
-            .tensors
-            .get("tok_embeddings.weight")
-            .context("missing embeddings")?;
-        let embedding_type = checkpoint_dtype(&table.dtype, "tok_embeddings.weight")?;
-        ensure!(
-            matches!(embedding_type, Dtype::BFloat16 | Dtype::Float16 | Float32)
-                && table.shape == [262144, HIDDEN]
-                && table.data_offsets[1].checked_sub(table.data_offsets[0])
-                    == Some((262144 * HIDDEN * embedding_type.item_size()) as u64),
-            "unexpected embedding shape or type"
-        );
-        table.source()?;
         for prefix in &checkpoint.modules {
             let marker = checkpoint
                 .tensors
@@ -93,7 +82,7 @@ impl Weights {
             }
         }
         for name in checkpoint.tensors.keys() {
-            if name == "tok_embeddings.weight"
+            if name == NANO_EMBEDDINGS
                 || name.contains(".experts.")
                 || name.contains(".indexer.")
                 || [".trellis", ".suh", ".svh", ".mcg"]
@@ -213,6 +202,7 @@ impl Weights {
         let layer_limit = decode_budget::layer_limit(resident.saturating_add(reserve))
             .context("NemoChonk weights leave insufficient space under 10 GB")?;
         Ok(Self {
+            embeddings,
             nano_shards: (0..PATTERN.len())
                 .map(|_| std::cell::OnceCell::new())
                 .collect(),
@@ -220,7 +210,6 @@ impl Weights {
             reader,
             pipeline,
             profile,
-            embedding_type,
             layer_limit,
             checkpoint,
             projections,
@@ -238,11 +227,23 @@ impl Weights {
     }
 
     fn embedding(&self, token: usize) -> Result<Array> {
-        let table = &self.checkpoint.tensors["tok_embeddings.weight"];
-        let (file, base) = table.source()?;
-        let offset = decode_budget::row_offset(base, token, self.embedding_type.item_size())
+        let NanoEmbeddings::Stored {
+            dtype,
+            file,
+            modified,
+            ..
+        } = &self.embeddings
+        else {
+            return self.embeddings.rows(&[token]);
+        };
+        ensure!(
+            file.metadata()?.modified()? == *modified,
+            "Nano embedding shard changed"
+        );
+        let (_, base) = self.checkpoint.tensors[NANO_EMBEDDINGS].source()?;
+        let offset = decode_budget::row_offset(base, token, dtype.item_size())
             .context("invalid embedding token or offset")?;
-        Array::from_file(file, offset, &[1, HIDDEN as i32], self.embedding_type)?.astype(Float32)
+        Array::from_file(file, offset, &[1, HIDDEN as i32], *dtype)?.astype(Float32)
     }
 
     fn tensor(&self, key: &str) -> Result<&Array> {
@@ -507,6 +508,14 @@ fn fused_delta(
     ))
 }
 
+struct GdpRow {
+    q: Array,
+    k: Array,
+    v: Array,
+    beta: Array,
+    decay: Array,
+}
+
 impl Mixer {
     fn gdp(&mut self, w: &Weights, p: &str, x: &Array, defer: bool) -> Result<Array> {
         let project = |name| w.project(&format!("{p}.w{name}"), x);
@@ -525,18 +534,18 @@ impl Mixer {
         w.project(&format!("{p}.wo"), &y)
     }
 
-    fn gdp_row(
+    fn prepare_gdp(
         &mut self,
         w: &Weights,
         p: &str,
         x: &Array,
-        qkvg: [Array; 4],
+        qkv: [&Array; 3],
         eager: bool,
-    ) -> Result<Array> {
+    ) -> Result<GdpRow> {
         let mut filtered = |i: usize, name: &str| {
             conv(
                 &mut self.history[i],
-                &qkvg[i],
+                qkv[i],
                 w.tensor(&format!("{p}.{name}_conv1d.weight"))?,
                 eager,
             )
@@ -560,6 +569,30 @@ impl Mixer {
             .negative()?
             .exp()?
             .reshape(&[24, 1, 1])?;
+        Ok(GdpRow {
+            q,
+            k,
+            v,
+            beta,
+            decay,
+        })
+    }
+
+    fn gdp_row(
+        &mut self,
+        w: &Weights,
+        p: &str,
+        x: &Array,
+        [q, k, v, gate]: [Array; 4],
+        eager: bool,
+    ) -> Result<Array> {
+        let GdpRow {
+            q,
+            k,
+            v,
+            beta,
+            decay,
+        } = self.prepare_gdp(w, p, x, [&q, &k, &v], eager)?;
         let state = match self.state.take() {
             Some(s) => s.mul(&decay)?,
             None => Array::zeros_dtype(&[24, 128, 64], Float32)?,
@@ -573,9 +606,12 @@ impl Mixer {
             state.eval()?;
         }
         self.state = Some(state);
-        let gate = qkvg[3].silu()?;
+        Self::gdp_output(w, p, &gate, &y)
+    }
+
+    fn gdp_output(w: &Weights, p: &str, gate: &Array, y: &Array) -> Result<Array> {
         y.reshape(&[1, 1536])?
-            .mul(&gate)?
+            .mul(&gate.silu()?)?
             .reshape(&[24, 64])?
             .rms_norm_without_weight(1e-5)?
             .reshape(&[1, 1536])?
@@ -974,13 +1010,16 @@ impl TextModel {
                 pending = Some(NanoPrefix::capture(&ids[..boundary], &mixers)?);
             }
             let fresh = &ids[offset..batched];
-            if size == 128 {
-                if !fresh.is_empty() {
-                    prefill_span(w, &mut mixers, fresh, pending.as_mut(), &guard)?;
-                }
-            } else {
-                for part in fresh.chunks(size) {
-                    prefill_span(w, &mut mixers, part, None, &guard)?;
+            {
+                let _staging = NanoStaging;
+                if size == 128 {
+                    if !fresh.is_empty() {
+                        prefill_span(w, &mut mixers, fresh, pending.as_mut(), &guard)?;
+                    }
+                } else {
+                    for part in fresh.chunks(size) {
+                        prefill_span(w, &mut mixers, part, None, &guard)?;
+                    }
                 }
             }
             prompt_output = Some(prefill_suffix(w, &mut mixers, &ids[batched..], &guard)?);
@@ -1465,6 +1504,8 @@ fn pipeline_decode_matches_scalar_and_exercises_schedule() -> Result<()> {
     assert_eq!(model.weights.reader.packed_layers(), 28);
     assert_ne!(model.weights.pipeline, Pipeline::Off);
     let w = &model.weights;
+    assert!(!w.tensors.contains_key(NANO_EMBEDDINGS));
+    assert!(matches!(w.embeddings, NanoEmbeddings::Stored { .. }));
     assert_eq!(
         w.fused_gdp,
         std::env::var("MLXL3_NEMO_GDP").as_deref() == Ok("1")
