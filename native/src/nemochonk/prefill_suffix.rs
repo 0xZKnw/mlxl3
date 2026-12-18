@@ -135,15 +135,9 @@ fn prefill_suffix(
         "invalid NemoChonk suffix"
     );
     check()?;
-    let embeddings = w.tensor("tok_embeddings.weight")?;
-    let mut streams = ids
-        .iter()
-        .map(|&id| {
-            embeddings
-                .slice(0, id as i32, id as i32 + 1)?
-                .astype(Float32)?
-                .broadcast_to(&[3, 3072])
-        })
+    let embeddings = w.embeddings.rows(ids)?;
+    let mut streams = (0..ids.len() as i32)
+        .map(|row| embeddings.slice(0, row, row + 1)?.broadcast_to(&[3, 3072]))
         .collect::<Result<Vec<_>>>()?;
 
     for (i, symbol) in PATTERN.bytes().enumerate() {

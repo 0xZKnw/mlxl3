@@ -201,21 +201,9 @@ mod nano_shard_tests {
         file.write_all(&0xcbac1fedu32.to_le_bytes().repeat(2 * EXPERTS))?;
         let size_bytes = 8 + json.len() as u64 + end;
         file.set_len(size_bytes)?;
-        Ok(Weights {
-            checkpoint: Checkpoint {
-                path: path.into(),
-                model_type: "mistral_large5".into(),
-                bits: None,
-                size_bytes,
-                modules: vec![],
-                tensors: checkpoint::read_header(path)?,
-            },
-            projections: HashMap::new(),
-            tensors: HashMap::new(),
-            nano_shards: (0..PATTERN.len())
-                .map(|_| std::cell::OnceCell::new())
-                .collect(),
-        })
+        let (mut checkpoint, _) = sparse_nano_checkpoint("BF16")?;
+        checkpoint.tensors.extend(checkpoint::read_header(path)?);
+        Weights::load(checkpoint)
     }
 
     #[test]

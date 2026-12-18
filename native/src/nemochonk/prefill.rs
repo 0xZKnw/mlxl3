@@ -3,6 +3,7 @@
 include!("prefill_mixer.rs");
 include!("prefill_routed.rs");
 unsafe extern "C" {
+    fn nano_release_staging() -> u64;
     fn nano_batch(
         source: *const std::ffi::c_char,
         fd: i32,
@@ -15,6 +16,17 @@ unsafe extern "C" {
         scores: *const f32,
         output: *mut f32,
     ) -> i32;
+}
+
+// Scope the reusable shard to the synchronous prefix, including cancellation
+// and error exits. No pointer to it survives the return from nano_batch.
+struct NanoStaging;
+
+impl Drop for NanoStaging {
+    fn drop(&mut self) {
+        // SAFETY: this only releases the calling thread's idle staging buffer.
+        unsafe { nano_release_staging() };
+    }
 }
 
 fn nano_experts(
@@ -72,16 +84,14 @@ fn nano_experts(
 
 fn prompt_streams(w: &Weights, ids: &[usize]) -> Result<Array> {
     let n = ids.len() as i32;
-    let idx = Array::from_u32(&ids.iter().map(|&v| v as u32).collect::<Vec<_>>(), &[n])?;
-    w.tensor("tok_embeddings.weight")?
-        .take(&idx, 0)?
-        .astype(Float32)?
+    w.embeddings
+        .rows(ids)?
         .reshape(&[n, 1, 3072])?
         .broadcast_to(&[n, 3, 3072])
 }
 
-// Move the layer loop outside the block loop. Only the expert file reads
-// span blocks. All projections, attention masks and reductions retain their
+// Move the layer loop outside the block loop. Read experts and submit
+// their Metal work once per layer. All projections, attention masks and reductions retain their
 // original shapes, and each mixer's state advances in chronological order.
 fn prefill_span(
     w: &Weights,
@@ -140,33 +150,42 @@ fn prefill_span(
             }
         }
         let mut shared = Vec::new();
-        for (index, s) in streams.iter_mut().enumerate() {
-            check()?;
-            if symbol == b'-' {
-                let ff = w.ffn(&format!("{p}.ffn.ffn"), &input("ffn", s)?)?;
-                *s = write(s, "ffn", &ff)?;
-            } else {
-                let x = input("attention", s)?;
-                let name = format!("{p}.attention");
-                let attn = if symbol == b'M' {
-                    mixers[i].prefill_gdp(w, &name, &x)?
+        // Bound the number of pending blocks without a CPU barrier per block.
+        const WINDOW: usize = 4;
+        let flush = |blocks: &[Array]| {
+            Array::eval_many(&blocks.iter().collect::<Vec<_>>())
+                .with_context(|| format!("batch layer {i}"))
+        };
+        for (window, blocks) in streams.chunks_mut(WINDOW).enumerate() {
+            for (index, s) in blocks.iter_mut().enumerate() {
+                check()?;
+                if symbol == b'-' {
+                    let ff = w.ffn(&format!("{p}.ffn.ffn"), &input("ffn", s)?)?;
+                    *s = write(s, "ffn", &ff)?;
                 } else {
-                    mixers[i].prefill_mqa(w, &name, &x)?
-                };
-                if index + 1 == full
-                    && let Some(prefix) = snapshot.as_deref_mut()
-                {
-                    // Capture before the partial block advances this mixer.
-                    prefix.mixers[i] = mixers[i].snapshot()?;
+                    let x = input("attention", s)?;
+                    let name = format!("{p}.attention");
+                    let attn = if symbol == b'M' {
+                        mixers[i].prefill_gdp(w, &name, &x)?
+                    } else {
+                        mixers[i].prefill_mqa(w, &name, &x)?
+                    };
+                    if window * WINDOW + index + 1 == full
+                        && let Some(prefix) = snapshot.as_deref_mut()
+                    {
+                        // Capture before the partial block advances this mixer.
+                        prefix.mixers[i] = mixers[i].snapshot()?;
+                    }
+                    *s = write(s, "attention", &attn)?;
                 }
-                *s = write(s, "attention", &attn)?;
+                if routed {
+                    let ff = w.ffn(&format!("{p}.shared_experts"), &input("ffn", s)?)?;
+                    Array::async_eval_all(&[&ff])?;
+                    shared.push(ff);
+                }
             }
-            if routed {
-                let ff = w.ffn(&format!("{p}.shared_experts"), &input("ffn", s)?)?;
-                Array::async_eval_all(&[&ff])?;
-                shared.push(ff);
-            } else {
-                s.eval().with_context(|| format!("batch layer {i}"))?;
+            if !routed {
+                flush(blocks)?;
             }
         }
         if routed {
@@ -174,16 +193,19 @@ fn prefill_span(
             let mixed =
                 prefill_routed(w, &p, routes, i).with_context(|| format!("batch route {i}"))?;
             let mut start = 0;
-            for (s, ff) in streams.iter_mut().zip(shared) {
-                check()?;
-                let end = start + s.shape()[0];
-                let output = mixed.slice(0, start, end)?;
-                let normed =
-                    output.rms_norm(w.tensor(&format!("{p}.routed_expert_norm.weight"))?, 1e-5)?;
-                let y = w.project(&format!("{p}.routed_expert_up_proj"), &normed)?;
-                *s = write(s, "ffn", &ff.add(&y)?)?;
-                s.eval().with_context(|| format!("batch layer {i}"))?;
-                start = end;
+            let mut shared = shared.into_iter();
+            for blocks in streams.chunks_mut(WINDOW) {
+                for (s, ff) in blocks.iter_mut().zip(shared.by_ref()) {
+                    check()?;
+                    let end = start + s.shape()[0];
+                    let output = mixed.slice(0, start, end)?;
+                    let normed = output
+                        .rms_norm(w.tensor(&format!("{p}.routed_expert_norm.weight"))?, 1e-5)?;
+                    let y = w.project(&format!("{p}.routed_expert_up_proj"), &normed)?;
+                    *s = write(s, "ffn", &ff.add(&y)?)?;
+                    start = end;
+                }
+                flush(blocks)?;
             }
             ensure!(start == ids.len() as i32, "incomplete Nano block coverage");
         }
@@ -321,5 +343,47 @@ fn short_expert_groups_preserve_individual_products() -> Result<()> {
     let adaptive = run(&x, &ids, &scores)?;
     let doubled = run(&x.repeat(2), &ids.repeat(2), &scores.repeat(2))?;
     assert!(doubled == adaptive.repeat(2));
+
+    // Vary all three bindings independently between blocks. A stale input
+    // offset, a shifted score or an overwritten output must be detectable.
+    let mut x = x.repeat(32);
+    let mut ids = ids.repeat(32);
+    let mut scores = scores.repeat(32);
+    for block in 1..16 {
+        x[block * 128 * LATENT..(block + 1) * 128 * LATENT].rotate_left(block * LATENT);
+        for row in ids[block * 128 * TOP..(block + 1) * 128 * TOP]
+            .as_chunks_mut::<TOP>()
+            .0
+        {
+            row.rotate_left(block % TOP);
+        }
+        for score in &mut scores[block * 128 * TOP..(block + 1) * 128 * TOP] {
+            *score /= (block + 1) as f32;
+        }
+    }
+    for n in [129, 191, 192, 256, 2048] {
+        let together = run(&x[..n * LATENT], &ids[..n * TOP], &scores[..n * TOP])?;
+        for start in (0..n).step_by(128) {
+            let end = (start + 128).min(n);
+            let one = run(
+                &x[start * LATENT..end * LATENT],
+                &ids[start * TOP..end * TOP],
+                &scores[start * TOP..end * TOP],
+            )?;
+            assert!(
+                together[start * LATENT..end * LATENT] == one,
+                "block {start} of {n}"
+            );
+        }
+    }
+    // SAFETY: no pending batch on this thread. Test idempotence and Drop.
+    assert!(unsafe { nano_release_staging() } >= u64::from(shard.bytes));
+    let interrupted = || -> Result<()> {
+        let _staging = NanoStaging;
+        run(&x[..LATENT], &ids[..TOP], &scores[..TOP])?;
+        anyhow::bail!("cancelled")
+    };
+    assert_eq!(interrupted().unwrap_err().to_string(), "cancelled");
+    assert_eq!(unsafe { nano_release_staging() }, 0);
     Ok(())
 }
