@@ -1,3 +1,8 @@
+/// Nano's text bridge rejects MCP even if no servers are configured.
+pub fn mcp_available(model_type: &str) -> bool {
+    model_type != "mistral_large5"
+}
+
 /// Keep Nano on the target decoder even if another engine advertises a head.
 pub fn mtp_available(model_type: &str, supported: Option<bool>) -> bool {
     let expected = matches!(
@@ -88,6 +93,12 @@ fn agent_model_controls() {
     kani::cover!(action == ComposerAction::ChooseModel);
     kani::cover!(action == ComposerAction::Send);
     let (reported, agent, supported) = (kani::any(), kani::any(), kani::any::<Option<bool>>());
+    let nano = kani::any::<bool>();
+    let family = if nano { "mistral_large5" } else { "qwen4_moe" };
+    assert_eq!(mcp_available(family), !nano);
+    assert!(mcp_available(""));
+    kani::cover!(mcp_available(family));
+    kani::cover!(!mcp_available(family));
     assert!(!mtp_available("mistral_large5", supported));
     assert_eq!(
         mtp_available("qwen4_moe", supported),

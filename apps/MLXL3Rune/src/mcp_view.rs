@@ -205,6 +205,11 @@ pub fn check_answer(bytes: &[u8]) -> Result<(Vec<Tool>, String), String> {
 }
 
 impl State {
+    pub fn mcp_available(&self) -> bool {
+        self.selected_model()
+            .is_none_or(|m| crate::model_controls::mcp_available(&m.model_type))
+    }
+
     pub fn mcp_path(&self) -> PathBuf {
         self.mcp
             .path
@@ -245,6 +250,14 @@ impl State {
 
     /// `updateMCPConnection`: `set_mcp` with a request id; the status that answers it ends the wait.
     pub fn mcp_update(&mut self) {
+        if !self.mcp_available() {
+            // A previous bridge may have been retired before it answered set_mcp.
+            self.mcp.updating = false;
+            self.mcp.update_id = None;
+            self.mcp.servers = 0;
+            self.mcp.tools = 0;
+            return;
+        }
         let Some(bridge) = self.bridge.as_mut() else {
             return;
         };
@@ -1003,6 +1016,13 @@ fn seg(key: &str, label: &str, on: bool, pick: fn(&mut State), p: &Palette) -> E
 
 /// The settings card's detail line (`MCPSettingsControls`).
 pub fn status_line(s: &State) -> String {
+    if !s.mcp_available() {
+        return l(
+            "Outils MCP indisponibles pour ce modèle.",
+            "MCP tools are unavailable for this model.",
+        )
+        .into();
+    }
     if s.mcp.updating {
         return l("Connexion aux serveurs…", "Connecting to servers…").into();
     }

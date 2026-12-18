@@ -1531,7 +1531,7 @@ fn connections(s: &State, p: &Palette) -> El {
         .help(l("Recharger les serveurs MCP", "Reload MCP servers"));
     let mcp = mcp
         .child(row().gap(8.0).child(button("mcp-manage", l("Configurer…", "Configure…"), Some(icon::SLIDERS), p).focusable(true).on_press(|s: &mut State| s.mcp_open()))
-            .child(if locked || !s.prefs.mcp { unavailable(reload) } else { reload.on_press(|s: &mut State| s.mcp_reload()) }))
+            .child(if locked || !s.prefs.mcp || !s.mcp_available() { unavailable(reload) } else { reload.on_press(|s: &mut State| s.mcp_reload()) }))
         .child(text(l("Les serveurs MCP peuvent recevoir vos requêtes et utiliser Internet, même s’ils sont lancés localement.",
             "MCP servers may receive your requests and access the Internet, even when launched locally.")).font(style(12.0, 400.0)).color(p.quiet()).wrap());
     col()

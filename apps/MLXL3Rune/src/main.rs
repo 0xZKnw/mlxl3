@@ -1662,7 +1662,7 @@ impl State {
             request["mcp_enabled"] = false.into();
             request["allowed_tools"] = serde_json::json!([]);
         } else {
-            request["mcp_enabled"] = self.prefs.mcp.into();
+            request["mcp_enabled"] = (self.prefs.mcp && self.mcp_available()).into();
         }
         self.apply_acceleration(&mut request);
         request
@@ -6801,6 +6801,96 @@ mod tests {
         assert_eq!(s.ws.conversations[0].pinned, None);
         s.delete(&id);
         assert!(s.selected.is_none() && !s.ws.conversations.iter().any(|c| c.id == id));
+    }
+
+    fn nano_loading_with_mcp(name: String) -> State {
+        let mut s = ready();
+        s.models[0].name = name.clone();
+        s.models[0].model_type = "mistral_large5".into();
+        s.ws.model = Some(name.clone());
+        s.engine = EngineState::Loading(name);
+        s.prefs.mcp = true;
+        s.draft = TextEdit::new("salut tu vas bien ?");
+        s.send(&mut Tx::default());
+        assert!(s.pending_send);
+        s
+    }
+
+    #[test]
+    fn nano_chat_keeps_mcp_for_other_models_only() {
+        let mut s = nano_loading_with_mcp("nano".into());
+        let (file, _inbox) = recorder(&mut s);
+        s.mcp.updating = true;
+        s.mcp.update_id = Some("old".into());
+        s.mcp.tools = 3;
+        s.apply(
+            engine::parse(r#"{"type":"ready","model":"nano","context_limit":131072}"#).unwrap(),
+        );
+        let requests = sent_count(&file, 1);
+        s.retire_bridge();
+        let _ = std::fs::remove_file(file);
+        assert_eq!(requests.len(), 1);
+        let r = &requests[0];
+        assert_eq!(r["type"], "generate");
+        assert_eq!(r["mcp_enabled"], false);
+        assert_eq!(r["mtp"], false);
+        assert_eq!(
+            r["messages"].as_array().unwrap().last().unwrap()["content"],
+            "salut tu vas bien ?"
+        );
+        assert!(s.prefs.mcp && !s.mcp.updating && s.mcp.update_id.is_none());
+        assert_eq!(s.mcp.tools, 0);
+        let active = s.active.clone().unwrap();
+        s.prefs.mcp = false;
+        assert_eq!(s.generate_request(&active)["mcp_enabled"], false);
+        s.prefs.mcp = true;
+        s.models[0].model_type = "qwen4_moe".into();
+        assert_eq!(s.generate_request(&active)["mcp_enabled"], true);
+        s.prefs.mcp = false;
+        assert_eq!(s.generate_request(&active)["mcp_enabled"], false);
+    }
+
+    #[test]
+    #[ignore = "requires an Apple GPU, MLXL3_TEST_DESKTOP_APP and a registered Nano MLXL3_TEST_CHECKPOINT"]
+    fn packaged_nano_chat_with_mcp_preference() {
+        use std::time::{Duration, Instant};
+        let name = std::env::var("MLXL3_TEST_CHECKPOINT").unwrap();
+        let mut s = nano_loading_with_mcp(name);
+        s.sampling.temperature = 0.;
+        s.sampling.max_tokens = 96;
+        let exe = std::path::PathBuf::from(std::env::var_os("MLXL3_TEST_DESKTOP_APP").unwrap())
+            .join("Contents/Resources/runtime/mlxl3");
+        let inbox = engine::Inbox::new(std::sync::Arc::new(|| {}));
+        let _guard = engine::InboxGuard(inbox.clone());
+        s.inbox = Some(inbox.clone());
+        s.bridge_executable = Some(exe);
+        assert!(s.load_model());
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while s.generating() && Instant::now() < deadline {
+            for event in inbox.drain() {
+                s.apply(event);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        s.retire_bridge();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !s.bridges_gone() {
+            assert!(Instant::now() < deadline, "engine still running");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!s.generating() && s.prefs.mcp);
+        let reply = s.conversation().unwrap().messages.last().unwrap();
+        assert!(reply.error.is_none(), "{:?}", reply.error);
+        assert!(matches!(
+            s.engine,
+            EngineState::Ready {
+                context_limit: Some(131072),
+                ..
+            }
+        ));
+        assert_eq!(reply.role, "assistant");
+        assert!(!reply.content.trim().is_empty() && !reply.was_streaming);
+        println!("{}", reply.content);
     }
 
     #[test]

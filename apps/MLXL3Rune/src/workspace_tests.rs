@@ -600,6 +600,40 @@ fn estampe_rail_search_resume_and_reduce_motion() {
 }
 
 #[test]
+fn nano_chat_menus_show_mcp_unavailable_without_changing_preferences() {
+    for (scene, key, width) in [
+        (scene_chat as fn(&mut State), "tools", 1280.),
+        (crate::scene_estampe, "home-mode", 820.),
+    ] {
+        let mut ui = window(scene, width);
+        ui.update(|s, _| s.prefs.mcp = true);
+        for (family, available, t) in [("mistral_large5", false, 0.), ("qwen4_moe", true, 1.)] {
+            ui.update(|s, _| {
+                s.models[0].model_type = family.into();
+            });
+            ui.frame(t + 0.1);
+            ui.click(key);
+            ui.frame(t + 0.2);
+            let item = ui
+                .popup_menu()
+                .unwrap()
+                .entries()
+                .iter()
+                .find_map(|e| match e {
+                    rune::PopupEntry::Item(i) if i.id() == "mcp" => Some(i),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(item.is_enabled(), available);
+            assert_eq!(item.is_checked(), available);
+            ui.resolve_popup(None).unwrap();
+            ui.frame(t + 0.3);
+            assert!(ui.state.prefs.mcp);
+        }
+    }
+}
+
+#[test]
 fn estampe_native_menus_and_project_routing() {
     let mut ui = window(crate::scene_estampe, 960.);
     let id = ui.state.latest_task(true).unwrap().id.clone();

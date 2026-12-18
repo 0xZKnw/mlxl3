@@ -1924,6 +1924,22 @@ fn composer_folder(s: &State, p: &Palette) -> El {
     }
 }
 
+fn mcp_item(s: &State) -> PopupItem {
+    if !s.mcp_available() {
+        return PopupItem::new(
+            "mcp",
+            l(
+                "MCP indisponible pour ce modèle",
+                "MCP unavailable for this model",
+            ),
+        )
+        .enabled(false);
+    }
+    PopupItem::new("mcp", l("Activer les outils MCP", "Enable MCP tools"))
+        .checked(s.prefs.mcp)
+        .enabled(!s.generating() && !s.mcp.updating)
+}
+
 fn plan_item(s: &State) -> PopupItem {
     PopupItem::new(
         "plan",
@@ -2087,11 +2103,7 @@ fn composer(s: &State, p: &Palette) -> El {
                         .enabled(s.can_import_files()),
                 )
                 .separator()
-                .item(
-                    PopupItem::new("mcp", l("Activer les outils MCP", "Enable MCP tools"))
-                        .checked(s.prefs.mcp)
-                        .enabled(!s.generating() && !s.mcp.updating),
-                )
+                .item(mcp_item(s))
                 .item(
                     PopupItem::new(
                         "mcp-configure",
@@ -2105,7 +2117,7 @@ fn composer(s: &State, p: &Palette) -> El {
                 |s: &mut State, id: Option<&str>, _| match id {
                     Some("plan") if !s.generating() => s.set_plan(!s.plan_selected()),
                     Some("files") => s.choose_chat_files(),
-                    Some("mcp") => {
+                    Some("mcp") if s.mcp_available() => {
                         let on = !s.prefs.mcp;
                         s.mcp_set_enabled(on)
                     }
@@ -2175,23 +2187,13 @@ fn composer(s: &State, p: &Palette) -> El {
                             menu = menu
                                 .item(PopupItem::new("image", "Image").enabled(!s.generating()));
                         }
-                        menu = menu
-                            .separator()
-                            .item(
-                                PopupItem::new(
-                                    "mcp",
-                                    l("Activer les outils MCP", "Enable MCP tools"),
-                                )
-                                .checked(s.prefs.mcp)
-                                .enabled(!s.generating() && !s.mcp.updating),
+                        menu = menu.separator().item(mcp_item(s)).item(
+                            PopupItem::new(
+                                "configure",
+                                l("Configurer les outils…", "Configure tools…"),
                             )
-                            .item(
-                                PopupItem::new(
-                                    "configure",
-                                    l("Configurer les outils…", "Configure tools…"),
-                                )
-                                .enabled(!s.generating() && !s.mcp.updating),
-                            );
+                            .enabled(!s.generating() && !s.mcp.updating),
+                        );
                         tx.popup_menu(menu, "home-mode", |s: &mut State, id, _| match id {
                             Some("plan") if !s.generating() => s.set_plan(true),
                             Some("agent") => s.set_plan(false),
@@ -2200,9 +2202,7 @@ fn composer(s: &State, p: &Palette) -> El {
                             Some("image") if s.image.supported && !s.generating() => {
                                 s.open_images()
                             }
-                            Some("mcp") if !s.generating() && !s.mcp.updating => {
-                                s.mcp_set_enabled(!s.prefs.mcp)
-                            }
+                            Some("mcp") if s.mcp_available() => s.mcp_set_enabled(!s.prefs.mcp),
                             Some("configure") if !s.generating() && !s.mcp.updating => s.mcp_open(),
                             _ => {}
                         });
