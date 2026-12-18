@@ -1,0 +1,1393 @@
+--- a/native/src/nemochonk.rs
++++ b/native/src/nemochonk.rs
+@@ -211,6 +211,166 @@
+ }
+
+ #[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
++fn scale_range44(n: usize, i: usize, bytes: usize) -> Option<(usize, usize)> {
++    if n == 0 || n > EXPERTS || i >= n || bytes != 19456 {
++        return None;
++    }
++    Some((i * bytes, (i + 1) * bytes))
++}
++
++#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
++fn mid_grid43(rows: usize, width: i32, left: usize, right: usize) -> Option<[i32; 3]> {
++    if rows != TOP || width != INNER as i32 || left != rows || right != rows {
++        return None;
++    }
++    rotation_grid(rows, width)
++}
++
++#[cfg(kani)]
++#[kani::proof]
++fn nemo_scale44() {
++    let (n, i, j, b): (usize, usize, usize, usize) = kani::any();
++    let range = scale_range44(n, i, b);
++    assert_eq!(
++        range.is_some(),
++        n <= 512 && i < n && b == 2 * (768 + 4096 + 4096 + 768)
++    );
++    if let Some((start, end)) = range {
++        assert!(start < end && end <= n * 19456 && end <= 9961472 && end % 2 == 0);
++        assert_eq!(end - start, 19456);
++        if let Some((next, _)) = scale_range44(n, j, b)
++            && i < j
++        {
++            assert!(end <= next);
++            kani::cover!(n == 512 && j == 511 && end == next);
++        }
++        kani::cover!(n == 1 && start == 0);
++        kani::cover!(n == 512 && end == 9961472);
++    } else {
++        kani::cover!(n == 512 && i == 512 && b == 19456);
++        kani::cover!(n == 512 && i == 0 && b == 19455);
++    }
++}
++
++#[cfg(kani)]
++#[kani::proof]
++fn nemo_mid43() {
++    let (n, w, a, b): (usize, i32, usize, usize) = kani::any();
++    let g = mid_grid43(n, w, a, b);
++    assert_eq!(g.is_some(), n == 10 && w == 4096 && a == 10 && b == 10);
++    if let Some([x, y, z]) = g {
++        assert_eq!((x, y, z), (256, 10, 1));
++        let row: usize = kani::any();
++        let block: i32 = kani::any();
++        let j: i32 = kani::any();
++        if row < n && (0..x / 8).contains(&block) && (0..128).contains(&j) {
++            assert!(1 + row <= a && 1 + n + row <= a + b);
++            assert!((row as i32) * w + block * 128 + j < 40960);
++            kani::cover!(row == 9 && block == 31 && j == 127);
++            kani::cover!(row == 0 && block == 0 && j == 0);
++        }
++    } else {
++        kani::cover!(n == 10 && a == 10 && b == 9 && w == 4096);
++        kani::cover!(n == 20 && a == 20 && b == 20 && w == 4096);
++        kani::cover!(n == 10 && a == 10 && b == 10 && w == 768);
++    }
++}
++
++#[test]
++fn scale_range44_edges() {
++    for n in 1..=512 {
++        let mut offset = 0;
++        for i in 0..n {
++            let (start, end) = scale_range44(n, i, 19456).unwrap();
++            assert_eq!(start, offset);
++            offset += 2 * (768 + 4096 + 4096 + 768);
++            assert_eq!(end, offset);
++        }
++        assert_eq!(scale_range44(n, n, 19456), None);
++    }
++    for b in [0, 19455, 19457, usize::MAX] {
++        assert_eq!(scale_range44(512, 0, b), None);
++    }
++    for n in [0, 513, usize::MAX] {
++        assert_eq!(scale_range44(n, 0, 19456), None);
++    }
++}
++
++#[test]
++fn mid_grid43_edges() {
++    assert_eq!(mid_grid43(10, 4096, 10, 10), Some([256, 10, 1]));
++    for bad in [0, 1, 9, 11, 20, usize::MAX] {
++        assert_eq!(mid_grid43(bad, 4096, bad, bad), None);
++        assert_eq!(mid_grid43(10, 4096, 10, bad), None);
++        assert_eq!(mid_grid43(10, 4096, bad, 10), None);
++    }
++    for bad in [i32::MIN, 0, 768, 4095, 4097, i32::MAX] {
++        assert_eq!(mid_grid43(10, bad, 10, 10), None);
++    }
++}
++
++#[cfg(any(kani, all(feature = "mlx", feature = "chat")))]
++mod select39;
++
++#[cfg(all(feature = "mlx", feature = "chat"))]
++fn choice39() -> bool {
++    std::env::var("NEMO39_SELECT").as_deref() == Ok("1")
++}
++
++#[cfg(all(feature = "mlx", feature = "chat"))]
++fn verify39(values: &[f32], proposal: usize) -> Option<usize> {
++    if choice39() {
++        select39::select(values, proposal)
++    } else {
++        verify_draft(values, proposal)
++    }
++}
++
++#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
++fn expert_grid41(output: i32, nt: i32, sg: i32) -> Option<i32> {
++    if !matches!(output, 768 | 4096) || !matches!(nt, 1 | 2 | 4) || !matches!(sg, 4 | 8) {
++        return None;
++    }
++    Some(output / (16 * nt) * sg * 32)
++}
++
++#[cfg(kani)]
++#[kani::proof]
++fn nemo_grid41() {
++    let (out, nt, sg): (i32, i32, i32) = kani::any();
++    let grid = expert_grid41(out, nt, sg);
++    assert_eq!(
++        grid.is_some(),
++        (out == 4096 || out == 768) && (nt == 1 || nt == 2 || nt == 4) && (sg == 4 || sg == 8)
++    );
++    if let Some(x) = grid {
++        assert!(x > 0 && x <= 65536 && x % (32 * sg) == 0);
++        let groups = x / (32 * sg);
++        assert_eq!((groups - 1) * nt * 16 + nt * 16 - 1, out - 1);
++        kani::cover!(out == 4096 && nt == 1 && sg == 8);
++        kani::cover!(out == 768 && nt == 2 && sg == 8);
++        kani::cover!(out == 768 && nt == 4 && sg == 4);
++    } else {
++        kani::cover!(nt == 0 && out == 768);
++    }
++}
++
++#[test]
++fn expert_grid41_edges() {
++    for (out, expected) in [(4096, [65536, 32768, 16384]), (768, [12288, 6144, 3072])] {
++        for (nt, grid) in [1, 2, 4].into_iter().zip(expected) {
++            assert_eq!(expert_grid41(out, nt, 8), Some(grid));
++            assert_eq!(expert_grid41(out, nt, 4), Some(grid / 2));
++        }
++    }
++    for n in [i32::MIN, 0, 3, 7, 9, i32::MAX] {
++        assert_eq!(expert_grid41(n, 1, 8), None);
++        assert_eq!(expert_grid41(768, n, 8), None);
++        assert_eq!(expert_grid41(4096, 2, n), None);
++    }
++}
++
++#[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
+ fn expert_words(input: i32, output: i32, bits: i32) -> Option<i32> {
+     match (input, output, bits) {
+         (768, 4096, 2) | (4096, 768, 1 | 2) => Some(input / 16 * (output / 16) * 8 * bits),
+@@ -343,6 +503,42 @@
+             .checked_sub((1 << 30) + (32 << 20))?;
+         let bytes = (spare / 28).min(LAYER_MAX);
+         (bytes >= TOP as u64 * LARGE).then_some(bytes)
++    }
++
++    #[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
++    pub(super) fn matched44(resident: u64) -> Option<u64> {
++        let cap = 128 << 20;
++        (layer_limit(resident)? >= cap).then_some(cap)
++    }
++
++    #[cfg(kani)]
++    #[kani::proof]
++    fn nemo_matched44() {
++        let resident: u64 = kani::any();
++        let result = matched44(resident);
++        let charge =
++            u128::from(resident.max(3 << 30)) + 28 * 134_217_728u128 + (1 << 30) + (32 << 20);
++        assert_eq!(result.is_some(), charge <= 10_000_000_000);
++        if let Some(cap) = result {
++            assert_eq!(cap, 134_217_728);
++            assert!(cap <= layer_limit(resident).unwrap() && cap >= 10 * LARGE);
++            kani::cover!(charge == 10_000_000_000);
++            kani::cover!(resident == 0);
++        } else {
++            kani::cover!(charge == 10_000_000_001);
++            kani::cover!(resident == u64::MAX);
++        }
++    }
++
++    #[test]
++    fn matched44_edges() {
++        let last = 10_000_000_000u64 - 28 * 134_217_728 - 1_073_741_824 - 33_554_432;
++        for r in [0, 3 << 30, last - 1, last] {
++            assert_eq!(matched44(r), Some(134_217_728));
++        }
++        for r in [last + 1, 10_000_000_000, u64::MAX] {
++            assert_eq!(matched44(r), None);
++        }
+     }
+
+     // Both intervals must be in the same shard (checked by the caller).
+--- a/native/src/nemochonk/generate.rs
++++ b/native/src/nemochonk/generate.rs
+@@ -25,6 +25,8 @@
+ include!("prefill_cache.rs");
+
+ pub(super) struct Weights {
++    pub(super) tiles41: [i32; 3],
++    pub(super) mid43: bool,
+     nano_shards: Vec<std::cell::OnceCell<NanoShard>>,
+     mode: Mode,
+     pub(super) reader: grouped::Reader,
+@@ -47,6 +49,10 @@
+ }
+
+ impl Weights {
++    #[cfg(test)]
++    pub(super) fn load41(c: Checkpoint) -> Result<Self> {
++        Self::load(c, true)
++    }
+     fn load(checkpoint: Checkpoint, paired: bool) -> Result<Self> {
+         ensure!(
+             checkpoint.model_type == "mistral_large5",
+@@ -109,7 +115,7 @@
+             }
+             tensors.insert(name.clone(), a);
+         }
+-        let reader = grouped::Reader::new(&checkpoint, mode)?;
++        let mut reader = grouped::Reader::new(&checkpoint, mode)?;
+         let (prepare, constants) = match std::env::var("MLXL3_NEMO_DENSE").as_deref() {
+             Ok("off") | Err(std::env::VarError::NotPresent) => (false, false),
+             Ok("weights") => (false, true),
+@@ -183,9 +189,8 @@
+                 mode == Mode::Grouped(32)
+                     && pipeline == Pipeline::Scheduled
+                     && reader.packed_layers() == 28
+-                    && plans.len() == projections.len()
+-                    && !profile,
+-                "MTP window requires M5 grouped 32, scheduled, dense qmv or both and profiling off"
++                    && plans.len() == projections.len(),
++                "MTP window requires M5 grouped 32, scheduled, dense qmv or both"
+             );
+             for (key, p) in &projections {
+                 window.insert(
+@@ -193,6 +198,11 @@
+                     Plan::window(p, tune_pair)?.context("missing window plan")?,
+                 );
+             }
++        }
++        match std::env::var("NEMO44_KEEP").as_deref() {
++            Ok("0") | Err(std::env::VarError::NotPresent) => (),
++            Ok("1") if paired => reader.keep44()?,
++            _ => anyhow::bail!("invalid keep44"),
+         }
+         let memory = array::memory_stats(false)?;
+         let expert_rotations = match std::env::var("MLXL3_NEMO_EXPERT_ROTATIONS").as_deref() {
+@@ -210,9 +220,16 @@
+             );
+         // Up to 28 cold speculative top-10s plus one extra set of causal states.
+         let reserve = if paired { 512 << 20 } else { 0 };
+-        let layer_limit = decode_budget::layer_limit(resident.saturating_add(reserve))
+-            .context("NemoChonk weights leave insufficient space under 10 GB")?;
++        let charge = resident.saturating_add(reserve);
++        let layer_limit = if paired {
++            decode_budget::matched44(charge)
++        } else {
++            decode_budget::layer_limit(charge)
++        }
++        .context("NemoChonk weights leave insufficient space under 10 GB")?;
+         Ok(Self {
++            tiles41: [4; 3],
++            mid43: false,
+             nano_shards: (0..PATTERN.len())
+                 .map(|_| std::cell::OnceCell::new())
+                 .collect(),
+@@ -385,7 +402,7 @@
+         self.project(&format!("{p}.routed_expert_up_proj"), &mixed)
+     }
+
+-    fn individual(&self, p: &str, latent: &Array, ids: [u32; TOP]) -> Result<Array> {
++    pub(super) fn individual(&self, p: &str, latent: &Array, ids: [u32; TOP]) -> Result<Array> {
+         let mut outputs = Vec::with_capacity(TOP);
+         for id in ids {
+             // The individual trellises select K independently, including mixed
+@@ -737,6 +754,14 @@
+ }
+
+ fn greedy(logits: &[f32]) -> Result<usize> {
++    if choice39() {
++        ensure!(logits.len() == 262144, "invalid NemoChonk logits");
++        return select39::select(logits, 0).context("invalid NemoChonk logits");
++    }
++    greedy_original(logits)
++}
++
++pub(super) fn greedy_original(logits: &[f32]) -> Result<usize> {
+     ensure!(
+         logits.len() == 262144 && logits.iter().all(|v| v.is_finite()),
+         "invalid NemoChonk logits"
+@@ -800,6 +825,13 @@
+             Err(e) => return Err(e.into()),
+         };
+         let head = std::env::var_os("MLXL3_NEMO_MTP_HEAD");
++        ensure!(
++            matches!(
++                std::env::var("NEMO39_SELECT").as_deref(),
++                Ok("0" | "1") | Err(std::env::VarError::NotPresent)
++            ),
++            "invalid selector"
++        );
+         ensure!(
+             nano_block_allowed(block, head.is_some()),
+             "TRELLIS_NANO_BLOCK must be in 0..=128 and must be 0 with MLXL3_NEMO_MTP_HEAD"
+@@ -842,6 +874,30 @@
+                 "MLXL3_NEMO_MTP_JOINT expects 0 or 1 (1 requires a paired window and expert rotations)"
+             ),
+         };
++        match std::env::var("NEMO41_TILES") {
++            Ok(value) => {
++                let tiles: [i32; 3] = serde_json::from_str(&value).context("invalid tiles41")?;
++                ensure!(
++                    weights.parallel_reads
++                        && !weights.joint_experts
++                        && weights.expert_rotations
++                        && tiles.iter().all(|&n| matches!(n, 1 | 2 | 4)),
++                    "invalid tiles41"
++                );
++                weights.tiles41 = tiles;
++            }
++            Err(std::env::VarError::NotPresent) => (),
++            Err(e) => return Err(e.into()),
++        }
++        weights.mid43 = match std::env::var("NEMO43_MID").as_deref() {
++            Ok("0") | Err(std::env::VarError::NotPresent) => false,
++            Ok("1")
++                if weights.parallel_reads && !weights.joint_experts && weights.expert_rotations =>
++            {
++                true
++            }
++            _ => anyhow::bail!("invalid mid43"),
++        };
+         if matches!(window, "compact" | "compact-io") {
+             let output = weights
+                 .projections
+@@ -1025,6 +1081,7 @@
+         let mut last = None;
+         let mut retries = 0;
+         let mut profile = None;
++        let mut times = [0u64; 4];
+         for pos in 0..max_tokens {
+             check()?;
+             check_memory()?;
+@@ -1038,6 +1095,9 @@
+                 && max_tokens - pos >= 2
+             {
+                 let result = window::run(w, &mut mixers, token, draft, max_tokens - pos)?;
++                for (sum, ns) in times[1..].iter_mut().zip(result.ns) {
++                    *sum += ns;
++                }
+                 windows += 1;
+                 verified_id = Some(result.winner);
+                 bonus = result.bonus;
+@@ -1052,7 +1112,7 @@
+             retries += usize::from(retry);
+             token = if let Some(id) = proposal.take() {
+                 let winner = verified_id
+-                    .or_else(|| verify_draft(&values, id))
++                    .or_else(|| verify39(&values, id))
+                     .context("invalid MTP verification")?;
+                 verified += 1;
+                 accepted += usize::from(winner == id);
+@@ -1093,7 +1153,11 @@
+                     // Advance the draft KV without another FFN or vocab read.
+                     state.advance(head, w, &hidden, token)?;
+                 } else {
++                    let start = w.profile.then(Instant::now);
+                     proposal = Some(state.draft(head, w, &hidden, token)?);
++                    if let Some(t) = start {
++                        times[0] += t.elapsed().as_nanos() as u64;
++                    }
+                 }
+             }
+         }
+@@ -1115,7 +1179,7 @@
+         let layer_slots: Vec<_> = moe_layers().map(|i| mixers[i].cache.slots(slots)).collect();
+         let tile_counts =
+             [1, 2, 4].map(|nt| w.window.values().filter(|p| p.tile_width() == nt).count());
+-        let stats = json!({"prompt_tokens":ids.len(),"tokens":output.len(),
++        let mut stats = json!({"prompt_tokens":ids.len(),"tokens":output.len(),
+         "nano_prefill_tokens":batched,"nano_reused_tokens":offset,
+         "mtp_active":head.is_some(),"mtp_proposed":verified,"mtp_accepted":accepted,
+         "mtp_windows":windows,"mtp_bonus":bonuses,
+@@ -1141,6 +1205,12 @@
+         "memory":array::memory_stats(false)?,
+         "first_token_s":first.map(|t|(t-loaded).as_secs_f64()),"decode_s":decode,
+         "decode_tok_s":rate,"ids":output,"eos":token==2});
++        stats["tiles41"] = json!(w.tiles41);
++        stats["keep44"] = json!(w.reader.stats44());
++        stats["mid43"] = json!(mixers.iter().map(|m| m.cache.mid43).sum::<usize>());
++        stats["select39"] = json!(choice39());
++        stats["ns41"] = json!(times);
++        stats["rows41"] = json!(mixers.iter().map(|m| m.cache.rows41).sum::<usize>());
+         if let Some(slot) = &self.prefix {
+             check()?;
+             slot.set(pending);
+@@ -1570,6 +1640,7 @@
+                     && draft != 2
+                 {
+                     let result = window::run(w, &mut runs[index], token, draft, 89 - pos)?;
++                    assert_eq!(result.winner, reference.as_ref().unwrap().1);
+                     let keep = reference.as_ref().unwrap().1 == draft;
+                     assert_eq!(result.bonus.is_some(), keep);
+                     committed += usize::from(keep);
+@@ -1594,7 +1665,7 @@
+             assert!(values.iter().all(|v| v.is_finite()));
+             let bits: Vec<_> = values.iter().map(|v| v.to_bits()).collect();
+             if index == 0 {
+-                reference = Some((bits, greedy(&values)?));
++                reference = Some((bits, greedy_original(&values)?));
+             } else {
+                 assert!(
+                     reference.as_ref().unwrap().0 == bits,
+@@ -1604,7 +1675,9 @@
+                     && let Some(head) = &model.mtp
+                 {
+                     let winner = reference.as_ref().unwrap().1;
++                    assert_eq!(greedy(&values)?, winner);
+                     if let Some(id) = proposal.take() {
++                        assert_eq!(verify39(&values, id), Some(winner));
+                         assert_eq!(verify_draft(&values, id), Some(winner));
+                         accepted += usize::from(id == winner);
+                         verified += 1;
+--- a/native/src/nemochonk/grouped.rs
++++ b/native/src/nemochonk/grouped.rs
+@@ -136,6 +136,8 @@
+     words: Span,
+     scales: Span,
+     k: i32,
++    kept44: Option<Array>,
++    uses44: std::cell::Cell<usize>,
+ }
+
+ impl Layout {
+@@ -148,6 +150,8 @@
+         }
+         let k = c.tensors.get(&format!("{prefix}.w2.trellis"))?.shape[2] / 16;
+         Some(Self {
++            kept44: None,
++            uses44: std::cell::Cell::new(0),
+             words: span(
+                 c,
+                 prefix,
+@@ -175,6 +179,23 @@
+ }
+
+ impl Reader {
++    pub(super) fn stats44(&self) -> [usize; 2] {
++        self.layers.values().flatten().fold([0, 0], |[n, h], l| {
++            [n + usize::from(l.kept44.is_some()), h + l.uses44.get()]
++        })
++    }
++
++    pub(super) fn keep44(&mut self) -> Result<()> {
++        ensure!(
++            self.layers.len() == 28 && !self.split,
++            "invalid keep44 reader"
++        );
++        for layer in self.layers.values_mut() {
++            ensure!(layer.len() == EXPERTS, "incomplete keep44 layer");
++            keep_layer44(layer)?;
++        }
++        Ok(())
++    }
+     pub(super) fn new(c: &Checkpoint, mode: Mode) -> Result<Self> {
+         let mut reader = Self::default();
+         match std::env::var("MLXL3_NEMO_READER") {
+@@ -203,6 +224,35 @@
+     }
+ }
+
++fn keep_layer44(layer: &mut [Layout]) -> Result<()> {
++    let n = layer.len();
++    let (_, bytes) =
++        super::scale_range44(n, n.saturating_sub(1), 19456).context("invalid scale count")?;
++    let mut ranges = Vec::with_capacity(n);
++    let mut sources = Vec::with_capacity(n);
++    for (i, l) in layer.iter().enumerate() {
++        let (start, end) =
++            super::scale_range44(n, i, l.scales.bytes).context("invalid scale size")?;
++        ensure!(l.kept44.is_none(), "already initialized");
++        ranges.push([(0, start, end - start)]);
++        sources.push((l.scales.file.as_ref(), l.scales.offset));
++    }
++    let views = ranges.iter().map(|r| r.as_slice()).collect::<Vec<_>>();
++    // SAFETY: the checked ranges partition the fresh buffer. No views are
++    // created until all reads have joined successfully.
++    let mut bank = unsafe { Array::uninitialized(&[i32::try_from(bytes / 2)?], Dtype::Float16)? };
++    Array::read_records(&sources, std::slice::from_mut(&mut bank), &views, 4)?;
++    let kept = ranges
++        .iter()
++        .map(|&[(_, start, len)]| bank.slice(0, (start / 2) as i32, ((start + len) / 2) as i32))
++        .collect::<Result<Vec<_>>>()?;
++    Array::eval_many(&kept.iter().collect::<Vec<_>>())?;
++    for (l, view) in layer.iter_mut().zip(kept) {
++        l.kept44 = Some(view);
++    }
++    Ok(())
++}
++
+ fn packed(layer: &[Layout], ids: &[u32], split: bool) -> Result<(Vec<Pair>, usize)> {
+     if ids.is_empty() {
+         return Ok((Vec::new(), 0));
+@@ -218,21 +268,32 @@
+     batch: Option<array::ReadBatch>,
+     buffers: Vec<Array>,
+     records: usize,
++    kept44: bool,
+ }
+
+ impl PackedRead {
+     fn start(layer: &[Layout], ids: &[u32], split: bool, speculative: bool) -> Result<Self> {
+         ensure!((1..=TOP).contains(&ids.len()), "invalid read cohort");
++        let kept44 = layer
++            .first()
++            .context("missing expert layer")?
++            .kept44
++            .is_some();
++        ensure!(!kept44 || !split, "invalid keep44 split");
+         let mut buffers = Vec::with_capacity(ids.len() * 2);
+         let count = ids.len() * if split && ids.len() <= 2 { 3 } else { 2 };
+         let mut sources = Vec::with_capacity(count);
+         let mut ranges = Vec::with_capacity(count);
+         for &id in ids {
+             let layout = layer.get(id as usize).context("invalid packed expert")?;
++            ensure!(layout.kept44.is_some() == kept44, "mixed scale sources");
+             for (s, dtype) in [
+                 (&layout.words, Dtype::UInt32),
+                 (&layout.scales, Dtype::Float16),
+             ] {
++                if kept44 && dtype == Dtype::Float16 {
++                    continue;
++                }
+                 if split && let Some(mid) = decode_budget::split_at(ids.len(), s.bytes) {
+                     let second = s
+                         .offset
+@@ -266,6 +327,7 @@
+             batch,
+             buffers,
+             records: sources.len(),
++            kept44,
+         })
+     }
+
+@@ -274,15 +336,24 @@
+             batch.finish()?;
+         }
+         let buffers = self.buffers;
+-        let (pairs, tail) = buffers.as_chunks::<2>();
++        let stride = if self.kept44 { 1 } else { 2 };
+         ensure!(
+-            tail.is_empty() && pairs.len() == ids.len(),
++            buffers.len() == ids.len() * stride,
+             "incomplete packed reads"
+         );
+         let loaded = ids
+             .iter()
+-            .zip(pairs)
+-            .map(|(&id, [words, scales])| {
++            .zip(buffers.chunks_exact(stride))
++            .map(|(&id, slots)| {
++                let words = &slots[0];
++                let l = layer.get(id as usize).context("invalid packed expert")?;
++                let scales = if self.kept44 {
++                    let kept = l.kept44.as_ref().context("missing scale view")?;
++                    l.uses44.set(l.uses44.get() + 1);
++                    kept
++                } else {
++                    &slots[1]
++                };
+                 Ok([
+                     Matrix {
+                         words: words.slice(0, 0, 196608)?,
+@@ -294,7 +365,7 @@
+                         words: words.slice(0, 196608, words.shape()[0])?,
+                         suh: scales.slice(0, 4864, 8960)?,
+                         svh: scales.slice(0, 8960, 9728)?,
+-                        k: layer[id as usize].k,
++                        k: l.k,
+                     },
+                 ])
+             })
+@@ -420,6 +491,8 @@
+
+ #[derive(Default)]
+ pub(super) struct Cache {
++    pub(super) rows41: usize,
++    pub(super) mid43: usize,
+     entries: Vec<(u32, Pair)>,
+     reuse: Option<Box<Reuse>>,
+     prediction: Option<Prediction>,
+@@ -443,6 +516,7 @@
+
+ #[derive(Default, Clone, Copy, serde::Serialize)]
+ pub(super) struct Profile {
++    pub(super) second_ns: u64,
+     pub(super) router_ns: u64,
+     pub(super) read_ns: u64,
+     pub(super) cache_ns: u64,
+@@ -523,12 +597,17 @@
+             self.prepare(w, p, &a, 32, None)?;
+             None
+         } else {
+-            let first = self.forward(w, p, &latent.slice(0, 0, 1)?, &a, 32)?;
++            let first =
++                self.forward41(w, p, &latent.slice(0, 0, 1)?, &a, 32, (w.tiles41, w.mid43))?;
+             Array::async_eval_all(&[&first])?;
+             Some(first)
+         };
+         // Resolve hits *after* admitting a: this also accounts for evictions.
++        let start = w.profile.then(Instant::now);
+         let pending = self.stage(w, p, b, prediction)?;
++        if let Some(start) = start {
++            self.profile.second_ns += start.elapsed().as_nanos() as u64;
++        }
+         let mut cold = pending.loaded.iter();
+         let rows = b
+             .iter()
+@@ -542,9 +621,19 @@
+             .collect::<Option<Vec<_>>>()
+             .context("missing speculative expert")?;
+         let outputs = if let Some(first) = first {
++            self.rows41 += 2 * TOP;
++            if w.mid43 {
++                self.mid43 += 2;
++            }
+             [
+                 first,
+-                project_subset(&latent.slice(0, 1, 2)?, &rows, w.expert_rotations)?,
++                project41(
++                    &latent.slice(0, 1, 2)?,
++                    &rows,
++                    w.expert_rotations,
++                    w.tiles41,
++                    w.mid43,
++                )?,
+             ]
+         } else {
+             let pairs = std::array::from_fn::<_, { 2 * TOP }, _>(|i| {
+@@ -676,6 +765,17 @@
+         ids: &[u32; TOP],
+         capacity: usize,
+     ) -> Result<Array> {
++        self.forward41(w, p, latent, ids, capacity, ([4; 3], false))
++    }
++    fn forward41(
++        &mut self,
++        w: &super::generate::Weights,
++        p: &str,
++        latent: &Array,
++        ids: &[u32; TOP],
++        capacity: usize,
++        (nt, mid): ([i32; 3], bool),
++    ) -> Result<Array> {
+         let start = w.profile.then(Instant::now);
+         let hot = if w.pipeline.overlap() {
+             self.launch_hot(latent, ids, w.expert_rotations)?
+@@ -702,10 +802,12 @@
+             return Array::concatenate(&[&resident, &fetched], 0)?
+                 .take(&Array::from_u32(&restore, &[TOP as i32])?, 0);
+         }
+-        project_subset(
++        project41(
+             latent,
+             &std::array::from_fn::<_, TOP, _>(|i| &active[i].1),
+             w.expert_rotations,
++            nt,
++            mid,
+         )
+     }
+
+@@ -760,6 +862,15 @@
+ // No reduction across experts: apply the same projections to each subset
+ // and undo the K grouping before restoring the complete router order.
+ fn project_subset(latent: &Array, rows: &[&Pair], rotations: bool) -> Result<Array> {
++    project41(latent, rows, rotations, [4; 3], false)
++}
++fn project41(
++    latent: &Array,
++    rows: &[&Pair],
++    rotations: bool,
++    nt: [i32; 3],
++    mid: bool,
++) -> Result<Array> {
+     let len = rows.len();
+     ensure!((1..=TOP).contains(&len), "invalid expert subset");
+     let mut indices = [0; TOP];
+@@ -775,14 +886,40 @@
+     }
+     let w1 = indices.map(|i| &rows[i][0]);
+     let w2 = indices.map(|i| &rows[i][1]);
+-    let h = batch(latent, &w1[..len], rotations)?;
++    ensure!(!mid || (rotations && len == TOP), "invalid mid43 batch");
++    let h = batch41(
++        latent,
++        &w1[..len],
++        rotations,
++        nt[0],
++        if mid { Mid43::Begin(&w2) } else { Mid43::Plain },
++    )?;
++    let stage = if mid { Mid43::End } else { Mid43::Plain };
+     let h = if rotations { h } else { relu2(&h, true)? };
+     let n = len as i32;
+     let y = if split == 0 || split == len {
+-        batch(&h, &w2[..len], rotations)?
++        batch41(
++            &h,
++            &w2[..len],
++            rotations,
++            nt[if split == 0 { 2 } else { 1 }],
++            stage,
++        )?
+     } else {
+-        let a = batch(&h.slice(0, 0, split as i32)?, &w2[..split], rotations)?;
+-        let b = batch(&h.slice(0, split as i32, n)?, &w2[split..len], rotations)?;
++        let a = batch41(
++            &h.slice(0, 0, split as i32)?,
++            &w2[..split],
++            rotations,
++            nt[1],
++            stage,
++        )?;
++        let b = batch41(
++            &h.slice(0, split as i32, n)?,
++            &w2[split..len],
++            rotations,
++            nt[2],
++            stage,
++        )?;
+         Array::concatenate(&[&a, &b], 0)?
+     };
+     y.take(&Array::from_u32(&restore[..len], &[n])?, 0)
+@@ -791,8 +928,29 @@
+ // Each SIMD group transforms one H128 block. Bind the scales without
+ // gathering them. W1 output includes the routed activation, W2 does not.
+ fn rotate(x: &Array, scales: &[&Array], width: i32, input: bool) -> Result<Array> {
++    rotate43(x, scales, width, input, None)
++}
++fn rotate43(
++    x: &Array,
++    scales: &[&Array],
++    width: i32,
++    input: bool,
++    down: Option<&[&Array]>,
++) -> Result<Array> {
+     let grid = super::rotation_grid(scales.len(), width).context("invalid rotation grid")?;
+     let n = grid[1];
++    if let Some(other) = down {
++        ensure!(
++            !input
++                && x.shape() == [n, width]
++                && super::mid_grid43(n as usize, width, scales.len(), other.len()) == Some(grid)
++                && other
++                    .iter()
++                    .all(|s| s.shape() == [width] && s.dtype() == Dtype::Float16),
++            "invalid mid43 scales"
++        );
++    }
++    let mid = down.is_some();
+     let bindings = if scales.len() == 2 * TOP {
+         2 * TOP
+     } else {
+@@ -813,6 +971,7 @@
+     let mut key = [0; 16];
+     key[..2].copy_from_slice(&[width.into(), i64::from(input)]);
+     key[2] = bindings as i64;
++    key[3] = i64::from(mid);
+     let kernel = array::prepared_kernel("nemo_expert_rotate", key, || {
+         let mut header = linear::LANE_HADAMARD_HEADER.to_owned();
+         if two_latents {
+@@ -832,9 +991,20 @@
+             source.push_str(&format!("case {i}u: scales = scale{i}; break;\n"));
+         }
+         source.push_str("}\n");
++        if mid {
++            header.push_str("\n#define MID43 1\n");
++            source.push_str(
++                "const device half* down = next0;\nswitch(threadgroup_position_in_grid.y) {\n",
++            );
++            for i in 0..TOP {
++                names.push(format!("next{i}"));
++                source.push_str(&format!("case {i}u: down = next{i}; break;\n"));
++            }
++            source.push_str("}\n");
++        }
+         source.push_str(include_str!("../../shaders/nemo_expert_rotation.metal"));
+         array::PreparedKernel::new(
+-            &format!("nemo_rotate_{width}_{}_{bindings}", u8::from(input)),
++            &format!("nemo_rotate_{width}_{}_{bindings}_{mid}", u8::from(input)),
+             &names.iter().map(String::as_str).collect::<Vec<_>>(),
+             &["y"],
+             &header,
+@@ -844,7 +1014,11 @@
+     let mut inputs = [x; 2 * TOP + 1];
+     inputs[1..].fill(scales[0]);
+     inputs[1..=scales.len()].copy_from_slice(scales);
+-    let dtype = if input {
++    if let Some(other) = down {
++        inputs[1 + TOP..].copy_from_slice(other);
++    }
++    let bindings = if mid { 2 * TOP } else { bindings };
++    let dtype = if input || mid {
+         Dtype::Float16
+     } else {
+         Dtype::Float32
+@@ -863,6 +1037,21 @@
+ /// One independent scalar QMV per grid row. Only the weight pointer varies.
+ /// The grid never launches a padded row; unused Metal bindings alias row 0.
+ fn batch(x: &Array, matrices: &[&Matrix], rotations: bool) -> Result<Array> {
++    batch41(x, matrices, rotations, 4, Mid43::Plain)
++}
++#[derive(Clone, Copy)]
++enum Mid43<'a> {
++    Plain,
++    Begin(&'a [&'a Matrix]),
++    End,
++}
++fn batch41(
++    x: &Array,
++    matrices: &[&Matrix],
++    rotations: bool,
++    nt: i32,
++    stage: Mid43<'_>,
++) -> Result<Array> {
+     let joint = matrices.len() == 2 * TOP && rotations;
+     ensure!(
+         joint || (1..=TOP).contains(&matrices.len()),
+@@ -892,7 +1081,17 @@
+     } else {
+         Some(join(&svh, output)?)
+     };
+-    let xhat = if rotations {
++    let xhat = if matches!(stage, Mid43::End) {
++        ensure!(
++            rotations
++                && !joint
++                && input == INNER as i32
++                && x.shape() == [n, input]
++                && x.dtype() == Dtype::Float16,
++            "invalid mid43 input"
++        );
++        x.try_clone()?
++    } else if rotations {
+         rotate(x, &suh, input, true)?
+     } else {
+         let suh = join(&suh, input)?;
+@@ -903,6 +1102,7 @@
+             .reshape(&[-1])?
+     };
+     let sg = if array::is_m5_gpu()? { 8 } else { 4 };
++    let grid = super::expert_grid41(output, nt, sg).context("invalid expert tile")?;
+     let splits = contracts::exl3_projection_splits(input as u32, output as u32)
+         .context("invalid split")? as i32;
+     let mut key = [0i64; 16];
+@@ -910,6 +1110,7 @@
+     key[..5].copy_from_slice(&[input, output, k, sg, splits].map(i64::from));
+     key[5] = i64::from(rotations);
+     key[6] = bindings as i64;
++    key[7] = nt.into();
+     let kernel = array::prepared_kernel("nemo_mcg_qmv", key, || {
+         let lane = u8::from(rotations);
+         let bits = if mixed {
+@@ -919,7 +1120,7 @@
+         };
+         let header = linear::codebook_header(Codebook::Mcg)
+             + &format!(
+-                "\n#define MLXL3_QMV_LANE_ORDER {lane}\n#define MLXL3_QMV_NT 4u\n#define MLXL3_QMV_MB 1u\n#define MLXL3_MATRIX_ROWS {bindings}u\n#define MLXL3_QMV_SG {sg}u\n#define MLXL3_K_BITS uint({bits})\n#define MLXL3_FUSE_OUTPUT 0\n#define K {bits}\n#define CB {}\n#define PACKED_U32 (8 * K)\n#define INPUT_DIMS {input}\n#define TILES_K {}\n#define TILES_N {}\n#define N_SPLITS {splits}\n#define OUTPUT_DIMS {output}\n",
++                "\n#define MLXL3_QMV_LANE_ORDER {lane}\n#define MLXL3_QMV_NT {nt}u\n#define MLXL3_QMV_MB 1u\n#define MLXL3_MATRIX_ROWS {bindings}u\n#define MLXL3_QMV_SG {sg}u\n#define MLXL3_K_BITS uint({bits})\n#define MLXL3_FUSE_OUTPUT 0\n#define K {bits}\n#define CB {}\n#define PACKED_U32 (8 * K)\n#define INPUT_DIMS {input}\n#define TILES_K {}\n#define TILES_N {}\n#define N_SPLITS {splits}\n#define OUTPUT_DIMS {output}\n",
+                 Codebook::Mcg as u32,
+                 input / 16,
+                 output / 16
+@@ -939,7 +1140,7 @@
+         }
+         source.push_str(include_str!("../../shaders/_qmv_tile_kernel.metal"));
+         array::PreparedKernel::new(
+-            &format!("nemo_mcg_{input}_{output}_{k}_{sg}_{splits}_{lane}_{bindings}"),
++            &format!("nemo_mcg_{input}_{output}_{k}_{sg}_{splits}_{lane}_{bindings}_{nt}"),
+             &names.iter().map(String::as_str).collect::<Vec<_>>(),
+             &["yhat"],
+             &header,
+@@ -960,7 +1161,7 @@
+             &inputs,
+             &[&[n, splits, output]],
+             &[Dtype::Float32],
+-            [output / 64 * sg * 32, n, splits],
++            [grid, n, splits],
+             [sg * 32, 1, 1],
+         )?
+         .remove(0);
+@@ -969,6 +1170,14 @@
+     } else {
+         partials.sum(1, false)?
+     };
++    if let Mid43::Begin(next) = stage {
++        ensure!(
++            rotations && !joint && input == LATENT as i32,
++            "invalid mid43 product"
++        );
++        let scales = next.iter().map(|m| &m.suh).collect::<Vec<_>>();
++        return rotate43(&sum, &svh, output, false, Some(&scales));
++    }
+     if rotations {
+         return rotate(&sum, &svh, output, false);
+     }
+@@ -987,6 +1196,143 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[test]
++    #[ignore = "M5 pinned EXL3 resident scales"]
++    fn expert_scales44() -> Result<()> {
++        use std::os::unix::fs::FileExt;
++        packed_reads_match_original_bytes_and_reject_truncation()?;
++        let path = std::env::var("NEMO_TEST_SNAPSHOT")?;
++        let c = crate::checkpoint::inspect(std::path::Path::new(&path))?;
++        let w = super::super::generate::Weights::load41(c)?;
++        assert_eq!(w.reader.stats44(), [14336, 0]);
++        let mut bytes = 0;
++        let mut lots = 0;
++        let mut reference = vec![0u8; 19456];
++        for layer in w.reader.layers.values() {
++            for l in layer {
++                l.scales
++                    .file
++                    .read_exact_at(&mut reference, l.scales.offset)?;
++                let view = l.kept44.as_ref().unwrap();
++                assert_eq!(view.shape(), [9728]);
++                assert_eq!(view.dtype(), Dtype::Float16);
++                assert!(view.to_bytes()? == reference);
++                bytes += reference.len();
++            }
++            let ids = [511, 2, 57, 1, 55, 77, 5, 109, 410, 0];
++            for speculative in [false, true] {
++                let read = PackedRead::start(layer, &ids, false, speculative)?;
++                assert_eq!(read.records, 10);
++                let pairs = read.finish(layer, &ids)?;
++                assert_eq!(pairs.len(), 10);
++                for (id, [a, b]) in ids.iter().zip(pairs) {
++                    let l = &layer[*id as usize];
++                    l.scales
++                        .file
++                        .read_exact_at(&mut reference, l.scales.offset)?;
++                    assert!(a.suh.to_bytes()? == reference[..1536]);
++                    assert!(a.svh.to_bytes()? == reference[1536..9728]);
++                    assert!(b.suh.to_bytes()? == reference[9728..17920]);
++                    assert!(b.svh.to_bytes()? == reference[17920..]);
++                    let mut data = vec![0; l.words.bytes];
++                    l.words.file.read_exact_at(&mut data, l.words.offset)?;
++                    assert!(a.words.to_bytes()? == data[..786432]);
++                    assert!(b.words.to_bytes()? == data[786432..]);
++                }
++                lots += 1;
++            }
++        }
++        assert_eq!(bytes, 278921216);
++        assert_eq!(lots, 56);
++        assert_eq!(w.reader.stats44(), [14336, 560]);
++        eprintln!("checked44 {bytes} {lots}");
++        Ok(())
++    }
++
++    #[test]
++    #[ignore = "M5 pinned EXL3 fused expert rotations"]
++    fn expert_mid43() -> Result<()> {
++        use super::super::generate::identical;
++        rotations_match_mlx_including_overflow()?;
++        let tiles: [i32; 3] = serde_json::from_str(&std::env::var("NEMO41_TILES")?)?;
++        assert_eq!(tiles, [4; 3]);
++        let path = std::env::var("NEMO_TEST_SNAPSHOT")?;
++        let c = crate::checkpoint::inspect(std::path::Path::new(&path))?;
++        let w = super::super::generate::Weights::load41(c)?;
++        assert!(array::is_m5_gpu()? && w.expert_rotations);
++        let (p, layer) = super::super::moe_layers()
++            .find_map(|i| {
++                let p = format!("layers.{i}");
++                let layer = w.reader.layers.get(&p)?;
++                [1, 2]
++                    .iter()
++                    .all(|&k| layer.iter().filter(|l| l.k == k).count() >= 10)
++                    .then_some((p, layer))
++            })
++            .context("no mixed layer")?;
++        let indices = |k| {
++            layer
++                .iter()
++                .enumerate()
++                .filter(|(_, l)| l.k == k)
++                .take(TOP)
++                .map(|(i, _)| i as u32)
++                .collect::<Vec<_>>()
++        };
++        let keys = [indices(1), indices(2)];
++        let fixture = |n: i32, d: i32| {
++            Array::from_f32(
++                &(0..n * d)
++                    .map(|i| (i as f32 * 0.125).sin())
++                    .collect::<Vec<_>>(),
++                &[n, d],
++            )
++        };
++        let latent = fixture(1, 768)?;
++        let mut tested = 0;
++        let mut cases = Vec::new();
++        for split in 0..=TOP {
++            let ids = std::array::from_fn(|i| keys[usize::from((i * 3) % TOP >= split)][i]);
++            let expected = w.individual(&p, &latent, ids)?;
++            let pairs = packed(layer, &ids, false)?.0;
++            let rows = pairs.iter().collect::<Vec<_>>();
++            assert_eq!(rows.iter().filter(|row| row[1].k == 1).count(), split);
++            assert!(project41(&latent, &rows[..9], true, tiles, true).is_err());
++            assert!(project41(&latent, &rows, false, tiles, true).is_err());
++            for mid in [false, true] {
++                identical(
++                    &expected,
++                    &project41(&latent, &rows, true, tiles, mid)?,
++                    &[10, 768],
++                )?;
++                tested += 1;
++            }
++            cases.push(pairs);
++        }
++        assert_eq!(tested, 22);
++        eprintln!("checked43 {tested} at {p}");
++        for (split, pairs) in cases.iter().enumerate() {
++            let rows = pairs.iter().collect::<Vec<_>>();
++            let measure = |mid| -> Result<u64> {
++                let start = Instant::now();
++                let jobs = (0..24)
++                    .map(|_| project41(&latent, &rows, true, tiles, mid))
++                    .collect::<Result<Vec<_>>>()?;
++                Array::eval_many(&jobs.iter().collect::<Vec<_>>())?;
++                Ok(start.elapsed().as_nanos() as u64)
++            };
++            for mid in [false, true] {
++                measure(mid)?;
++            }
++            for rep in 0..3 {
++                for arm in [0, 1, 1, 0] {
++                    eprintln!("mid43 {split} {rep} {arm} {}", measure(arm == 1)?);
++                }
++            }
++        }
++        Ok(())
++    }
+
+     #[test]
+     #[ignore = "physical Apple GPU, MLX 0.32.2"]
+@@ -1043,6 +1389,26 @@
+                 };
+                 let actual = rotate(&raw, &scales, width, false)?;
+                 super::super::generate::identical(&expected, &actual, &[n, width])?;
++                if width == 4096 && n == 10 {
++                    let mut right = scales.clone();
++                    right.reverse();
++                    let next = Array::concatenate(&right, 0)?.reshape(&[n, width])?;
++                    let wanted =
++                        h128(expected.astype(Dtype::Float16)?.mul(&next)?)?.take(&indices, 1)?;
++                    let fused = rotate43(&raw, &scales, width, false, Some(&right))?;
++                    assert_eq!(fused.dtype(), Dtype::Float16);
++                    assert_eq!(fused.to_bytes()?.len(), 81920);
++                    super::super::generate::identical(&wanted, &fused, &[n, width])?;
++                    assert_eq!(
++                        rotate(&actual, &right, width, true)?.to_bytes()?,
++                        fused.to_bytes()?
++                    );
++                    assert!(rotate43(&raw, &scales, width, true, Some(&right)).is_err());
++                    assert!(rotate43(&raw, &scales, width, false, Some(&right[..9])).is_err());
++                    right[0] = &raw;
++                    assert!(rotate43(&raw, &scales, width, false, Some(&right)).is_err());
++                    eprintln!("midcheck43 40960");
++                }
+                 assert!(rotate(&raw, &[], width, true).is_err());
+                 assert!(rotate(&raw, &[&raw], width, false).is_err());
+             }
+@@ -1117,6 +1483,25 @@
+         assert!(guess(&bad)?.fetch(&bad, &[0], false).is_err());
+         let (pairs, records) = packed(&layouts, &[0], false)?;
+         assert_eq!(records, 2);
++        let mut kept = [Layout::new(&checkpoint, prefix).unwrap()];
++        let offset = kept[0].scales.offset;
++        kept[0].scales.offset = file.metadata()?.len() - 1;
++        assert!(keep_layer44(&mut kept).is_err());
++        assert!(kept[0].kept44.is_none());
++        kept[0].scales.offset = offset;
++        keep_layer44(&mut kept)?;
++        assert!(keep_layer44(&mut kept).is_err());
++        assert!(packed(&kept, &[0], true).is_err());
++        let (one, n) = packed(&kept, &[0], false)?;
++        assert_eq!(n, 1);
++        assert!(one[0][1].suh.to_bytes()? == data[9728..17920]);
++        let mut broken = [Layout::new(&checkpoint, prefix).unwrap()];
++        keep_layer44(&mut broken)?;
++        broken[0].words.file = Arc::new(file.try_clone()?);
++        assert!(guess(&broken)?.fetch(&broken, &[0], false).is_err());
++        let (retried, n, hits) = guess(&broken)?.fetch(&kept, &[0], false)?;
++        assert_eq!((n, hits), (1, 0));
++        assert!(retried[0][1].words.to_bytes()? == data[805888..1199104]);
+         assert_eq!(pairs.len(), 1);
+         assert!(packed(&layouts, &[1], true).is_err());
+         for (n, expected) in [(0, 0), (1, 3), (2, 6), (3, 6)] {
+@@ -1150,6 +1535,7 @@
+         let fallback = load(&checkpoint, "layers.5", &[0])?;
+         assert!(fallback[0][1].words.to_bytes()? == data[805888..1199104]);
+         file.set_len(file.metadata()?.len() - 9)?;
++        assert!(packed(&kept, &[0], false).is_err());
+         assert!(packed(&layouts, &[0], false).is_err());
+         assert!(packed(&layouts, &[0], true).is_err());
+         assert!(load(&checkpoint, "layers.5", &[0]).is_err());
+--- a/native/src/nemochonk/mtp.rs
++++ b/native/src/nemochonk/mtp.rs
+@@ -293,7 +293,7 @@
+                 scores.len() == DRAFT_BLOCKS * 128,
+                 "incomplete draft logits"
+             );
+-            let slot = verify_draft(&scores, 0).context("invalid compact draft scores")?;
++            let slot = verify39(&scores, 0).context("invalid compact draft scores")?;
+             return draft_token(blocks[slot / 128], slot).context("invalid draft token");
+         }
+         let scores = w.project("output", &draft)?.to_f32()?;
+--- a/native/src/nemochonk/prefill_shard.rs
++++ b/native/src/nemochonk/prefill_shard.rs
+@@ -202,6 +202,8 @@
+         let size_bytes = 8 + json.len() as u64 + end;
+         file.set_len(size_bytes)?;
+         Ok(Weights {
++            tiles41: [4; 3],
++            mid43:false,
+             mode: Mode::Reference,
+             reader: grouped::Reader::default(),
+             pipeline: Pipeline::Off,
+--- a/native/src/nemochonk/window.rs
++++ b/native/src/nemochonk/window.rs
+@@ -78,8 +78,12 @@
+     let latent = w.pair(&format!("{p}.routed_expert_down_proj"), &join(&shortcut)?)?;
+     Array::async_eval_all(&[&shared[0], &shared[1], &latent])?;
+     let bias = w.router_bias.get(p).context("missing router bias")?;
++    let start = w.profile.then(Instant::now);
+     let (a, wa) = route(&scores[0].to_f32()?, bias)?;
+     let (b, wb) = route(&scores[1].to_f32()?, bias)?;
++    if let Some(t) = start {
++        cache.profile.router_ns += t.elapsed().as_nanos() as u64;
++    }
+     cache.early_submissions += 1;
+     let ([first, second], pending) = cache.window(w, p, &latent, a, b)?;
+     let norm = w.tensor(&format!("{p}.routed_expert_norm.weight"))?;
+@@ -94,6 +98,7 @@
+ }
+
+ pub(super) struct Window {
++    pub(super) ns: [u64; 3],
+     pub(super) first: Readout,
+     pub(super) bonus: Option<Readout>,
+     pub(super) winner: usize,
+@@ -179,12 +184,15 @@
+     remaining: usize,
+ ) -> Result<Window> {
+     ensure!(remaining >= 2 && proposal != 2, "invalid MTP window");
++    let start = w.profile.then(Instant::now);
+     let pair = body(w, mixers, [token, proposal])?;
++    let body_ns = start.map_or(0, |t| t.elapsed().as_nanos() as u64);
+     let streams = &pair.streams;
+     let hidden = two(|r| readout(w, &streams[r], false))?;
+     let output = w.pair("output", &join(&hidden)?)?;
+     ensure!(output.shape() == [2, 262144], "invalid paired logits");
+     let mut values = output.to_f32()?;
++    let read_ns = start.map_or(0, |t| t.elapsed().as_nanos() as u64);
+     ensure!(values.len() == 524288, "incomplete paired logits");
+     let second = values.split_off(262144);
+     // A nonfinite row gets the same isolated FP32 retry as scalar decode.
+@@ -197,7 +205,7 @@
+         }
+     };
+     let first = resolve(0, values)?;
+-    let winner = verify_draft(&first.0, proposal).context("invalid MTP verification")?;
++    let winner = verify39(&first.0, proposal).context("invalid MTP verification")?;
+     let bonus = if keep_second(remaining, proposal, winner) {
+         let bonus = resolve(1, second)?;
+         pair.commit(mixers, w.layer_limit)?;
+@@ -206,6 +214,11 @@
+         None
+     };
+     Ok(Window {
++        ns: [
++            body_ns,
++            read_ns - body_ns,
++            start.map_or(0, |t| t.elapsed().as_nanos() as u64) - read_ns,
++        ],
+         first,
+         bonus,
+         winner,
+--- a/native/shaders/nemo_expert_rotation.metal
++++ b/native/shaders/nemo_expert_rotation.metal
+@@ -42,9 +42,22 @@
+         value = half((wide[j] * norm) * float(scales[base + j]));
+     float clamped = metal::precise::tanh(float(value) * 0.0625f) * 16.0f;
+     float positive = clamped < 0.0f ? 0.0f : clamped;
++#ifdef MID43
++    narrow[j] = half(positive * positive) * down[base + j];
++#else
+     y[dst + j] = positive * positive;
++#endif
+ #else
+     y[dst + j] = float(value);
+ #endif
+ #endif
+ }
++#ifdef MID43
++threadgroup_barrier(mem_flags::mem_threadgroup);
++mlxl3_hadamard128_mlx(narrow, i);
++for (short r = 0; r < 16; ++r) {
++    uint j = uint(i * 16 + r);
++    uint lane = (j & ~15u) | ((j & 12u) >> 1u) | (j & 1u) | ((j & 2u) << 2u);
++    y[dst + j] = half(float(narrow[lane]) * norm);
++}
++#endif
+--- /dev/null
++++ b/native/src/nemochonk/select39.rs
+@@ -0,0 +1,154 @@
++// Keep four independent maxima, then select the earliest equal token.
++// Check every exponent; neither NaNs nor infinities may survive the scan.
++pub(super) fn select(values: &[f32], proposal: usize) -> Option<usize> {
++    if proposal >= values.len() {
++        return None;
++    }
++    let (chunks, tail) = values.as_chunks::<4>();
++    let mut peaks = [f32::MIN; 4];
++    let mut invalid = [false; 4];
++    for row in chunks {
++        for i in 0..4 {
++            invalid[i] |= !row[i].is_finite();
++            if row[i] > peaks[i] {
++                peaks[i] = row[i];
++            }
++        }
++    }
++    if invalid.into_iter().any(|b| b) {
++        return None;
++    }
++    let mut top = peaks[0];
++    for &v in &peaks[1..] {
++        if v > top {
++            top = v;
++        }
++    }
++    for &v in tail {
++        if !v.is_finite() {
++            return None;
++        }
++        if v > top {
++            top = v;
++        }
++    }
++    values.iter().position(|&x| x == top)
++}
++
++#[cfg(kani)]
++#[kani::proof]
++#[kani::unwind(8)]
++fn nemo_select39() {
++    let scores: [f32; 6] = kani::any();
++    let draft: usize = kani::any();
++    let result = select(&scores, draft);
++    assert_eq!(
++        result.is_some(),
++        draft < 6 && scores.iter().all(|v| v.is_finite())
++    );
++    if let Some(id) = result {
++        assert!(id < 6);
++        for i in 0..6 {
++            assert!(scores[id] >= scores[i]);
++            assert!(i >= id || scores[i] < scores[id]);
++        }
++        kani::cover!(id == 5);
++        kani::cover!(id == 0 && draft == 5 && scores[0] == scores[5]);
++    } else {
++        kani::cover!(draft >= 6);
++        kani::cover!(draft == 0 && scores[3].is_nan());
++        kani::cover!(draft == 2 && scores[5].is_infinite());
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn cases(n: usize) -> Vec<f32> {
++        let mut state = 0x5ca1ab1eu32;
++        (0..n)
++            .map(|_| {
++                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
++                (state as i32 as f32) * 1e-8
++            })
++            .collect()
++    }
++    #[test]
++    fn select39_matches_previous() {
++        for n in (0..=65).chain([40960, 262144]) {
++            let mut x = cases(n);
++            let check = |x: &[f32]| {
++                for d in [0, n / 2, n.saturating_sub(1), n, usize::MAX] {
++                    let old = super::super::verify_draft(x, d);
++                    assert_eq!(select(x, d), old);
++                    if d < n && n == 262144 {
++                        assert_eq!(super::super::generate::greedy_original(x).ok(), old);
++                    }
++                }
++            };
++            check(&x);
++            x.fill(f32::MIN);
++            check(&x);
++            if n == 0 {
++                continue;
++            }
++            x[n - 1] = 0.;
++            x[0] = -0.;
++            check(&x);
++            x[n - 1] = f32::from_bits(1);
++            check(&x);
++            x[0] = f32::from_bits(1);
++            check(&x);
++            let positions = if n <= 65 {
++                (0..n).collect()
++            } else {
++                vec![0, 1, 2, 3, 4, n / 2, n - 1]
++            };
++            for i in positions {
++                let prev = x[i];
++                for bad in [
++                    f32::NAN,
++                    f32::INFINITY,
++                    f32::NEG_INFINITY,
++                    f32::from_bits(0xff800001),
++                ] {
++                    x[i] = bad;
++                    assert_eq!(select(&x, 0), None);
++                    assert_eq!(super::super::verify_draft(&x, 0), None);
++                }
++                x[i] = prev;
++            }
++        }
++    }
++    #[test]
++    #[ignore = "isolated CPU release measurement"]
++    fn measure39() {
++        use std::{hint::black_box, time::Instant};
++        for n in [40960, 262144] {
++            let data = cases(n);
++            let expected = super::super::verify_draft(&data, 0).unwrap();
++            assert_ne!(expected, 0);
++            for variant in 0..if n == 262144 { 2 } else { 1 } {
++                for (i, b) in [false, true]
++                    .into_iter()
++                    .chain([false, true, true, false].repeat(3))
++                    .enumerate()
++                {
++                    let start = Instant::now();
++                    for _ in 0..64 {
++                        let x = black_box(&data[..]);
++                        let winner = if b {
++                            select(x, 0)
++                        } else if variant == 0 {
++                            super::super::verify_draft(x, 0)
++                        } else {
++                            super::super::generate::greedy_original(x).ok()
++                        };
++                        assert_eq!(black_box(winner), Some(expected));
++                    }
++                    eprintln!("cpu39 {n} {variant} {i} {b} {}", start.elapsed().as_nanos());
++                }
++            }
++        }
++    }
++}
