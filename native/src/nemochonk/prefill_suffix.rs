@@ -110,8 +110,8 @@ fn suffix_experts(
     for id in selected {
         let (up, down) = cache.get(id).context("missing selected suffix expert")?;
         // The shared latent already has project()'s FP16 input rounding.
-        // Preserve the FP32 conversion before the routed activation.
-        let h = up.forward(latent)?.astype(Float32)?;
+        // Use the same overflow-safe W1 rotation as single-token decode.
+        let h = up.nemo_expert_w1(latent)?.astype(Float32)?;
         outputs.push(project(down, &relu2(&h, true)?)?);
     }
     let mixed = Array::from_f32(weights, &[1, TOP as i32])?
