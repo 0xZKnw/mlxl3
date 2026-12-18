@@ -827,6 +827,23 @@ fn python_tojson(
     String::from_utf8(out).map_err(json_error)
 }
 
+#[cfg(any(test, feature = "mlx"))]
+pub(crate) fn python_json(value: &impl Serialize) -> Result<String> {
+    let mut out = Vec::new();
+    let formatter = PythonJson {
+        item: ", ",
+        key: ": ",
+        indent: None,
+        level: 0,
+        has_value: false,
+        ensure_ascii: false,
+    };
+    value.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut out, formatter,
+    ))?;
+    Ok(String::from_utf8(out)?)
+}
+
 /// `json.dumps` layout: item and key separators, optional indentation, optional ASCII.
 struct PythonJson<'a> {
     item: &'a str,

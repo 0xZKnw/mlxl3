@@ -653,6 +653,87 @@ fn agent_mtp_toggle_restarts_the_server_and_unload_releases_it() {
 }
 
 #[test]
+#[ignore = "requires an Apple GPU, Nano, the packaged engine and pi"]
+fn packaged_nano_agent_uses_tools() {
+    let bundle = PathBuf::from(std::env::var_os("MLXL3_TEST_DESKTOP_APP").unwrap())
+        .join("Contents/Resources");
+    let model = std::env::var("MLXL3_TEST_CHECKPOINT").unwrap();
+    let mut f = fixture();
+    f.s.pi.fetch_override = None;
+    f.s.bridge_executable = Some(
+        std::env::var_os("MLXL3_TEST_NANO_ENGINE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| bundle.join("runtime/mlxl3")),
+    );
+    f.s.pi.executable_override = Some(bundle.join("pi/pi"));
+    f.s.models[0].model_type = "mistral_large5".into();
+    f.s.models[0].path = model.clone();
+    f.s.models[0].name = model.clone();
+    f.s.ws.model = Some(model);
+    f.s.sampling.temperature = 0.;
+    f.s.sampling.repetition_penalty = 1.;
+    let folder = f.dir.join("example");
+    std::fs::create_dir(&folder).unwrap();
+    let secret = "CEDAR-7264";
+    std::fs::write(folder.join("code.txt"), secret).unwrap();
+    f.s.new_task_in(Some(folder.to_str().unwrap().to_owned()));
+    assert!(f.s.uses_pi() && !f.s.accel.dry_run);
+    let start = Instant::now();
+    for (prompt, tool) in [
+        ("salut tu vas bien ?", None),
+        (
+            "Utilise l’outil read pour lire code.txt et réponds uniquement avec son contenu.",
+            Some("read"),
+        ),
+        (
+            "Utilise l’outil edit pour remplacer CEDAR par PINE dans code.txt, sans autre modification. Confirme brièvement.",
+            Some("edit"),
+        ),
+    ] {
+        send(&mut f, prompt);
+        assert!(f.s.pi_agent_active());
+        while f.s.active.is_some() && start.elapsed() < Duration::from_secs(240) {
+            f.s.clock = start.elapsed().as_secs_f64();
+            for event in f.s.inbox.as_ref().unwrap().drain() {
+                f.s.apply(event);
+            }
+            f.s.pi_tick();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(f.s.active.is_none(), "Agent timeout");
+        let reply = f.s.conversation().unwrap().messages.last().unwrap();
+        assert!(reply.error.is_none(), "{:?}", reply.error);
+        assert_eq!(f.s.context_limit(), Some(131072));
+        assert_eq!(f.s.accel.mtp_active, Some(false));
+        let stats = reply.stats.as_ref().unwrap();
+        println!("{} {stats}", reply.content);
+        assert!(!reply.content.trim().is_empty() && !reply.was_streaming);
+        assert!(!reply.content.contains("[TOOL_CALLS]"));
+        assert!(stats["generated_tokens"].as_u64().unwrap() > 0);
+        assert_eq!(stats["tool_rounds"].as_u64().unwrap() > 0, tool.is_some());
+        if let Some(name) = tool {
+            let call = reply.extra["toolActivities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["toolName"] == name && a["state"] == "complete")
+                .expect("missing successful tool activity");
+            if name == "read" {
+                assert!(reply.content.contains(secret));
+                assert!(call["result"].as_str().unwrap().contains(secret));
+            } else {
+                assert_eq!(
+                    std::fs::read_to_string(folder.join("code.txt")).unwrap(),
+                    "PINE-7264"
+                );
+            }
+        }
+    }
+    f.s.eject();
+    pump(&mut f.s, |s| s.pi_gone());
+}
+
+#[test]
 #[ignore = "requires an Apple GPU, a Qwen4 checkpoint with MTP and the packaged engine and pi"]
 fn packaged_qwen4_agent_turns_with_and_without_mtp() {
     packaged_agent(false);

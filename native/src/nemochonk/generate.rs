@@ -874,7 +874,7 @@ pub fn generate(
     max_tokens: usize,
     raw: bool,
     think: bool,
-    emit: impl FnMut(&[u8]) -> Result<()>,
+    mut emit: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<Value> {
     let start = Instant::now();
     ensure!(
@@ -896,7 +896,7 @@ pub fn generate(
             .as_ref()
             .map_or(Prompt::Block(model.block), Prompt::Mtp),
         |values| greedy(&values),
-        emit,
+        |_, bytes| emit(bytes),
     )?;
     stats["load_s"] = json!(load_s);
     Ok(stats)
@@ -1001,6 +1001,14 @@ impl TextModel {
         self.tokenizer.conversation(messages)
     }
 
+    pub fn conversation_with_tools(
+        &self,
+        messages: &[Value],
+        tools: &[Value],
+    ) -> Result<Vec<usize>> {
+        self.tokenizer.with_tools(messages, tools)
+    }
+
     pub fn mtp_supported(&self) -> bool {
         self.mtp.is_some()
     }
@@ -1010,7 +1018,7 @@ impl TextModel {
         ids: &[usize],
         max_tokens: usize,
         cancelled: &std::sync::atomic::AtomicBool,
-        emit: impl FnMut(&[u8]) -> Result<()>,
+        mut emit: impl FnMut(&[u8]) -> Result<()>,
     ) -> Result<Value> {
         let head = self.mtp.as_ref().context("missing NemoChonk MTP head")?;
         self.decode_inner(
@@ -1019,7 +1027,7 @@ impl TextModel {
             cancelled,
             Prompt::Mtp(head),
             |values| greedy(&values),
-            emit,
+            |_, bytes| emit(bytes),
         )
     }
 
@@ -1041,13 +1049,31 @@ impl TextModel {
         cancelled: &std::sync::atomic::AtomicBool,
         size: usize,
         choose: impl FnMut(Vec<f32>) -> Result<usize>,
-        emit: impl FnMut(&[u8]) -> Result<()>,
+        mut emit: impl FnMut(&[u8]) -> Result<()>,
     ) -> Result<Value> {
         self.decode_inner(
             ids,
             max_tokens,
             cancelled,
             Prompt::Block(size),
+            choose,
+            |_, bytes| emit(bytes),
+        )
+    }
+
+    pub fn decode_tokens(
+        &self,
+        ids: &[usize],
+        max_tokens: usize,
+        cancelled: &std::sync::atomic::AtomicBool,
+        choose: impl FnMut(Vec<f32>) -> Result<usize>,
+        emit: impl FnMut(usize, &[u8]) -> Result<()>,
+    ) -> Result<Value> {
+        self.decode_inner(
+            ids,
+            max_tokens,
+            cancelled,
+            Prompt::Block(self.block),
             choose,
             emit,
         )
@@ -1060,7 +1086,7 @@ impl TextModel {
         cancelled: &std::sync::atomic::AtomicBool,
         prompt: Prompt<'_>,
         mut choose: impl FnMut(Vec<f32>) -> Result<usize>,
-        mut emit: impl FnMut(&[u8]) -> Result<()>,
+        mut emit: impl FnMut(usize, &[u8]) -> Result<()>,
     ) -> Result<Value> {
         let check = || -> Result<()> {
             ensure!(
@@ -1235,7 +1261,7 @@ impl TextModel {
                 break;
             }
             output.push(token);
-            emit(self.tokenizer.bytes(token)?)?;
+            emit(token, self.tokenizer.bytes(token)?)?;
             let now = Instant::now();
             if w.profile {
                 if first.is_none() {

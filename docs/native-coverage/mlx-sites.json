@@ -3111,6 +3111,7 @@
     "config MLXL3_FLASH_MODEL": 1
   },
   "native/src/nemo_bridge.rs": {
+    ".finish": 1,
     "array::memory_stats": 2,
     "config MLXL3_BUILD_REVISION": 1,
     "config MLXL3_MLX_VERSION": 1
@@ -3438,12 +3439,16 @@
     "array::Dtype": 1
   },
   "native/src/nemochonk/tekken.rs": {
-    ".start": 1
+    ".start": 1,
+    "config MLXL3_TEST_CHECKPOINT": 1
   },
   "native/src/nemochonk/tests.rs": {
     ".pow": 1,
     ".sum": 1,
     "array::from_fn": 1
+  },
+  "native/src/nemochonk/tools.rs": {
+    ".finish": 1
   },
   "native/src/nemochonk/window.rs": {
     ".add": 1,
@@ -4461,7 +4466,8 @@
     "config MLXL3_MINICPM5_MODEL": 2,
     "config MLXL3_TEMPLATE_DIRS": 2,
     "config MLXL3_TEST_PYTHON": 2,
-    "config MLXL3_TOKENIZER_MODEL": 2
+    "config MLXL3_TOKENIZER_MODEL": 2,
+    "mlx": 1
   },
   "native/src/tool_call.rs": {
     ".finish": 9,

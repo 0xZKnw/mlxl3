@@ -301,6 +301,7 @@ fn nemo_bridge_budget() {
 }
 #[cfg(all(feature = "chat", any(test, feature = "mlx")))]
 mod tekken;
+pub mod tools;
 
 #[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
 fn text_context(prompt: usize, output: usize) -> bool {

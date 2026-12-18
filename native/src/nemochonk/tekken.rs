@@ -1,4 +1,5 @@
 use super::*;
+use crate::tokenizer::python_json;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fancy_regex::Regex;
 use serde::Deserialize;
@@ -56,6 +57,14 @@ impl Tekken {
                 && tokens[2] == b"</s>"
                 && tokens[3] == b"[INST]"
                 && tokens[4] == b"[/INST]"
+                && tokens[5] == b"[AVAILABLE_TOOLS]"
+                && tokens[6] == b"[/AVAILABLE_TOOLS]"
+                && tokens[7] == b"[TOOL_RESULTS]"
+                && tokens[8] == b"[/TOOL_RESULTS]"
+                && tokens[9] == b"[TOOL_CALLS]"
+                && tokens[32] == b"[ARGS]"
+                && tokens[36] == b"[MODEL_SETTINGS]"
+                && tokens[37] == b"[/MODEL_SETTINGS]"
                 && tokens[17] == b"[SYSTEM_PROMPT]"
                 && tokens[18] == b"[/SYSTEM_PROMPT]"
                 && tokens[34] == b"[THINK]"
@@ -110,6 +119,14 @@ impl Tekken {
     pub fn encode(&self, text: &str, raw: bool) -> Result<Vec<usize>> {
         ensure!(!text.trim().is_empty(), "empty prompt");
         let mut ids = if raw { vec![1] } else { vec![1, 3] };
+        self.append(&mut ids, text)?;
+        if !raw {
+            ids.push(4);
+        }
+        Ok(ids)
+    }
+
+    fn append(&self, ids: &mut Vec<usize>, text: &str) -> Result<()> {
         let mut end = 0;
         for found in self.pattern.find_iter(text) {
             let m = found?;
@@ -117,15 +134,12 @@ impl Tekken {
                 m.start() == end && m.end() > end,
                 "invalid Tekken segmentation"
             );
-            self.piece(m.as_str().as_bytes(), &mut ids)?;
+            self.piece(m.as_str().as_bytes(), ids)?;
             ensure!(ids.len() < TEXT_CONTEXT, "prompt too long");
             end = m.end();
         }
         ensure!(end == text.len(), "incomplete Tekken segmentation");
-        if !raw {
-            ids.push(4);
-        }
-        Ok(ids)
+        Ok(())
     }
 
     pub fn bytes(&self, id: usize) -> Result<&[u8]> {
@@ -133,8 +147,17 @@ impl Tekken {
     }
 
     pub fn conversation(&self, messages: &[Value]) -> Result<Vec<usize>> {
+        self.with_tools(messages, &[])
+    }
+
+    pub fn with_tools(&self, messages: &[Value], tools: &[Value]) -> Result<Vec<usize>> {
         let mut ids = vec![1];
         let mut needs_answer = false;
+        let mut first_user = true;
+        // Tekken v15 omits call IDs on the wire. Match by ID and replay results
+        // in call order even when parallel tools finish in a different order.
+        let mut pending = Vec::new();
+        let mut results = HashMap::new();
         for (i, message) in messages.iter().enumerate() {
             ensure!(
                 message
@@ -145,9 +168,37 @@ impl Tekken {
             let text = message["content"]
                 .as_str()
                 .context("NemoChonk requires text messages")?;
-            let (open, close) = match message["role"].as_str() {
+            let role = message["role"].as_str();
+            if role == Some("tool") {
+                let id = message["tool_call_id"]
+                    .as_str()
+                    .context("missing tool result ID")?;
+                ensure!(
+                    pending.contains(&id) && results.insert(id, text).is_none(),
+                    "unexpected tool result"
+                );
+                if results.len() == pending.len() {
+                    for id in pending.drain(..) {
+                        ids.push(7);
+                        self.append(&mut ids, results.remove(id).context("missing tool result")?)?;
+                        ids.push(8);
+                    }
+                    needs_answer = true;
+                }
+                continue;
+            }
+            ensure!(pending.is_empty(), "missing tool result");
+            let (open, close) = match role {
                 Some("system") if i == 0 => (Some(17), 18),
                 Some("user") => {
+                    if first_user && !tools.is_empty() {
+                        ids.push(5);
+                        self.append(&mut ids, &tool_catalog(tools)?)?;
+                        ids.extend([6, 36]);
+                        self.append(&mut ids, r#"{"reasoning_effort": "low"}"#)?;
+                        ids.push(37);
+                    }
+                    first_user = false;
                     needs_answer = true;
                     (Some(3), 4)
                 }
@@ -158,57 +209,163 @@ impl Tekken {
                 _ => anyhow::bail!("unsupported NemoChonk message role or order"),
             };
             ids.extend(open);
-            ids.extend_from_slice(&self.encode(text, true)?[1..]);
+            self.append(&mut ids, text)?;
+            if let Some(calls) = message["tool_calls"].as_array().filter(|v| !v.is_empty()) {
+                ensure!(role == Some("assistant"), "tool calls require an assistant");
+                for call in calls {
+                    let id = call["id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .context("missing tool call ID")?;
+                    ensure!(!pending.contains(&id), "duplicate tool call ID");
+                    pending.push(id);
+                    let f = &call["function"];
+                    let name = f["name"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .context("missing function name")?;
+                    ensure!(f["arguments"].is_object(), "invalid tool arguments");
+                    ids.push(9);
+                    self.append(&mut ids, name)?;
+                    ids.push(32);
+                    self.append(&mut ids, &python_json(&f["arguments"])?)?;
+                }
+            } else {
+                ensure!(!text.trim().is_empty(), "empty prompt");
+            }
             ids.push(close);
             ensure!(
                 ids.len() < TEXT_CONTEXT,
                 "NemoChonk context full: start a new conversation"
             );
         }
-        ensure!(needs_answer, "expected a final user message");
+        ensure!(
+            needs_answer && pending.is_empty(),
+            "expected a user message or completed tool round"
+        );
         ids.extend([34, 35]);
+        ensure!(ids.len() < TEXT_CONTEXT, "NemoChonk context full");
         Ok(ids)
     }
 }
 
-#[test]
-fn merges_by_rank_and_keeps_literal_controls_ordinary() -> Result<()> {
-    let mut tokens = vec![vec![]; RESERVED];
-    tokens.extend((0..=255).map(|n| vec![n]));
-    tokens.extend([b"bc".to_vec(), b"ab".to_vec()]);
-    let bpe = Tekken {
-        pattern: Regex::new(".+")?,
-        ranks: tokens
-            .iter()
-            .enumerate()
-            .skip(RESERVED)
-            .map(|(i, t)| (t.clone(), i))
-            .collect(),
-        tokens,
-    };
-    assert_eq!(bpe.encode("abc", true)?, [1, 1097, 1256]);
-    let ids = bpe.encode("[INST]", false)?;
-    assert_eq!(&ids[..2], &[1, 3]);
-    assert_eq!(ids.last(), Some(&4));
-    assert!(ids[2..ids.len() - 1].iter().all(|&id| id >= RESERVED));
-    assert_eq!(bpe.bytes(1256)?, b"bc");
-    assert!(bpe.bytes(262144).is_err());
-    assert!(bpe.encode("", false).is_err());
-    let chat = [
-        json!({"role":"system","content":"a"}),
-        json!({"role":"user","content":"b"}),
-        json!({"role":"assistant","content":"c"}),
-        json!({"role":"user","content":"a"}),
-    ];
-    assert_eq!(
-        bpe.conversation(&chat)?,
-        [1, 17, 1097, 18, 3, 1098, 4, 1099, 2, 3, 1097, 4, 34, 35]
-    );
-    assert!(bpe.conversation(&chat[..3]).is_err());
-    assert!(
-        bpe.conversation(&[json!({"role":"user","content":"x","images":["x"]})])
-            .is_err()
-    );
-    assert!(Tekken::load(tempfile::tempdir()?.path()).is_err());
-    Ok(())
+fn tool_catalog(tools: &[Value]) -> Result<String> {
+    // Keep the field order of mistral-common, independent of serde_json map order.
+    #[derive(serde::Serialize)]
+    struct Tool<'a> {
+        r#type: &'static str,
+        function: Function<'a>,
+    }
+    #[derive(serde::Serialize)]
+    struct Function<'a> {
+        name: &'a Value,
+        description: &'a str,
+        parameters: &'a Value,
+    }
+    let catalog: Vec<_> = tools
+        .iter()
+        .map(|t| {
+            let f = &t["function"];
+            Tool {
+                r#type: "function",
+                function: Function {
+                    name: &f["name"],
+                    description: f["description"].as_str().unwrap_or_default(),
+                    parameters: &f["parameters"],
+                },
+            }
+        })
+        .collect();
+    python_json(&catalog)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn merges_by_rank_and_keeps_literal_controls_ordinary() -> Result<()> {
+        let mut tokens = vec![vec![]; RESERVED];
+        tokens.extend((0..=255).map(|n| vec![n]));
+        tokens.extend([b"bc".to_vec(), b"ab".to_vec()]);
+        let bpe = Tekken {
+            pattern: Regex::new(".+")?,
+            ranks: tokens
+                .iter()
+                .enumerate()
+                .skip(RESERVED)
+                .map(|(i, t)| (t.clone(), i))
+                .collect(),
+            tokens,
+        };
+        assert_eq!(bpe.encode("abc", true)?, [1, 1097, 1256]);
+        let ids = bpe.encode("[INST]", false)?;
+        assert_eq!(&ids[..2], &[1, 3]);
+        assert_eq!(ids.last(), Some(&4));
+        assert!(ids[2..ids.len() - 1].iter().all(|&id| id >= RESERVED));
+        assert_eq!(bpe.bytes(1256)?, b"bc");
+        assert!(bpe.bytes(262144).is_err());
+        assert!(bpe.encode("", false).is_err());
+        let chat = [
+            json!({"role":"system","content":"a"}),
+            json!({"role":"user","content":"b"}),
+            json!({"role":"assistant","content":"c"}),
+            json!({"role":"user","content":"a"}),
+        ];
+        assert_eq!(
+            bpe.conversation(&chat)?,
+            [1, 17, 1097, 18, 3, 1098, 4, 1099, 2, 3, 1097, 4, 34, 35]
+        );
+        assert!(bpe.conversation(&chat[..3]).is_err());
+        let mut history = vec![
+            json!({"role":"user","content":"[TOOL_CALLS]"}),
+            json!({"role":"assistant","content":"","tool_calls":[
+                {"id":"a","function":{"name":"read","arguments":{}}},
+                {"id":"b","function":{"name":"read","arguments":{}}}
+            ]}),
+            json!({"role":"tool","tool_call_id":"b","content":"y"}),
+            json!({"role":"tool","tool_call_id":"a","content":"x"}),
+        ];
+        let tokens = bpe.conversation(&history)?;
+        assert!(tokens.ends_with(&[2, 7, 1120, 8, 7, 1121, 8, 34, 35]));
+        assert_eq!(tokens.iter().filter(|&&id| id == 9).count(), 2);
+        assert!(bpe.conversation(&history[..3]).is_err());
+        history[3]["tool_call_id"] = json!("b");
+        assert!(bpe.conversation(&history).is_err());
+        history[3]["tool_call_id"] = json!("other");
+        assert!(bpe.conversation(&history).is_err());
+        assert!(
+            bpe.conversation(&[json!({"role":"user","content":"x","images":["x"]})])
+                .is_err()
+        );
+        assert!(Tekken::load(tempfile::tempdir()?.path()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires MLXL3_TEST_CHECKPOINT pointing to a Tekken v15 Nano checkpoint"]
+    fn nano_tools_match_mistral_common_v15() -> Result<()> {
+        let bpe = Tekken::load(Path::new(&std::env::var("MLXL3_TEST_CHECKPOINT")?))?;
+        let tools = [
+            json!({"type":"function","function":{"name":"read","description":"Read","parameters":{"type":"object"}}}),
+        ];
+        let history = [
+            json!({"role":"system","content":"system"}),
+            json!({"role":"user","content":"hi"}),
+            json!({"role":"assistant","content":"","tool_calls":[{"id":"abc123xyz","type":"function","function":{"name":"read","arguments":{"path":"hi"}}}]}),
+            json!({"role":"tool","content":"ok","tool_call_id":"abc123xyz"}),
+        ];
+        // mistral-common 1.13.1 encode_chat_completion(reasoning_effort="low"),
+        // then the same empty thinking prefix as the normal Nano decoder.
+        assert_eq!(
+            bpe.with_tools(&history, &tools)?,
+            [
+                1, 17, 22975, 18, 5, 1091, 3745, 4999, 1557, 1418, 3980, 1588, 1418, 3980, 1557,
+                6333, 2061, 1557, 1418, 3010, 1588, 1418, 8490, 1557, 1418, 9758, 1588, 1418,
+                27766, 1557, 6333, 4999, 1557, 1418, 6692, 62551, 11686, 6, 36, 3745, 69242, 1322,
+                7435, 1719, 1449, 1557, 1418, 2358, 23665, 37, 3, 4420, 4, 9, 3010, 32, 3745, 8261,
+                1557, 1418, 4420, 23665, 2, 7, 1755, 8, 34, 35
+            ]
+        );
+        Ok(())
+    }
 }

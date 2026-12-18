@@ -1,4 +1,4 @@
-//! Text-only Desktop bridge. With 128-row prefill, a loaded model can reuse
+//! Desktop and Agent bridge. With 128-row prefill, a loaded model can reuse
 //! matching complete prompt blocks from the previous successful turn.
 use super::{BridgeRequest, bridge_emit_delta, emit_event, emit_generation_mode};
 use anyhow::{Result, ensure};
@@ -89,15 +89,14 @@ fn turn(
     random: &mut u64,
 ) -> Result<()> {
     ensure!(
-        !r.mcp_enabled
-            && r.client_tools.as_ref().is_none_or(Vec::is_empty)
-            && r.response_schema.is_none()
-            && r.stop.is_empty(),
-        "NemoChonk supports plain text chat only. Disable tools and structured output."
+        !r.mcp_enabled && r.response_schema.is_none() && r.stop.is_empty(),
+        "NemoChonk supports Agent tools, but not bridge-managed MCP, structured output or stop sequences."
     );
+    let tools =
+        mlxl3_native::tool_call::client_tools(r.client_tools.as_deref().unwrap_or_default())?;
     let started = Instant::now();
     let id = &r.request_id;
-    let ids = model.conversation(&r.messages)?;
+    let ids = model.conversation_with_tools(&r.messages, &tools)?;
     let n=reply_budget(limit,ids.len(),r.max_tokens).ok_or_else(||anyhow::anyhow!(
         "NemoChonk needs space for a reply within {limit} tokens. Shorten the conversation or start a new one."))?;
     let sampler = r.sampler()?;
@@ -106,6 +105,7 @@ fn turn(
     }
     let mut history = History::from_tokens(&ids.iter().map(|&v| v as u32).collect::<Vec<_>>());
     let mtp = r.mtp
+        && tools.is_empty()
         && r.mtp_depth == 1
         && sampler.is_greedy()
         && model.mtp_supported()
@@ -117,7 +117,8 @@ fn turn(
     )?;
     let mut answer = String::new();
     let mut bytes = Vec::new();
-    let emit = |chunk: &[u8]| {
+    let mut output = mlxl3_native::nemochonk::tools::ToolOutput::default();
+    let mut emit = |chunk: &[u8]| {
         bytes.extend_from_slice(chunk);
         // A byte BPE token can end inside a UTF-8 scalar.
         match std::str::from_utf8(&bytes) {
@@ -136,7 +137,7 @@ fn turn(
     let result = if mtp {
         model.decode_mtp(&ids, n, cancelled, emit)?
     } else {
-        model.decode(
+        model.decode_tokens(
             &ids,
             n,
             cancelled,
@@ -145,7 +146,12 @@ fn turn(
                 history.push(token);
                 Ok(token as usize)
             },
-            emit,
+            |token, chunk| {
+                if tools.is_empty() || !output.consume(token, chunk, &tools)? {
+                    emit(chunk)?;
+                }
+                Ok(())
+            },
         )?
     };
     if !bytes.is_empty() {
@@ -161,10 +167,19 @@ fn turn(
     let used = ids.len() + count;
     let elapsed = started.elapsed().as_secs_f64();
     let first = result["first_token_s"].as_f64().unwrap_or(elapsed);
+    let eos = result["eos"] == true;
+    let calls = output.finish(eos, &tools)?;
+    let reason = if calls.is_empty() {
+        mlxl3_native::GenerationStopReason::from_round(eos, used >= limit).as_str()
+    } else {
+        "tool_calls"
+    };
     emit_event(
         json!({"type":"complete","request_id":id,"assistant_context":answer,
-        "stop_reason":if result["eos"]==true {"stop"}else{"length"},
+        "stop_reason":reason,"tool_calls":calls,
         "context_full":used>=limit,"stats":{"prompt_tokens":ids.len(),"generated_tokens":count,
+        "cached_prompt_tokens":result["nano_reused_tokens"],
+        "prefill_seconds":first,"decode_seconds":result["decode_s"],
         "dsa_fp8_tokens":result["dsa_fp8_tokens"], "nano_reused_tokens":result["nano_reused_tokens"],
         "ram_budget_bytes":result["ram_budget_bytes"],"kv_bytes":result["kv_bytes"],
         "mtp_proposed":result["mtp_proposed"],"mtp_accepted":result["mtp_accepted"],
