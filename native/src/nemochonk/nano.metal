@@ -144,24 +144,30 @@ inline half4 weights(device const uint* tile, uint l, thread half4& second) {
     return half4(mcg(v>>(7*K)),mcg(v>>(6*K)),mcg(v>>(5*K)),mcg(v>>(4*K)));
 }
 
-// Direct reference, one activation row per fragment.
-template<uint K, uint D, uint N>
+// Keep a separate direct reduction for each row, sharing only MCG decoding.
+template<uint K, uint D, uint N, uint Rows = 1>
 inline void direct(device const uint* w, device const half* x, device half* y,
                    uint ob, uint lane) {
-    float2 s = 0;
+    float2 s[Rows] = {};
     for (uint depth=0; depth<D/16; ++depth) {
         half4 b;
         half4 a = weights<K>(w+(depth*(N/16)+ob)*8*K,lane,b);
-        uint q = depth*16 + 2*(lane&3);
-        float4 v(x[q],x[q+1],x[q+8],x[q+9]);
-        s += float2(dot(v,float4(a)),dot(v,float4(b)));
+        #pragma unroll
+        for (uint r = 0; r < Rows; ++r) {
+            uint q = r*D + depth*16 + 2*(lane&3);
+            float4 v(x[q],x[q+1],x[q+8],x[q+9]);
+            s[r] += float2(dot(v,float4(a)),dot(v,float4(b)));
+        }
     }
-    s += simd_shuffle_xor(s,1);
-    s += simd_shuffle_xor(s,2);
-    if (!(lane & 3)) {
-        uint c = ob*16 + lane/4;
-        y[c] = half(s.x);
-        y[c+8] = half(s.y);
+    #pragma unroll
+    for (uint r = 0; r < Rows; ++r) {
+        s[r] += simd_shuffle_xor(s[r],1);
+        s[r] += simd_shuffle_xor(s[r],2);
+        if (!(lane & 3)) {
+            uint c = r*N + ob*16 + lane/4;
+            y[c] = half(s[r].x);
+            y[c+8] = half(s[r].y);
+        }
     }
 }
 
@@ -221,6 +227,15 @@ inline void product(device const uchar* raw, uint offset, device const half4* in
     device const half* x = ((device const half*)input)+start*D;
     device half* y = ((device half*)output)+start*N;
     if constexpr (M == 1) direct<K,D,N>(w,x,y,ob,lane);
+    else if constexpr (M == 4) {
+        // Uniform within a threadgroup. Never read or write another expert's rows.
+        switch (count) {
+            case 1: direct<K,D,N,1>(w,x,y,ob,lane); break;
+            case 2: direct<K,D,N,2>(w,x,y,ob,lane); break;
+            case 3: direct<K,D,N,3>(w,x,y,ob,lane); break;
+            case 4: direct<K,D,N,4>(w,x,y,ob,lane); break;
+        }
+    }
     else grouped<K,D,N,M>(w,x,y,ob,lane,count);
 }
 
@@ -239,6 +254,8 @@ kernel void FN(NANO_INPUTS) { \
 }
 NANO_PRODUCT(nano_up1, 1, true)
 NANO_PRODUCT(nano_down1, 1, false)
+NANO_PRODUCT(nano_up4, 4, true)
+NANO_PRODUCT(nano_down4, 4, false)
 NANO_PRODUCT(nano_up8, 8, true)
 NANO_PRODUCT(nano_down8, 8, false)
 

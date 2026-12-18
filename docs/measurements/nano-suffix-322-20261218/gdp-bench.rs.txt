@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Append to native/src/nemochonk/prefill_gdp.rs in a separate test checkout.
+#[test]
+#[ignore = "physical Apple M5, MLX 0.32.2 and Henk0o Nano snapshot required"]
+fn measure_suffix_gdp() -> Result<()> {
+    assert!(use_nano_gdp());
+    let path = std::env::var_os("NEMO_TEST_SNAPSHOT").context("set NEMO_TEST_SNAPSHOT")?;
+    let model = TextModel::load(checkpoint::inspect(Path::new(&path))?)?;
+    let w = &model.weights;
+    let p = "layers.0.attention";
+    let mut seed = 0x7d84_6f31u32;
+    let mut sample = || -> Result<Array> {
+        let data = (0..3072)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 8) as f32 / 8388608. - 1.
+            })
+            .collect::<Vec<_>>();
+        let x = Array::from_f32(&data, &[1, 3072])?;
+        x.eval()?;
+        Ok(x)
+    };
+    let mut base = Mixer::default();
+    base.gdp(w, p, &sample()?, false)?.eval()?;
+    for a in base.history.iter().chain([&base.state]) {
+        let v = a.as_ref().unwrap().to_f32()?;
+        assert!(v.iter().all(|v| v.is_finite()) && v.iter().any(|&v| v != 0.));
+    }
+    let inputs = (0..8).map(|_| sample()).collect::<Result<Vec<_>>>()?;
+    let run = |batch: bool| -> Result<_> {
+        let mut mixer = base.snapshot()?;
+        let start = Instant::now();
+        let rows = if batch {
+            mixer.suffix_gdp(w, p, &inputs)?
+        } else {
+            inputs
+                .iter()
+                .map(|x| mixer.gdp(w, p, x, true))
+                .collect::<Result<Vec<_>>>()?
+        };
+        let mut pending = rows.iter().collect::<Vec<_>>();
+        pending.extend(mixer.history.iter().flatten());
+        pending.extend(&mixer.state);
+        Array::eval_many(&pending)?;
+        let elapsed = start.elapsed().as_nanos();
+        assert_eq!(rows.len(), 8);
+        assert_eq!(pending.len(), 12);
+        let mut bits = Vec::new();
+        for (i, a) in pending.iter().enumerate() {
+            let shape: &[i32] = match i {
+                0..=7 => &[1, 3072],
+                8 => &[3, 3072],
+                9 => &[3, 9216],
+                10 => &[3, 4608],
+                _ => &[24, 128, 64],
+            };
+            assert_eq!(a.shape(), shape);
+            let v = a.to_f32()?;
+            assert_eq!(v.len(), shape.iter().product::<i32>() as usize);
+            assert!(v.iter().all(|v| v.is_finite()));
+            bits.extend(v.into_iter().map(f32::to_bits));
+        }
+        Ok((elapsed, bits))
+    };
+    let reference = run(false)?.1;
+    assert!(run(true)?.1 == reference);
+    eprintln!("checked {} values", reference.len());
+    for pair in 0..14 {
+        for batch in [pair % 2 == 1, pair % 2 == 0] {
+            let (elapsed, bits) = run(batch)?;
+            assert!(bits == reference && elapsed > 0);
+            eprintln!("GDP {pair} {} {elapsed}", if batch { "B" } else { "A" });
+        }
+    }
+    Ok(())
+}

@@ -8,6 +8,7 @@ use crate::{
 };
 use std::{collections::HashMap, time::Instant};
 
+include!("embeddings.rs");
 include!("prefill_shard.rs");
 include!("prefill.rs");
 include!("prefill_suffix.rs");
@@ -15,6 +16,7 @@ include!("prefill_cache.rs");
 
 struct Weights {
     checkpoint: Checkpoint,
+    embeddings: NanoEmbeddings,
     nano_shards: Vec<std::cell::OnceCell<NanoShard>>,
     projections: HashMap<String, Exl3Linear>,
     tensors: HashMap<String, Array>,
@@ -26,6 +28,7 @@ impl Weights {
             checkpoint.model_type == "mistral_large5",
             "expected Mistral Large 5"
         );
+        let embeddings = NanoEmbeddings::load(&checkpoint)?;
         let mut projections = HashMap::new();
         let mut tensors = HashMap::new();
         for prefix in &checkpoint.modules {
@@ -48,7 +51,8 @@ impl Weights {
             }
         }
         for name in checkpoint.tensors.keys() {
-            if name.contains(".experts.")
+            if name == NANO_EMBEDDINGS
+                || name.contains(".experts.")
                 || name.contains(".indexer.")
                 || [".trellis", ".suh", ".svh", ".mcg"]
                     .iter()
@@ -56,18 +60,13 @@ impl Weights {
             {
                 continue;
             }
-            let a = checkpoint_array(&checkpoint, name)?;
-            let a = if name == "tok_embeddings.weight" {
-                ensure!(a.shape() == [262144, 3072], "unexpected embedding shape");
-                a
-            } else {
-                a.astype(Float32)?
-            };
+            let a = checkpoint_array(&checkpoint, name)?.astype(Float32)?;
             a.eval()?;
             tensors.insert(name.clone(), a);
         }
         Ok(Self {
             checkpoint,
+            embeddings,
             nano_shards: (0..PATTERN.len())
                 .map(|_| std::cell::OnceCell::new())
                 .collect(),
@@ -207,8 +206,16 @@ fn delta(
     Ok((state, y))
 }
 
+struct GdpRow {
+    q: Array,
+    k: Array,
+    v: Array,
+    beta: Array,
+    decay: Array,
+}
+
 impl Mixer {
-    fn gdp(&mut self, w: &Weights, p: &str, x: &Array, defer: bool) -> Result<Array> {
+    fn gdp_row(&mut self, w: &Weights, p: &str, x: &Array, defer: bool) -> Result<GdpRow> {
         let mut filtered = |i: usize, name: &str| {
             let a = w.project(&format!("{p}.w{name}"), x)?;
             conv(
@@ -238,6 +245,23 @@ impl Mixer {
             .negative()?
             .exp()?
             .reshape(&[24, 1, 1])?;
+        Ok(GdpRow {
+            q,
+            k,
+            v,
+            beta,
+            decay,
+        })
+    }
+
+    fn gdp(&mut self, w: &Weights, p: &str, x: &Array, defer: bool) -> Result<Array> {
+        let GdpRow {
+            q,
+            k,
+            v,
+            beta,
+            decay,
+        } = self.gdp_row(w, p, x, defer)?;
         let state = match self.state.take() {
             Some(s) => s.mul(&decay)?,
             None => Array::zeros_dtype(&[24, 128, 64], Float32)?,
@@ -247,6 +271,10 @@ impl Mixer {
             state.eval()?;
         }
         self.state = Some(state);
+        Self::gdp_output(w, p, x, &y)
+    }
+
+    fn gdp_output(w: &Weights, p: &str, x: &Array, y: &Array) -> Result<Array> {
         let gate = w.project(&format!("{p}.wo_gate"), x)?.silu()?;
         let gated = y
             .reshape(&[1, 1536])?
@@ -277,11 +305,7 @@ impl Mixer {
 }
 
 fn step(w: &Weights, mixers: &mut [Mixer], token: usize) -> Result<Array> {
-    let mut streams = w
-        .tensor("tok_embeddings.weight")?
-        .slice(0, token as i32, token as i32 + 1)?
-        .astype(Float32)?
-        .broadcast_to(&[3, 3072])?;
+    let mut streams = w.embeddings.rows(&[token])?.broadcast_to(&[3, 3072])?;
     for (i, symbol) in PATTERN.bytes().enumerate() {
         if symbol == b'E' {
             continue;
@@ -476,13 +500,16 @@ impl TextModel {
             // appended less than one full block. Otherwise update each layer
             // at its last complete block before advancing to the remainder.
             let fresh = &ids[offset..batched];
-            if size == 128 {
-                if !fresh.is_empty() {
-                    prefill_span(w, &mut mixers, fresh, pending.as_mut(), &check)?;
-                }
-            } else {
-                for part in fresh.chunks(size) {
-                    prefill_span(w, &mut mixers, part, None, &check)?;
+            {
+                let _staging = NanoStaging;
+                if size == 128 {
+                    if !fresh.is_empty() {
+                        prefill_span(w, &mut mixers, fresh, pending.as_mut(), &check)?;
+                    }
+                } else {
+                    for part in fresh.chunks(size) {
+                        prefill_span(w, &mut mixers, part, None, &check)?;
+                    }
                 }
             }
             Some(prefill_suffix(w, &mut mixers, &ids[batched..], &check)?)
