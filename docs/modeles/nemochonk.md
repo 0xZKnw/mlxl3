@@ -47,7 +47,17 @@ Le moteur regroupe les lectures contiguës, garde un ordre stable des
 routes et traite le suffixe couche par couche. Sur M5 avec MLX 0.32.2,
 il vérifie au premier usage que le noyau GDP reproduit la récurrence
 sur un exemple déterministe. En cas d’écart, il garde la récurrence MLX.
-Voir les [contrôles et mesures sur trois tours](../measurements/nemochonk-prefill-m5-20261218/README.md).
+Le [premier moteur avec reprise](../measurements/nemochonk-prefill-m5-20261218/README.md)
+sert de référence pour la suite.
+
+Avec des blocs de 128 jetons, le lecteur regroupe maintenant par couche
+les experts demandés par les nouveaux blocs du préfixe. Les poids d’un
+même expert sont lus une seule fois pour ces blocs. Les calculs gardent
+leurs dimensions et leur ordre chronologique. Les dernières positions
+du prompt ont leur propre lecture groupée. Les tables des 28 couches
+routées occupent au total 448 Kio. Les activations des nouveaux blocs
+peuvent coexister en mémoire jusqu’à la fin de la couche.
+Voir les [mesures de lecture et les temps de réponse](../measurements/nemochonk-expert-reads-m5-20261218/README.md).
 
 ## Prototype SSD MUL1 antérieur
 

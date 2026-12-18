@@ -133,6 +133,26 @@ fn full_prefix_reuse_matches_cold_continuation() -> Result<()> {
     let cold = test(&extended)?;
     assert_eq!((warm.1, warm.2), (cold.1, cold.2));
     assert!(warm.0 == cold.0, "cached continuation changed first logits");
+    // Three complete blocks followed by a partial block and the scalar suffix.
+    // The warm request starts at the saved boundary and must replay that partial.
+    let longer = format!(
+        "Remember the key CEDAR-42. Here is a list of colors. {}What was the key at the beginning? Reply with only the key.",
+        "Blue green red orange purple. ".repeat(65)
+    );
+    let repeated = model.conversation(&[json!({"role":"user","content":longer})])?;
+    assert_eq!(repeated.len(), 424);
+    let initial = test(&repeated)?;
+    assert_eq!(initial.2, b"CEDAR-42");
+    let checkpoint = slot.take().context("missing multi-block snapshot")?;
+    assert_eq!(checkpoint.ids, repeated[..384]);
+    slot.set(Some(checkpoint));
+    let reused = test(&repeated)?;
+    assert_eq!((initial.1, initial.2), (reused.1, reused.2));
+    assert!(
+        initial.0 == reused.0,
+        "multi-block snapshot changed first logits"
+    );
+
     // Discard the entry on cancellation and never publish an incomplete turn.
     assert!(
         model

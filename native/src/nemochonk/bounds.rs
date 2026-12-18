@@ -3,6 +3,12 @@ fn valid_nano_batch(n: usize, ids: usize, scores: usize) -> bool {
     (1..=128).contains(&n) && ids == n * 10 && scores == n * 10
 }
 
+// Flatten the host inputs for up to 16 chronological blocks. Every GPU
+// dispatch still uses the original 128-row scratch allocation.
+fn valid_nano_span(n: usize, ids: usize, scores: usize, elements: usize) -> bool {
+    (1..=2048).contains(&n) && ids == n * 10 && scores == ids && elements == n * 768
+}
+
 #[cfg(kani)]
 #[kani::proof]
 fn nano_buffers_fit() {
@@ -15,6 +21,21 @@ fn nano_buffers_fit() {
         assert!(ids == n * 10 && scores == ids && ids * 4 <= 5120);
         assert!(n * 768 * 2 <= 196608 && n * 768 * 4 <= 393216);
     }
+    let elements: usize = kani::any();
+    let start: usize = kani::any();
+    let span = valid_nano_span(n, ids, scores, elements);
+    if span {
+        assert!(n > 0 && n <= 2048 && ids == scores && ids <= 20480);
+        assert!(elements == n * 768 && elements * 4 <= 6291456);
+        if start < n && start % 128 == 0 {
+            let count = (n - start).min(128);
+            assert!(valid_nano_batch(count, count * 10, count * 10));
+            assert!((start + count) * 768 <= elements && (start + count) * 10 <= ids);
+            assert!(start + 128 >= n || count == 128);
+        }
+    }
+    kani::cover!(span && n == 2048 && start == 1920);
+    kani::cover!(span && n == 129 && start == 128);
     kani::cover!(valid && n == 1);
     kani::cover!(valid && n == 128);
     kani::cover!(!valid && n == usize::MAX);
@@ -92,4 +113,20 @@ fn nano_prefix_preserves_the_suffix_and_absorbs_small_remainders() {
     assert!(valid_nano_batch(128, 1280, 1280));
     assert!(!valid_nano_batch(129, 1290, 1290));
     assert!(!valid_nano_batch(128, 1280, 1279));
+}
+
+#[test]
+fn nano_span_limits_host_inputs_and_keeps_each_gpu_batch_bounded() {
+    for n in 1usize..=2048 {
+        assert!(valid_nano_span(n, n * 10, n * 10, n * 768));
+        assert!(!valid_nano_span(n, n * 10, n * 10 - 1, n * 768));
+        assert!(!valid_nano_span(n, n * 10, n * 10, n * 768 - 1));
+        for offset in (0..n).step_by(128) {
+            let count = (n - offset).min(128);
+            assert!(valid_nano_batch(count, count * 10, count * 10));
+        }
+    }
+    assert!(!valid_nano_span(0, 0, 0, 0));
+    assert!(!valid_nano_span(2049, 20490, 20490, 2049 * 768));
+    assert!(!valid_nano_span(usize::MAX, 0, 0, 0));
 }

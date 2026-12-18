@@ -8,12 +8,14 @@ use crate::{
 };
 use std::{collections::HashMap, time::Instant};
 
+include!("prefill_shard.rs");
 include!("prefill.rs");
 include!("prefill_suffix.rs");
 include!("prefill_cache.rs");
 
 struct Weights {
     checkpoint: Checkpoint,
+    nano_shards: Vec<std::cell::OnceCell<NanoShard>>,
     projections: HashMap<String, Exl3Linear>,
     tensors: HashMap<String, Array>,
 }
@@ -66,6 +68,9 @@ impl Weights {
         }
         Ok(Self {
             checkpoint,
+            nano_shards: (0..PATTERN.len())
+                .map(|_| std::cell::OnceCell::new())
+                .collect(),
             projections,
             tensors,
         })
@@ -456,24 +461,29 @@ impl TextModel {
             .as_ref()
             .and_then(std::cell::Cell::take)
             .filter(|entry| entry.matches(&ids[..boundary]));
-        let (mut offset, mut mixers) = match saved {
+        let (offset, mut mixers) = match saved {
             Some(entry) => (entry.ids.len(), entry.mixers),
             None => (0, (0..PATTERN.len()).map(|_| Mixer::default()).collect()),
         };
-        let mut pending = None;
+        let mut pending = if boundary > 0 {
+            check()?;
+            Some(NanoPrefix::capture(&ids[..boundary], &mixers)?)
+        } else {
+            None
+        };
         let mut prompt_output = if batched > 0 {
-            if boundary > 0 {
-                for chunk in ids[offset..boundary].as_chunks::<128>().0 {
-                    check()?;
-                    prefill_chunk(w, &mut mixers, chunk, &check)?.eval()?;
+            // Held states at offset are already the snapshot when the user
+            // appended less than one full block. Otherwise update each layer
+            // at its last complete block before advancing to the remainder.
+            let fresh = &ids[offset..batched];
+            if size == 128 {
+                if !fresh.is_empty() {
+                    prefill_span(w, &mut mixers, fresh, pending.as_mut(), &check)?;
                 }
-                check()?;
-                pending = Some(NanoPrefix::capture(&ids[..boundary], &mixers)?);
-                offset = boundary;
-            }
-            for chunk in ids[offset..batched].chunks(size) {
-                check()?;
-                prefill_chunk(w, &mut mixers, chunk, &check)?.eval()?;
+            } else {
+                for part in fresh.chunks(size) {
+                    prefill_span(w, &mut mixers, part, None, &check)?;
+                }
             }
             Some(prefill_suffix(w, &mut mixers, &ids[batched..], &check)?)
         } else {

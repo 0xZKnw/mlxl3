@@ -53,22 +53,39 @@ fn prepare_route(w: &Weights, p: &str, shortcut: &Array) -> Result<PrefillRoute>
     })
 }
 
-fn prefill_routed(w: &Weights, p: &str, prepared: PrefillRoute, layer: usize) -> Result<Array> {
-    let PrefillRoute {
-        probabilities,
-        latent,
-    } = prepared;
-    let rows = probabilities.shape()[0];
-    let bias = w.tensor(&format!("{p}.router_biases"))?.to_f32()?;
-    let (ids, scores) = prefill_route_rows(rows as usize, &probabilities.to_f32()?, &bias)
-        .with_context(|| format!("prefill router at {p}"))?;
-    let mixed = nano_experts(w, layer, &latent, &ids, &scores)?;
+fn prefill_routed(
+    w: &Weights,
+    p: &str,
+    prepared: Vec<PrefillRoute>,
+    layer: usize,
+) -> Result<Array> {
     ensure!(
-        mixed.shape() == [rows, LATENT as i32] && mixed.dtype() == Float32,
+        (1..=16).contains(&prepared.len()),
+        "invalid Nano block count"
+    );
+    let last = prepared.len() - 1;
+    let bias = w.tensor(&format!("{p}.router_biases"))?.to_f32()?;
+    let mut ids = Vec::new();
+    let mut scores = Vec::new();
+    let mut inputs = Vec::new();
+    for (index, route) in prepared.into_iter().enumerate() {
+        let n = route.probabilities.shape()[0] as usize;
+        let (selected, weights) = prefill_route_rows(n, &route.probabilities.to_f32()?, &bias)
+            .with_context(|| format!("prefill router at {p}"))?;
+        ensure!(
+            valid_nano_batch(n, selected.len(), weights.len()) && (index == last || n == 128),
+            "invalid Nano projection boundary"
+        );
+        ids.extend(selected);
+        scores.extend(weights);
+        inputs.extend(route.latent.to_f16_bits()?);
+    }
+    let mixed = nano_experts(w, layer, &inputs, &ids, &scores)?;
+    ensure!(
+        mixed.shape() == [(ids.len() / TOP) as i32, LATENT as i32] && mixed.dtype() == Float32,
         "invalid routed expert output at {p}"
     );
-    let normed = mixed.rms_norm(w.tensor(&format!("{p}.routed_expert_norm.weight"))?, 1e-5)?;
-    w.project(&format!("{p}.routed_expert_up_proj"), &normed)
+    Ok(mixed)
 }
 
 #[test]
