@@ -16,6 +16,9 @@ pub(super) enum Pipeline {
     Off,
     Adaptive,
     Scheduled,
+    // Scheduled submissions, but retain by the existing byte budget.
+    ScheduledBudget,
+    Concurrent,
     Ahead,
     Overlap,
     All,
@@ -27,6 +30,7 @@ impl Pipeline {
             "off" => Self::Off,
             "adaptive" => Self::Adaptive,
             "scheduled" => Self::Scheduled,
+            "concurrent" => Self::Concurrent,
             "ahead" => Self::Ahead,
             "overlap" => Self::Overlap,
             "all" => Self::All,
@@ -34,16 +38,30 @@ impl Pipeline {
         })
     }
     pub(super) fn adaptive(self) -> bool {
-        matches!(self, Self::Adaptive | Self::Scheduled | Self::All)
+        matches!(
+            self,
+            Self::Adaptive | Self::Scheduled | Self::Concurrent | Self::All
+        )
+    }
+    pub(super) fn for_budget(self) -> Option<Self> {
+        match self {
+            Self::Off => Some(Self::Off),
+            Self::Scheduled => Some(Self::ScheduledBudget),
+            _ => None,
+        }
     }
     pub(super) fn submit_early(self, grouped: bool) -> bool {
-        grouped && self == Self::Scheduled
+        grouped
+            && matches!(
+                self,
+                Self::Scheduled | Self::ScheduledBudget | Self::Concurrent
+            )
     }
     pub(super) fn ahead(self) -> bool {
         matches!(self, Self::Ahead | Self::All)
     }
     pub(super) fn overlap(self) -> bool {
-        matches!(self, Self::Overlap | Self::All)
+        matches!(self, Self::Overlap | Self::Concurrent | Self::All)
     }
 }
 
@@ -145,16 +163,28 @@ mod tests {
         for s in ["", "on", "adaptive,all", "ALL"] {
             assert!(Pipeline::parse(s).is_none());
         }
-        for (i, s) in ["off", "adaptive", "ahead", "overlap", "all", "scheduled"]
-            .iter()
-            .enumerate()
+        let large = Pipeline::parse("scheduled").unwrap().for_budget().unwrap();
+        assert!(large.submit_early(true) && !large.adaptive() && !large.overlap());
+        assert_eq!(Pipeline::Off.for_budget(), Some(Pipeline::Off));
+        assert!(Pipeline::Concurrent.for_budget().is_none());
+        for (i, s) in [
+            "off",
+            "adaptive",
+            "ahead",
+            "overlap",
+            "all",
+            "scheduled",
+            "concurrent",
+        ]
+        .iter()
+        .enumerate()
         {
             let p = Pipeline::parse(s).unwrap();
-            assert_eq!(p.adaptive(), matches!(i, 1 | 4 | 5));
-            assert_eq!(p.submit_early(true), i == 5);
+            assert_eq!(p.adaptive(), matches!(i, 1 | 4 | 5 | 6));
+            assert_eq!(p.submit_early(true), i >= 5);
             assert!(!p.submit_early(false));
             assert_eq!(p.ahead(), i == 2 || i == 4);
-            assert_eq!(p.overlap(), i == 3 || i == 4);
+            assert_eq!(p.overlap(), matches!(i, 3 | 4 | 6));
         }
         for h in 0..=11 {
             for c in 0..=11 {

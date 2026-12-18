@@ -223,7 +223,28 @@ impl Sampler {
         if self.deterministic() {
             return Self::point(values.into_iter().enumerate());
         }
+        if self.prefilter_min_p() {
+            // exp(-8) < 0.001. Keep a wide margin and let select apply
+            // the exact f64 cutoff, in the original order, including ties.
+            let maximum = values
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .reduce(f32::max)
+                .context("model returned no finite logits")?;
+            return self.select(
+                &mut values
+                    .into_iter()
+                    .enumerate()
+                    .filter(|&(_, v)| keep_min_p_candidate(v, maximum))
+                    .collect(),
+            );
+        }
         self.select(&mut values.into_iter().enumerate().collect())
+    }
+
+    fn prefilter_min_p(&self) -> bool {
+        self.top_k == 0 && self.temperature == 1. && self.min_p >= 0.001
     }
 
     /// The deterministic choice of `distribution`: the last best finite
@@ -1128,6 +1149,10 @@ impl Distribution {
     }
 }
 
+fn keep_min_p_candidate(value: f32, maximum: f32) -> bool {
+    value - maximum > -8.
+}
+
 #[cfg(kani)]
 #[kani::proof]
 fn sampling_filter_gates() {
@@ -1138,6 +1163,22 @@ fn sampling_filter_gates() {
     s.top_k = kani::any();
     s.repetition_penalty = kani::any();
     s.presence_penalty = kani::any();
+    if s.prefilter_min_p() {
+        assert!(s.top_k == 0 && s.temperature == 1. && s.min_p >= 0.001);
+        let value: f32 = kani::any();
+        let maximum: f32 = kani::any();
+        if value.is_finite() && maximum.is_finite() && value <= maximum {
+            let keep = keep_min_p_candidate(value, maximum);
+            if !keep {
+                assert!(value - maximum <= -8.);
+            }
+            if value == maximum {
+                assert!(keep);
+            }
+            kani::cover!(keep && value == maximum);
+            kani::cover!(!keep && value - maximum == -8.);
+        }
+    }
     if s.frequency_penalty != 0. {
         assert!(!s.is_greedy());
     }
@@ -1155,6 +1196,61 @@ fn sampling_filter_gates() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn min_p_prefilter_matches_unfiltered_selection() -> Result<()> {
+        let history = History::from_tokens(&[1, 2, 1]);
+        let threshold = 0.005_f32.ln();
+        let cases = [
+            vec![
+                0.,
+                -8.,
+                -7.,
+                -6.,
+                -5.,
+                threshold.next_down(),
+                threshold,
+                threshold.next_up(),
+                -0.,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ],
+            vec![f32::MIN, 0., f32::MAX, f32::MAX],
+            vec![f32::NEG_INFINITY, f32::NAN, f32::INFINITY],
+            vec![],
+            logits(37, 262144),
+        ];
+        for (min_p, temp, k, enabled) in [
+            (0.005, 1., 0, true),
+            (0.001, 1., 0, true),
+            (1., 1., 0, true),
+            (0.0009, 1., 0, false),
+            (0.005, 1.01, 0, false),
+            (0.005, 1., 3, false),
+        ] {
+            for p in [1., 0.9] {
+                let s = Sampler::new(temp, k, p, 1.05, 0.2)?.with_filters(min_p, 0.1)?;
+                assert_eq!(s.prefilter_min_p(), enabled);
+                for values in &cases {
+                    let mut row = values.clone();
+                    s.apply_penalties(&mut row, &history, &[2]);
+                    let expected = s.select(&mut row.into_iter().enumerate().collect());
+                    let actual = s.distribution(values.clone(), &history, &[2]);
+                    if !values.iter().any(|v| v.is_finite()) {
+                        assert!(actual.is_err() && expected.is_err());
+                        continue;
+                    }
+                    let (actual, expected) = (actual?, expected?);
+                    assert!(actual == expected);
+                    let (mut a, mut b) = (37, 37);
+                    assert_eq!(actual.sample(&mut a), expected.sample(&mut b));
+                    assert_eq!(a, b);
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn relative_cutoff_and_frequency_match_normalized_reference() -> Result<()> {

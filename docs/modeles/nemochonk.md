@@ -148,17 +148,22 @@ L'option expérimentale `MLXL3_NEMO_READER=split` répartit la lecture des treil
 
 ### Essais de cache et de prélecture (moteur local)
 
-Le profil automatique M5 utilise `scheduled`. Avec une configuration manuelle, `MLXL3_NEMO_PIPELINE` vaut `off` si la variable est absente. Pour tester une option, lancer la CLI ou le bridge avec `MLXL3_NEMO_DECODE=32`. Les autres capacités explicites sont incompatibles avec ces essais. Le routage réel choisit toujours dix experts, dans le même ordre.
+Le profil automatique M5 utilise `scheduled`. Avec une configuration manuelle, `MLXL3_NEMO_PIPELINE` vaut `off` si la variable est absente. Pour tester les options du tableau, lancer la CLI ou le bridge avec `MLXL3_NEMO_DECODE=32`. Le routage réel choisit toujours dix experts, dans le même ordre.
 
 | Valeur | Effet |
 |---|---|
 | `adaptive` | Chaque couche démarre à 32 paires et ajuste sa cible entre 24 et 96 toutes les huit positions. Le cache protège les dix experts courants et tient compte de la fréquence et de la récence des sélections réelles. Le budget en octets reste prioritaire. |
 | `scheduled` | Utilise le même cache que `adaptive` et soumet l’attention, le bloc partagé et la projection du raccourci avant d’attendre les scores du routeur. `early_submissions` compte ces soumissions, prompt compris. La lecture des poids attend toujours les dix identifiants réels. |
+| `concurrent` | Part de `scheduled`. Si deux à huit experts sont résidents et que leurs poids permettent la lecture groupée, lance les lectures manquantes avec quatre lecteurs avant de soumettre les projections résidentes. Attend la fin des lectures avant de publier les poids et rétablit l’ordre du routeur. |
 | `ahead` | Le routeur de la deuxième couche MoE à venir estime quels poids lire à partir du résultat d’attention courant. Au plus deux paires absentes sont lues en avance pour cette couche. Il faut au moins une couche compatible avec le lecteur groupé. |
 | `overlap` | Quand deux à huit experts sont déjà en cache, le moteur soumet leurs projections au GPU avant de lire les poids manquants. Il remet les dix lignes dans l’ordre du routeur avant la somme pondérée. |
 | `all` | Combine `adaptive`, `ahead` et `overlap`. |
 
+Avec `MLXL3_NEMO_DECODE=budget`, seules les valeurs `off` et `scheduled` sont acceptées. Dans ce dernier cas, la soumission GPU anticipée reste active. Chaque couche conserve ses paires les plus récemment utilisées dans sa limite en octets, au maximum 192 Mio. Le moteur réserve de la place pour les états et le contexte avant de répartir les 12 Go. Un cache plus grand peut aussi accroître la compression mémoire de macOS.
+
 Une prélecture n'occupe aucun emplacement dans le cache tant que le routeur réel ne demande pas l'expert. Une erreur de lecture anticipée déclenche une nouvelle lecture à la demande si nécessaire. Un échec de cette dernière interrompt la requête.
+
+Dans le mode `concurrent`, `read_ns` mesure l’attente restante et la création des vues lors de la jonction d’un lot asynchrone. La préparation des tampons, le démarrage des lecteurs et la soumission des projections résidentes sont alors inclus dans `cache_ns`.
 
 La CLI indique les cibles finales des 28 couches dans `expert_layer_slots`. `expert_prefetched` compte les paires soumises en avance, `expert_prefetch_hits` celles utilisées après confirmation et `expert_overlaps` les lots divisés. Ces compteurs incluent le prompt. Ils ne mesurent ni les octets lus sur le SSD ni la durée de travail simultané du GPU et des lecteurs.
 

@@ -275,15 +275,15 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_NATIVE_SSD_EXTRA_WAVE` | `native/src/ar10_defaults.rs:88`, `native/src/gpu/moe.rs:161` |
 | `MLXL3_NATIVE_TRELLIS_READER8` | `native/src/gpu.rs:572` |
 | `MLXL3_NEMO_DECODE` | `native/src/nemochonk/generate.rs:54`, `native/src/nemochonk/grouped.rs:23` |
-| `MLXL3_NEMO_DENSE` | `native/src/nemochonk/generate.rs:56`, `native/src/nemochonk/generate.rs:139`, `native/src/nemochonk/generate.rs:1730` |
-| `MLXL3_NEMO_EXPERT_ROTATIONS` | `native/src/nemochonk/generate.rs:58`, `native/src/nemochonk/generate.rs:227`, `native/src/nemochonk/generate.rs:1631` |
-| `MLXL3_NEMO_GDP` | `native/src/nemochonk/generate.rs:57`, `native/src/nemochonk/generate.rs:198`, `native/src/nemochonk/generate.rs:1728` |
-| `MLXL3_NEMO_MTP_HEAD` | `native/src/nemochonk/generate.rs:60`, `native/src/nemochonk/generate.rs:926` |
-| `MLXL3_NEMO_MTP_JOINT` | `native/src/nemochonk/generate.rs:970` |
-| `MLXL3_NEMO_MTP_TILES` | `native/src/nemochonk/generate.rs:205` |
-| `MLXL3_NEMO_MTP_WINDOW` | `native/src/nemochonk/generate.rs:960` |
+| `MLXL3_NEMO_DENSE` | `native/src/nemochonk/generate.rs:56`, `native/src/nemochonk/generate.rs:139`, `native/src/nemochonk/generate.rs:1754` |
+| `MLXL3_NEMO_EXPERT_ROTATIONS` | `native/src/nemochonk/generate.rs:58`, `native/src/nemochonk/generate.rs:231`, `native/src/nemochonk/generate.rs:1653` |
+| `MLXL3_NEMO_GDP` | `native/src/nemochonk/generate.rs:57`, `native/src/nemochonk/generate.rs:202`, `native/src/nemochonk/generate.rs:1752` |
+| `MLXL3_NEMO_MTP_HEAD` | `native/src/nemochonk/generate.rs:60`, `native/src/nemochonk/generate.rs:930` |
+| `MLXL3_NEMO_MTP_JOINT` | `native/src/nemochonk/generate.rs:974` |
+| `MLXL3_NEMO_MTP_TILES` | `native/src/nemochonk/generate.rs:209` |
+| `MLXL3_NEMO_MTP_WINDOW` | `native/src/nemochonk/generate.rs:964` |
 | `MLXL3_NEMO_PIPELINE` | `native/src/nemochonk/generate.rs:55`, `native/src/nemochonk/generate.rs:181` |
-| `MLXL3_NEMO_PROFILE` | `native/src/nemochonk/generate.rs:197` |
+| `MLXL3_NEMO_PROFILE` | `native/src/nemochonk/generate.rs:201` |
 | `MLXL3_NEMO_READER` | `native/src/nemochonk/generate.rs:59`, `native/src/nemochonk/grouped.rs:180` |
 | `MLXL3_NT2_FIXTURES` | `native/src/gpu/projection.rs:1105` |
 | `MLXL3_PLE_FROZEN` | `native/src/qwen4/direct_gdn_oracle.rs:73` |
@@ -509,8 +509,8 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_RETAINED_TEST_ROOT` | `native/src/hub/install_transaction_tests.rs:515`, `native/src/hub/install_transaction_tests.rs:585` |
 | `MLXL3_ROUTED_SCRATCH_FIXTURES` | `native/src/gpu/ar20_finish_mix_tests.rs:24`, `native/src/gpu/ar20_projection_tests.rs:25`, `native/src/gpu/ar34_indirect_hot_tests.rs:8`, `native/src/gpu/routed_nt2_tests.rs:14` (+3) |
 | `MLXL3_R_OUT` | `native/src/inkling2.rs:9749` |
-| `MLXL3_SAMPLER_ROWS` | `native/src/sampling.rs:1583` |
-| `MLXL3_SAMPLER_VOCAB` | `native/src/sampling.rs:1578` |
+| `MLXL3_SAMPLER_ROWS` | `native/src/sampling.rs:1679` |
+| `MLXL3_SAMPLER_VOCAB` | `native/src/sampling.rs:1674` |
 | `MLXL3_SHARED_MICRO_OUTPUT` | `native/src/ssd_moe/shared_tests.rs:227` |
 | `MLXL3_SMALLM_REPORT` | `native/src/qwen35.rs:5567` |
 | `MLXL3_TEMPLATE_DIRS` | `native/src/tokenizer.rs:1244`, `native/src/tokenizer.rs:1244` |

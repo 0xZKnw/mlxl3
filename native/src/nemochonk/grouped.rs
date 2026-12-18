@@ -207,7 +207,7 @@ fn packed(layer: &[Layout], ids: &[u32], split: bool) -> Result<(Vec<Pair>, usiz
     if ids.is_empty() {
         return Ok((Vec::new(), 0));
     }
-    let read = PackedRead::start(layer, ids, split, false)?;
+    let read = PackedRead::start(layer, ids, split, None)?;
     let records = read.records;
     Ok((read.finish(layer, ids)?, records))
 }
@@ -221,7 +221,12 @@ struct PackedRead {
 }
 
 impl PackedRead {
-    fn start(layer: &[Layout], ids: &[u32], split: bool, speculative: bool) -> Result<Self> {
+    fn start(
+        layer: &[Layout],
+        ids: &[u32],
+        split: bool,
+        async_workers: Option<usize>,
+    ) -> Result<Self> {
         ensure!((1..=TOP).contains(&ids.len()), "invalid read cohort");
         let mut buffers = Vec::with_capacity(ids.len() * 2);
         let count = ids.len() * if split && ids.len() <= 2 { 3 } else { 2 };
@@ -254,10 +259,10 @@ impl PackedRead {
             }
         }
         let views: Vec<_> = ranges.iter().map(|r| r.as_slice()).collect();
-        let batch = if speculative {
+        let batch = if let Some(workers) = async_workers {
             // SAFETY: no aliases or prior users. Each range covers a disjoint
             // part of a new buffer. ReadBatch owns the files and joins on drop.
-            Some(unsafe { Array::begin_read_records(&sources, &mut buffers, &views, 2)? })
+            Some(unsafe { Array::begin_read_records(&sources, &mut buffers, &views, workers)? })
         } else {
             Array::read_records(&sources, &mut buffers, &views, 4)?;
             None
@@ -469,7 +474,7 @@ impl Cache {
         if ids.is_empty() {
             return None;
         }
-        let read = PackedRead::start(layer, &ids, reader.split, true).ok()?;
+        let read = PackedRead::start(layer, &ids, reader.split, Some(2)).ok()?;
         self.prefetched += ids.len();
         Some(Prediction { ids, read })
     }
@@ -520,7 +525,7 @@ impl Cache {
             None
         };
         let first = if w.joint_experts {
-            self.prepare(w, p, &a, 32, None)?;
+            self.prepare(w, p, &a, 32, None, None)?;
             None
         } else {
             let first = self.forward(w, p, &latent.slice(0, 0, 1)?, &a, 32)?;
@@ -591,7 +596,7 @@ impl Cache {
             .take(pipeline::AHEAD)
             .collect();
         if !ids.is_empty()
-            && let Ok(read) = PackedRead::start(layer, &ids, false, true)
+            && let Ok(read) = PackedRead::start(layer, &ids, false, Some(2))
         {
             self.prefetched += ids.len();
             self.profile.records += read.records;
@@ -622,6 +627,7 @@ impl Cache {
         ids: &[u32; TOP],
         capacity: usize,
         start: Option<Instant>,
+        demand: Option<(Vec<u32>, PackedRead)>,
     ) -> Result<()> {
         let limit = w.layer_limit;
         ensure!(
@@ -641,7 +647,11 @@ impl Cache {
             let layer = w.reader.layers.get(p);
             let (loaded, records) = match layer {
                 Some(layouts) => {
-                    if let Some(prediction) = prediction {
+                    if let Some((ids, read)) = demand {
+                        ensure!(ids == missing, "stale concurrent demand");
+                        let records = read.records;
+                        (read.finish(layouts, missing)?, records)
+                    } else if let Some(prediction) = prediction {
                         let (pairs, n, used) =
                             prediction.fetch(layouts, missing, w.reader.split)?;
                         self.useful += used;
@@ -677,12 +687,28 @@ impl Cache {
         capacity: usize,
     ) -> Result<Array> {
         let start = w.profile.then(Instant::now);
+        // Start only confirmed misses. Keep the private buffers guarded until
+        // reserve joins the read, even when launching the resident GPU work fails.
+        let mut demand = None;
+        if w.pipeline == pipeline::Pipeline::Concurrent
+            && let Some(layer) = w.reader.layers.get(p)
+        {
+            let cold: Vec<_> = ids
+                .iter()
+                .copied()
+                .filter(|id| !self.entries.iter().any(|e| e.0 == *id))
+                .collect();
+            if pipeline::can_overlap(TOP - cold.len(), cold.len()) {
+                let read = PackedRead::start(layer, &cold, w.reader.split, Some(4))?;
+                demand = Some((cold, read));
+            }
+        }
         let hot = if w.pipeline.overlap() {
             self.launch_hot(latent, ids, w.expert_rotations)?
         } else {
             None
         };
-        self.prepare(w, p, ids, capacity, start)?;
+        self.prepare(w, p, ids, capacity, start, demand)?;
         let active = &self.entries[..TOP];
         if let Some((ranks, resident)) = hot {
             let mut rows = ranks;
@@ -1096,7 +1122,7 @@ mod tests {
         let guess = |source: &[Layout]| -> Result<Prediction> {
             Ok(Prediction {
                 ids: vec![0],
-                read: PackedRead::start(source, &[0], false, true)?,
+                read: PackedRead::start(source, &[0], false, Some(2))?,
             })
         };
         let (unused, records, hits) = guess(&layouts)?.fetch(&layouts, &[], false)?;
@@ -1115,6 +1141,8 @@ mod tests {
         assert_eq!((retry.len(), records, hits), (1, 2, 0));
         assert!(retry[0][1].words.to_bytes()? == data[805888..1199104]);
         assert!(guess(&bad)?.fetch(&bad, &[0], false).is_err());
+        let demand = PackedRead::start(&bad, &[0, 0], false, Some(4))?;
+        assert!(demand.finish(&bad, &[0, 0]).is_err());
         let (pairs, records) = packed(&layouts, &[0], false)?;
         assert_eq!(records, 2);
         assert_eq!(pairs.len(), 1);

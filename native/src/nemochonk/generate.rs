@@ -180,16 +180,20 @@ impl Weights {
         }
         let pipeline = match std::env::var("MLXL3_NEMO_PIPELINE") {
             Ok(s) => Pipeline::parse(&s).context(
-                "MLXL3_NEMO_PIPELINE expects off, adaptive, scheduled, ahead, overlap or all",
+                "MLXL3_NEMO_PIPELINE expects off, adaptive, scheduled, concurrent, ahead, overlap or all",
             )?,
             Err(std::env::VarError::NotPresent) if tuned => Pipeline::Scheduled,
             Err(std::env::VarError::NotPresent) => Pipeline::Off,
             Err(e) => return Err(e.into()),
         };
-        ensure!(
-            pipeline == Pipeline::Off || mode == Mode::Grouped(32),
-            "NemoChonk pipeline requires grouped decode 32"
-        );
+        let pipeline = match mode {
+            Mode::Grouped(decode_budget::SLOTS) => pipeline
+                .for_budget()
+                .context("NemoChonk budget supports off or scheduled")?,
+            Mode::Grouped(32) => pipeline,
+            _ if pipeline == Pipeline::Off => pipeline,
+            _ => anyhow::bail!("NemoChonk pipeline requires grouped decode 32 or scheduled budget"),
+        };
         ensure!(
             !pipeline.ahead() || reader.packed_layers() > 0,
             "NemoChonk prediction requires packed expert layouts"
@@ -1410,9 +1414,27 @@ fn automatic_decode_preserves_sparse_logits() -> Result<()> {
     };
     let (fast, actual) = run(&model)?;
     assert_eq!(fast["early_submissions"], 28 * 63);
+    model.weights.pipeline = Pipeline::Concurrent;
+    let (split, concurrent) = run(&model)?;
+    assert_eq!(split["early_submissions"], 28 * 63);
+    assert!(split["expert_overlaps"].as_u64().unwrap() > 0);
+    assert_eq!(split["ids"], fast["ids"]);
+    assert_eq!(split["expert_hits"], fast["expert_hits"]);
+    assert!(actual == concurrent);
+    drop(concurrent);
+    model.weights.mode = Mode::Grouped(decode_budget::SLOTS);
+    model.weights.pipeline = Pipeline::ScheduledBudget;
+    let (large, resident) = run(&model)?;
+    assert_eq!(large["early_submissions"], 28 * 63);
+    assert_eq!(large["ids"], fast["ids"]);
+    assert_eq!(large["expert_slots"], decode_budget::SLOTS);
+    assert!(large["expert_hits"].as_u64().unwrap() > fast["expert_hits"].as_u64().unwrap());
+    assert!(actual == resident);
+    drop(resident);
     // Same cold prompt, original grouped decoder. No prefix or mixer survives run().
     let w = &mut model.weights;
     w.pipeline = Pipeline::Off;
+    w.mode = Mode::Grouped(32);
     w.plans.clear();
     w.coefficients.clear();
     w.fused_gdp = false;
@@ -1662,19 +1684,21 @@ fn grouped_decode_matches_scalar_and_recovers_readout() -> Result<()> {
             assert_eq!(cache.hits, TOP);
             // Interleave hits and misses, including both split boundaries.
             for hot in 1..TOP {
-                let mut cache = Cache::default();
                 let mut warm = std::array::from_fn(|i| selected[(i * 3) % TOP]);
                 let mut other = (0..EXPERTS as u32).filter(|id| !selected.contains(id));
                 for id in &mut warm[hot..] {
                     *id = other.next().unwrap();
                 }
-                cache.forward(w, &p, &latent, &warm, TOP)?.eval()?;
-                w.pipeline = Pipeline::Overlap;
-                let actual = cache.forward(w, &p, &latent, &selected, TOP)?;
-                w.pipeline = Pipeline::Off;
-                identical(&expected, &actual, &[TOP as i32, LATENT as i32])?;
-                assert_eq!(cache.hits, hot);
-                assert_eq!(cache.overlaps, usize::from((2..=8).contains(&hot)));
+                for plan in [Pipeline::Overlap, Pipeline::Concurrent] {
+                    let mut cache = Cache::default();
+                    cache.forward(w, &p, &latent, &warm, TOP)?.eval()?;
+                    w.pipeline = plan;
+                    let actual = cache.forward(w, &p, &latent, &selected, TOP)?;
+                    identical(&expected, &actual, &[TOP as i32, LATENT as i32])?;
+                    assert_eq!(cache.hits, hot);
+                    assert_eq!(cache.overlaps, usize::from((2..=8).contains(&hot)));
+                    w.pipeline = Pipeline::Off;
+                }
             }
             groups[count] = true;
         }
@@ -1942,11 +1966,7 @@ fn compare_decode<const N: usize>(model: &mut TextModel, modes: [Mode; N]) -> Re
             );
             assert_eq!(
                 c.early_submissions,
-                if w.pipeline == Pipeline::Scheduled {
-                    89
-                } else {
-                    0
-                }
+                if w.pipeline.submit_early(true) { 89 } else { 0 }
             );
         }
         assert!(runs[0].iter().all(|m| m.cache.early_submissions == 0));

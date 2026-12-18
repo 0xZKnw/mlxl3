@@ -428,12 +428,30 @@ fn nemo_expert_capacity() {
         assert!(rows == 0 || (rows > 10 && rows != 20) || !matches!(width, 768 | 4096));
     }
     let plan: pipeline::Pipeline = kani::any();
+    use pipeline::Pipeline;
+    if let Some(selected) = plan.for_budget() {
+        assert!(!selected.adaptive() && !selected.ahead() && !selected.overlap());
+        assert_eq!(selected.submit_early(true), plan == Pipeline::Scheduled);
+        kani::cover!(selected == Pipeline::ScheduledBudget);
+        kani::cover!(selected == Pipeline::Off);
+    } else {
+        assert!(!matches!(plan, Pipeline::Off | Pipeline::Scheduled));
+    }
     let grouped: bool = kani::any();
     if plan.submit_early(grouped) {
-        assert!(grouped && plan.adaptive() && !plan.ahead() && !plan.overlap());
+        assert!(grouped && !plan.ahead());
+        assert_eq!(plan.adaptive(), plan != Pipeline::ScheduledBudget);
+        assert_eq!(plan.overlap(), plan == pipeline::Pipeline::Concurrent);
+        kani::cover!(plan == pipeline::Pipeline::Concurrent);
         kani::cover!(plan == pipeline::Pipeline::Scheduled);
     } else {
-        assert!(!grouped || plan != pipeline::Pipeline::Scheduled);
+        assert!(
+            !grouped
+                || !matches!(
+                    plan,
+                    Pipeline::Scheduled | Pipeline::ScheduledBudget | Pipeline::Concurrent
+                )
+        );
         kani::cover!(plan == pipeline::Pipeline::Scheduled && !grouped);
     }
     let shape: [i32; 3] = kani::any();
