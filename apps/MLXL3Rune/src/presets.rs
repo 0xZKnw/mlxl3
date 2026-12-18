@@ -54,6 +54,10 @@ const fn p(
     }
 }
 
+// Mistral 5 Nano model card. The Agent provider adds min_p while this profile is active.
+pub const NANO: Preset = p("nano", ("Mistral", "Mistral"), 1.0, 0, 1.0, 1.0, 0.0);
+pub const NANO_MIN_P: f64 = 0.005;
+
 // Qwen3.6 model card: thinking general / precise coding / instruct.
 const QWEN36: &[Preset] = &[
     p(

@@ -1,6 +1,10 @@
+pub fn is_nano(model_type: &str) -> bool {
+    model_type == "mistral_large5"
+}
+
 /// Nano's text bridge rejects MCP even if no servers are configured.
 pub fn mcp_available(model_type: &str) -> bool {
-    model_type != "mistral_large5"
+    !is_nano(model_type)
 }
 
 /// Keep Nano on the target decoder even if another engine advertises a head.
@@ -9,7 +13,7 @@ pub fn mtp_available(model_type: &str, supported: Option<bool>) -> bool {
         model_type,
         "qwen3_5" | "qwen3_5_moe" | "qwen4_exp" | "qwen4_moe"
     );
-    model_type != "mistral_large5" && supported.unwrap_or(expected)
+    !is_nano(model_type) && supported.unwrap_or(expected)
 }
 
 /// The Agent server selects its head at startup. Older servers omit the built-in flag.
@@ -95,6 +99,7 @@ fn agent_model_controls() {
     let (reported, agent, supported) = (kani::any(), kani::any(), kani::any::<Option<bool>>());
     let nano = kani::any::<bool>();
     let family = if nano { "mistral_large5" } else { "qwen4_moe" };
+    assert_eq!(is_nano(family), nano);
     assert_eq!(mcp_available(family), !nano);
     assert!(mcp_available(""));
     kani::cover!(mcp_available(family));

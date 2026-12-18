@@ -35,6 +35,9 @@ pub(super) fn run(checkpoint: Checkpoint, name: &str, requested: i32) -> Result<
         json!({"type":"ready","bridge_protocol":1,"model":name,"modules":modules,
         "context_limit":limit,"model_context_limit":TEXT_CONTEXT,"chat_supported":true,
         "images_supported":false,"mtp_supported":model.mtp_supported(),"dflash_supported":false,
+        "reasoning_effort_supported":true,
+        "reasoning_effort_levels":["none","low","high","max"],
+        "reasoning_effort_template_levels":["none","low","high","max"],
         "agent_loop_supported":false,"load_seconds":started.elapsed().as_secs_f64(),
         "runtime_version":env!("CARGO_PKG_VERSION"),"runtime_commit":env!("MLXL3_BUILD_REVISION"),
         "mlx_version":env!("MLXL3_MLX_VERSION"),"memory":array::memory_stats(false)?}),
@@ -96,7 +99,8 @@ fn turn(
         mlxl3_native::tool_call::client_tools(r.client_tools.as_deref().unwrap_or_default())?;
     let started = Instant::now();
     let id = &r.request_id;
-    let ids = model.conversation_with_tools(&r.messages, &tools)?;
+    let effort = r.reasoning_effort.as_deref().unwrap_or("high");
+    let ids = model.conversation_with_tools(&r.messages, &tools, effort)?;
     let n=reply_budget(limit,ids.len(),r.max_tokens).ok_or_else(||anyhow::anyhow!(
         "NemoChonk needs space for a reply within {limit} tokens. Shorten the conversation or start a new one."))?;
     let sampler = r.sampler()?;
@@ -105,6 +109,7 @@ fn turn(
     }
     let mut history = History::from_tokens(&ids.iter().map(|&v| v as u32).collect::<Vec<_>>());
     let mtp = r.mtp
+        && effort == "none"
         && tools.is_empty()
         && r.mtp_depth == 1
         && sampler.is_greedy()
@@ -118,14 +123,26 @@ fn turn(
     let mut answer = String::new();
     let mut bytes = Vec::new();
     let mut output = mlxl3_native::nemochonk::tools::ToolOutput::default();
-    let mut emit = |chunk: &[u8]| {
+    let mut current = "answer";
+    let mut emit = |phase: &'static str, chunk: &[u8]| {
+        if current != phase && !bytes.is_empty() {
+            bridge_emit_delta(
+                id,
+                current,
+                &String::from_utf8_lossy(&bytes),
+                false,
+                &mut answer,
+            )?;
+            bytes.clear();
+        }
+        current = phase;
         bytes.extend_from_slice(chunk);
         // A byte BPE token can end inside a UTF-8 scalar.
         match std::str::from_utf8(&bytes) {
             Err(e) if e.error_len().is_none() => return Ok(()),
             _ => bridge_emit_delta(
                 id,
-                "answer",
+                current,
                 &String::from_utf8_lossy(&bytes),
                 false,
                 &mut answer,
@@ -135,7 +152,7 @@ fn turn(
         Ok(())
     };
     let result = if mtp {
-        model.decode_mtp(&ids, n, cancelled, emit)?
+        model.decode_mtp(&ids, n, cancelled, |chunk| emit("answer", chunk))?
     } else {
         model.decode_tokens(
             &ids,
@@ -147,8 +164,8 @@ fn turn(
                 Ok(token as usize)
             },
             |token, chunk| {
-                if tools.is_empty() || !output.consume(token, chunk, &tools)? {
-                    emit(chunk)?;
+                if let Some(phase) = output.consume(token, chunk, &tools)? {
+                    emit(phase, chunk)?;
                 }
                 Ok(())
             },
@@ -157,7 +174,7 @@ fn turn(
     if !bytes.is_empty() {
         bridge_emit_delta(
             id,
-            "answer",
+            current,
             &String::from_utf8_lossy(&bytes),
             false,
             &mut answer,

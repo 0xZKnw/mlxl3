@@ -147,10 +147,20 @@ impl Tekken {
     }
 
     pub fn conversation(&self, messages: &[Value]) -> Result<Vec<usize>> {
-        self.with_tools(messages, &[])
+        self.with_tools(messages, &[], None)
     }
 
-    pub fn with_tools(&self, messages: &[Value], tools: &[Value]) -> Result<Vec<usize>> {
+    pub fn with_tools(
+        &self,
+        messages: &[Value],
+        tools: &[Value],
+        effort: Option<&str>,
+    ) -> Result<Vec<usize>> {
+        ensure!(
+            matches!(effort, None | Some("none" | "low" | "high" | "max")),
+            "unsupported Nano reasoning effort"
+        );
+        let off = matches!(effort, None | Some("none"));
         let mut ids = vec![1];
         let mut needs_answer = false;
         let mut first_user = true;
@@ -194,8 +204,12 @@ impl Tekken {
                     if first_user && !tools.is_empty() {
                         ids.push(5);
                         self.append(&mut ids, &tool_catalog(tools)?)?;
-                        ids.extend([6, 36]);
-                        self.append(&mut ids, r#"{"reasoning_effort": "low"}"#)?;
+                        ids.push(6);
+                    }
+                    if first_user && (effort.is_some() || !tools.is_empty()) {
+                        ids.push(36);
+                        let level = if off { "low" } else { effort.unwrap_or("high") };
+                        self.append(&mut ids, &format!(r#"{{"reasoning_effort": "{level}"}}"#))?;
                         ids.push(37);
                     }
                     first_user = false;
@@ -204,6 +218,18 @@ impl Tekken {
                 }
                 Some("assistant") if needs_answer => {
                     needs_answer = false;
+                    if !off
+                        && let Some(thought) = message["reasoning_content"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                    {
+                        ids.push(34);
+                        self.append(&mut ids, thought)?;
+                        ids.push(35);
+                    } else if effort == Some("none") {
+                        // Replay the same closed prefix we supplied on a no-thinking turn.
+                        ids.extend([34, 35]);
+                    }
                     (None, 2)
                 }
                 _ => anyhow::bail!("unsupported NemoChonk message role or order"),
@@ -243,7 +269,9 @@ impl Tekken {
             needs_answer && pending.is_empty(),
             "expected a user message or completed tool round"
         );
-        ids.extend([34, 35]);
+        if off {
+            ids.extend([34, 35]);
+        }
         ensure!(ids.len() < TEXT_CONTEXT, "NemoChonk context full");
         Ok(ids)
     }
@@ -357,7 +385,7 @@ mod tests {
         // mistral-common 1.13.1 encode_chat_completion(reasoning_effort="low"),
         // then the same empty thinking prefix as the normal Nano decoder.
         assert_eq!(
-            bpe.with_tools(&history, &tools)?,
+            bpe.with_tools(&history, &tools, None)?,
             [
                 1, 17, 22975, 18, 5, 1091, 3745, 4999, 1557, 1418, 3980, 1588, 1418, 3980, 1557,
                 6333, 2061, 1557, 1418, 3010, 1588, 1418, 8490, 1557, 1418, 9758, 1588, 1418,
@@ -366,6 +394,27 @@ mod tests {
                 1557, 1418, 4420, 23665, 2, 7, 1755, 8, 34, 35
             ]
         );
+        // Independent two-turn mistral-common 1.13.1 ThinkChunk vectors.
+        let msgs = [
+            json!({"role":"user","content":"hi"}),
+            json!({"role":"assistant","content":"hello","reasoning_content":"hi"}),
+            json!({"role":"user","content":"next"}),
+        ];
+        for (effort, token) in [("low", 2358), ("high", 34037), ("max", 5332)] {
+            assert_eq!(
+                bpe.with_tools(&msgs, &[], Some(effort))?,
+                [
+                    1, 36, 3745, 69242, 1322, 7435, 1719, 1449, 1557, 1418, token, 23665, 37, 3,
+                    4420, 4, 34, 4420, 35, 35909, 2, 3, 6661, 4
+                ]
+            );
+            let tools_prompt = bpe.with_tools(&history, &tools, Some(effort))?;
+            assert_eq!(tools_prompt.last(), Some(&8));
+            assert_eq!(tools_prompt.iter().filter(|&&id| id == 36).count(), 1);
+        }
+        let direct = bpe.with_tools(&msgs, &[], Some("none"))?;
+        assert!(direct.ends_with(&[4, 34, 35, 35909, 2, 3, 6661, 4, 34, 35]));
+        assert!(bpe.with_tools(&msgs, &[], Some("medium")).is_err());
         Ok(())
     }
 }

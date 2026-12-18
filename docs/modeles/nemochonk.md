@@ -15,11 +15,15 @@ La commande `nemo` traite une instruction à la fois, en décodage glouton. Par 
 
 Le moteur 2.0.68 intégré à Trellis Desktop 3.0.2 accepte **131 072 tokens au total** en texte, historique, balises et réponse compris. Dans Trellis Desktop pour Mac, sélectionner le modèle installé dans Agent. Pour le télécharger, ouvrir **Modèles → Hugging Face → Recommandés → Mistral → Mistral 5 Nano**. Le contexte automatique demande le maximum annoncé par le moteur. Une limite plus petite enregistrée dans les réglages reste prioritaire. Le moteur publié 2.0.67 livré avec Desktop 3.0.1 est limité à 2 048 positions.
 
-## Mode Agent avec le moteur 2.0.69
+## Mode Agent avec Desktop 3.0.4 et le moteur 3.0.0
 
-Dans **Réglages → Mises à jour**, installer le moteur 2.0.69 ou plus récent. La version 2.0.68 embarquée dans Desktop 3.0.3 refuse le catalogue d’outils transmis à chaque tour par pi, même pour une simple salutation. Après la mise à jour, recharger le modèle et renvoyer le message. Les poids restent identiques.
+Dans **Réglages → Mises à jour**, installer Desktop 3.0.4 pour Mac, qui inclut le moteur 3.0.0. Les poids restent identiques. La version 2.0.68 embarquée dans Desktop 3.0.3 refuse le catalogue d’outils transmis à chaque tour par pi. Le moteur 2.0.69 accepte les outils mais impose un bloc de réflexion vide.
 
-Le serveur local présente les fonctions de pi au modèle au premier message utilisateur. Le moteur suit le format [Tekken v15 de Mistral](https://github.com/mistralai/mistral-common/blob/c248fdd74e853aef67227b1e5c542168c2f6fb8a/src/mistral_common/tokens/tokenizers/instruct.py), avec l’effort bas et un bloc de réflexion vide. Seuls les jetons spéciaux de contrôle peuvent commencer un appel. Le moteur exige un nom proposé, des arguments JSON de type objet et une fin de génération complète. Pi exécute les outils et renvoie leurs résultats. Le mode Plan conserve son comportement sans outils.
+Après chargement, le sélecteur du champ de saisie propose **Sans réflexion**, **Faible**, **Élevé** et **Max**. Le mode automatique utilise le niveau élevé du modèle. La réflexion produite par Nano apparaît séparément de la réponse. Le modèle peut aussi répondre directement. En mode sans réflexion, Trellis fournit un bloc de réflexion fermé avant la réponse.
+
+Dans **Échantillonnage**, cliquer sur **Réglages recommandés** pour appliquer le [profil de Mistral](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview). Température et Top P valent 1, Min P vaut 0,005. Trellis désactive le Top K et neutralise les pénalités de répétition et de présence. Le filtre Min P s’applique tant que les cinq curseurs correspondent au profil. Ce bouton ne change ni l’effort de réflexion ni le contexte.
+
+Le serveur local présente les fonctions de pi au modèle au premier message utilisateur. Le moteur suit le format [Tekken v15 de Mistral](https://github.com/mistralai/mistral-common/blob/c248fdd74e853aef67227b1e5c542168c2f6fb8a/src/mistral_common/tokens/tokenizers/instruct.py). Seuls les jetons spéciaux de contrôle peuvent commencer un appel. Le moteur exige un nom proposé, des arguments JSON de type objet et une fin de génération complète. Pi exécute les outils et renvoie leurs résultats. Le mode Plan conserve son comportement sans outils.
 
 La prise en charge porte sur les fonctions transmises par le client. Le réglage MCP du pont direct, les images, les schémas de réponse et les séquences d’arrêt personnalisées restent indisponibles. Le catalogue et les résultats des outils comptent dans le contexte.
 

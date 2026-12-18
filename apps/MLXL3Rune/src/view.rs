@@ -4482,6 +4482,12 @@ fn sampling_controls(s: &State, p: &Palette, k: &Kit) -> El {
                 .child(el().grow(1.0))
                 .child(text(active).font(style(13.0, 500.0)).color(p.quiet()))
                 .on_press(|s: &mut State, tx: &mut Tx| {
+                    if let [pr] = s.sampling_presets()
+                        && pr.id == crate::presets::NANO.id
+                    {
+                        s.apply_preset(pr.id);
+                        return;
+                    }
                     let mut menu = PopupMenu::new();
                     for pr in s.sampling_presets() {
                         menu = menu
@@ -4493,6 +4499,14 @@ fn sampling_controls(s: &State, p: &Palette, k: &Kit) -> El {
                         }
                     });
                 }),
+        );
+    }
+    if let Some(min_p) = s.sampling_min_p() {
+        c = c.child(
+            text(format!("Min P   {min_p:.3}"))
+                .font(style(12.0, 500.0))
+                .color(p.secondary())
+                .mb(12.0),
         );
     }
     let locked = s.sampling_locked();

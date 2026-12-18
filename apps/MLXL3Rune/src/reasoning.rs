@@ -109,6 +109,17 @@ fn re(p: &str) -> Regex {
 }
 
 impl Support {
+    // Tekken v15 has no Jinja template. Its model_settings_builder uses high by default.
+    pub fn nano() -> Support {
+        Support {
+            levels: vec![Effort::None, Effort::Low, Effort::High, Effort::Max],
+            default_level: Effort::High,
+            toggle_only: false,
+            none_is_zero_effort: false,
+            aliases: HashMap::new(),
+        }
+    }
+
     pub fn choices(&self, accepted: &[Effort]) -> Vec<Effort> {
         self.levels
             .iter()

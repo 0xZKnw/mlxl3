@@ -1005,8 +1005,9 @@ impl TextModel {
         &self,
         messages: &[Value],
         tools: &[Value],
+        effort: &str,
     ) -> Result<Vec<usize>> {
-        self.tokenizer.with_tools(messages, tools)
+        self.tokenizer.with_tools(messages, tools, Some(effort))
     }
 
     pub fn mtp_supported(&self) -> bool {

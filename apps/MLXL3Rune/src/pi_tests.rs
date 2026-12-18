@@ -251,6 +251,7 @@ fn the_session_configuration_is_the_apps() {
         temperature: Some(0.7),
         top_k: Some(0),
         top_p: Some(0.95),
+        min_p: None,
         presence_penalty: None,
         repetition_penalty: Some(1.05),
     };
@@ -275,6 +276,14 @@ fn the_session_configuration_is_the_apps() {
         "top_k 0 and no presence penalty are left out"
     );
     assert_eq!(model["compat"]["supportsReasoningEffort"], true);
+    let nano = Configuration {
+        min_p: Some(0.005),
+        ..c.clone()
+    };
+    assert_eq!(
+        nano.models_json()["providers"]["mlxl3"]["models"][0]["samplingParams"]["min_p"],
+        0.005
+    );
     let plain = Configuration {
         context_window: 1000,
         images: false,
@@ -670,6 +679,7 @@ fn packaged_nano_agent_uses_tools() {
     f.s.models[0].path = model.clone();
     f.s.models[0].name = model.clone();
     f.s.ws.model = Some(model);
+    f.s.refresh_reasoning();
     f.s.sampling.temperature = 0.;
     f.s.sampling.repetition_penalty = 1.;
     let folder = f.dir.join("example");
@@ -679,8 +689,11 @@ fn packaged_nano_agent_uses_tools() {
     f.s.new_task_in(Some(folder.to_str().unwrap().to_owned()));
     assert!(f.s.uses_pi() && !f.s.accel.dry_run);
     let start = Instant::now();
+    let mut previous = String::new();
+    let mut saw_thinking = false;
     for (prompt, tool) in [
         ("salut tu vas bien ?", None),
+        ("ça va super ! tu peux faire quoi ?", None),
         (
             "Utilise l’outil read pour lire code.txt et réponds uniquement avec son contenu.",
             Some("read"),
@@ -689,7 +702,12 @@ fn packaged_nano_agent_uses_tools() {
             "Utilise l’outil edit pour remplacer CEDAR par PINE dans code.txt, sans autre modification. Confirme brièvement.",
             Some("edit"),
         ),
+        ("Réponds uniquement OK.", None),
     ] {
+        let off = prompt == "Réponds uniquement OK.";
+        if off {
+            f.s.set_reasoning_level(crate::reasoning::Effort::None);
+        }
         send(&mut f, prompt);
         assert!(f.s.pi_agent_active());
         while f.s.active.is_some() && start.elapsed() < Duration::from_secs(240) {
@@ -706,7 +724,23 @@ fn packaged_nano_agent_uses_tools() {
         assert_eq!(f.s.context_limit(), Some(131072));
         assert_eq!(f.s.accel.mtp_active, Some(false));
         let stats = reply.stats.as_ref().unwrap();
-        println!("{} {stats}", reply.content);
+        println!(
+            "thinking_chars={} {} {stats}",
+            reply.thinking.chars().count(),
+            reply.content
+        );
+        assert_ne!(reply.content.trim(), previous.trim());
+        previous.clone_from(&reply.content);
+        assert!(!reply.content.contains("[THINK]") && !reply.content.contains("[/THINK]"));
+        assert_eq!(
+            f.s.request_reasoning_effort(),
+            Some(if off { "none" } else { "high" })
+        );
+        if off {
+            assert!(reply.thinking.is_empty());
+        } else {
+            saw_thinking |= !reply.thinking.trim().is_empty();
+        }
         assert!(!reply.content.trim().is_empty() && !reply.was_streaming);
         assert!(!reply.content.contains("[TOOL_CALLS]"));
         assert!(stats["generated_tokens"].as_u64().unwrap() > 0);
@@ -729,6 +763,7 @@ fn packaged_nano_agent_uses_tools() {
             }
         }
     }
+    assert!(saw_thinking, "no thinking delta reached the Agent UI");
     f.s.eject();
     pump(&mut f.s, |s| s.pi_gone());
 }
@@ -1010,6 +1045,7 @@ fn swift_oracle() {
                     temperature: x["temperature"].as_f64(),
                     top_k: x["top_k"].as_i64(),
                     top_p: x["top_p"].as_f64(),
+                    min_p: x["min_p"].as_f64(),
                     presence_penalty: x["presence"].as_f64(),
                     repetition_penalty: x["repetition"].as_f64(),
                 };

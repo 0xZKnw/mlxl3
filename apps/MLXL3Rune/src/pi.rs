@@ -79,6 +79,7 @@ pub struct Configuration {
     pub temperature: Option<f64>,
     pub top_k: Option<i64>,
     pub top_p: Option<f64>,
+    pub min_p: Option<f64>,
     pub presence_penalty: Option<f64>,
     pub repetition_penalty: Option<f64>,
 }
@@ -112,6 +113,9 @@ impl Configuration {
         }
         if let Some(p) = self.top_p {
             sampling.insert("top_p".into(), json!(p));
+        }
+        if let Some(p) = self.min_p {
+            sampling.insert("min_p".into(), json!(p));
         }
         if let Some(p) = self.presence_penalty {
             sampling.insert("presence_penalty".into(), json!(p));
@@ -1615,6 +1619,7 @@ impl State {
             temperature: Some(s.temperature),
             top_k: Some(s.top_k),
             top_p: Some(s.top_p),
+            min_p: self.sampling_min_p(),
             presence_penalty: Some(s.presence_penalty),
             repetition_penalty: Some(s.repetition_penalty),
         };

@@ -550,9 +550,13 @@ impl State {
 
     /// `restoreReasoningPreference`: the selected model's template decides the levels.
     pub fn refresh_reasoning(&mut self) {
-        self.reasoning_support = self
-            .selected_model()
-            .and_then(|m| reasoning::Support::detect_model(&m.path));
+        self.reasoning_support = self.selected_model().and_then(|m| {
+            if model_controls::is_nano(&m.model_type) {
+                Some(reasoning::Support::nano())
+            } else {
+                reasoning::Support::detect_model(&m.path)
+            }
+        });
         let (Some(d), Some(path)) = (
             &self.defaults,
             self.selected_model().map(|m| m.path.clone()),
@@ -609,10 +613,13 @@ impl State {
             .or_else(|| self.reasoning_support.as_ref().map(|s| s.default_level))
     }
 
-    /// `requestReasoningEffort`: sent only for an explicit choice the engine accepts.
+    /// Nano sends its default explicitly so pi can return to Auto after a manual choice.
     pub fn request_reasoning_effort(&self) -> Option<&'static str> {
         if self.reasoning_levels().is_empty() {
             return None;
+        }
+        if model_controls::is_nano(&self.selected_model()?.model_type) {
+            return self.reasoning_level().map(reasoning::Effort::raw);
         }
         self.effective_reasoning_choice()
             .map(reasoning::Effort::raw)
@@ -643,8 +650,17 @@ impl State {
 
     /// `recommendedSamplingPresets`: the catalog model's official settings.
     pub fn sampling_presets(&self) -> &'static [presets::Preset] {
-        self.selected_model()
-            .map_or(&[], |m| presets::presets(&m.name, &m.path))
+        match self.selected_model() {
+            Some(m) if model_controls::is_nano(&m.model_type) => &[presets::NANO],
+            Some(m) => presets::presets(&m.name, &m.path),
+            None => &[],
+        }
+    }
+
+    fn sampling_min_p(&self) -> Option<f64> {
+        (model_controls::is_nano(&self.selected_model()?.model_type)
+            && self.preset_active(&presets::NANO))
+        .then_some(presets::NANO_MIN_P)
     }
 
     pub fn preset_active(&self, p: &presets::Preset) -> bool {
@@ -658,7 +674,7 @@ impl State {
 
     /// `applySamplingPreset`: only a valid preset of this model, never mid-generation.
     pub fn apply_preset(&mut self, id: &str) {
-        if self.generating() {
+        if self.generating() || self.sampling_locked() {
             return;
         }
         let Some(p) = self.sampling_presets().iter().find(|p| p.id == id).copied() else {
@@ -1647,6 +1663,9 @@ impl State {
             .collect();
         let mut request =
             engine::generate_request(&a.request_id, &a.conversation, &pairs, &self.sampling);
+        if let Some(min_p) = self.sampling_min_p() {
+            request["min_p"] = min_p.into();
+        }
         // `PromptMessage.images`: only when a message has some.
         for (i, (_, _, images)) in turns.iter().enumerate() {
             if !images.is_empty() {
@@ -4248,6 +4267,18 @@ fn main() {
             ("aurora", scene_aurora),
             ("graphite-home", scene_graphite_home),
             ("inspector", scene_inspector),
+            ("inspector-nano", |s| {
+                scene_inspector(s);
+                s.models[0].model_type = "mistral_large5".into();
+                s.models[0].name = "NemoChonk-Nano-95B-A7B-Preview".into();
+                s.models[0].bits = Some(2.045);
+                s.ws.model = Some(s.models[0].name.clone());
+                if let EngineState::Ready { model, .. } = &mut s.engine {
+                    model.clone_from(&s.models[0].name);
+                }
+                s.refresh_reasoning();
+                s.apply_preset("nano");
+            }),
             ("settings", scene_settings),
             ("settings-appearance", scene_settings_appearance),
             ("settings-models", scene_settings_models),
@@ -6801,6 +6832,51 @@ mod tests {
         assert_eq!(s.ws.conversations[0].pinned, None);
         s.delete(&id);
         assert!(s.selected.is_none() && !s.ws.conversations.iter().any(|c| c.id == id));
+    }
+
+    #[test]
+    fn nano_thinking_and_recommended_settings_follow_the_active_model() {
+        let mut s = ready();
+        s.models[0].model_type = "mistral_large5".into();
+        s.refresh_reasoning();
+        use reasoning::Effort::*;
+        if let EngineState::Ready { info, .. } = &mut s.engine {
+            info.reasoning_supported = true;
+            info.reasoning_levels = Some(vec![None, Low, High, Max]);
+        }
+        assert_eq!(s.reasoning_levels(), [None, Low, High, Max]);
+        assert_eq!(s.request_reasoning_effort(), Some("high"));
+        s.set_reasoning_level(Max);
+        s.set_reasoning_level(Medium);
+        assert_eq!(s.request_reasoning_effort(), Some("max"));
+        s.set_reasoning_level(None);
+        assert_eq!(s.request_reasoning_effort(), Some("none"));
+        assert_eq!(s.sampling_presets(), &[presets::NANO]);
+        s.apply_preset("nano");
+        let sp = &s.sampling;
+        assert_eq!(
+            (
+                sp.temperature,
+                sp.top_k,
+                sp.top_p,
+                sp.repetition_penalty,
+                sp.presence_penalty
+            ),
+            (1., 0, 1., 1., 0.)
+        );
+        assert_eq!(s.sampling_min_p(), Some(0.005));
+        assert_eq!(s.request_reasoning_effort(), Some("none"));
+        s.reset_reasoning_level();
+        assert_eq!(s.request_reasoning_effort(), Some("high"));
+        s.sampling.top_k = 80;
+        assert!(s.sampling_min_p().is_none());
+        s.apply_preset("nano");
+        if let EngineState::Ready { info, .. } = &mut s.engine {
+            info.reasoning_supported = false;
+        }
+        assert!(s.request_reasoning_effort().is_none());
+        s.models[0].model_type = "qwen3".into();
+        assert!(s.sampling_min_p().is_none());
     }
 
     fn nano_loading_with_mcp(name: String) -> State {

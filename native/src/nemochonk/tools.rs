@@ -5,6 +5,8 @@ use super::*;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
     #[default]
+    Start,
+    Thinking,
     Text,
     Name,
     Arguments,
@@ -13,7 +15,9 @@ enum Phase {
 impl Phase {
     fn next(self, id: usize) -> Option<Self> {
         match (self, id) {
-            (Self::Text | Self::Arguments, 9) => Some(Self::Name),
+            (Self::Start, 34) => Some(Self::Thinking),
+            (Self::Thinking, 35) | (Self::Start, 1000..) => Some(Self::Text),
+            (Self::Start | Self::Text | Self::Arguments, 9) => Some(Self::Name),
             (Self::Name, 32) => Some(Self::Arguments),
             (_, 1000..) => Some(self),
             _ => None,
@@ -30,20 +34,27 @@ pub struct ToolOutput {
 }
 
 impl ToolOutput {
-    // False means ordinary answer bytes to stream immediately.
-    pub fn consume(&mut self, id: usize, bytes: &[u8], tools: &[Value]) -> Result<bool> {
+    // Only actual text tokens produce a visible phase.
+    pub fn consume(
+        &mut self,
+        id: usize,
+        bytes: &[u8],
+        tools: &[Value],
+    ) -> Result<Option<&'static str>> {
         let next = self
             .phase
             .next(id)
             .context("unexpected Nano control token")?;
+        let mut visible = None;
         if id == 9 {
             ensure!(!tools.is_empty(), "Nano requested a tool without a catalog");
             if self.phase == Phase::Arguments {
                 self.commit(tools)?;
             }
-        } else if id != 32 {
+        } else if id >= 1000 {
             match self.phase {
-                Phase::Text => return Ok(false),
+                Phase::Start | Phase::Text => visible = Some("answer"),
+                Phase::Thinking => visible = Some("thinking"),
                 Phase::Name => {
                     ensure!(self.name.len() + bytes.len() <= 64, "tool name too long");
                     self.name.extend_from_slice(bytes);
@@ -52,7 +63,7 @@ impl ToolOutput {
             }
         }
         self.phase = next;
-        Ok(true)
+        Ok(visible)
     }
 
     fn commit(&mut self, tools: &[Value]) -> Result<()> {
@@ -71,7 +82,11 @@ impl ToolOutput {
     }
 
     pub fn finish(mut self, eos: bool, tools: &[Value]) -> Result<Vec<Value>> {
-        if self.phase != Phase::Text {
+        ensure!(
+            !eos || self.phase != Phase::Thinking,
+            "unterminated Nano thinking block"
+        );
+        if matches!(self.phase, Phase::Name | Phase::Arguments) {
             ensure!(
                 eos && self.phase == Phase::Arguments,
                 "incomplete Nano tool call"
@@ -87,21 +102,44 @@ impl ToolOutput {
 fn tekken_controls() {
     let id: usize = kani::any();
     let phase = match kani::any::<u8>() {
-        0 => Phase::Text,
-        1 => Phase::Name,
+        0 => Phase::Start,
+        1 => Phase::Thinking,
+        2 => Phase::Text,
+        3 => Phase::Name,
         _ => Phase::Arguments,
     };
     let next = phase.next(id);
     if id >= 1000 {
-        assert_eq!(next, Some(phase));
+        assert_eq!(
+            next,
+            Some(if phase == Phase::Start {
+                Phase::Text
+            } else {
+                phase
+            })
+        );
     } else {
-        assert_eq!(next == Some(Phase::Name), id == 9 && phase != Phase::Name);
+        assert_eq!(
+            next == Some(Phase::Name),
+            id == 9 && matches!(phase, Phase::Start | Phase::Text | Phase::Arguments)
+        );
         assert_eq!(
             next == Some(Phase::Arguments),
             id == 32 && phase == Phase::Name
         );
-        assert_ne!(next, Some(Phase::Text));
+        assert_eq!(
+            next == Some(Phase::Thinking),
+            id == 34 && phase == Phase::Start
+        );
+        assert_eq!(
+            next == Some(Phase::Text),
+            id == 35 && phase == Phase::Thinking
+        );
+        assert_ne!(next, Some(Phase::Start));
     }
+    kani::cover!(phase == Phase::Start && next == Some(Phase::Thinking));
+    kani::cover!(phase == Phase::Thinking && next == Some(Phase::Text));
+    kani::cover!(phase == Phase::Thinking && id == 9 && next.is_none());
     kani::cover!(phase == Phase::Text && next == Some(Phase::Name));
     kani::cover!(phase == Phase::Name && next == Some(Phase::Arguments));
     kani::cover!(phase == Phase::Arguments && next == Some(Phase::Name));
@@ -117,7 +155,7 @@ mod tests {
         let mut output = ToolOutput::default();
         let mut text = vec![];
         for &(token, bytes) in tokens {
-            if !output.consume(token, bytes, &catalog)? {
+            if output.consume(token, bytes, &catalog)? == Some("answer") {
                 text.extend_from_slice(bytes);
             }
         }
@@ -160,6 +198,37 @@ mod tests {
                 json!({"name":"read","arguments":{}}),
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn thinking_is_separate_and_cannot_execute_tools() -> Result<()> {
+        let mut output = ToolOutput::default();
+        assert_eq!(output.consume(34, b"[THINK]", &[])?, None);
+        assert_eq!(
+            output.consume(1222, b"[/THINK][TOOL_CALLS]", &[])?,
+            Some("thinking")
+        );
+        assert_eq!(output.consume(35, b"[/THINK]", &[])?, None);
+        assert_eq!(output.consume(1223, b"ok", &[])?, Some("answer"));
+        assert!(output.finish(true, &[])?.is_empty());
+        let seq: &[(usize, &[u8])] = &[
+            (34, b""),
+            (1001, b"plan"),
+            (35, b""),
+            (9, b""),
+            (1002, b"read"),
+            (32, b""),
+            (1003, b"{}"),
+        ];
+        let (answer, calls) = round(seq, true)?;
+        assert!(answer.is_empty());
+        assert_eq!(calls.len(), 1);
+        assert!(round(&seq[..2], false)?.1.is_empty());
+        assert!(round(&seq[..2], true).is_err());
+        for ids in [[34, 9], [34, 34], [1001, 34], [9, 34], [35, 9]] {
+            assert!(round(&[(ids[0], b""), (ids[1], b"")], false).is_err());
+        }
         Ok(())
     }
 
