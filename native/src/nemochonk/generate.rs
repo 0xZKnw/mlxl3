@@ -1,4 +1,4 @@
-//! Short-context, single-sequence text path. Optional block prefill is
+//! Single-sequence text path. Optional block prefill is
 //! separate from MTP. Routed weights and embedding rows are read on demand.
 use super::{
     experts::relu2,
@@ -47,6 +47,23 @@ pub(super) struct Weights {
     router_bias: HashMap<String, Vec<f32>>,
 }
 
+// An explicit decode configuration retains its existing defaults, including
+// the reference and fixed-capacity paths used for parity comparisons.
+fn automatic_decode(mode: Mode, reader: &grouped::Reader) -> bool {
+    let manual = [
+        "MLXL3_NEMO_DECODE",
+        "MLXL3_NEMO_PIPELINE",
+        "MLXL3_NEMO_DENSE",
+        "MLXL3_NEMO_GDP",
+        "MLXL3_NEMO_EXPERT_ROTATIONS",
+        "MLXL3_NEMO_READER",
+        "MLXL3_NEMO_MTP_HEAD",
+    ]
+    .iter()
+    .any(|key| std::env::var_os(key).is_some());
+    pipeline::m5_defaults(mode == Mode::Grouped(32), reader.packed_layers(), manual)
+}
+
 impl Weights {
     fn load(checkpoint: Checkpoint, paired: bool) -> Result<Self> {
         ensure!(
@@ -84,7 +101,6 @@ impl Weights {
         for name in checkpoint.tensors.keys() {
             if name == NANO_EMBEDDINGS
                 || name.contains(".experts.")
-                || name.contains(".indexer.")
                 || [".trellis", ".suh", ".svh", ".mcg"]
                     .iter()
                     .any(|s| name.ends_with(s))
@@ -98,9 +114,31 @@ impl Weights {
             }
             tensors.insert(name.clone(), a);
         }
+        for (i, symbol) in PATTERN.bytes().enumerate() {
+            if symbol != b'*' {
+                continue;
+            }
+            for (key, shape) in [
+                ("q_input_norm.weight", &[3072][..]),
+                ("q_input_norm.bias", &[3072]),
+                ("wq_b.weight", &[512, 3072]),
+                ("wk.weight", &[128, 3072]),
+                ("weights_proj.weight", &[4, 3072]),
+                ("k_norm.weight", &[128]),
+                ("k_norm.bias", &[128]),
+            ] {
+                let name = format!("layers.{i}.attention.indexer.{key}");
+                ensure!(
+                    tensors.get(&name).is_some_and(|t| t.shape() == shape),
+                    "invalid indexer tensor {name}"
+                );
+            }
+        }
         let reader = grouped::Reader::new(&checkpoint, mode)?;
+        let tuned = automatic_decode(mode, &reader);
         let (prepare, constants) = match std::env::var("MLXL3_NEMO_DENSE").as_deref() {
-            Ok("off") | Err(std::env::VarError::NotPresent) => (false, false),
+            Err(std::env::VarError::NotPresent) => (tuned, tuned),
+            Ok("off") => (false, false),
             Ok("weights") => (false, true),
             Ok("qmv") => (true, false),
             Ok("both") => (true, true),
@@ -144,6 +182,7 @@ impl Weights {
             Ok(s) => Pipeline::parse(&s).context(
                 "MLXL3_NEMO_PIPELINE expects off, adaptive, scheduled, ahead, overlap or all",
             )?,
+            Err(std::env::VarError::NotPresent) if tuned => Pipeline::Scheduled,
             Err(std::env::VarError::NotPresent) => Pipeline::Off,
             Err(e) => return Err(e.into()),
         };
@@ -157,6 +196,7 @@ impl Weights {
         );
         let profile = std::env::var("MLXL3_NEMO_PROFILE").as_deref() == Ok("1");
         let fused_gdp = match std::env::var("MLXL3_NEMO_GDP").as_deref() {
+            Err(std::env::VarError::NotPresent) if tuned => gdp_compatible()?,
             Ok("0") | Err(std::env::VarError::NotPresent) => false,
             Ok("1") => matches!(mode, Mode::Grouped(_)) && array::is_m5_gpu()? && gdp_compatible()?,
             _ => anyhow::bail!("MLXL3_NEMO_GDP expects 0 or 1"),
@@ -185,6 +225,7 @@ impl Weights {
         }
         let memory = array::memory_stats(false)?;
         let expert_rotations = match std::env::var("MLXL3_NEMO_EXPERT_ROTATIONS").as_deref() {
+            Err(std::env::VarError::NotPresent) if tuned => true,
             Ok("0") | Err(std::env::VarError::NotPresent) => false,
             Ok("1") => matches!(mode, Mode::Grouped(_)) && array::is_m5_gpu()?,
             _ => anyhow::bail!("MLXL3_NEMO_EXPERT_ROTATIONS expects 0 or 1"),
@@ -200,7 +241,7 @@ impl Weights {
         // Up to 28 cold speculative top-10s plus one extra set of causal states.
         let reserve = if paired { 512 << 20 } else { 0 };
         let layer_limit = decode_budget::layer_limit(resident.saturating_add(reserve))
-            .context("NemoChonk weights leave insufficient space under 10 GB")?;
+            .context("NemoChonk weights leave insufficient space under 12 GB")?;
         Ok(Self {
             embeddings,
             nano_shards: (0..PATTERN.len())
@@ -414,6 +455,7 @@ struct Mixer {
     history: [Option<Array>; 3],
     state: Option<Array>,
     kv: Option<(Array, Array)>,
+    dsa: Option<DsaCache>,
 }
 
 fn conv(history: &mut Option<Array>, x: &Array, weight: &Array, eager: bool) -> Result<Array> {
@@ -637,8 +679,54 @@ impl Mixer {
                 .with_context(|| format!("missing projection {key}"))?
                 .forward(&x.astype(Dtype::Float16)?)
         };
-        let y = self.mqa_row(q, project_kv("wk")?, project_kv("wv")?)?;
+        let k = project_kv("wk")?;
+        let v = project_kv("wv")?;
+        let y = match self.long_attention(w, p, x, &q, &k, &v)? {
+            Some(y) => y,
+            None => self.mqa_row(q, k, v)?,
+        };
         w.project(&format!("{p}.wo"), &y)
+    }
+
+    // Cache the dense prefix too: the first sparse query can select any
+    // earlier token, including one from a previous complete prompt block.
+    fn long_attention(
+        &mut self,
+        w: &Weights,
+        p: &str,
+        x: &Array,
+        q: &Array,
+        k: &Array,
+        v: &Array,
+    ) -> Result<Option<Array>> {
+        let Some(cache) = &mut self.dsa else {
+            return Ok(None);
+        };
+        let idx = format!("{p}.indexer");
+        let norm = |a: &Array, name: &str| {
+            a.layer_norm_without_weight(1e-6)?
+                .mul(w.tensor(&format!("{idx}.{name}.weight"))?)?
+                .add(w.tensor(&format!("{idx}.{name}.bias"))?)
+        };
+        let key = norm(&w.dense(&format!("{idx}.wk.weight"), x)?, "k_norm")?;
+        let packed = Array::concatenate(
+            &[
+                &k.astype(Dtype::Float16)?,
+                &v.astype(Dtype::Float16)?,
+                &key.astype(Dtype::Float16)?,
+            ],
+            1,
+        )?;
+        cache.append(&packed)?;
+        if cache.positions() <= 2048 {
+            // The dense graph does not depend on these arrays yet.
+            cache.submit_tail()?;
+            return Ok(None);
+        }
+        self.kv = None;
+        let query = w.dense(&format!("{idx}.wq_b.weight"), &norm(x, "q_input_norm")?)?;
+        let weights = w.dense(&format!("{idx}.weights_proj.weight"), x)?;
+        Ok(Some(cache.sparse(q, &query, &weights)?))
     }
 
     fn mqa_row(&mut self, q: Array, mut k: Array, mut v: Array) -> Result<Array> {
@@ -790,8 +878,8 @@ pub fn generate(
 ) -> Result<Value> {
     let start = Instant::now();
     ensure!(
-        (1..2048).contains(&max_tokens),
-        "invalid token budget: use 1..2047"
+        (1..TEXT_CONTEXT).contains(&max_tokens),
+        "invalid token budget: use 1..131071"
     );
     let model = TextModel::load(checkpoint::inspect(path)?)?;
     let mut ids = model.tokenizer.encode(prompt, raw)?;
@@ -850,6 +938,14 @@ impl TextModel {
         check_params(&params)?;
         ensure!(
             params["dsa"]["topk"] == 2048
+                && params["dsa"]["n_heads"] == 4
+                && params["dsa"]["norm_eps"].as_f64() == Some(1e-6)
+                && params["dsa"]["rope_head_dim"] == 0
+                && params["dsa"]["ssmax_scaling"] == false
+                && params["max_position_embeddings"]
+                    .as_u64()
+                    .unwrap_or_default()
+                    >= TEXT_CONTEXT as u64
                 && params["gdp"]["num_householder"] == 3
                 && params["n_heads"] == 16,
             "unsupported attention configuration"
@@ -974,12 +1070,22 @@ impl TextModel {
             Ok(())
         };
         ensure!(
-            short_context(ids.len(), max_tokens) && ids.iter().all(|&id| id < 262144),
-            "prompt plus output must fit 2048 tokens"
+            text_context(ids.len(), max_tokens) && ids.iter().all(|&id| id < 262144),
+            "prompt plus output must fit 131072 tokens"
         );
         let w = &self.weights;
         let loaded = Instant::now();
+        let long = ids.len() + max_tokens > MTP_CONTEXT;
         let (size, head) = match prompt {
+            _ if long
+                && ids.len() > MTP_CONTEXT
+                && self.block == 0
+                && std::env::var_os("TRELLIS_NANO_BLOCK").is_none()
+                && array::supports_exl3_tensor_ops()? =>
+            {
+                (128, None)
+            }
+            Prompt::Mtp(_) if long => (0, None),
             Prompt::Block(size) => (size, None),
             Prompt::Mtp(head) => (0, Some(head)),
         };
@@ -993,10 +1099,22 @@ impl TextModel {
             .prefix
             .as_ref()
             .and_then(std::cell::Cell::take)
-            .filter(|entry| entry.matches(&ids[..boundary]));
+            .filter(|entry| {
+                entry.matches(&ids[..boundary])
+                    && entry.mixers.iter().any(|m| m.dsa.is_some()) == long
+            });
         let (offset, mut mixers) = match saved {
             Some(entry) => (entry.ids.len(), entry.mixers),
-            None => (0, (0..PATTERN.len()).map(|_| Mixer::default()).collect()),
+            None => (
+                0,
+                PATTERN
+                    .bytes()
+                    .map(|symbol| Mixer {
+                        dsa: (long && symbol == b'*').then(DsaCache::long),
+                        ..Mixer::default()
+                    })
+                    .collect(),
+            ),
         };
         let mut pending = None;
         let mut prompt_output = None;
@@ -1013,8 +1131,18 @@ impl TextModel {
             {
                 let _staging = NanoStaging;
                 if size == 128 {
-                    if !fresh.is_empty() {
-                        prefill_span(w, &mut mixers, fresh, pending.as_mut(), &guard)?;
+                    // Each native staging call accepts at most sixteen blocks.
+                    // Capture only the span containing the last full block.
+                    let mut at = offset;
+                    for span in fresh.chunks(2048) {
+                        let end = at + span.len();
+                        let snapshot = if at < boundary && boundary <= end {
+                            pending.as_mut()
+                        } else {
+                            None
+                        };
+                        prefill_span(w, &mut mixers, span, snapshot, &guard)?;
+                        at = end;
                     }
                 } else {
                     for part in fresh.chunks(size) {
@@ -1150,12 +1278,17 @@ impl TextModel {
                 k.shape()[0] as usize * 256 * (k.dtype().item_size() + v.dtype().item_size())
             })
             .sum();
+        let dsa_tokens = mixers
+            .iter()
+            .find_map(|m| m.dsa.as_ref().map(DsaCache::positions))
+            .unwrap_or_default();
+        let kv_bytes = kv_bytes + dsa_tokens as usize * ATTENTION_PER_TOKEN as usize;
         let slots = if let Mode::Grouped(n) = w.mode { n } else { 0 };
         let layer_slots: Vec<_> = moe_layers().map(|i| mixers[i].cache.slots(slots)).collect();
         let tile_counts =
             [1, 2, 4].map(|nt| w.window.values().filter(|p| p.tile_width() == nt).count());
         let stats = json!({"prompt_tokens":ids.len(),"tokens":output.len(),
-        "nano_prefill_tokens":batched,"nano_reused_tokens":offset,
+        "dsa_fp8_tokens":dsa_tokens, "nano_prefill_tokens":batched,"nano_reused_tokens":offset,
         "mtp_active":head.is_some(),"mtp_proposed":verified,"mtp_accepted":accepted,
         "mtp_windows":windows,"mtp_bonus":bonuses,
         "mtp_prefill_pairs":paired/2,
@@ -1206,8 +1339,63 @@ fn check_memory() -> Result<()> {
             && memory
                 .process_lifetime_peak_bytes
                 .is_some_and(|peak| peak <= decode_budget::PROCESS_LIMIT),
-        "NemoChonk 10 GB memory budget exhausted"
+        "NemoChonk 12 GB memory budget exhausted"
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "physical M5 24 GiB, default settings and Henk0o 2.045 bpw snapshot required"]
+fn automatic_decode_preserves_sparse_logits() -> Result<()> {
+    let path = std::env::var("NEMO_TEST_SNAPSHOT")?;
+    let mut model = TextModel::load(checkpoint::inspect(Path::new(&path))?)?;
+    let w = &model.weights;
+    assert_eq!(w.mode, Mode::Grouped(32));
+    assert_eq!(w.pipeline, Pipeline::Scheduled);
+    assert_eq!((w.plans.len(), w.coefficients.len()), (313, 277));
+    assert!(w.fused_gdp && w.expert_rotations);
+    let prompt = format!(
+        "{}Explique en français, en trois paragraphes détaillés, comment se forme un arc-en-ciel.",
+        "Red green blue orange purple. ".repeat(380)
+    );
+    let ids = model.conversation(&[json!({"role":"user","content":prompt})])?;
+    assert!(ids.len() > MTP_CONTEXT);
+    let run = |m: &TextModel| -> Result<_> {
+        let mut logits = Vec::new();
+        let stats = m.decode(
+            &ids,
+            64,
+            &std::sync::atomic::AtomicBool::new(false),
+            |values| {
+                assert_eq!(values.len(), 262144);
+                assert!(values.iter().all(|v| v.is_finite()));
+                let id = greedy(&values)?;
+                logits.push(values.into_iter().map(f32::to_bits).collect::<Vec<_>>());
+                Ok(id)
+            },
+            |_| Ok(()),
+        )?;
+        assert_eq!(stats["tokens"], 64);
+        assert_eq!(logits.len(), 64);
+        assert_eq!(stats["dsa_fp8_tokens"], ids.len() + 63);
+        assert_eq!(stats["nano_reused_tokens"], 0);
+        Ok((stats, logits))
+    };
+    let (fast, actual) = run(&model)?;
+    assert_eq!(fast["early_submissions"], 28 * 63);
+    // Same cold prompt, original grouped decoder. No prefix or mixer survives run().
+    let w = &mut model.weights;
+    w.pipeline = Pipeline::Off;
+    w.plans.clear();
+    w.coefficients.clear();
+    w.fused_gdp = false;
+    w.expert_rotations = false;
+    let (base, expected) = run(&model)?;
+    assert_eq!(base["early_submissions"], 0);
+    assert_eq!(base["ids"], fast["ids"]);
+    for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
+        assert!(a == b, "different FP32 logits at output {i}");
+    }
     Ok(())
 }
 
@@ -1412,7 +1600,8 @@ fn grouped_decode_matches_scalar_and_recovers_readout() -> Result<()> {
     let w = &mut model.weights;
     assert_eq!(
         w.expert_rotations,
-        std::env::var("MLXL3_NEMO_EXPERT_ROTATIONS").as_deref() == Ok("1")
+        automatic_decode(w.mode, &w.reader)
+            || std::env::var("MLXL3_NEMO_EXPERT_ROTATIONS").as_deref() == Ok("1")
     );
     let latent = Array::from_f32(
         &(0..LATENT)
@@ -1506,11 +1695,13 @@ fn pipeline_decode_matches_scalar_and_exercises_schedule() -> Result<()> {
     let w = &model.weights;
     assert!(!w.tensors.contains_key(NANO_EMBEDDINGS));
     assert!(matches!(w.embeddings, NanoEmbeddings::Stored { .. }));
+    let tuned = automatic_decode(w.mode, &w.reader);
     assert_eq!(
         w.fused_gdp,
-        std::env::var("MLXL3_NEMO_GDP").as_deref() == Ok("1")
+        (tuned || std::env::var("MLXL3_NEMO_GDP").as_deref() == Ok("1")) && gdp_compatible()?
     );
-    let setting = std::env::var("MLXL3_NEMO_DENSE").unwrap_or_else(|_| "off".into());
+    let setting = std::env::var("MLXL3_NEMO_DENSE")
+        .unwrap_or_else(|_| if tuned { "both" } else { "off" }.into());
     if matches!(setting.as_str(), "qmv" | "both") {
         assert_eq!(w.plans.len(), 313);
         assert_eq!(w.plans.len(), w.projections.len());

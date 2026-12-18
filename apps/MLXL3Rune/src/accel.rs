@@ -573,11 +573,6 @@ const K_DFLASH: &str = "studio.dflash2Enabled";
 const K_DFLASH_DRAFT: &str = "studio.dflashDraftPath";
 const K_DSPARK: &str = "studio.inklingDFlash2Enabled";
 
-/// `mtpExpected(modelType:)`: model types that take a head, until the engine says.
-pub fn mtp_expected(model_type: &str) -> bool {
-    ["qwen3_5", "qwen3_5_moe", "qwen4_exp", "qwen4_moe"].contains(&model_type)
-}
-
 /// `dsparkSwitch`: the user's choice, else on once a DFlash2 drafter is installed.
 pub fn dspark_switch(preference: Option<bool>, engine_default: Option<bool>) -> bool {
     preference.unwrap_or(engine_default == Some(true))
@@ -632,10 +627,7 @@ impl State {
     // Capabilities, as the app derives them.
 
     pub fn mtp_available(&self) -> bool {
-        self.accel
-            .caps
-            .mtp_supported
-            .unwrap_or_else(|| mtp_expected(&self.model_type()))
+        crate::model_controls::mtp_available(&self.model_type(), self.accel.caps.mtp_supported)
     }
 
     pub fn dflash_available(&self) -> bool {
@@ -2509,6 +2501,26 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nano_does_not_inherit_mtp_from_another_model() {
+        let mut s = State::default();
+        s.models.push(
+            serde_json::from_value(json!({
+                "name": "nano", "path": "/test/nano", "model_type": "mistral_large5"
+            }))
+            .unwrap(),
+        );
+        s.ws.model = Some("nano".into());
+        s.accel.mtp_enabled = true;
+        s.accel.caps.mtp_supported = Some(true);
+        let mut request = json!({});
+        s.apply_acceleration(&mut request);
+        assert_eq!(request["mtp"], false);
+        s.models[0].model_type = "qwen4_moe".into();
+        s.apply_acceleration(&mut request);
+        assert_eq!(request["mtp"], true);
+    }
 
     fn row(depth: i64, tps: f64, hashes: &[&str]) -> Row {
         let tokens = 64;

@@ -274,17 +274,17 @@ apps set on purpose: `MLXL3_NATIVE_QWEN_PROFILE`, `MLXL3_OWNER_PID`, `MLXL3_HOME
 | `MLXL3_NATIVE_SSD_DIRECT` | `native/src/gpu.rs:627` |
 | `MLXL3_NATIVE_SSD_EXTRA_WAVE` | `native/src/ar10_defaults.rs:88`, `native/src/gpu/moe.rs:161` |
 | `MLXL3_NATIVE_TRELLIS_READER8` | `native/src/gpu.rs:572` |
-| `MLXL3_NEMO_DECODE` | `native/src/nemochonk/grouped.rs:23` |
-| `MLXL3_NEMO_DENSE` | `native/src/nemochonk/generate.rs:102`, `native/src/nemochonk/generate.rs:1513` |
-| `MLXL3_NEMO_EXPERT_ROTATIONS` | `native/src/nemochonk/generate.rs:187`, `native/src/nemochonk/generate.rs:1415` |
-| `MLXL3_NEMO_GDP` | `native/src/nemochonk/generate.rs:159`, `native/src/nemochonk/generate.rs:1511` |
-| `MLXL3_NEMO_MTP_HEAD` | `native/src/nemochonk/generate.rs:838` |
-| `MLXL3_NEMO_MTP_JOINT` | `native/src/nemochonk/generate.rs:874` |
-| `MLXL3_NEMO_MTP_TILES` | `native/src/nemochonk/generate.rs:165` |
-| `MLXL3_NEMO_MTP_WINDOW` | `native/src/nemochonk/generate.rs:864` |
-| `MLXL3_NEMO_PIPELINE` | `native/src/nemochonk/generate.rs:143` |
-| `MLXL3_NEMO_PROFILE` | `native/src/nemochonk/generate.rs:158` |
-| `MLXL3_NEMO_READER` | `native/src/nemochonk/grouped.rs:180` |
+| `MLXL3_NEMO_DECODE` | `native/src/nemochonk/generate.rs:54`, `native/src/nemochonk/grouped.rs:23` |
+| `MLXL3_NEMO_DENSE` | `native/src/nemochonk/generate.rs:56`, `native/src/nemochonk/generate.rs:139`, `native/src/nemochonk/generate.rs:1703` |
+| `MLXL3_NEMO_EXPERT_ROTATIONS` | `native/src/nemochonk/generate.rs:58`, `native/src/nemochonk/generate.rs:227`, `native/src/nemochonk/generate.rs:1604` |
+| `MLXL3_NEMO_GDP` | `native/src/nemochonk/generate.rs:57`, `native/src/nemochonk/generate.rs:198`, `native/src/nemochonk/generate.rs:1701` |
+| `MLXL3_NEMO_MTP_HEAD` | `native/src/nemochonk/generate.rs:60`, `native/src/nemochonk/generate.rs:926` |
+| `MLXL3_NEMO_MTP_JOINT` | `native/src/nemochonk/generate.rs:970` |
+| `MLXL3_NEMO_MTP_TILES` | `native/src/nemochonk/generate.rs:205` |
+| `MLXL3_NEMO_MTP_WINDOW` | `native/src/nemochonk/generate.rs:960` |
+| `MLXL3_NEMO_PIPELINE` | `native/src/nemochonk/generate.rs:55`, `native/src/nemochonk/generate.rs:181` |
+| `MLXL3_NEMO_PROFILE` | `native/src/nemochonk/generate.rs:197` |
+| `MLXL3_NEMO_READER` | `native/src/nemochonk/generate.rs:59`, `native/src/nemochonk/grouped.rs:180` |
 | `MLXL3_NT2_FIXTURES` | `native/src/gpu/projection.rs:1105` |
 | `MLXL3_PLE_FROZEN` | `native/src/qwen4/direct_gdn_oracle.rs:73` |
 | `MLXL3_PLE_MODEL` | `native/src/qwen4/direct_gdn_oracle.rs:71` |

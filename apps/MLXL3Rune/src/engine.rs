@@ -788,7 +788,13 @@ impl Bridge {
         inbox: &Inbox,
         root: Option<&std::path::Path>,
     ) -> std::io::Result<Bridge> {
+        // The Shelf experiment is CLI-only. Even a stale head path inherited
+        // from the launching shell would otherwise abort load before ready.
         let mut child = with_qwen_profile(Command::new(exe).args(args))
+            .env_remove("MLXL3_NEMO_MTP_HEAD")
+            .env_remove("MLXL3_NEMO_MTP_WINDOW")
+            .env_remove("MLXL3_NEMO_MTP_TILES")
+            .env_remove("MLXL3_NEMO_MTP_JOINT")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

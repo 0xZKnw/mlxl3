@@ -264,10 +264,13 @@ pub(crate) fn nemo_tile(
 #[cfg(all(feature = "mlx", feature = "chat"))]
 pub use generate::{TextModel, generate};
 
+pub const TEXT_CONTEXT: usize = 131_072;
+pub const MTP_CONTEXT: usize = 2048;
+
 /// Desktop uses -1 for the remaining context, and permits a shorter reply
 /// when the requested budget exceeds the available positions.
 pub fn reply_budget(limit: usize, prompt: usize, requested: i64) -> Option<usize> {
-    if limit > 2048 || prompt == 0 || prompt >= limit {
+    if limit > TEXT_CONTEXT || prompt == 0 || prompt >= limit {
         return None;
     }
     let remaining = limit - prompt;
@@ -287,12 +290,12 @@ fn nemo_bridge_budget() {
     let budget = reply_budget(limit, prompt, requested);
     assert_eq!(
         budget.is_some(),
-        limit <= 2048 && prompt > 0 && prompt < limit && (requested == -1 || requested > 0)
+        limit <= TEXT_CONTEXT && prompt > 0 && prompt < limit && (requested == -1 || requested > 0)
     );
     if let Some(n) = budget {
-        assert!(short_context(prompt, n) && prompt + n <= limit);
+        assert!(text_context(prompt, n) && prompt + n <= limit);
         assert!(requested == -1 || n as i64 <= requested);
-        kani::cover!(requested == -1 && prompt + n == 2048);
+        kani::cover!(requested == -1 && prompt + n == TEXT_CONTEXT);
         kani::cover!(requested > n as i64 && prompt + n == limit);
     }
 }
@@ -300,8 +303,8 @@ fn nemo_bridge_budget() {
 mod tekken;
 
 #[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
-fn short_context(prompt: usize, output: usize) -> bool {
-    prompt > 0 && prompt < 2048 && output > 0 && output <= 2048 - prompt
+fn text_context(prompt: usize, output: usize) -> bool {
+    prompt > 0 && prompt < TEXT_CONTEXT && output > 0 && output <= TEXT_CONTEXT - prompt
 }
 
 #[cfg(kani)]
@@ -309,12 +312,12 @@ fn short_context(prompt: usize, output: usize) -> bool {
 fn nemo_causal_budget() {
     let prompt: usize = kani::any();
     let output: usize = kani::any();
-    let ok = short_context(prompt, output);
+    let ok = text_context(prompt, output);
     assert_eq!(
         ok,
-        prompt != 0 && output != 0 && (prompt as u128 + output as u128) <= 2048
+        prompt != 0 && output != 0 && (prompt as u128 + output as u128) <= TEXT_CONTEXT as u128
     );
-    kani::cover!(ok && prompt + output == 2048);
+    kani::cover!(ok && prompt + output == TEXT_CONTEXT);
     kani::cover!(!ok && prompt == usize::MAX);
 }
 
@@ -328,7 +331,7 @@ const HIDDEN: usize = 3072;
 #[cfg(any(test, kani, all(feature = "mlx", feature = "chat")))]
 mod decode_budget {
     use super::TOP;
-    pub(super) const PROCESS_LIMIT: u64 = 10_000_000_000;
+    pub(super) const PROCESS_LIMIT: u64 = super::RAM_BYTES;
     // Two trellises, plus one 16 KiB allocation allowance per scale vector.
     pub(super) const SMALL: u64 = 3 * 393_216 + 4 * 16_384;
     pub(super) const LARGE: u64 = SMALL + 393_216;
@@ -336,11 +339,12 @@ mod decode_budget {
     pub(super) const SLOTS: usize = (LAYER_MAX / SMALL) as usize;
 
     pub(super) fn layer_limit(resident: u64) -> Option<u64> {
-        // Charge the full FP32 KV fallback. Leave a further GiB for GDP,
-        // allocator cache, in-flight reads, MLX graphs and process overhead.
+        // Index and KV at 128k, one shared tail per layer, the short dense
+        // prefix, and 1.5 GiB for GDP, MLX, scratch, reads and process overhead.
+        let history = (super::TEXT_CONTEXT as u64 + 8192) * super::ATTENTION_PER_TOKEN;
         let spare = PROCESS_LIMIT
             .checked_sub(resident.max(3 << 30))?
-            .checked_sub((1 << 30) + (32 << 20))?;
+            .checked_sub(history + (1536 << 20) + (32 << 20))?;
         let bytes = (spare / 28).min(LAYER_MAX);
         (bytes >= TOP as u64 * LARGE).then_some(bytes)
     }
@@ -481,14 +485,14 @@ fn nemo_expert_capacity() {
         kani::cover!(cold == 8);
     }
     let resident: u64 = kani::any();
-    let reserved = u128::from(resident).max(3_221_225_472) + 1_107_296_256;
+    let reserved = u128::from(resident).max(3_221_225_472) + 2379481088;
     let limit = layer_limit(resident);
     assert_eq!(
         limit.is_some(),
-        reserved + 28 * 10 * 1_638_400 <= 10_000_000_000
+        reserved + 28 * 10 * 1_638_400 <= 12_000_000_000
     );
     if let Some(b) = limit {
-        assert!(reserved + 28 * u128::from(b) <= 10_000_000_000);
+        assert!(reserved + 28 * u128::from(b) <= 12_000_000_000);
         assert!(b >= 10 * LARGE && b <= LAYER_MAX);
         kani::cover!(b == LAYER_MAX);
         kani::cover!(b == 10 * LARGE);
@@ -528,6 +532,16 @@ fn nemo_expert_capacity() {
     let m5: bool = kani::any();
     let bytes: Option<u64> = kani::any();
     let slots = default_expert_slots(m5, bytes);
+    let packed: usize = kani::any();
+    let manual: bool = kani::any();
+    let tuned = pipeline::m5_defaults(slots == Some(32), packed, manual);
+    assert_eq!(
+        tuned,
+        m5 && bytes.unwrap_or(0) >= 24 << 30 && packed == 28 && !manual
+    );
+    kani::cover!(tuned && bytes == Some(24 << 30));
+    kani::cover!(!tuned && slots == Some(32) && packed == 28 && manual);
+    kani::cover!(!tuned && slots == Some(32) && packed == 27 && !manual);
     assert_eq!(
         slots.is_some(),
         m5 && bytes.unwrap_or(0) / 1_073_741_824 >= 24

@@ -119,7 +119,7 @@ fn nano_prefix_bounds() {
     let n: usize = kani::any();
     let block: usize = kani::any();
     let tail: usize = kani::any();
-    kani::assume(n > 0 && n <= 2048 && block <= 128 && tail >= 1 && tail <= 16);
+    kani::assume(n > 0 && n <= TEXT_CONTEXT && block <= 128 && tail >= 1 && tail <= 16);
     let p = nano_prefix(n, block, tail);
     assert!(p < n);
     assert!(p + 1 <= n);
@@ -139,6 +139,7 @@ fn nano_prefix_bounds() {
         kani::cover!(block == 128 && rows == 11 && row == 10);
         kani::cover!(block == 128 && rows == 4 && row == 0);
     }
+    kani::cover!(n == 131071 && block == 128 && boundary == 130944);
     kani::cover!(boundary == 128 && p > boundary);
     kani::cover!(boundary == 0 && p > 0);
     assert!(p == 0 || (block > 0 && p + tail <= n && p + tail + 3 >= n));
@@ -164,7 +165,7 @@ fn nano_embedding_inputs_are_checked_before_narrowing() {
 
 #[test]
 fn nano_prefix_preserves_the_suffix_and_absorbs_small_remainders() {
-    for n in 1..=2048 {
+    for n in 1..=TEXT_CONTEXT {
         for block in 0..=128 {
             let tail = if n < 32 { 4 } else { 8 };
             let prefix = nano_prefix(n, block, tail);

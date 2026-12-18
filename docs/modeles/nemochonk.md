@@ -13,13 +13,23 @@ target/release/trellis nemo "$model" -p 'Quelle est la capitale de la France ?' 
 
 La commande `nemo` traite une instruction à la fois, en décodage glouton. Par défaut, elle encadre le texte avec `[INST]` et `[/INST]`, puis préremplit un bloc `[THINK][/THINK]` vide. `--think` laisse le modèle produire ce bloc. `--raw` préfixe uniquement le texte avec le BOS. La sortie standard contient le texte ; les statistiques JSON sur stderr donnent les durées en secondes. `decode_tok_s` compte les intervalles entre le premier et le dernier token émis, hors EOS, et vaut `null` si moins de deux tokens sont émis.
 
-Le parcours accepte **2 048 tokens au total** (contrôles et budget de sortie inclus). Il calcule la récurrence GDP token par token et l’attention MQA sur toutes les clés causales en FP32, sans indexeur ni cache FP8. Les projections EXL3 MCG des dix experts sélectionnés sont lues à la demande par nom. W2 peut alterner entre K1 et K2 dans chaque couche.
+Le moteur 2.0.68 intégré à Trellis Desktop 3.0.2 accepte **131 072 tokens au total** en texte, historique, balises et réponse compris. Dans Trellis Desktop pour Mac, sélectionner le modèle installé dans le chat. Pour le télécharger, ouvrir **Modèles → Hugging Face → Recommandés → Mistral → Mistral 5 Nano**. Le contexte automatique demande le maximum annoncé par le moteur. Une limite plus petite enregistrée dans les réglages reste prioritaire. Le moteur publié 2.0.67 livré avec Desktop 3.0.1 est limité à 2 048 positions.
 
-Dans **Trellis Desktop 3.0.1 pour Mac**, ouvrir le catalogue → **Recommandés → Mistral → Mistral 5 Nano**. Télécharger le modèle, puis le sélectionner dans le chat. Le moteur 2.0.67 conserve les poids chargés et réencode l’historique à chaque tour avec Tekken v15. Les réglages d’échantillonnage du chat s’appliquent. L’historique et la réponse partagent les 2 048 tokens ; ouvrir une nouvelle conversation si le contexte est plein. Texte uniquement, sans outils, vision, MTP ni serveur HTTP.
+## Contexte long dans le chat et la CLI
+
+Pour une demande dont le prompt et le budget de réponse peuvent dépasser 2 048 positions, les huit couches d’attention conservent K, V et la clé d’index normalisée dans le cache FP8 dès la première position. Le préfixe dense sert jusqu’à 2 048 positions. Dès que la longueur d’un bloc dépasse ce seuil, les requêtes utilisent l’indexeur DSA. Un masque causal exclut le futur, y compris au milieu d’un bloc. Le moteur libère alors le KV dense de la couche.
+
+Les sept tenseurs BF16 de chaque indexeur sont lus dans les poids Henk0o. Après normalisation et projection, chaque requête comporte quatre têtes de 128 valeurs. Le moteur quantifie ces têtes en E4M3FN comme les clés d’index. Il combine les produits scalaires positifs avec les quatre poids projetés et sélectionne les 2 048 meilleurs scores. L’attention lit directement les pages FP8 sur Metal et combine les sommes partielles en FP32. Le calcul est découpé en groupes de 32 requêtes au maximum. Chaque requête doit encore parcourir les clés d’index précédentes.
+
+Les champs `dsa_fp8_tokens`, `kv_bytes` et `nano_reused_tokens` indiquent le nombre de positions conservées par couche DSA, le volume utile cumulé et la longueur du préfixe réutilisé. Les pages réservées peuvent être partiellement vides. Ces compteurs ne mesurent pas la mémoire du processus. Le chat de Desktop 3.0.2 désactive le MTP pour NemoChonk et ignore les réglages expérimentaux de la tête Shelf hérités du terminal. En ligne de commande, cette tête reste limitée à 2 048 positions. Chat texte uniquement, sans outils ni images.
+
+Sur M5 24 Gio, le profil automatique a traité **131 006 tokens d’entrée sans reprise**, puis généré **64 tokens à 19,77 tok/s** sur le pont de Trellis. Le premier token a demandé 692,42 s et le moteur a culminé à 6,80 Go. Ce passage unique utilise un remplissage répétitif suivi de la question sur l’arc-en-ciel. Il mesure le coût du contexte et le décodage sur cette réponse.
+
+Lors de l’intégration initiale du cache, le modèle a retrouvé une clé placée au début de 131 064 tokens avec 32 768 tokens réutilisés. Le compteur `prefill_tps` inclut les tokens repris. Pour mesurer le travail restant, diviser `prompt_tokens - nano_reused_tokens` par `ttft_seconds`.
 
 ## Préremplissage par blocs sur M5
 
-Le moteur conserve le calcul séquentiel par défaut. Pour tester la lecture
+Sur M5 compatible, les prompts de plus de 2 048 tokens utilisent automatiquement des blocs de 128, par groupes de 2 048 tokens au maximum. Les prompts plus courts gardent le calcul séquentiel par défaut. Pour régler la lecture
 groupée des experts EXL3 MCG de l’export ci-dessus sur un M5 compatible,
 définir `TRELLIS_NANO_BLOCK` sur le processus qui lance `nemo` ou `bridge`.
 
@@ -67,20 +77,39 @@ Le moteur lit cette option au chargement du modèle. La CLI indique dans
 incluse, et dans `nano_reused_tokens` la part reprise. Les deux compteurs
 restent à zéro en MTP.
 
-## Décodage MCG dans la version de développement
+## Décodage MCG sur Mac
 
 Le moteur peut garder les deux matrices de chaque expert en mémoire pendant la requête. À chaque couche, il réutilise les experts présents, charge les poids manquants avec quatre lecteurs au maximum par lot, puis traite les dix W1 ensemble. Pour W2, il regroupe les experts de même largeur K et rétablit l’ordre du routeur avant la pondération. Les poids sont immuables : une opération GPU en attente conserve ses entrées même après leur éviction du cache. Chaque appel recrée le cache d’experts. Seul le bridge avec des blocs de 128 peut reprendre les états de la conversation décrits ci-dessus.
 
-Sur un M5 avec au moins 24 Gio de mémoire physique, le moteur choisit automatiquement `32`. Les autres machines gardent `reference`. Pour comparer les modes avec la CLI ou le bridge, définir `MLXL3_NEMO_DECODE` avant le démarrage du moteur :
+Sur un M5 avec au moins 24 Gio de mémoire physique, le moteur démarre à 32 paires par couche. Lorsque les 28 couches permettent les lectures groupées de cet export, le réglage automatique combine le cache adaptatif de 24 à 96 paires, les soumissions anticipées du mode `scheduled`, les projections préparées et les coefficients fixes de `both`, les rotations des experts et la récurrence GDP fusionnée si le contrôle numérique réussit. La limite en octets reste prioritaire.
+
+Les autres machines gardent `reference`. Les réglages explicites de décodage, pipeline, lecteur, projections, rotations, GDP ou tête MTP désactivent la sélection automatique de cet ensemble. Pour reproduire le cache fixe de 32 paires et l’ancien décodage, définir uniquement `MLXL3_NEMO_DECODE=32` avant le démarrage de la CLI ou du bridge.
+
+Sur M5 24 Gio, le bridge de Trellis a produit les mêmes textes en 64 tokens avec les deux versions. Le [journal de l’essai 48](../../opti.md#nemochonk-20261218-48--retrouver-le-décodage-m5-dans-le-chat-fp8) donne le protocole et les résultats détaillés. Voici les médianes de quatre réponses après chauffe, sans MTP, sur la question française de l’arc-en-ciel.
+
+| Entrée | Décodage précédent | Profil automatique | Temps total précédent | Temps total automatique |
+|---|---:|---:|---:|---:|
+| 26 tokens | 18,42 tok/s | 21,68 tok/s | 4,84 s | 4,16 s |
+| 8 222 tokens dont 8 192 repris | 17,34 tok/s | 21,04 tok/s | 4,87 s | 4,18 s |
+
+Le pic du processus est passé de 4,98 à 6,14 Go sur ces requêtes. Sans reprise, le premier token de l’entrée de 8 222 tokens a demandé environ 35 à 38 secondes dans les deux versions. Le gain mesuré concerne le décodage.
 
 | Valeur | Comportement |
 |---|---|
 | `reference` | Projections individuelles et évaluations synchrones |
 | `deferred` | Projections individuelles, évaluations différées et travail partagé lancé pendant les lectures |
 | `10`, `32`, `64` | Évaluations différées, projections groupées et nombre maximal de paires par couche |
-| `budget` | Projections groupées, cache ajusté à la taille de chaque expert et au budget de 10 Go |
+| `budget` | Projections groupées, cache ajusté à la taille de chaque expert et au budget de 12 Go |
 
 Les limites de 10, 32 et 64 représentent respectivement jusqu’à **0,45, 1,43 et 2,85 Go** de poids conservés pour 28 couches. Il faut ajouter les autres poids, les lectures et calculs en cours, les états, la mémoire de l’allocateur et celle du processus. Les configurations de poids incompatibles avec les lots MCG utilisent les projections individuelles.
+
+Pour donner aux experts toute la place prévue par le budget, quitter Trellis puis lancer la copie locale depuis la racine du dépôt avec cette commande.
+
+```sh
+MLXL3_NEMO_DECODE=budget "build/nemochonk-128k/Trellis 128K.app/Contents/MacOS/MLXL3Studio"
+```
+
+Le réglage ne dure que pour cette ouverture. Sur le M5 de test, le cache plus grand réduisait les lectures SSD mais ralentissait les [comparaisons en contexte court](../performance/general/nemochonk-mcg-20261217.md#essai-10--budget-de-12-go). L’ouverture normale privilégie le cache adaptatif.
 
 Deux protections s’appliquent aux projections du checkpoint indiqué :
 
@@ -91,9 +120,9 @@ La CLI indique `readout_retries`, `expert_slots` (plafond par couche), `expert_c
 
 ### Budget du moteur MCG
 
-Le moteur lit la ligne d'embedding demandée (6 144 octets en BF16) à la place du tableau entier de 1,61 Go. Les modes différé et groupés conservent les clés et valeurs au type produit par les projections, puis les convertissent en FP32 pour l'attention. Sur ce checkpoint, les huit caches passent de 32 à **16 Mio à 2 048 positions** sans nouvelle quantification. Le contexte reste limité à 2 048 tokens : le modèle nécessite une sélection DSA au-delà.
+Le moteur lit les lignes d’embedding à la demande. Les 128k positions occupent 660 Mio de données FP8, échelles incluses. Le moteur rattache jusqu’à 16 pages de 8 192 lignes par couche au kernel d’attention. La reprise de préfixe partage les pages immuables et réserve une copie de la page en cours par couche, soit 41,25 Mio supplémentaires pour les huit couches.
 
-Le calcul du budget part de 10 000 000 000 octets, déduit la mémoire mesurée après chargement (au moins 3 Gio), 1 Gio pour les allocations temporaires, l'allocateur et la récurrence, et 32 Mio pour le KV. Les 28 couches se partagent le solde à parts égales, au maximum 192 Mio chacune. Chaque paire coûte 1 245 184 ou 1 638 400 octets dans ce budget, selon la largeur de W2 et avec une provision d'alignement des échelles. `expert_charged_bytes` indique ce décompte. Le nombre retenu dépend des experts sélectionnés.
+Le calcul du budget part de 12 000 000 000 octets, déduit la mémoire au chargement (au moins 3 Gio), 1,5 Gio pour les allocations temporaires, l’allocateur et la récurrence, 32 Mio pour le KV dense initial et 701,25 Mio pour le cache FP8 avec sa marge de copie. Les 28 couches se partagent le solde à parts égales, au maximum 192 Mio chacune. Chaque paire coûte 1 245 184 ou 1 638 400 octets dans ce budget, selon la largeur de W2 et avec une provision d'alignement des échelles. `expert_charged_bytes` indique ce décompte. Le nombre retenu dépend des experts sélectionnés.
 
 L'empreinte du processus et les compteurs MLX sont contrôlés entre les tokens. Le moteur interrompt la requête si la marge de 512 Mio est épuisée. Le budget ne constitue pas un plafond imposé par macOS. Les allocations transitoires, la compression mémoire et les autres applications peuvent modifier la consommation et le débit.
 
@@ -107,7 +136,7 @@ L'option expérimentale `MLXL3_NEMO_READER=split` répartit la lecture des treil
 
 ### Essais de cache et de prélecture (moteur local)
 
-`MLXL3_NEMO_PIPELINE` vaut `off` par défaut. Pour tester une option, lancer la CLI ou le bridge avec `MLXL3_NEMO_DECODE=32`. Les autres capacités explicites sont incompatibles avec ces essais. Le routage réel choisit toujours dix experts, dans le même ordre.
+Le profil automatique M5 utilise `scheduled`. Avec une configuration manuelle, `MLXL3_NEMO_PIPELINE` vaut `off` si la variable est absente. Pour tester une option, lancer la CLI ou le bridge avec `MLXL3_NEMO_DECODE=32`. Les autres capacités explicites sont incompatibles avec ces essais. Le routage réel choisit toujours dix experts, dans le même ordre.
 
 | Valeur | Effet |
 |---|---|
@@ -123,7 +152,7 @@ La CLI indique les cibles finales des 28 couches dans `expert_layer_slots`. `exp
 
 ### Projections et récurrence GDP (moteur local)
 
-Les options suivantes sont désactivées par défaut et s'appliquent au décodage groupé. Les [mesures sur M5](../performance/general/nemochonk-mcg-20261217.md) utilisent `MLXL3_NEMO_DECODE=32` et le cache adaptatif, avec `MLXL3_NEMO_PIPELINE=adaptive` ou `scheduled` selon la version.
+Les options suivantes s’appliquent au décodage groupé. En configuration manuelle, chaque option doit être activée explicitement. Les [mesures sur M5](../performance/general/nemochonk-mcg-20261217.md) utilisent `MLXL3_NEMO_DECODE=32` et le cache adaptatif, avec `MLXL3_NEMO_PIPELINE=adaptive` ou `scheduled` selon la version.
 
 - `MLXL3_NEMO_DENSE=weights` précalcule les coefficients fixes des connexions résiduelles et de la décroissance. `qmv` prépare les projections MCG hors experts compatibles sur M5. `both` combine les deux ; `off` reprend le chemin habituel. La CLI indique `dense_plans` et `fixed_coefficients`.
 - `MLXL3_NEMO_GDP=1` regroupe dans un kernel Metal les trois corrections successives de l'état et sa lecture. Le moteur vérifie au chargement que MLX utilise la troncature TF32 attendue pour le produit externe sur M5. Si ce contrôle échoue, il conserve la suite d'opérations MLX. `fused_gdp` indique le choix effectif. `0` désactive l'option.
@@ -160,7 +189,7 @@ target/release/mlxl3-rs nemo "$model" -p 'Quelle est la capitale de la France ?'
 
 Le fichier de 1 388 767 348 octets a pour SHA-256 `f75abb1f08ef56cbbb055342f12b5ad84b916f847090bed1174443c88c4760ce`. Le moteur conserve la quantification EXL3-MCG de la cible. La tête auxiliaire utilise ses propres projections Shelf et son propre cache KV. Elle partage avec la cible la table d’embeddings et la projection de sortie. La limite reste de 2 048 tokens, prompt compris.
 
-La CLI active la tête quand `MLXL3_NEMO_MTP_HEAD` est défini. Dans le bridge, définir cette variable au lancement puis demander `mtp: true`, `mtp_depth: 1` avec sélection gloutonne sans pénalité et au moins deux tokens disponibles. Sinon le bridge conserve l’échantillonnage habituel. Le champ `mtp_supported` indique si la tête est chargée ; `mtp_active` indique si la requête l’utilise.
+La CLI active la tête quand `MLXL3_NEMO_MTP_HEAD` est défini. Dans le bridge lancé directement en ligne de commande, définir cette variable au lancement puis demander `mtp: true`, `mtp_depth: 1` avec sélection gloutonne sans pénalité et au moins deux tokens disponibles. Sinon le bridge conserve l’échantillonnage habituel. Le champ `mtp_supported` indique si la tête est chargée ; `mtp_active` indique si la requête l’utilise.
 
 Après le premier token, chaque proposition est vérifiée par la cible avant émission. `mtp_proposed` compte les propositions vérifiées, EOS compris, et `mtp_accepted` les accords avec la cible.
 
@@ -256,12 +285,12 @@ Le composant MLX `DsaCache` reçoit des lignes FP16 finies avec K[256], V[256] e
 
 Chaque groupe de 128 valeurs utilise une échelle FP32 égale à la puissance de deux supérieure ou égale à `max(abs(x)) / 448`. Un groupe nul a une échelle nulle. L’écriture Metal arrondit en E4M3FN au plus proche avec départage au pair. Chaque ligne KV contient 512 octets FP8 puis quatre échelles, soit 528 octets. Pour l’index, MLX garde deux tableaux par page, 128 octets de codes et 4 octets d’échelle par ligne. Cette organisation locale diffère du tampon contigu par bloc de vLLM.
 
-Les pages contiennent au plus 4 096 positions. Une page pleine reste intacte. La dernière page est limitée au contexte demandé. `compressed_page` expose les trois tableaux initialisés, `page` restitue le préfixe valide en FP32 et `gather_page` décode jusqu’à 2 048 lignes sélectionnées dans une page. Évaluer chaque étape et libérer les anciennes vues avant la suivante. Conserver des instantanés persistants ou concaténer tout l’historique demanderait un budget supplémentaire.
+Dans le prototype de dimensionnement, les pages contiennent au plus 4 096 positions. Une page pleine reste intacte. La dernière page est limitée au contexte demandé. `compressed_page` expose les trois tableaux initialisés, `page` restitue le préfixe valide en FP32 et `gather_page` décode jusqu’à 2 048 lignes sélectionnées dans une page. Évaluer chaque étape et libérer les anciennes vues avant la suivante. Conserver des instantanés persistants ou concaténer tout l’historique demanderait un budget supplémentaire.
 
-À 131 072 positions, les 256 pages des huit couches utilisent **660 Mio actifs MLX** sur le M5 de test, contre 1 280 Mio en FP16. Le pic atteint 680,625 Mio plus 1 940 octets de temporaires quand les huit dernières pages ont chacune une vue conservée. Ce test synthétique porte sur le stockage seul. L’oracle indépendant vérifie les codes, les échelles et la reconstruction des valeurs quantifiées. La précision des logits du modèle reste à mesurer.
+Dans le test synthétique initial à 131 072 positions, les 256 pages des huit couches utilisent **660 Mio actifs MLX** sur le M5 de test, contre 1 280 Mio en FP16. Le pic atteint 680,625 Mio plus 1 940 octets de temporaires quand les huit dernières pages ont chacune une vue conservée. Ce test synthétique porte sur le stockage seul. L’oracle indépendant vérifie les codes, les échelles et la reconstruction des valeurs quantifiées. La précision des logits du modèle reste à mesurer.
 
 ## État du moteur
 
 `ShortcutMoe::routed` reçoit le raccourci normalisé avant le mélangeur. Le GPU calcule les scores sigmoid, puis le CPU sélectionne les dix meilleures valeurs après ajout du biais. Seuls les scores sans biais servent à pondérer les experts, avec une somme de 3,16. La normalisation RMS suit la réduction en 768 dimensions. `ShortcutMoe::shared` reçoit séparément la ligne FFN après le mélangeur. Voir la [référence vLLM de Mistral](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/models/mistral/mistral_large5/nvidia/moe.py).
 
-Les tests sur M5 utilisent des données synthétiques à taille réelle. La parité avec le modèle quantifié, le profilage du retour CPU et les débits restent à vérifier. Il reste à raccorder le calcul et la sélection DSA aux pages, le modèle hybride GDP/DSA, les résidus, le tokenizer et la génération. Résultats et commandes dans [le journal NEMOCHONK-20261217-01 à 05](../../opti.md).
+Le prototype MUL1 et son plan mémoire restent séparés du moteur MCG utilisé par Trellis. Les contrôles et les limites de l’intégration DSA sont consignés dans [le journal de l’essai 47](../../opti.md).

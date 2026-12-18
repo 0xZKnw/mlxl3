@@ -118,7 +118,7 @@ impl Tekken {
                 "invalid Tekken segmentation"
             );
             self.piece(m.as_str().as_bytes(), &mut ids)?;
-            ensure!(ids.len() < 2048, "prompt too long");
+            ensure!(ids.len() < TEXT_CONTEXT, "prompt too long");
             end = m.end();
         }
         ensure!(end == text.len(), "incomplete Tekken segmentation");
@@ -161,7 +161,7 @@ impl Tekken {
             ids.extend_from_slice(&self.encode(text, true)?[1..]);
             ids.push(close);
             ensure!(
-                ids.len() < 2048,
+                ids.len() < TEXT_CONTEXT,
                 "NemoChonk context full: start a new conversation"
             );
         }

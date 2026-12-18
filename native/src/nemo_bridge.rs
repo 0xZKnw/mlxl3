@@ -5,7 +5,7 @@ use anyhow::{Result, ensure};
 use mlxl3_native::{
     array,
     checkpoint::Checkpoint,
-    nemochonk::{TextModel, reply_budget},
+    nemochonk::{MTP_CONTEXT, TEXT_CONTEXT, TextModel, reply_budget},
     sampling::{History, seeded_state},
 };
 use serde_json::json;
@@ -21,9 +21,9 @@ use std::{
 pub(super) fn run(checkpoint: Checkpoint, name: &str, requested: i32) -> Result<()> {
     ensure!(requested >= 0, "invalid context length");
     let limit = if requested == 0 {
-        2048
+        TEXT_CONTEXT
     } else {
-        requested.min(2048) as usize
+        (requested as usize).min(TEXT_CONTEXT)
     };
     let started = Instant::now();
     let modules = checkpoint.modules.len();
@@ -33,7 +33,7 @@ pub(super) fn run(checkpoint: Checkpoint, name: &str, requested: i32) -> Result<
     let mut random = seeded_state(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos() as u64);
     emit_event(
         json!({"type":"ready","bridge_protocol":1,"model":name,"modules":modules,
-        "context_limit":limit,"model_context_limit":2048,"chat_supported":true,
+        "context_limit":limit,"model_context_limit":TEXT_CONTEXT,"chat_supported":true,
         "images_supported":false,"mtp_supported":model.mtp_supported(),"dflash_supported":false,
         "agent_loop_supported":false,"load_seconds":started.elapsed().as_secs_f64(),
         "runtime_version":env!("CARGO_PKG_VERSION"),"runtime_commit":env!("MLXL3_BUILD_REVISION"),
@@ -105,7 +105,12 @@ fn turn(
         *random = seeded_state(seed);
     }
     let mut history = History::from_tokens(&ids.iter().map(|&v| v as u32).collect::<Vec<_>>());
-    let mtp = r.mtp && r.mtp_depth == 1 && sampler.is_greedy() && model.mtp_supported() && n > 1;
+    let mtp = r.mtp
+        && r.mtp_depth == 1
+        && sampler.is_greedy()
+        && model.mtp_supported()
+        && n > 1
+        && ids.len() + n <= MTP_CONTEXT;
     emit_generation_mode(r, mtp, false, 0, None)?;
     emit_event(
         json!({"type":"context_usage","request_id":id,"used_tokens":ids.len(),"context_limit":limit}),
@@ -160,6 +165,8 @@ fn turn(
         json!({"type":"complete","request_id":id,"assistant_context":answer,
         "stop_reason":if result["eos"]==true {"stop"}else{"length"},
         "context_full":used>=limit,"stats":{"prompt_tokens":ids.len(),"generated_tokens":count,
+        "dsa_fp8_tokens":result["dsa_fp8_tokens"], "nano_reused_tokens":result["nano_reused_tokens"],
+        "ram_budget_bytes":result["ram_budget_bytes"],"kv_bytes":result["kv_bytes"],
         "mtp_proposed":result["mtp_proposed"],"mtp_accepted":result["mtp_accepted"],
         "mtp_windows":result["mtp_windows"],"mtp_bonus":result["mtp_bonus"],
         "mtp_prefill_pairs":result["mtp_prefill_pairs"],

@@ -4,15 +4,8 @@ use std::{fs, process::Command};
 #[test]
 #[ignore = "physical Apple GPU and local Henk0o 2.045 bpw snapshot required"]
 fn desktop_bridge_recovers_and_streams_a_text_turn() -> anyhow::Result<()> {
-    use serde_json::{Value, json};
-    use std::{
-        thread,
-        time::{Duration, Instant},
-    };
+    use serde_json::json;
     let path = std::env::var("NEMO_TEST_SNAPSHOT")?;
-    let dir = tempfile::tempdir()?;
-    let input = dir.path().join("requests");
-    let output = dir.path().join("events");
     let mtp = std::env::var_os("MLXL3_NEMO_MTP_HEAD").is_some();
     let requests = [
         json!({"type":"generate","request_id":"bad","messages":[{"role":"user","content":"describe","images":["x"]}]}),
@@ -21,39 +14,7 @@ fn desktop_bridge_recovers_and_streams_a_text_turn() -> anyhow::Result<()> {
             "messages":[{"role":"user","content":"Quelle est la capitale de la France ?"}]}),
         json!({"type":"shutdown"}),
     ];
-    fs::write(
-        &input,
-        requests
-            .iter()
-            .map(Value::to_string)
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )?;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mlxl3-rs"))
-        .env("MLXL3_HOME", dir.path())
-        .args(["bridge", &path, "--context-length", "37"])
-        .stdin(fs::File::open(input)?)
-        .stdout(fs::File::create(&output)?)
-        .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(120);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                assert!(status.success());
-                break;
-            }
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
-            other => {
-                let _ = child.kill();
-                child.wait()?;
-                anyhow::bail!("bridge timed out or failed: {other:?}");
-            }
-        }
-    }
-    let events = fs::read_to_string(output)?
-        .lines()
-        .map(serde_json::from_str::<Value>)
-        .collect::<Result<Vec<_>, _>>()?;
+    let events = run_bridge(&path, "37", &requests)?;
     assert_eq!(events[1]["type"], "ready");
     assert_eq!(events[1]["context_limit"], 37);
     assert_eq!(events[1]["mtp_supported"], mtp);
@@ -191,11 +152,11 @@ fn rainbow_continues_after_final_ffn_overflow() -> anyhow::Result<()> {
         assert_eq!(stats[key], 0);
     }
     assert_eq!(stats["kv_bytes"], 89 * 8 * 2 * 256 * 2);
-    assert_eq!(stats["ram_budget_bytes"], 10_000_000_000_u64);
+    assert_eq!(stats["ram_budget_bytes"], 12_000_000_000_u64);
     let peak = stats["memory"]["process_lifetime_peak_bytes"]
         .as_u64()
         .unwrap();
-    assert!((1..=10_000_000_000).contains(&peak));
+    assert!((1..=12_000_000_000).contains(&peak));
     assert!(stats["expert_hits"].as_u64().unwrap() > 0);
     assert!(stats["readout_retries"].as_u64().unwrap() > 0);
     let answer = fs::read(out)?;
@@ -208,7 +169,7 @@ fn rainbow_continues_after_final_ffn_overflow() -> anyhow::Result<()> {
 #[test]
 fn generation_rejects_bad_budgets_before_opening_weights() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    for n in ["0", "2048"] {
+    for n in ["0", "131072"] {
         let out = Command::new(env!("CARGO_BIN_EXE_mlxl3-rs"))
             .current_dir(dir.path())
             .args(["nemo", ".", "-p", "hello", "-n", n])
@@ -292,5 +253,115 @@ fn plans_without_weights_and_never_falls_back_on_invalid_exl3() -> anyhow::Resul
         assert!(!out.status.success() && out.stdout.is_empty());
         assert!(String::from_utf8_lossy(&out.stderr).contains("FP8 DSA"));
     }
+    Ok(())
+}
+
+#[cfg(all(feature = "mlx", feature = "chat"))]
+fn run_bridge(
+    path: &str,
+    limit: &str,
+    requests: &[serde_json::Value],
+) -> anyhow::Result<Vec<serde_json::Value>> {
+    use serde_json::Value;
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("requests");
+    let output = dir.path().join("events");
+    fs::write(
+        &input,
+        requests
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mlxl3-rs"))
+        .env("MLXL3_HOME", dir.path())
+        .args(["bridge", path, "--context-length", limit])
+        .stdin(fs::File::open(input)?)
+        .stdout(fs::File::create(&output)?)
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                assert!(status.success());
+                break;
+            }
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+            other => {
+                let _ = child.kill();
+                child.wait()?;
+                anyhow::bail!("bridge timed out or failed: {other:?}");
+            }
+        }
+    }
+    let events: Vec<Value> = fs::read_to_string(output)?
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(events)
+}
+
+#[cfg(all(feature = "mlx", feature = "chat"))]
+#[test]
+#[ignore = "physical Apple M5 and Henk0o 2.045 bpw snapshot required"]
+fn desktop_sparse_context_reuses_prefix_and_recovers() -> anyhow::Result<()> {
+    use serde_json::json;
+    let path = std::env::var("NEMO_TEST_SNAPSHOT")?;
+    let prompt = format!(
+        "Remember the key CEDAR-42. Here is a list of colors. {}What was the key at the beginning? Reply with only the key.",
+        "Red green blue orange purple. ".repeat(380)
+    );
+    let turn = |id: &str, text: &str| {
+        json!({"type":"generate","request_id":id,"max_tokens":8,"temperature":0.0,
+        "mtp":true,"mtp_depth":1,"repetition_penalty":1.0,
+        "messages":[{"role":"user","content":text}]})
+    };
+    let events = run_bridge(
+        &path,
+        "0",
+        &[
+            turn("overflow", &" red".repeat(131072)),
+            turn("first", &prompt),
+            turn("repeat", &prompt),
+            json!({"type":"ping","request_id":"memory"}),
+            json!({"type":"shutdown"}),
+        ],
+    )?;
+    assert_eq!(events[1]["context_limit"], 131072);
+    assert_eq!(events[1]["model_context_limit"], 131072);
+    assert_eq!(events[2]["type"], "error");
+    assert_eq!(events[2]["request_id"], "overflow");
+    for id in ["first", "repeat"] {
+        let find = |kind: &str| {
+            events
+                .iter()
+                .find(|e| e["request_id"] == id && e["type"] == kind)
+        };
+        assert!(find("error").is_none(), "{:?}", find("error"));
+        assert_eq!(find("generation_mode").unwrap()["mtp_active"], false);
+        let done = find("complete").unwrap();
+        assert_eq!(
+            done["assistant_context"].as_str().unwrap().trim(),
+            "CEDAR-42"
+        );
+        let s = &done["stats"];
+        let n = s["prompt_tokens"].as_u64().unwrap();
+        assert!(n > 2048);
+        assert!(s["dsa_fp8_tokens"].as_u64().unwrap() >= n);
+        assert_eq!(s["ram_budget_bytes"], 12_000_000_000u64);
+        assert_eq!(
+            s["nano_reused_tokens"].as_u64().unwrap() >= 2048,
+            id == "repeat"
+        );
+    }
+    let peak = events.last().unwrap()["memory"]["process_lifetime_peak_bytes"]
+        .as_u64()
+        .unwrap();
+    assert!((1..=12_000_000_000).contains(&peak));
     Ok(())
 }

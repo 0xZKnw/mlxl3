@@ -8,7 +8,7 @@ fn automatic_experts_require_a_supported_gpu_and_enough_ram() {
     assert_eq!(default_expert_slots(true, Some(u64::MAX)), Some(32));
     use decode_budget::*;
     assert_eq!(layer_limit(0), Some(192 << 20));
-    let boundary = 10_000_000_000 - (1 << 30) - (32 << 20) - 28 * 10 * 1_638_400;
+    let boundary = 12_000_000_000 - (1568 << 20) - 139264 * 5280 - 28 * 10 * 1_638_400;
     assert_eq!(layer_limit(boundary), Some(16_384_000));
     assert_eq!(layer_limit(boundary + 1), None);
     assert!(adjacent(20, 786432, 786452));
@@ -54,11 +54,17 @@ fn expert_retention_bounds() {
 }
 
 #[test]
-fn short_context_includes_the_prompt() {
-    assert!(super::short_context(2047, 1));
-    assert!(super::short_context(1, 2047));
-    for pair in [(0, 1), (1, 0), (2048, 1), (1, usize::MAX), (2047, 2)] {
-        assert!(!super::short_context(pair.0, pair.1));
+fn text_context_includes_the_prompt() {
+    assert!(super::text_context(2047, 1));
+    assert!(super::text_context(1, 2047));
+    assert!(text_context(2048, 1));
+    assert!(text_context(131071, 1));
+    assert_eq!(reply_budget(131072, 131071, -1), Some(1));
+    assert_eq!(reply_budget(131072, 131070, 999), Some(2));
+    assert_eq!(reply_budget(131073, 131070, 1), None);
+    assert_eq!(reply_budget(131072, 131072, -1), None);
+    for pair in [(0, 1), (1, 0), (131072, 1), (1, usize::MAX), (131071, 2)] {
+        assert!(!super::text_context(pair.0, pair.1));
     }
 }
 

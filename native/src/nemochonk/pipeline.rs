@@ -4,6 +4,11 @@ use super::{EXPERTS, TOP};
 pub(super) const MAX_SLOTS: usize = 96;
 pub(super) const AHEAD: usize = 2;
 
+// Only the automatic M5/24 GiB path selects 32 without an override.
+pub(super) fn m5_defaults(grouped_32: bool, packed: usize, manual: bool) -> bool {
+    grouped_32 && packed == 28 && !manual
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub(super) enum Pipeline {
@@ -133,6 +138,10 @@ mod tests {
 
     #[test]
     fn plan_options_and_bounds() {
+        assert!(m5_defaults(true, 28, false));
+        assert!(!m5_defaults(false, 28, false));
+        assert!(!m5_defaults(true, 27, false));
+        assert!(!m5_defaults(true, 28, true));
         for s in ["", "on", "adaptive,all", "ALL"] {
             assert!(Pipeline::parse(s).is_none());
         }

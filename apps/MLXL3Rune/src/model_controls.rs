@@ -1,3 +1,12 @@
+/// Keep Nano on the target decoder even if another engine advertises a head.
+pub fn mtp_available(model_type: &str, supported: Option<bool>) -> bool {
+    let expected = matches!(
+        model_type,
+        "qwen3_5" | "qwen3_5_moe" | "qwen4_exp" | "qwen4_moe"
+    );
+    model_type != "mistral_large5" && supported.unwrap_or(expected)
+}
+
 /// The Agent server selects its head at startup. Older servers omit the built-in flag.
 pub fn builtin_mtp(model_type: &str, reported: bool, agent: bool, supported: Option<bool>) -> bool {
     reported
@@ -59,7 +68,7 @@ impl ComposerAction {
 
 #[cfg(kani)]
 #[kani::proof]
-#[kani::unwind(12)]
+#[kani::unwind(16)]
 fn agent_model_controls() {
     let (loaded, busy, server) = (kani::any(), kani::any(), kani::any());
     let unload = Unload::control(loaded, busy, server);
@@ -79,6 +88,13 @@ fn agent_model_controls() {
     kani::cover!(action == ComposerAction::ChooseModel);
     kani::cover!(action == ComposerAction::Send);
     let (reported, agent, supported) = (kani::any(), kani::any(), kani::any::<Option<bool>>());
+    assert!(!mtp_available("mistral_large5", supported));
+    assert_eq!(
+        mtp_available("qwen4_moe", supported),
+        supported != Some(false)
+    );
+    assert_eq!(mtp_available("other", supported), supported == Some(true));
+    kani::cover!(supported == Some(true) && !mtp_available("mistral_large5", supported));
     assert!(builtin_mtp("qwen4_exp", reported, agent, supported));
     assert_eq!(
         builtin_mtp("qwen4_moe", reported, agent, supported),

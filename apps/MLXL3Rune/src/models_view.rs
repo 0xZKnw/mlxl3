@@ -1421,8 +1421,8 @@ fn details(s: &State, detail: &models::HubDetails, p: &Palette) -> El {
         }
         if nano {
             out = out.child(text(l(
-                "Aperçu expérimental · Chat texte uniquement, 2 048 tokens par conversation, réponse comprise. Les experts sont lus à la demande sur SSD. Testé sur Mac M5 avec 24 Go de mémoire.",
-                "Experimental preview · Text chat only, 2,048 tokens including history and reply. Experts are read from SSD on demand. Tested on a Mac M5 with 24 GB of memory.",
+                "Aperçu expérimental · Chat texte uniquement, jusqu’à 131 072 tokens avec le moteur compatible, réponse comprise. Les experts sont lus à la demande sur SSD. Testé sur Mac M5 avec 24 Go de mémoire.",
+                "Experimental preview · Text chat only, up to 131,072 tokens with a compatible engine, including history and reply. Experts are read from SSD on demand. Tested on a Mac M5 with 24 GB of memory.",
             )).font(style(12.0, 400.0)).color(p.secondary()).wrap());
         } else if flash {
             out = out.child(text(l(

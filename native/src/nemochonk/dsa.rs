@@ -79,6 +79,7 @@ impl Page {
 pub struct DsaCache {
     context: u32,
     used: u32,
+    stride: u32,
     pages: Vec<Page>,
 }
 
@@ -88,6 +89,7 @@ impl DsaCache {
         Ok(Self {
             context,
             used: 0,
+            stride: PAGE,
             pages: Vec::with_capacity(context.div_ceil(PAGE) as usize),
         })
     }
@@ -104,16 +106,16 @@ impl DsaCache {
         let end = append_end(self.context, self.used, rows)
             .context("invalid DSA append or context exhausted")?;
         let encoded = Page::encode(packed, rows as i32)?;
-        let offset = self.used % PAGE;
+        let offset = self.used % self.stride;
         let fill = if offset == 0 {
             0
         } else {
-            rows.min(PAGE - offset)
+            rows.min(self.stride - offset)
         };
         // Prepare both changes before publishing either. MLX can take ownership
         // of the old tail after replacement; a live reader only pins this page.
         let next = if rows > fill {
-            let capacity = PAGE.min(self.context - self.used - fill);
+            let capacity = self.stride.min(self.context - self.used - fill);
             Some(encoded.map(|plane| {
                 if fill == 0 && rows == capacity {
                     return plane.try_clone();
@@ -143,7 +145,7 @@ impl DsaCache {
 
     fn prefix(&self, index: usize) -> Result<Page> {
         let page = self.pages.get(index).context("missing DSA page")?;
-        let valid = (self.used - index as u32 * PAGE).min(PAGE);
+        let valid = (self.used - index as u32 * self.stride).min(self.stride);
         page.map(|a| a.slice(0, 0, valid as i32))
     }
 
@@ -171,6 +173,9 @@ impl DsaCache {
         page.map(|plane| plane.take(&ids, 0))?.decode()
     }
 }
+
+#[cfg(feature = "chat")]
+mod sparse;
 
 #[cfg(test)]
 mod tests;

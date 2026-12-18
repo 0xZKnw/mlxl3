@@ -95,6 +95,9 @@ impl Mixer {
         let q = w.project(&format!("{p}.wq"), x)?.reshape(&[t * 16, 256])?;
         let mut k = w.project(&format!("{p}.wk"), x)?;
         let mut v = w.project(&format!("{p}.wv"), x)?;
+        if let Some(y) = self.long_attention(w, p, x, &q, &k, &v)? {
+            return w.project(&format!("{p}.wo"), &y);
+        }
         if let Some((old_k, old_v)) = self.kv.take() {
             k = Array::concatenate(&[&old_k, &k], 0)?;
             v = Array::concatenate(&[&old_v, &v], 0)?;

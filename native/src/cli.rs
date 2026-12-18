@@ -19,7 +19,7 @@ pub(crate) struct Cli {
 pub(crate) enum Command {
     /// Machine-readable engine identity; no model or registry mutation.
     RuntimeInfo,
-    /// Generate text with a local NemoChonk Nano MCG checkpoint (experimental, 2048 tokens).
+    /// Generate text with a local NemoChonk Nano MCG checkpoint (experimental, 131072 tokens).
     #[cfg(all(feature = "mlx", feature = "chat"))]
     Nemo {
         path: PathBuf,

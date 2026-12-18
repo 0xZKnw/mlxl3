@@ -20,6 +20,7 @@ impl Mixer {
                 copy(&self.history[2])?,
             ],
             state: copy(&self.state)?,
+            dsa: self.dsa.as_ref().map(DsaCache::snapshot).transpose()?,
             kv: match &self.kv {
                 Some((k, v)) => Some((k.try_clone()?, v.try_clone()?)),
                 None => None,
@@ -39,7 +40,7 @@ impl NanoPrefix {
         ensure!(
             !ids.is_empty()
                 && ids.len().is_multiple_of(128)
-                && ids.len() < 2048
+                && ids.len() < TEXT_CONTEXT
                 && mixers.len() == PATTERN.len(),
             "invalid Nano prefix snapshot"
         );
@@ -121,10 +122,13 @@ fn full_prefix_reuse_matches_cold_continuation() -> Result<()> {
             first.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
             stats["ids"].clone(),
             reply,
+            stats["nano_reused_tokens"]
+                .as_u64()
+                .context("missing reuse count")?,
         ))
     };
     let slot = model.prefix.as_ref().unwrap();
-    let (_, _, answer) = test(&ids)?;
+    let (_, _, answer, _) = test(&ids)?;
     assert_eq!(answer, b"CEDAR-42");
     let saved = slot.take().context("missing prefix snapshot")?;
     assert_eq!(saved.ids, ids[..128]);
@@ -155,6 +159,21 @@ fn full_prefix_reuse_matches_cold_continuation() -> Result<()> {
         initial.0 == reused.0,
         "multi-block snapshot changed first logits"
     );
+
+    // The snapshot includes two sparse blocks after the dense prefix.
+    // Replay the eight-row partial block and the scalar suffix from that state.
+    let sparse = format!(
+        "Remember the key CEDAR-42. Here is a list of colors. {}What was the key at the beginning? Reply with only the key.",
+        "Red green blue orange purple. ".repeat(381)
+    );
+    let long = model.conversation(&[json!({"role":"user","content":sparse})])?;
+    assert_eq!(long.len(), 2320);
+    let cold = test(&long)?;
+    let warm = test(&long)?;
+    assert_eq!((cold.3, warm.3), (0, 2304));
+    assert_eq!(cold.2, b"CEDAR-42");
+    assert_eq!((warm.1, warm.2), (cold.1, cold.2));
+    assert!(warm.0 == cold.0, "DSA snapshot changed first logits");
 
     // Discard the entry on cancellation and never publish an incomplete turn.
     assert!(

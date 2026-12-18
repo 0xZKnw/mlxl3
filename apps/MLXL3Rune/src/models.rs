@@ -192,7 +192,7 @@ pub static FAMILIES: &[(&str, &[Recommended])] = &[
         &[rec(
             NEMO,
             "Mistral 5 Nano",
-            ("95B · A7B · Preview", "2.045 bpw · 2K"),
+            ("95B · A7B · Preview", "2.045 bpw · 128K"),
             "square.stack.3d.up",
             "9ae5d759dc913e1477eb2f6b006c8bad473cc962",
             Some(""),
